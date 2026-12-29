@@ -4,7 +4,7 @@
 /* Navigation in the Control tab, at the invented airport XXDB (tests/unit/nav_world.h) with the real simulation: the page
  * "Navigation data" from the first import to removing it, the points on the map, the flight plan of an aircraft and the
  * line that it flies, choosing departures, arrivals and approaches with a look at them first, and fixes by clicking,
- * dragging and typing. SBXUI_ONLY=fms runs this alone. */
+ * dragging and typing. SBXUI_ONLY=page runs the page alone, SBXUI_ONLY=fms the rest. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -437,11 +437,79 @@ static void other_file(const char *path, int times, const char *cycle)
 
 static void world(int closed);
 
+/* Navigraph's zips for all programs are in Downloads. The dialog begins there, with the right one at the top, marked and chosen;
+ * and beside a wrong one that was dropped, the right one has its button. */
+static void choosing(int w, int h, float scale)
+{
+    static const char *const ZIP[] = {"active-sky-xp12-2601-r1.zip", "little-navmap-native-2601-r1.zip", "xplane10-native-2601-r1.zip", "xplane11-native-2601-r1.zip",
+                                      "xplane12-native-2512-r1.zip", "xplane12-native-2601-r1.zip"};
+    const char *right = ZIP[5];
+    char dir[600], path[FL_PATH], name[NVI_NAME];
+    ctl_nav *n;
+    bn_text t, u;
+    size_t i;
+    desk_reset();
+    desk_scene(0);
+    bn_open(w, h, scale, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    n = tab()->nav;
+    snprintf(dir, sizeof dir, "%s/Downloads", getenv("HOME"));
+    CHECK(plat_mkdir(dir) == 0);
+    for (i = 0; i < sizeof ZIP / sizeof ZIP[0]; i++) { /* text in place of a zip: what counts here is the name */
+        snprintf(path, sizeof path, "%s/%s", dir, ZIP[i]);
+        other_file(path, i == 5, "2601"); /* the others are empty */
+    }
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_navdata_choose))));
+    bn_frames(3);
+    CHECK(bn_find(right, 1, 0, &t) && bn_find(T(gui_sweatbox_navdata_open_mark), 1, 0, &u) && fabsf(t.r.y - u.r.y) < 8.0f && u.r.x > t.r.x);
+    CHECK(bn_count(T(gui_sweatbox_navdata_open_mark)) == 1);
+    for (i = 0; i + 1u < sizeof ZIP / sizeof ZIP[0]; i++)
+        CHECK(bn_find(ZIP[i], 1, 0, &u) && u.r.y > t.r.y);
+    nvi_zip_name(name, (int64_t)sbw_utc(bn_w));
+    CHECK(bn_says(bn_fill(T(gui_sweatbox_navdata_open_hint), name)));
+    snprintf(name, sizeof name, "choose-%d", w);
+    bn_move(80.0f, (float)h - 20.0f);
+    bn_frames(3);
+    clean(name);
+    bn_type("active"); /* looking for another one: that is the one chosen then */
+    bn_frames(2);
+    CHECK(bn_sees(ZIP[0]) && !bn_sees(right) && bn_count(T(gui_sweatbox_navdata_open_mark)) == 0);
+    bn_key(NK_KEY_ENTER);
+    import_done();
+    CHECK(fl_join(dir, right, 0, path, sizeof path) == 0); /* as the window has it: without "//" */
+    CHECK(nvi_state(n->imp) == NVI_FAILED && bn_says(bn_fill(T(gui_navimport_why_beside), right)));
+    CHECK(strcmp(n->source[0], path) == 0 && !bn_sees_like(ZIP[0]) && desk_session[0].navdata[0] == '\0');
+    snprintf(name, sizeof name, "page-%d-beside", w);
+    clean(name);
+    CHECK(bn_count(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")) == 1 && bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
+    import_done();
+    bn_wait(1.0);
+    CHECK(strcmp(desk_session[0].navdata, "XXDB 2601") == 0 && strcmp(n->path, path) == 0);
+    ctl_say(tab(), 0, "navdata off");
+    bn_wait(1.0);
+    CHECK(desk_session[0].navdata[0] == '\0');
+    /* and with nothing but Enter */
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_navdata_choose))));
+    bn_frames(3);
+    bn_key(NK_KEY_ENTER);
+    import_done();
+    bn_wait(1.0);
+    CHECK(strcmp(desk_session[0].navdata, "XXDB 2601") == 0 && strcmp(n->path, path) == 0);
+    bn_close();
+    CHECK(plat_remove_tree(dir) == 0);
+    snprintf(dir, sizeof dir, "%s/navdata", getenv("HOME"));
+    (void)plat_remove_tree(dir);
+}
+
 /* The page in every state that it can be in, at each width: its rows end where those of the other pages do, their buttons stand in one
  * column, and nothing is cut off. */
 static void states(int w, int h, float scale)
 {
-    char name[48], deep[600], big[620], old[620], dir[600];
+    char name[NVI_NAME], deep[600], big[620], old[620], dir[600];
     ctl_nav *n;
     int i;
     snprintf(dir, sizeof dir, "%s/navdata", getenv("HOME"));
@@ -481,8 +549,9 @@ static void states(int w, int h, float scale)
     tab()->desk = DESK_NAVDATA;
     bn_frames(3);
     n = tab()->nav;
-    /* nothing is imported, and there is no X-Plane */
-    CHECK(n->nsource == 0 && bn_says(T(gui_sweatbox_navdata_no_source)) && bn_says(bn_fill(T(gui_sweatbox_navdata_session_none), "XXDB")));
+    /* nothing is imported, and there is no X-Plane: which file it is */
+    nvi_zip_name(name, (int64_t)sbw_utc(bn_w));
+    CHECK(n->nsource == 0 && bn_says(T(gui_sweatbox_navdata_navigraph)) && bn_sees(name) && bn_says(bn_fill(T(gui_sweatbox_navdata_session_none), "XXDB")));
     CHECK(bn_sees(bn_ask(T(gui_sweatbox_navdata_choose))) && bn_says(T(gui_sweatbox_navdata_drop)));
     STATE("none");
     /* an error */
@@ -1379,12 +1448,24 @@ void navigation_pictures(const char *to)
     at_home(for_the_manual);
 }
 
-static void all_of_it(void)
+static void the_page(void)
 {
     pages();
     states(1360, 1000, 1.0f);
     states(900, 700, 1.0f);
     states(1700, 1100, 1.5f);
+    choosing(1360, 1000, 1.0f);
+    choosing(900, 560, 1.0f);
+}
+
+void navigation_page(const char *to)
+{
+    shots = to;
+    at_home(the_page);
+}
+
+static void all_of_it(void)
+{
     arrival(); /* these three in one window */
     clicks();
     departure();

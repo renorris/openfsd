@@ -738,6 +738,8 @@ void plat_places(void (*fn)(void *ud, const char *name, const char *path), void 
     for (i = 0; i < sizeof known / sizeof known[0]; i++)
         if (SHGetFolderPathW(NULL, known[i].id, NULL, 0, w) == S_OK && utf8(w, path, sizeof path) == 0)
             fn(ud, text_get(text_lang_now, known[i].name), path);
+    if (plat_downloads(path, sizeof path) == 0)
+        fn(ud, T(gui_places_downloads), path);
     for (i = 0; i < 26; i++)
         if (drives & 1u << i) {
             char d[4] = {(char)('A' + i), ':', '\\', '\0'};
@@ -2118,3 +2120,17 @@ int plat_secret_delete(const char *account)
 #endif
 
 #endif
+
+/* ---- everywhere ---- */
+
+int plat_downloads(char *out, size_t cap)
+{
+    static const char NAME[] = "Downloads";
+    size_t n;
+    if (plat_home(out, cap) != 0 || (n = strlen(out)) == 0 || n + sizeof NAME + 1u > cap)
+        return -1;
+    if (out[n - 1u] != '/' && out[n - 1u] != '\\')
+        out[n++] = plat_is_windows() ? '\\' : '/';
+    memcpy(out + n, NAME, sizeof NAME);
+    return plat_exists(out, NULL) ? 0 : -1;
+}

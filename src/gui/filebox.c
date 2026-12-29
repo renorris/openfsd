@@ -24,7 +24,9 @@ typedef struct {
 
 struct filebox {
     int open, save, all, by;
-    char title[160], what[80], exts[80], ext[32];
+    char title[160], what[80], exts[80], ext[32], mark[60], hint[200];
+    int (*rank)(const char *name, int dir);
+    int marked;          /* the first row is the right file */
     void (*done)(void *ud, const char *path);
     void *ud;
     char dir[FL_PATH];   /* what is shown; "" the recent files */
@@ -122,7 +124,8 @@ static void on_place(void *ud, const char *name, const char *path)
 /* What of the list is shown: the kind of file asked for, and what was typed. */
 static void narrow(filebox *b, const char *keep)
 {
-    size_t i, dirs = fl_dir_part(b->text, plat_is_windows());
+    size_t i, dirs = fl_dir_part(b->text, plat_is_windows()), best = 0;
+    int most = 0;
     const char *typed = b->save ? "" : b->text + dirs;
     if (b->caprow < b->l.n) {
         int *r = realloc(b->row, b->l.n * sizeof *r);
@@ -133,21 +136,36 @@ static void narrow(filebox *b, const char *keep)
     }
     b->nrow = 0;
     b->sel = -1;
+    b->marked = 0;
     for (i = 0; i < b->l.n; i++) {
         const fl_entry *e = &b->l.v[i];
+        int rank;
         if ((!e->dir && !b->all && fl_ext(e->name, b->exts) == 0) || !fl_has(e->name, typed))
             continue;
-        if (keep != NULL && strcmp(keep, e->name) == 0)
-            b->sel = (int)b->nrow;
+        rank = b->rank != NULL ? b->rank(e->name, e->dir) : 0;
+        if (rank > most) {
+            most = rank;
+            best = b->nrow;
+        }
         b->row[b->nrow++] = (int)i;
     }
+    if (most > 0) { /* to the top */
+        int first = b->row[best];
+        memmove(b->row + 1, b->row, best * sizeof *b->row);
+        b->row[0] = first;
+        b->marked = 1;
+        b->sel = typed[0] == '\0' ? 0 : -1;
+    }
+    for (i = 0; keep != NULL && i < b->nrow; i++)
+        if (strcmp(keep, b->l.v[b->row[i]].name) == 0)
+            b->sel = (int)i;
     if (b->sel < 0 && !b->save && b->nrow > 0 && typed[0] != '\0') {
-        int best = -1;
+        most = -1;
         for (i = 0; i < b->nrow; i++) { /* the name that is nearest; a file rather than a directory: that is what is looked for */
             const fl_entry *e = &b->l.v[b->row[i]];
             int how = 2 * fl_fit(e->name, typed, b->exts) + !e->dir;
-            if (how > best) {
-                best = how;
+            if (how > most) {
+                most = how;
                 b->sel = (int)i;
             }
         }
@@ -195,6 +213,9 @@ void filebox_open(filebox *b, const filebox_ask *a)
     gw_copy(b->what, sizeof b->what, a->what);
     gw_copy(b->exts, sizeof b->exts, a->exts);
     gw_copy(b->ext, sizeof b->ext, a->ext != NULL ? a->ext : "");
+    gw_copy(b->mark, sizeof b->mark, a->mark != NULL ? a->mark : "");
+    gw_copy(b->hint, sizeof b->hint, a->hint != NULL ? a->hint : "");
+    b->rank = a->save ? NULL : a->rank;
     b->done = a->done;
     b->ud = a->ud;
     b->text[0] = b->text_was[0] = b->note[0] = '\0';
@@ -207,7 +228,7 @@ void filebox_open(filebox *b, const filebox_ask *a)
     if (!b->save && b->nrecent > 0)
         on_place(b, T(gui_files_recent), "");
     plat_places(on_place, b);
-    start = b->was;
+    start = a->dir != NULL && a->dir[0] && is_dir(a->dir) ? a->dir : b->was;
     if (start[0] == '\0' || !is_dir(start)) {
         int i;
         start = "";
@@ -496,8 +517,14 @@ static void draw_list(filebox *b, struct nk_context *ctx, struct nk_rect r, cons
             nk_fill_rect(cv, nk_rect(q.x + 7.0f, q.y + 7.0f, 6.0f, 3.0f), 1.0f, GW_DIM);
             nk_fill_rect(cv, nk_rect(q.x + 7.0f, q.y + 9.0f, 13.0f, 8.0f), 1.0f, GW_DIM);
         }
-        gw_fit(f->ui, e->name, right - q.x - 27.0f, z, sizeof z);
-        gw_text(cv, q.x + 27.0f, ty, z, f->ui, e->dir ? GW_TEXT : fl_ext(e->name, b->exts) ? GW_TEXT : GW_DIM);
+        if (b->marked && i == 0) { /* the others stand back */
+            float mark = gw_text_w(f->small, b->mark) + 14.0f;
+            gw_fit(f->ui, e->name, right - q.x - 27.0f - mark - 10.0f, z, sizeof z);
+            nk_stroke_rect(cv, nk_rect((float)(int)(q.x + 37.0f + gw_text_w(f->ui, z)), q.y + 3.0f, mark, ROW - 6.0f), 4.0f, 1.0f, GW_OK);
+            gw_text(cv, (float)(int)(q.x + 44.0f + gw_text_w(f->ui, z)), ty + 1.0f, b->mark, f->small, GW_OK);
+        } else
+            gw_fit(f->ui, e->name, right - q.x - 27.0f, z, sizeof z);
+        gw_text(cv, q.x + 27.0f, ty, z, f->ui, e->dir || (b->marked ? i == 0 : fl_ext(e->name, b->exts) > 0) ? GW_TEXT : GW_DIM);
         if (over && nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT)) {
             if (b->clicked_row == i && b->now - b->clicked < 0.45)
                 open_it = i;
@@ -599,6 +626,11 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
         over_question(b, ctx, r, f, chord);
         return;
     }
+    if (b->hint[0]) {
+        y = r.x + 40.0f + gw_text_w(f->title, b->title);
+        gw_fit(f->small, b->hint, r.x + w - 20.0f - y, z, sizeof z);
+        gw_text(cv, y, r.y + 14.0f + (f->title->height - f->small->height) / 2.0f + 1.0f, z, f->small, b->marked ? GW_DIM : GW_TEXT);
+    }
     /* where */
     y = r.y + 50.0f;
     up = nk_rect(r.x + 20.0f + side, y, 56.0f, 26.0f);
@@ -677,10 +709,14 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
     {
         const char *names[2];
         int sel = b->all;
+        float at = r.x + side + 20.0f, wide;
         names[0] = b->what;
         names[1] = T(gui_files_all);
         for (i = 0; i < 2; i++) {
-            nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + side + 20.0f + (float)i * 104.0f, y, 100.0f, GW_ROW)));
+            wide = gw_text_w(f->ui, names[i]) + 32.0f;
+            wide = wide < 100.0f ? 100.0f : wide > 180.0f ? 180.0f : (float)(int)wide;
+            nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(at, y, wide, GW_ROW)));
+            at += wide + 4.0f;
             if (gw_tab(ctx, names[i], sel == i, 0, f->small) && sel != i) {
                 b->all = i;
                 narrow(b, NULL);

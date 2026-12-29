@@ -34,13 +34,24 @@
  * user has put there (Custom Data), then what it came with. fn gets each folder once. own: it is the user's. */
 void nvi_find(void (*fn)(void *ud, const char *path, int own), void *ud);
 
+/* Which file of a folder is the one to use, by its name alone: 0 it is none of them, else the more the better.
+ * earth_fix.dat, or the zip file that Navigraph has for X-Plane 12 or 11 ("xplane12-native-2613-r1.zip",
+ * "xplane12_native_2412.zip"): of these the newest cycle, and X-Plane 12's first. dir: it is a folder, as
+ * such a zip becomes when it is unpacked. */
+int nvi_rank(const char *name, int dir);
+/* The best of Navigraph's zips in this folder: 1 and its path, or 0. */
+int nvi_zip_in(const char *dir, char out[FL_PATH]);
+/* What Navigraph calls its zip for X-Plane 12 at this time (seconds since 1970): "xplane12-native-2613-r1.zip". */
+#define NVI_NAME 64u
+void nvi_zip_name(char out[NVI_NAME], int64_t utc);
+
 typedef struct nvi nvi;
 nvi *nvi_new(void);            /* NULL: no memory */
 void nvi_free(nvi *x);         /* stops what is going on */
 
 /* What to use: a folder with earth_fix.dat, or one that has it in Custom Data, in Resources/default data, in a
- * folder of its own or beside it; one of those files; a zip with them; a file with ARINC 424 records, also in a
- * folder or zip. */
+ * folder of its own or beside it; one of those files; a zip with them, or a folder with such a zip among
+ * others (nvi_rank); a file with ARINC 424 records, also in a folder or zip. */
 enum { NVI_NONE = 0, NVI_READING, NVI_READY, NVI_FAILED };
 void nvi_open(nvi *x, const char *path);
 void nvi_stop(nvi *x);         /* gives the reading up: NVI_NONE */
@@ -48,6 +59,7 @@ int nvi_state(const nvi *x);
 int nvi_percent(const nvi *x); /* while it is reading */
 const char *nvi_path(const nvi *x);            /* what was opened */
 const char *nvi_why(const nvi *x);             /* NVI_FAILED: in words */
+const char *nvi_beside(const nvi *x);          /* NVI_FAILED: the right file, which is in the same folder as the wrong one; or "" */
 
 enum { NVI_XPLANE = 1, NVI_ARINC };
 typedef struct {

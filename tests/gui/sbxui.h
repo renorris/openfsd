@@ -15,6 +15,7 @@ void manual_lesson(const char *shots); /* sbxui_manual.c */
 void draw_routes(const char *shots);   /* sbxui_draw.c */
 void navigation_pictures(const char *shots); /* the manual's */
 void navigation_plans(const char *shots); /* sbxui_fms.c */
+void navigation_page(const char *shots);  /* sbxui_fms.c */
 void control_frame(const char *shots);  /* sbxui_frame.c */
 void panel_of_one(const char *shots);         /* sbxui_panel.c */
 void the_map(const char *shots);      /* sbxui_map.c */

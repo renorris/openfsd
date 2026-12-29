@@ -107,6 +107,8 @@ int plat_list(const char *path, void (*fn)(void *ud, const char *name, int is_di
 void plat_places(void (*fn)(void *ud, const char *name, const char *path), void *ud);
 /* The user's home directory. 0 or -1. */
 int plat_home(char *out, size_t cap);
+/* Where browsers put what they download, below the home folder: 0, or -1 if there is no such folder. */
+int plat_downloads(char *out, size_t cap);
 /* Mark a file executable (POSIX 0755; nothing on Windows). */
 int plat_make_exec(const char *path);
 FILE *plat_fopen(const char *path, const char *mode);

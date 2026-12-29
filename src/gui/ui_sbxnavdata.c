@@ -84,6 +84,8 @@ static void choose_set(ctl *t)
 
 /* ---- the user's files --------------------------------------------------------------------------- */
 
+static void first_source(ctl_nav *n, const char *path);
+
 static int is_source(const ctl_nav *n, const char *path)
 {
     int i;
@@ -146,17 +148,23 @@ static void read_source(ctl *t, const char *path)
     if (path != n->path)
         gw_copy(n->path, sizeof n->path, path);
     forget_failed(n);
-    if (!is_source(n, n->path)) { /* a new one is the first in the list */
-        int i;
-        n->nsource += n->nsource < NAV_SOURCES;
-        for (i = n->nsource - 1; i > 0; i--) {
-            memcpy(n->source[i], n->source[i - 1], FL_PATH);
-            n->own[i] = n->own[i - 1];
-        }
-        gw_copy(n->source[0], FL_PATH, n->path);
-        n->own[0] = OWN_CHOSEN;
-    }
+    first_source(n, n->path);
     nvi_open(n->imp, n->path);
+}
+
+/* A new one is the first in the list. */
+static void first_source(ctl_nav *n, const char *path)
+{
+    int i;
+    if (is_source(n, path))
+        return;
+    n->nsource += n->nsource < NAV_SOURCES;
+    for (i = n->nsource - 1; i > 0; i--) {
+        memcpy(n->source[i], n->source[i - 1], FL_PATH);
+        n->own[i] = n->own[i - 1];
+    }
+    gw_copy(n->source[0], FL_PATH, path);
+    n->own[0] = OWN_CHOSEN;
 }
 
 int ctl_nav_busy(const ctl *t)
@@ -292,6 +300,10 @@ void ctl_nav_poll(ctl *t)
     state = nvi_state(n->imp);
     if (n->go != GO_NOWHERE && (state == NVI_FAILED || state == NVI_NONE))
         n->go = GO_NOWHERE; /* the page says why */
+    if (state == NVI_FAILED && nvi_beside(n->imp)[0]) { /* the right one is one click away, in the place of the wrong one */
+        forget_failed(n);
+        first_source(n, nvi_beside(n->imp));
+    }
     if (n->go == GO_MAKE && state == NVI_READY) {
         uint32_t gen;
         nvi_make(n->imp, n->go_icao, t->s != NULL && strcmp(t->s->icao, n->go_icao) == 0 ? sbw_apt(t->w, SBW_APT_SESSION, &gen) : NULL);
@@ -402,13 +414,25 @@ static void file_chosen(void *ud, const char *path)
     import(ud); /* it was chosen for that */
 }
 
+/* It begins where the right file is: where downloads go, unless only the folder of the last one has any. */
 static void ask_file(ctl *t)
 {
     filebox_ask a;
+    char name[NVI_NAME], hint[200], dir[FL_PATH] = "", last[FL_PATH], one[FL_PATH];
+    int down = plat_downloads(dir, sizeof dir) == 0;
     memset(&a, 0, sizeof a);
+    nvi_zip_name(name, (int64_t)sbw_utc(t->w));
+    (void)text_snprintf(hint, sizeof hint, T(gui_sweatbox_navdata_open_hint), name);
+    if ((!down || !nvi_zip_in(dir, one)) && fl_parent(sbw_conf(t->w, CONF_SOURCE), plat_is_windows(), last, sizeof last) == 0 &&
+        (!down || nvi_zip_in(last, one)))
+        gw_copy(dir, sizeof dir, last);
     a.title = T(gui_sweatbox_navdata_open);
+    a.hint = hint;
     a.what = T(gui_sweatbox_navdata_files);
-    a.exts = ".zip .dat .txt .pc";
+    a.exts = ".zip .dat .txt .pc .7z";
+    a.rank = nvi_rank;
+    a.mark = T(gui_sweatbox_navdata_open_mark);
+    a.dir = dir;
     a.done = file_chosen;
     a.ud = t;
     sbw_file(t->w, &a);
@@ -616,16 +640,14 @@ static float import_part(ctl *t, float x, float y, float w)
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const gui_fonts *f = t->f->f;
     ctl_nav *n = t->nav;
-    char z[120], path[FL_PATH + 4u];
-    float y0 = y, bw = button_w(t), wide = w - bw - CTL_GAP;
+    char z[120], path[FL_PATH + 4u], name[NVI_NAME];
+    float y0 = y, bw = button_w(t), wide = w - bw - CTL_GAP, name_w;
     int i, busy = ctl_nav_busy(t);
     struct nk_rect drop;
     look(t);
     if (t->s == NULL || t->s->icao[0] == '\0') /* only what somebody dropped here */
         return n->imp != NULL ? progress(t, x, y, w) + PART : 0.0f;
     ctl_section(t, x, &y, w, T(gui_sweatbox_navdata_import_head), 0, 0);
-    if (n->nsource == 0)
-        y += gw_lines(cv, f->ui, T(gui_sweatbox_navdata_no_source), x, y, w, GW_DIM, 1) + CTL_GAP;
     (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_import), t->s->icao);
     for (i = 0; i < n->nsource; i++) {
         struct nk_style_button b = t->f->ctx->style.button;
@@ -639,7 +661,8 @@ static float import_part(ctl *t, float x, float y, float w)
         r.on = on;
         r.button = z;
         r.button_w = bw;
-        r.look = busy ? LOOK_WHY(OFF_BUSY) : on && !sbxc_has_nav(t->s) ? SCT_FIRST : SCT_PLAIN;
+        r.look = busy ? LOOK_WHY(OFF_BUSY)
+                 : (on || (n->imp != NULL && strcmp(n->source[i], nvi_beside(n->imp)) == 0)) && !sbxc_has_nav(t->s) ? SCT_FIRST : SCT_PLAIN;
         if (ctl_entry(t, x, &y, w, &r)) {
             if (!on)
                 read_source(t, n->source[i]);
@@ -660,6 +683,15 @@ static float import_part(ctl *t, float x, float y, float w)
         ctl_text(t, x + 30.0f, top + 8.0f, wide - 30.0f - tw - GW_EDGE, path, f->ui, GW_TEXT);
         ctl_text_right(t, x + wide - GW_EDGE, top + 9.0f, tag, f->small, GW_FAINT);
     }
+    if (n->nsource > 0)
+        y += 8.0f;
+    y += gw_lines(cv, f->ui, T(gui_sweatbox_navdata_navigraph), x, y, w, GW_DIM, 1) + 4.0f;
+    nvi_zip_name(name, (int64_t)sbw_utc(t->w));
+    name_w = (float)(int)gw_text_w(f->bold, name) + 2.0f * GW_EDGE;
+    nk_fill_rect(cv, nk_rect(x, y, name_w, 28.0f), 4.0f, GW_CARD);
+    ctl_text(t, x + GW_EDGE, y + 6.0f, name_w - GW_EDGE, name, f->bold, GW_TEXT);
+    ctl_text(t, x + name_w + GW_EDGE, y + 7.0f, w - name_w - GW_EDGE, T(gui_sweatbox_navdata_numbers), f->small, GW_DIM);
+    y += 28.0f + 10.0f;
     drop = nk_rect(x, y, wide, CTL_ROW_H); /* the whole window takes it, but this says so */
     nk_stroke_rect(cv, drop, 5.0f, 1.0f, GW_LINE);
     ctl_text(t, x + GW_EDGE, y + 8.0f, wide - 2.0f * GW_EDGE, T(gui_sweatbox_navdata_drop), f->ui, GW_DIM);

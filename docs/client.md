@@ -735,10 +735,23 @@ The wheel, or + and - while nothing is typed, zooms. Dragging moves the map. At 
 Press *Session*, then *Navigation data*. Where the session has none for its airport, *Layers* on the map leads there, too. If this
 computer has a set for it already, that is one click there.
 
-1. The page lists the X-Plane 11 and 12 installations of this computer, with the data that you added to them first. Press *Import for* and the
-   airport's code beside the one to use. A click on its row only reads it, and says what is in it.
-2. For another source, press *Choose file...*: a zip or a file in ARINC 424 format, or `earth_fix.dat` in a folder of X-Plane data. It is
-   imported at once. You can also drop a file or a folder on the window. It says what it found, and you press *Import for* beside it.
+**From Navigraph** you need one file: **`xplane12-native-2613-r1.zip`**, the zip file for X-Plane 12. The numbers in its name are the cycle and
+change with it. You do not need X-Plane for this, and you do not have to unpack the file.
+
+1. Press *Choose file...*. The dialog begins in your folder *Downloads*. The right file is at the top, marked *choose this one*: press Enter.
+2. That is all. The data is imported at once, and the session uses it.
+
+- **You have the zip files for all programs in one folder?** Drop that folder on the window. It finds the right one.
+- **You chose another one of them?** The page says so, and has a button to import the right one if it is in the same folder.
+- **Your browser has unpacked it?** Choose the file `earth_fix.dat` in the folder `xplane12-native-2613-r1`, which the dialog marks as well.
+- **It came in one large file that ends in `.7z`?** Unpack that one first.
+- `xplane11-native-2613-r1.zip` works, too. The files for other programs do not.
+
+**From X-Plane on this computer:** the page lists its installations of version 11 and 12, with the data that you added to them first. Press
+*Import for* and the airport's code beside the one to use. A click on its row only reads it, and says what is in it.
+
+**From another source:** *Choose file...* also takes a zip or a file in ARINC 424 format, such as the free one of the FAA. You can drop any of these
+files and folders on the window, too. It says what it found, and you press *Import for* beside it.
 
 The window takes out what is around the airport, keeps that on this computer, sends it to the server, and the session uses it. It says until when
 the data is valid. Expired data works too.

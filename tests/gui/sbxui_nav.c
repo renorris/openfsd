@@ -205,6 +205,16 @@ static void not_this(nvi *x, const char *path, const char *want)
     CHECK(!nvi_busy(x));
 }
 
+/* It is the wrong file: the reason names the right one, as it is called now, and nothing beside it is offered. text: with {file} in it. */
+#define WRONG(x, path, text)                                \
+    do {                                                    \
+        char name_[NVI_NAME], want_[NVI_WHY];               \
+        nvi_zip_name(name_, (int64_t)time(NULL));           \
+        (void)text_snprintf(want_, sizeof want_, text, name_); \
+        not_this(x, path, want_);                           \
+        says(nvi_beside(x), "");                            \
+    } while (0)
+
 static const nvi_result *made(nvi *x, const char *icao, const sbx_apt *own)
 {
     static const nvi_result none;
@@ -335,11 +345,11 @@ static void zips(nvi *x, const buf *first)
     zip_begin(&z);
     zip_add(&z, "little_navmap_db/some.sqlite", &b);
     zip_done(&z, at("lnm.zip"));
-    not_this(x, at("lnm.zip"), T(gui_navimport_why_navmap));
+    WRONG(x, at("lnm.zip"), T(gui_navimport_why_navmap));
     zip_begin(&z);
     zip_add(&z, "readme.txt", &b);
     zip_done(&z, at("other.zip"));
-    not_this(x, at("other.zip"), T(gui_navimport_why_nothing_in_zip));
+    WRONG(x, at("other.zip"), T(gui_navimport_why_nothing_in_zip));
     buf_free(&b);
     buf_free(&other);
 }
@@ -350,13 +360,17 @@ static void of_no_use(nvi *x)
     not_this(x, at("nowhere"), T(gui_navimport_why_gone));
     not_this(x, "", T(gui_navimport_why_gone));
     CHECK(plat_mkdir(at("empty")) == 0 && plat_mkdir(at("empty/in")) == 0);
-    not_this(x, at("empty/in"), T(gui_navimport_why_nothing_here));
+    WRONG(x, at("empty/in"), T(gui_navimport_why_nothing_here));
     put_text(at("empty/some.txt"), "Some text of the user's\n");
-    not_this(x, at("empty/some.txt"), T(gui_navimport_why_other_file));
+    WRONG(x, at("empty/some.txt"), T(gui_navimport_why_other_file));
     put_text(at("empty/none.txt"), "");
-    not_this(x, at("empty/none.txt"), T(gui_navimport_why_other_file));
+    WRONG(x, at("empty/none.txt"), T(gui_navimport_why_other_file));
     put_text(at("empty/navmap.sqlite"), "SQLite format 3 and so on");
-    not_this(x, at("empty/navmap.sqlite"), T(gui_navimport_why_navmap));
+    WRONG(x, at("empty/navmap.sqlite"), T(gui_navimport_why_navmap));
+    put_text(at("empty/all.7z"), "7z\xBC\xAF\x27\x1C and so on");
+    WRONG(x, at("empty/all.7z"), T(gui_navimport_why_packed));
+    put_text(at("empty/all.rar"), "Rar!\x1A\x07 and so on");
+    WRONG(x, at("empty/all.rar"), T(gui_navimport_why_packed));
     folder(at("part"), "earth_nav");
     text_snprintf(want, sizeof want, T(gui_navimport_why_file_missing), "earth_nav.dat");
     not_this(x, at("part"), want);
@@ -364,7 +378,77 @@ static void of_no_use(nvi *x)
     text_snprintf(want, sizeof want, T(gui_navimport_why_file_other), "earth_nav.dat");
     not_this(x, at("part"), want);
     put_text(at("part/earth_nav.dat"), "I\n810 Version - data cycle 1301\n");
-    not_this(x, at("part"), T(gui_navimport_why_old));
+    WRONG(x, at("part"), T(gui_navimport_why_old));
+}
+
+/* What the file is called at any time, and which one it is of many. */
+static void names(void)
+{
+    static const struct {
+        int64_t day; /* since 1970 */
+        const char *name;
+    } cycle[] = {{20475, "xplane12-native-2601-r1.zip"}, {20502, "xplane12-native-2601-r1.zip"}, {20503, "xplane12-native-2602-r1.zip"},
+                 {20816, "xplane12-native-2613-r1.zip"}, {20838, "xplane12-native-2613-r1.zip"}, {20839, "xplane12-native-2701-r1.zip"},
+                 {21203, "xplane12-native-2801-r1.zip"}, {0, "xplane12-native-2601-r1.zip"}};
+    static const char *const better[] = { /* each one before the next */
+        "earth_fix.dat", "xplane12-native-2701-r1.zip", "XPlane12-Native-2613-R2.ZIP", "xplane12-native-2613-r1 (1).zip", "xplane11-native-2613-r1.zip",
+        "xplane12_native_2412.zip", "xplane11_native_2412.zip", "xplane12-native.zip"};
+    static const char *const none[] = {"", ".zip", "xplane12", "xplane12-native", "xplane10-native-2613-r1.zip", "xplane-gns430-native-2613-r1.zip", "xplane12-native-2613-r1.zip.part",
+                                       "active-sky-xp12-2613-r1.zip", "little-navmap-native-2613-r1.zip", "tds-gtnxi-xplane-native-2613-r1.zip", "earth_nav.dat", "fsx.zip"};
+    char name[NVI_NAME];
+    size_t i;
+    for (i = 0; i < sizeof cycle / sizeof cycle[0]; i++) {
+        nvi_zip_name(name, cycle[i].day * 86400 + 86399);
+        says(name, cycle[i].name);
+        CHECK(nvi_rank(name, 0) > 0);
+    }
+    for (i = 0; i < sizeof better / sizeof better[0]; i++)
+        CHECK(nvi_rank(better[i], 0) > (i + 1 < sizeof better / sizeof better[0] ? nvi_rank(better[i + 1], 0) : 0));
+    for (i = 0; i < sizeof none / sizeof none[0]; i++)
+        CHECK(nvi_rank(none[i], 0) == 0);
+    CHECK(nvi_rank("xplane12-native-2613-r1", 1) > 0 && nvi_rank("earth_fix.dat", 1) == 0 && nvi_rank("Custom Data", 1) == 0); /* unpacked */
+}
+
+/* A folder with Navigraph's zips for all programs: it finds the right one, and beside a wrong one it says which it is. */
+static void many(nvi *x)
+{
+    static const char *const OTHER[] = {"fsx-pilot-2601-r1.zip", "little-navmap-native-2601-r1.zip", "xplane10-native-2601-r1.zip"};
+    char want[NVI_WHY], path[FL_PATH];
+    buf b, file;
+    size_t i;
+    buf_init(&file, SBX_NAV_FILE_MAX);
+    CHECK(plat_mkdir(at("all")) == 0);
+    buf_init(&b, 1u << 22);
+    CHECK(gft_read(at("other.zip"), 1u << 22, &b) == 0);
+    for (i = 0; i < sizeof OTHER / sizeof OTHER[0]; i++) {
+        snprintf(path, sizeof path, "%s/%s", at("all"), OTHER[i]);
+        put(path, (const char *)b.p, b.len);
+    }
+    buf_free(&b);
+    WRONG(x, at("all"), T(gui_navimport_why_nothing_here));
+    CHECK(!nvi_zip_in(at("all"), path) && !nvi_zip_in(at("nowhere"), path));
+    buf_init(&b, 1u << 22);
+    CHECK(gft_read(at("data.zip"), 1u << 22, &b) == 0);
+    put(at("all/xplane11-native-2601-r1.zip"), (const char *)b.p, b.len);
+    usable(x, at("all"), NVI_XPLANE, 1, "xplane11-native-2601-r1.zip", &file);
+    put(at("all/xplane12-native-2601-r1.zip"), (const char *)b.p, b.len);
+    buf_free(&b);
+    usable(x, at("all"), NVI_XPLANE, 1, "xplane12-native-2601-r1.zip", &file);
+    says(nvi_beside(x), "");
+    (void)text_snprintf(want, sizeof want, T(gui_navimport_why_beside), "xplane12-native-2601-r1.zip");
+    for (i = 0; i < sizeof OTHER / sizeof OTHER[0]; i++) {
+        snprintf(path, sizeof path, "%s/%s", at("all"), OTHER[i]);
+        not_this(x, path, want);
+        says(nvi_beside(x), at("all/xplane12-native-2601-r1.zip"));
+    }
+    nvi_open(x, at("all/xplane12-native-2601-r1.zip"));
+    says(nvi_beside(x), "");
+    CHECK(until(x) == NVI_READY);
+    says(nvi_beside(x), "");
+    put_text(at("all/xplane12-native-2601-r1.zip"), "PK\3\4 and no more"); /* the right one, and damaged: that is what it says */
+    not_this(x, at("all/xplane12-native-2601-r1.zip"), T(gui_navimport_why_zip_damaged));
+    says(nvi_beside(x), "");
+    buf_free(&file);
 }
 
 static size_t runways(const sbx_nav *n)
@@ -515,6 +599,8 @@ void navigation_data(void)
         folders(x, &first);
         zips(x, &first);
         of_no_use(x);
+        names();
+        many(x);
         airports(x);
         hurry(x);
         buf_free(&first);

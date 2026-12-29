@@ -272,7 +272,7 @@ Your `.air` files from TWRTrainer open here too. Drop one on the window.
 ## Routes and approaches
 
 Aircraft can fly departures, arrivals, airways and approaches, and go direct to any fix. For that the session needs **navigation data** for its
-airport. openfsd has none of its own: it takes what your flight simulator has.
+airport. openfsd has none of its own: you take it from Navigraph, or from your X-Plane.
 
 The airport in these pictures is invented, and so are its fixes.
 
@@ -280,12 +280,13 @@ The airport in these pictures is invented, and so are its fixes.
 
 1. Load your airport into the session.
 2. Press **Session** at the top right, then **Navigation data**.
-3. If X-Plane 11 or 12 is on this computer, it is in the list already: press **Import for** and your airport's code beside it. If not, press
-   **Choose file...**.
+3. **With Navigraph:** press **Choose file...**. The file you need is **`xplane12-native-2613-r1.zip`**, the one for X-Plane 12, with the numbers of the
+   current cycle. When it is in your folder *Downloads*, it is at the top, marked *choose this one*: press Enter. You do not need X-Plane, and
+   you do not have to unpack it.
+4. **With X-Plane 11 or 12 on this computer:** it is in the list already. Press **Import for** and your airport's code beside it.
 
-You can also drop a folder, a zip or an ARINC 424 file on the window. It says what it found, and you press **Import for**.
-
-That is all. When there is a new cycle, or for another airport, press **Import for** again.
+That is all. For another airport, press **Import for** again. When there is a new cycle, download the new file and choose it in the same way.
+[More about it](client.md#navigation-data), also about other files.
 
 **It stays private.** No other account can download the data. Students and other instructors see how the aircraft fly, but not your data
 ([who can see what](sweatbox.md#navigation-data)).

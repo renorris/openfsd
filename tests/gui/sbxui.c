@@ -2797,6 +2797,7 @@ static void part_air(void) { scenario_tab(shots); }
 static void part_lost(void) { nothing_lost(shots); }
 static void part_xp(void) { xplane_page(shots); }
 static void part_fms(void) { navigation_plans(shots); }
+static void part_page(void) { navigation_page(shots); }
 static void part_manual(void)
 {
     manual_lesson(shots);
@@ -2818,7 +2819,7 @@ static const struct {
             {"lost", part_lost}, {"xp", part_xp}, {"nav", navigation_data}, {"fms", part_fms}, {"manual", part_manual},
             {"draw", part_draw}, {"any", anything}, {"frame", part_frame}, {"panel", part_panel},
             {"moment", at_the_wrong_moment}, {"map", part_map}, {"press", presses},
-            {"along", part_along}};
+            {"along", part_along}, {"page", part_page}};
 #define PARTS (int)(sizeof part / sizeof part[0])
 
 int main(int argc, char **argv)

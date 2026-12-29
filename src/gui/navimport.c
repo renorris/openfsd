@@ -11,8 +11,10 @@
  * files are read out of it into memory, each with a limit to its size. */
 #include "gui/navimport.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "gui/model.h" /* on Windows its sockets have to come before core/thread.h */
 #include "core/text.h"
@@ -77,6 +79,7 @@ typedef struct {
     size_t ncifp;
     sbx_navb *b;
     sbx_navxp *xp;               /* NVI_XPLANE */
+    int wrong;                   /* it could be read, and is not what is needed */
 } world;
 
 struct nvi {
@@ -156,6 +159,15 @@ void nvi_find(void (*fn)(void *ud, const char *path, int own), void *ud)
 /* ---- the thread: files ---------------------------------------------------------------------------- */
 
 static void say(char why[NVI_WHY], const char *text) { gw_copy(why, NVI_WHY, text); }
+
+/* That it is the wrong file. text: a reason with the name of the right one in it, {file}. */
+#define SAY_WRONG(w, why, text)                          \
+    do {                                                 \
+        char name_[NVI_NAME];                            \
+        nvi_zip_name(name_, (int64_t)time(NULL));        \
+        (void)text_snprintf(why, NVI_WHY, text, name_);  \
+        (w)->wrong = 1;                                  \
+    } while (0)
 
 /* So much more is done. 1: nobody waits for it any more. */
 static int gone_on(nvi *x, unsigned no, uint64_t bytes)
@@ -243,8 +255,6 @@ static int get_file(const world *w, FILE *zip, int file, size_t max, uint8_t **p
     return read_file(path, max, p, n);
 }
 
-/* ---- the thread: what was chosen ---------------------------------------------------------------------- */
-
 static int same_text(const char *p, size_t n, const char *z)
 {
     size_t i;
@@ -255,6 +265,82 @@ static int same_text(const char *p, size_t n, const char *z)
 }
 
 static int begins(const char *p, size_t n, const char *z) { return n >= strlen(z) && same_text(p, strlen(z), z); }
+
+/* ---- the right file ------------------------------------------------------------------------------- */
+
+#define RANK_FIX 100000000
+#define DAY_S 86400
+#define CYCLE_DAYS 28
+#define DAY_2601 20475 /* 2026-01-22, the first day of cycle 2601, in days since 1970 */
+#define DAY_2026 20454
+
+static const char *digits(const char *z, int most, int *v)
+{
+    int n;
+    *v = 0;
+    for (n = 0; n < most && z[n] >= '0' && z[n] <= '9'; n++)
+        *v = *v * 10 + (z[n] - '0');
+    return z + n;
+}
+
+int nvi_rank(const char *name, int dir)
+{
+    static const char BEGIN[] = "xplane1", NATIVE[] = "native";
+    size_t n = strlen(name), at = sizeof BEGIN; /* behind the 1 or 2 */
+    int cycle = 0, rev = 0, newer;
+    const char *z;
+    if (!dir && same_text(name, n, sbx_navxp_name[SBX_NAVXP_FIX]))
+        return RANK_FIX;
+    if (n < at + 1u + sizeof NATIVE - 1u || !same_text(name, sizeof BEGIN - 1u, BEGIN) || (name[at - 1u] != '1' && name[at - 1u] != '2') ||
+        (name[at] != '-' && name[at] != '_') || !same_text(name + at + 1u, sizeof NATIVE - 1u, NATIVE) ||
+        (!dir && !same_text(name + n - 4u, 4, ".zip")))
+        return 0;
+    newer = name[at - 1u] == '2';
+    z = name + at + sizeof NATIVE; /* "-2613-r1.zip" */
+    if (*z == '-' || *z == '_')
+        z = digits(z + 1, 4, &cycle);
+    if ((*z == '-' || *z == '_') && (z[1] == 'r' || z[1] == 'R'))
+        (void)digits(z + 2, 2, &rev);
+    return 1 + cycle * 1000 + newer * 500 + rev;
+}
+
+void nvi_zip_name(char out[NVI_NAME], int64_t utc)
+{
+    int64_t day = utc / DAY_S, year = 2026, first = DAY_2026, length;
+    day = day < DAY_2601 ? DAY_2601 : day > DAY_2601 + 70 * 365 ? DAY_2601 + 70 * 365 : day; /* a clock that is not set */
+    day -= (day - DAY_2601) % CYCLE_DAYS;
+    while (day >= first + (length = 365 + (year % 4 == 0))) { /* to 2096 */
+        first += length;
+        year++;
+    }
+    snprintf(out, NVI_NAME, "xplane12-native-%02d%02d-r1.zip", (int)(year % 100), (int)((day - first) / CYCLE_DAYS) + 1);
+}
+
+typedef struct {
+    char name[FL_NAME];
+    int rank;
+} best_zip;
+
+static void better_zip(void *ud, const char *name, int is_dir, uint64_t size, int64_t mtime)
+{
+    best_zip *b = ud;
+    int rank = is_dir ? 0 : nvi_rank(name, 0);
+    (void)size;
+    (void)mtime;
+    if (rank > b->rank && rank < RANK_FIX && strlen(name) < sizeof b->name) {
+        b->rank = rank;
+        gw_copy(b->name, sizeof b->name, name);
+    }
+}
+
+int nvi_zip_in(const char *dir, char out[FL_PATH])
+{
+    best_zip b;
+    memset(&b, 0, sizeof b);
+    return plat_list(dir, better_zip, &b) == 0 && b.rank > 0 && fl_join(dir, b.name, plat_is_windows(), out, FL_PATH) == 0;
+}
+
+/* ---- the thread: what was chosen, a folder ------------------------------------------------------------- */
 
 /* How the FAA's file is called, with or without the number of the supplement behind it. */
 static int faa_name(const char *p, size_t n) { return begins(p, n, "FAACIFP") && memchr(p, '.', n) == NULL; }
@@ -371,7 +457,10 @@ static int find_in_list(world *w, FILE *f, const uint8_t *list, size_t n, char w
         free(begin);
     }
     if (!found) {
-        say(why, navmap ? T(gui_navimport_why_navmap) : T(gui_navimport_why_nothing_in_zip));
+        if (navmap)
+            SAY_WRONG(w, why, T(gui_navimport_why_navmap));
+        else
+            SAY_WRONG(w, why, T(gui_navimport_why_nothing_in_zip));
         return -1;
     }
     if (w->kind == NVI_ARINC)
@@ -463,9 +552,11 @@ static int find_in_file(world *w, const char *path, char why[NVI_WHY])
                (look_dir(w, dir, NULL) || (fl_parent(dir, win, up, sizeof up) == 0 && look_dir(w, up, NULL)))) {
         rc = 0;
     } else if (n >= 15u && memcmp(p, "SQLite format 3", 15) == 0) {
-        say(why, T(gui_navimport_why_navmap));
+        SAY_WRONG(w, why, T(gui_navimport_why_navmap));
+    } else if (n >= 6u && (memcmp(p, "7z\xBC\xAF\x27\x1C", 6) == 0 || memcmp(p, "Rar!\x1A\x07", 6) == 0)) {
+        SAY_WRONG(w, why, T(gui_navimport_why_packed));
     } else {
-        say(why, T(gui_navimport_why_other_file));
+        SAY_WRONG(w, why, T(gui_navimport_why_other_file));
     }
     free(p);
     return rc;
@@ -549,7 +640,7 @@ static int read_xplane(nvi *x, unsigned no, world *w, FILE *zip, char why[NVI_WH
         if (rc == SBX_NAVXP_MEMORY)
             say(why, T(gui_navimport_why_no_memory));
         else if (rc == SBX_NAVXP_OLD)
-            say(why, T(gui_navimport_why_old));
+            SAY_WRONG(w, why, T(gui_navimport_why_old));
         else if (rc != 0)
             text_snprintf(why, NVI_WHY, T(gui_navimport_why_file_other), sbx_navxp_name[i]);
         if (rc != 0)
@@ -577,8 +668,10 @@ static int read_arinc(nvi *x, unsigned no, world *w, FILE *zip, nvi_about *about
     }
     if (rc == 0 && !stop)
         rc = sbx_nav424_end(r);
-    if (rc != 0)
-        say(why, rc > 0 ? T(gui_navimport_why_other_file) : T(gui_navimport_why_no_memory));
+    if (rc > 0)
+        SAY_WRONG(w, why, T(gui_navimport_why_other_file));
+    else if (rc != 0)
+        say(why, T(gui_navimport_why_no_memory));
     if (rc == 0 && !stop) {
         const sbx_nav_got *g = sbx_nav424_got(r);
         about->points = g->points + g->airports;
@@ -598,6 +691,7 @@ static world *read_world(nvi *x, const open_order *o, nvi_about *about, char why
     world *w = calloc(1, sizeof *w);
     FILE *zip = NULL;
     uint64_t size = 0;
+    char right[FL_PATH];
     int i, bad = 0;
     why[0] = '\0';
     memset(about, 0, sizeof *about);
@@ -613,8 +707,12 @@ static world *read_world(nvi *x, const open_order *o, nvi_about *about, char why
         say(why, T(gui_navimport_why_gone));
         bad = 1;
     } else if (!find_in_folder(w, o->path)) {
-        say(why, T(gui_navimport_why_nothing_here));
-        bad = 1;
+        if (nvi_zip_in(o->path, right)) { /* what somebody unpacked who has the zips for all programs */
+            bad = find_in_file(w, right, why) != 0;
+        } else {
+            SAY_WRONG(w, why, T(gui_navimport_why_nothing_here));
+            bad = 1;
+        }
     }
     if (!bad && !w->zip && xpd_look_at(w->kind == NVI_XPLANE ? w->stamp_of : w->at, &w->size, &w->time) != 0) {
         say(why, T(gui_navimport_why_gone));
@@ -637,6 +735,12 @@ static world *read_world(nvi *x, const open_order *o, nvi_about *about, char why
     if (zip != NULL)
         fclose(zip);
     if (bad) {
+        char dir[FL_PATH];
+        if (w->wrong && xpd_look_at(o->path, &size, &w->time) == 0 && fl_parent(o->path, plat_is_windows(), dir, sizeof dir) == 0 &&
+            nvi_zip_in(dir, right) && strcmp(right, o->path) != 0) {
+            gw_copy(about->at, sizeof about->at, right); /* nvi_beside */
+            (void)text_snprintf(why, NVI_WHY, T(gui_navimport_why_beside), fl_leaf(right, plat_is_windows()));
+        }
         world_free(w);
         return NULL;
     }
@@ -815,8 +919,10 @@ static void work(void *arg)
                 say(why, T(gui_navimport_why_gone));
             mutex_lock(&x->m);
             x->got = x->w != NULL;
-            if (x->got)
-                x->got_about = *about;
+            if (o->path[0])
+                x->got_about = *about; /* of a failure: nvi_beside */
+            else
+                memset(&x->got_about, 0, sizeof x->got_about);
             say(x->got_why, why);
             x->opened = o->no;
         } else {
@@ -881,6 +987,7 @@ void nvi_open(nvi *x, const char *path)
         x->started = thread_start(&x->thread, work, x) == 0;
     if (!x->started) {
         x->state = NVI_FAILED;
+        x->about.at[0] = '\0';
         say(x->why, T(gui_navimport_why_no_memory));
         return;
     }
@@ -983,6 +1090,7 @@ int nvi_state(const nvi *x) { return x->state; }
 int nvi_percent(const nvi *x) { return x->percent; }
 const char *nvi_path(const nvi *x) { return x->path; }
 const char *nvi_why(const nvi *x) { return x->why; }
+const char *nvi_beside(const nvi *x) { return x->state == NVI_FAILED ? x->about.at : ""; }
 const nvi_about *nvi_get_about(const nvi *x) { return x->state == NVI_READY ? &x->about : NULL; }
 int nvi_busy(const nvi *x) { return x->answered != x->make.no; }
 const nvi_result *nvi_made(const nvi *x) { return x->made; }

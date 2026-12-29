@@ -28,6 +28,12 @@ typedef struct {
     const char *exts;    /* ".airport.json .apt" */
     const char *name;    /* saving: the name suggested, "" or NULL */
     const char *ext;     /* saving: what the name ends in */
+    /* Opening, when one file is the right one and people may not know which (each may be NULL). The best of
+     * those in the folder stands at the top, with a mark, and is chosen already: Enter opens it. */
+    int (*rank)(const char *name, int dir); /* 0: not that one, else the more the better */
+    const char *mark;    /* "choose this one" */
+    const char *hint;    /* a line beside the title: what the file is called */
+    const char *dir;     /* the folder to begin in, instead of the last one */
     void (*done)(void *ud, const char *path); /* the file; NULL: cancelled */
     void *ud;
 } filebox_ask;

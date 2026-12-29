@@ -8458,7 +8458,7 @@ none = "No command has \"{find}\"."
 # approaches that aircraft fly by. People have it for their flight simulator, or buy it (Navigraph sells it); openfsd has
 # none of its own. The file is made for one airport. It is private: only the account that sent it can get it back.
 [gui.sweatbox.navdata]
-text = "Aircraft need it for routes, departures, arrivals and approaches. It comes from your flight simulator."
+text = "Aircraft need it for routes, departures, arrivals and approaches. You can take it from Navigraph or from X-Plane."
 
 # About the session. {airport}: "EIDW"; {name}: of the data, "EIDW 2601".
 no_session = "Navigation data is made for the airport of a session. Start or join one first."
@@ -8483,7 +8483,6 @@ expired_text = "This data has expired. You can still use it for training."
 # Files to take it from. {airport}: "EIDW". The tags stand at the right of a path: what was used the last time, data that
 # the user added to X-Plane, data that came with X-Plane.
 import_head = "Import from your computer"
-no_source = "No X-Plane was found on this computer. In a folder with its data, choose earth_fix.dat."
 source_last = "used last"
 source_own = "added to X-Plane"
 source_came = "came with X-Plane"
@@ -8491,9 +8490,18 @@ import = "Import for {airport}"
 choose = "Choose file"
 drop = "Drop a file or folder here"
 
+# Above the button and the field: which file it is. Navigraph has about 150 zip files, one for each program. Below this stands
+# the name of the right one, xplane12-native-2613-r1.zip, and behind the name what "numbers" says.
+navigraph = "From Navigraph you need the zip file for X-Plane 12, also when you do not have X-Plane. You do not have to unpack it."
+numbers = "The numbers change with every cycle."
+
 # The dialog for a file: its title, and the kinds of files.
 open = "Choose navigation data"
-files = "Navigation data (zip, X-Plane, ARINC 424)"
+files = "Navigation data"
+# Beside the title. {file}: xplane12-native-2613-r1.zip.
+open_hint = "From Navigraph: {file}"
+# A small mark behind the name of the right file, which is the first in the list.
+open_mark = "choose this one"
 
 # What is being done. {percent:d}%.
 reading = "Reading the files… {percent:d}%"
@@ -10346,14 +10354,18 @@ no_memory = "There is not enough memory for the navigation data."
 not_opened = "The file could not be opened."
 not_read = "The file could not be read."
 
-# earth_fix.dat and FAACIFP18 are names of files.
-nothing_here = "There is no navigation data in this folder. Choose the folder with the file earth_fix.dat, or the zip file it came in."
-nothing_in_zip = "There is no navigation data in this zip file. It needs X-Plane's earth_fix.dat, or a file with ARINC 424 records such as FAACIFP18."
-other_file = "This file has no navigation data. Choose a zip file with X-Plane's navigation data, or a file with ARINC 424 records."
+# {file} is the name of the right file: xplane12-native-2613-r1.zip. earth_fix.dat is the name of a file.
+nothing_here = "There is no navigation data in this folder. Choose the folder with the file earth_fix.dat, or Navigraph's file for X-Plane 12: {file}"
+nothing_in_zip = "This zip file is for another program. From Navigraph, choose the one for X-Plane 12: {file}"
+other_file = "This file has no navigation data. From Navigraph, choose the file for X-Plane 12: {file}"
+# It is packed (7z, rar), and has the zip files for all programs in it.
+packed = "This file has to be unpacked first. Then choose the file for X-Plane 12 in it: {file}"
+# Instead of any of these, when the right one is there, too. It is then in the list, with a button to import it.
+beside = "This is not the right file. Import the one beside it in the same folder: {file}"
 
 # The user chose the data made for another program. Little Navmap is a name.
-navmap = "This is a database for Little Navmap, which openfsd does not read. Choose the data for X-Plane 11 or 12."
-old = "This data is for X-Plane 10 or older. Choose the data for X-Plane 11 or 12."
+navmap = "This is the data for Little Navmap, which openfsd does not read. From Navigraph, choose the file for X-Plane 12: {file}"
+old = "This data is for X-Plane 10 or older. From Navigraph, choose the file for X-Plane 12: {file}"
 zip_damaged = "The zip file is damaged or not complete. Download it again."
 zip_large = "The zip file is larger than 2 GB. Unpack it, and choose the folder."
 file_missing = "The file {file} is missing."
