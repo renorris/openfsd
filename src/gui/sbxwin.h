@@ -220,6 +220,7 @@ void sbw_drop(sbw *w, const char *path);                /* a file was dropped on
 /* The user wants to close it: asks about unsaved work. closed: 1 when it may. */
 void sbw_close(sbw *w);
 int sbw_closed(const sbw *w);
+int sbw_modal(const sbw *w);  /* a question, the file dialog or the help lies over everything */
 int sbw_tab_shown(const sbw *w);
 /* The window's title: what the tab shows, "Sweatbox", the network. */
 void sbw_title(const sbw *w, char *out, size_t cap);

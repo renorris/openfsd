@@ -520,6 +520,8 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
 - **The list** at the left has the aircraft in three groups: *Waiting for you*, *Moving* and *Parked*.
   - Who waits is on top, the longest first, with what for and since when. A button there gives the instruction that comes next, such as
     *Cleared for take-off 28L*, when nothing has to be added to it. The aircraft does not have to be selected for that.
+  - A click on an aircraft selects it and moves the map once, so that the aircraft is in the middle of what you see of it. The zoom stays. Click
+    it again to go back to it. The button on its row leaves the map alone.
   - Nine or more that are parked are folded away. A click on *Parked* shows them.
   - While the pointer is on the list, no row moves. The number behind a heading is always the one of now.
   - The button beside the search has other orders: by callsign, altitude, speed or type. The search takes a callsign or words such as
@@ -529,7 +531,7 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
   older server, which does not, they turn in steps of a second. The way that the aircraft selected was told to taxi is drawn in
   green from the moment you send it until it is there ([routes on the ground](#routes-on-the-ground)).
 - **The right side** is there while an aircraft is selected, on the list or on the map, or while you add some. It lies over the map, which
-  does not move for it. Only an aircraft that would be under it comes into view. It has what the aircraft does, what it was told, and what you
+  does not move for it, unless the aircraft you select on the map or with the keys would be under it. It has what the aircraft does, what it was told, and what you
   can say to it now. [More about it](#the-aircraft-selected) below.
 - **The messages** under the map are the last three that pilots reported. The arrow at their end, or dragging their upper edge, opens all of
   them: your commands, the answers and the reports, together or one kind.
@@ -545,10 +547,10 @@ list until it gets its next instruction.
 **A line belongs to the aircraft it was begun for.** When you select another one it is put away, and comes back with the first. So nothing
 that was begun for one aircraft is ever sent to another.
 
-**Who waits for you** is the server's word: an aircraft that holds short, lined up or stopped without a clearance, that is ready to taxi or
+**Who waits for you** is the server's word: an aircraft that holds short, lined up or stopped without a clearance, that is on final and not cleared to land, that is ready to taxi or
 off the runway without a route, that stands nose to nose with another, that gives way to one that has not moved for 90 seconds, that is far out on
 downwind because it is to land behind another, or that has nothing left to fly by, for example at the end of its arrival. One that stands behind another, or that you told to hold, does not count. An
-older server does not say it, nor since when: then the window goes by what the aircraft does.
+older server does not say it, nor since when: then the window goes by what the aircraft does, and nobody on final counts.
 
 #### The aircraft selected
 
@@ -597,8 +599,8 @@ alone is enough.
 - A click on the aircraft itself, or on the same place again, changes nothing.
 - When there is no taxi route to a place, or none that also passes every point you clicked, the note at the mouse says so. A click
   there changes nothing.
-- The route is drawn with the places where it holds short. A right-click on a taxiway or runway adds one, and a click on the ring at
-  a runway that it crosses, too.
+- The route is drawn with a bar across it at every place where the aircraft holds short. It does so before every runway on its way by
+  itself. A right-click on a taxiway adds a place. The bars stay on the route after you sent it, until the aircraft may go on there.
 - Nothing happens until you press Enter or *Send*, or double-click the last point.
 
 What is sent is what is drawn. The line has the taxiways by name, and where the route ends on a taxiway the place, as `LAT/LON`:
@@ -716,9 +718,9 @@ Press *Session*, then *Navigation data*. Where the session has none for its airp
 computer has a set for it already, that is one click there.
 
 1. The page lists the X-Plane 11 and 12 installations of this computer, with the data that you added to them first. Press *Import for* and the
-   airport's code.
+   airport's code beside the one to use. A click on its row only reads it, and says what is in it.
 2. For another source, press *Choose file...*: a zip or a file in ARINC 424 format, or `earth_fix.dat` in a folder of X-Plane data. It is
-   imported at once. You can also drop a file or a folder on the window. It says what it found, and you press *Import for*.
+   imported at once. You can also drop a file or a folder on the window. It says what it found, and you press *Import for* beside it.
 
 The window takes out what is around the airport, keeps that on this computer, sends it to the server, and the session uses it. It says until when
 the data is valid. Expired data works too.
@@ -783,6 +785,8 @@ a speed of 250 knots. The next fixes have all of it, those farther on only their
 - **The route as text**, which you can change at any time.
 - **Departure, arrival and approach** are buttons that read like the clearance, such as *LUMI2R from LUMIX*. Press one to choose
   another. Resting the pointer on a choice draws it on the map. For an approach choose the runway, the kind, and where it begins, or *Vectors*.
+- **Top altitude**, in the list of departures, is how high aircraft climb on the departure that this one has, and where that number is
+  from. Another number and Enter set it for all aircraft on that departure (`topalt lumi 14000`); an empty field and Enter take that back.
 - **The legs**, with limits, miles and minutes. Point at one to find it on the map. Click it for *Direct to*, *Hold there*, *Cross at* and the
   others. A click on the name of a part, such as *Missed approach*, closes or opens it.
 

@@ -73,6 +73,7 @@ void sbc_step(sbc *c, int in); /* one step closer (1) or farther (-1), for keys 
 void sbc_reveal(sbc *c, sbx_pt at, float margin);
 /* The same in a third of a second, in which it can be seen where it goes. What the user does with the map ends it. */
 void sbc_glide(sbc *c, sbx_pt at, float margin);
+void sbc_glide_mid(sbc *c, sbx_pt at); /* and to the middle, also from where it can be seen */
 int sbc_gliding(const sbc *c); /* draw on */
 /* Before sbc_begin: its area is another one because something was put over a side of the map, or went. Nothing of the
  * picture moves, also when all of the airport was in view, which else is fitted to a new area. */
@@ -202,6 +203,7 @@ sbc_stats sbc_stat(const sbc *c);
 const sbc *sbc_of(const struct nk_command_custom *k);
 /* The lines of flights (sbc_beside) of the last frame, piece by piece in the window; and the tags without a box. */
 void sbc_each_beside(const sbc *c, void (*fn)(void *ud, float x0, float y0, float x1, float y1), void *ud);
+void sbc_each_line(const sbc *c, void (*fn)(void *ud, float x0, float y0, float x1, float y1, float width, struct nk_color col), void *ud);
 void sbc_each_tag(const sbc *c, void (*fn)(void *ud, uint64_t key, struct nk_rect r, int boxed), void *ud);
 void sbc_each_cover(const sbc *c, void (*fn)(void *ud, struct nk_rect r), void *ud); /* what hung over it (sbc_block), and the scale */
 void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col),

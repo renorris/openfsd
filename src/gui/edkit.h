@@ -192,6 +192,9 @@ int edk_icon_button(edk *k, struct nk_rect r, int icon, int enabled, const char 
 /* A button that is off says why: in its tip, and after a click here, once ("": nothing). */
 const char *edk_grey(edk *k, char out[EDK_WHY]);
 int edk_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip);
+
+/* How wide a button is for its word to fit, whole points: at least `least`. drop: with the arrow of a menu. */
+float edk_fit(const edk *k, const char *label, int drop, float least);
 /* A button that opens a menu: 1 when clicked, call edk_menu then. */
 int edk_drop_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip);
 int edk_check(edk *k, struct nk_rect r, const char *label, int on, const char *tip); /* 1: clicked */
@@ -224,11 +227,18 @@ int edk_panel(edk *k, const char *name, struct nk_rect r, float *height);
 void edk_panel_end(edk *k);
 struct nk_rect edk_line(edk *k, float h);                /* the next row, whole */
 struct nk_rect edk_row(edk *k, const char *label);       /* a label, and the place for its control */
-struct nk_rect edk_part(struct nk_rect r, int i, int n); /* one of n beside each other */
+struct nk_rect edk_part(struct nk_rect r, int i, int n); /* one of n beside each other, as wide as the others, EDK_GAP between */
+struct nk_rect edk_rest(struct nk_rect r, int i, int n); /* that one and all behind it */
+#define EDK_GAP 6.0f
+void edk_unit(edk *k, struct nk_rect r, const char *z); /* what a number is in, at the end of its field r */
 void edk_space(edk *k, float h);
 void edk_head(edk *k, const char *z);
 void edk_words(edk *k, const char *z, struct nk_color c, int lines); /* a paragraph in exactly so many lines, 0: what it needs */
 void edk_label(edk *k, struct nk_rect r, const char *z, const struct nk_user_font *f, struct nk_color c, int right);
+
+/* The same for words that can be longer in another language: smaller where they do not fit, and whole beside the mouse where they
+ * do not fit even so. */
+void edk_label_fit(edk *k, struct nk_rect r, const char *z, const struct nk_user_font *f, struct nk_color c);
 /* Text over several lines: its height. most: lines at most (0 any); the last ends in an ellipsis. */
 float edk_wrap(struct nk_command_buffer *cv, const struct nk_user_font *f, const char *z, float x, float y, float w,
                int most, struct nk_color c, int draw);

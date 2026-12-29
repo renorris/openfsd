@@ -13,11 +13,12 @@
 #include <string.h>
 
 #include "gui/model.h"
+#include "sweatbox/air.h"
 #include "sweatbox/cmd.h"
 
 #define LEG_H 24.0f
 #define HEAD_H 23.0f
-#define SMALL_H 26.0f
+#define SMALL_H CTL_CHOICE_H
 #define TRANS_MAX 40
 #define RUNWAYS 24
 
@@ -107,41 +108,53 @@ static int command(const ctl *t, const sca_seen *s, const sbn_proc *p, const cha
     return sca_procedure(s, n->pick == PICK_SID ? "sid" : n->pick == PICK_STAR ? "star" : comes_back(t, s->f) ? "return" : n->pick_clear ? "app" : "expect", id, from, rw, said, num, out);
 }
 
-/* The ways into a procedure (or out of it), in rows of three; one that takes numbers along has a row of its own, with all that it says. A
- * click gives it. Returns the height. */
+/* So many of those that are left stand beside each other: three, or two so that none is alone in the last row. */
+static size_t in_row(size_t left) { return left == 4u ? 2u : left > 3u ? 3u : left; }
+
+/* The ways into a procedure (or out of it), in full rows; those that take numbers along have a row each, with all that they say. A click
+ * gives it. Returns the height. */
 static float ways(ctl *t, const sca_seen *s, const sbn_proc *p, float x, float y, float w)
 {
     ctl_nav *n = t->nav;
     char trans[TRANS_MAX][8];
-    size_t i, k = sbn_transitions(n->set, n->pick_apt, kind_of(n->pick), p->id, trans, TRANS_MAX), col = 0;
-    float each = (w - 8.0f) / 3.0f, y0 = y;
-    int off = ctl_off(t);
+    size_t i, k = sbn_transitions(n->set, n->pick_apt, kind_of(n->pick), p->id, trans, TRANS_MAX), col = 0, cols = 0;
+    float y0 = y;
+    int off = ctl_off(t), size = 0;
     sca_numbers num, none;
     ctl_numbers(t, &num);
     memset(&none, 0, sizeof none);
+    for (i = 0; i <= k; i++) { /* one that is too long for the row in the usual letters: then all of them are in the small ones */
+        sca_action a;
+        if (command(t, s, p, i > 0 ? trans[i - 1u] : n->pick == PICK_APPROACH ? "vectors" : NULL, &num, &a) &&
+            gw_text_w(t->f->f->ui, a.label) > w - 2.0f * CTL_IN)
+            size = LOOK_SMALL;
+    }
     for (i = 0; i <= k; i++) {
         const char *from = i > 0 ? trans[i - 1u] : n->pick == PICK_APPROACH ? "vectors" : NULL;
         sca_action a, bare;
         int used = command(t, s, p, from, &num, &a);
         struct nk_rect r;
-        if (col == 3u || (used && col > 0)) {
-            y += 30.0f;
+        float each;
+        if (i > 0 && (col == cols || used)) {
+            y += SMALL_H + CTL_GAP;
             col = 0;
         }
-        r = nk_rect(x + (each + 4.0f) * (float)col, y, used ? w : each, SMALL_H);
-        col = used ? 3u : col + 1u;
+        if (col == 0)
+            cols = used ? 1u : in_row(k + 1u - i);
+        each = (w - CTL_GAP * (float)(cols - 1u)) / (float)cols;
+        r = nk_rect(x + (each + CTL_GAP) * (float)col++, y, each, SMALL_H);
         if (over(t, r)) {
             (void)command(t, s, p, from, &none, &bare); /* the map shows the way, not the numbers */
             show(t, bare.line, n->pick, p->id);
         }
         if (ctl_button(t, r, used ? a.label : i > 0 ? trans[i - 1u] : n->pick == PICK_APPROACH ? T(gui_sweatbox_plan_vectors) : T(gui_sweatbox_plan_no_transition), a.line,
-                       SCT_PLAIN | LOOK_QUIET | off)) {
+                       SCT_PLAIN | LOOK_QUIET | size | off)) {
             ctl_say(t, t->sel, a.line);
             ctl_numbers_said(t, used);
             n->pick = PICK_NONE;
         }
     }
-    return y - y0 + 34.0f;
+    return y - y0 + SMALL_H + 2.0f * CTL_GAP;
 }
 
 /* The runway that the list opens with: what the plan has, what the aircraft lands on or takes off from, the one in use. */
@@ -161,13 +174,93 @@ static int likely(const ctl *t, const sca_seen *s, char names[][SBX_NAME_MAX + 1
     return n > 0 ? 0 : -1;
 }
 
-static float chooser(ctl *t, const sca_seen *s, const v2_sbx_fms *f, float x, float y, float w)
+/* How high aircraft climb on the departure that this one has, and why: a field, and Enter sets it for all that are on it. Empty: as it
+ * was at first. */
+static float top_altitude(ctl *t, const v2_sbx_aircraft *ac, const v2_sbx_fms *f, float x, float y, float w)
+{
+    ctl_nav *n = t->nav;
+    const gui_fonts *q = t->f->f;
+    const float half = (w - CTL_GAP) / 2.0f;
+    struct nk_rect r = nk_rect(x + w - half, y, half, SMALL_H);
+    char now[12], sid[SBX_SID_STEM + 1], tip[240];
+    const char *from;
+    int off = ctl_off(t), typing = sbw_focused(t->w) == EDIT_TOP;
+    float room;
+    nk_flags fl;
+    if (f == NULL || f->sid[0] == '\0' || ac->sid_top_by < V2_SBX_TOP_TOLD || ac->sid_top_by > V2_SBX_TOP_AIRPORT)
+        return 0.0f; /* none ahead, or an older server */
+    sbx_sid_stem(f->sid, sid);
+    ctl_num(now, sizeof now, ac->sid_top, 0);
+    if (!typing && (t->f->now > n->top_said + 2.0 || ac->sid_top != n->top_ft || ac->sid_top_by != n->top_by))
+        gw_copy(n->top, sizeof n->top, now);
+    switch (ac->sid_top_by) {
+    case V2_SBX_TOP_TOLD:
+        from = T(gui_sweatbox_plan_top_told);
+        (void)text_snprintf(tip, sizeof tip, T(gui_sweatbox_plan_top_told_tip), sid);
+        break;
+    case V2_SBX_TOP_SET:
+        from = T(gui_sweatbox_plan_top_set);
+        (void)text_snprintf(tip, sizeof tip, T(gui_sweatbox_plan_top_set_tip), sid);
+        break;
+    case V2_SBX_TOP_PATH:
+        from = T(gui_sweatbox_plan_top_path);
+        (void)text_snprintf(tip, sizeof tip, T(gui_sweatbox_plan_top_path_tip), sid);
+        break;
+    default:
+        from = T(gui_sweatbox_plan_top_airport);
+        (void)text_snprintf(tip, sizeof tip, T(gui_sweatbox_plan_top_airport_tip), sid);
+        break;
+    }
+    ctl_text(t, x, y + (SMALL_H - q->ui->height) / 2.0f, half, T(gui_sweatbox_plan_top), q->ui, GW_DIM);
+    ctl_count(t, 1);
+    if (off) {
+        nk_stroke_rect(nk_window_get_canvas(t->f->ctx), r, 4.0f, 1.0f, GW_LINE);
+        ctl_text(t, r.x + CTL_IN, y + (SMALL_H - q->ui->height) / 2.0f, half, now, q->ui, GW_FAINT);
+        ctl_grey(t, r, off);
+        return CTL_STEP;
+    }
+    gw_at(t->f->ctx, r);
+    fl = sbw_edit(t->f, EDIT_TOP, n->top, (int)sizeof n->top, nk_filter_ascii, "",
+                  (nk_flags)NK_EDIT_FIELD | (nk_flags)NK_EDIT_SIG_ENTER | (nk_flags)NK_EDIT_AUTO_SELECT);
+    room = r.w - 2.0f * CTL_IN - gw_text_w(q->ui, now) - 8.0f;
+    if (!typing && gw_text_w(q->small, from) <= room) /* beside the number; the tip says all of it */
+        ctl_text_right(t, r.x + r.w - CTL_IN, y + (SMALL_H - q->small->height) / 2.0f, from, q->small, GW_FAINT);
+    if (!typing && over(t, r))
+        ctl_tip_words(t, r, tip);
+    if (fl & NK_EDIT_COMMITED) {
+        char line[40], low[12], its[SBX_SID_STEM + 1];
+        gm_str z;
+        if (n->top[0] != '\0' && !sca_number_ok(SCA_ALT, n->top)) {
+            sbw_say(t->w, SBW_WARN, T(gui_sweatbox_aircraft_bad_altitude));
+            return CTL_STEP;
+        }
+        sbn_low(sid, its, sizeof its);
+        sbn_low(n->top[0] != '\0' ? n->top : "off", low, sizeof low);
+        gm_str_init(&z, line, sizeof line);
+        gm_str_puts(&z, "topalt ");
+        gm_str_puts(&z, its);
+        gm_str_puts(&z, " ");
+        gm_str_puts(&z, low);
+        if (strcmp(n->top, now) != 0 && (n->top[0] != '\0' || ac->sid_top_by == V2_SBX_TOP_SET)) {
+            ctl_say(t, 0, line); /* it is about the departure, not about this aircraft alone */
+            n->top_said = t->f->now;
+            n->top_ft = ac->sid_top;
+            n->top_by = ac->sid_top_by;
+        }
+        sbw_focus(t->w, 0, 0); /* what is typed now is a command again */
+    }
+    return CTL_STEP;
+}
+
+static float chooser(ctl *t, const v2_sbx_aircraft *ac, const sca_seen *s, const v2_sbx_fms *f, float x, float y, float w)
 {
     ctl_nav *n = t->nav;
     char names[RUNWAYS][SBX_NAME_MAX + 1], app[RUNWAYS][4];
     int nr = 0, on = -1, was;
     size_t k, got;
     float y0 = y;
+    if (n->pick == PICK_SID)
+        y += top_altitude(t, ac, f, x, y, w);
     if (n->pick == PICK_APPROACH && f != NULL && f->arr[0] != '\0' && strcmp(f->arr, t->s->icao) != 0 && sca_can(s, "return")) {
         const char *apt[2]; /* this airport first, then the one that it has filed */
         apt[0] = t->s->icao;
@@ -180,7 +273,7 @@ static float chooser(ctl *t, const sca_seen *s, const v2_sbx_fms *f, float x, fl
             n->pick_rwy[0] = '\0';
             n->pick_open = 0;
         }
-        y += 31.0f;
+        y += CTL_STEP;
     }
     if (n->pick == PICK_APPROACH && !comes_back(t, f)) { /* what a click says */
         const char *how[2];
@@ -188,7 +281,7 @@ static float chooser(ctl *t, const sca_seen *s, const v2_sbx_fms *f, float x, fl
         how[1] = T(gui_sweatbox_plan_clear);
         (void)ctl_choices(t, x, y, w, how, 2, &n->pick_clear);
         ctl_count(t, 2);
-        y += 31.0f;
+        y += CTL_STEP;
     }
     if (n->pick == PICK_APPROACH || strcmp(n->pick_apt, t->s->icao) != 0) { /* only runways that have an approach */
         got = sbn_app_runways(n->set, n->pick_apt, app, RUNWAYS);
@@ -201,7 +294,7 @@ static float chooser(ctl *t, const sca_seen *s, const v2_sbx_fms *f, float x, fl
     if (on >= 0) {
         gw_copy(n->pick_rwy, sizeof n->pick_rwy, names[on]);
         was = on;
-        y += ctl_runways(t, x, y, w, names, nr, &on) + 3.0f;
+        y += ctl_runways(t, x, y, w, names, nr, &on);
         ctl_count(t, nr);
         if (on != was) {
             gw_copy(n->pick_rwy, sizeof n->pick_rwy, names[on]);
@@ -223,12 +316,12 @@ static float chooser(ctl *t, const sca_seen *s, const v2_sbx_fms *f, float x, fl
         ctl_count(t, 1);
         if (ctl_button(t, r, "", "", open ? SCT_ON : SCT_PLAIN))
             n->pick_open = open ? 0 : (int)k + 1;
-        ctl_text(t, x + 10.0f, y + 5.0f, w - 80.0f, p->name, t->f->f->ui, GW_TEXT);
+        ctl_text(t, x + CTL_IN, y + 5.0f, w - 80.0f, p->name, t->f->f->ui, GW_TEXT);
         if (n->pick == PICK_APPROACH)
-            ctl_text_right(t, x + w - 10.0f, y + 6.0f, p->id, t->f->f->mono, GW_FAINT);
-        y += 29.0f;
+            ctl_text_right(t, x + w - CTL_IN, y + 6.0f, p->id, t->f->f->mono, GW_FAINT);
+        y += SMALL_H + CTL_GAP;
         if (open)
-            y += ways(t, s, p, x + 8.0f, y, w - 8.0f);
+            y += ways(t, s, p, x, y, w);
     }
     if (n->pick == PICK_APPROACH && strcmp(n->pick_apt, t->s->icao) == 0 && !comes_back(t, f)) { /* by sight there is one to every runway */
         sca_action a, with;
@@ -264,7 +357,7 @@ static float chooser(ctl *t, const sca_seen *s, const v2_sbx_fms *f, float x, fl
 /* So wide is the button of a procedure. */
 static float part_w(ctl *t, const char *words, const char *apt)
 {
-    return 12.0f + gw_text_w(t->f->f->ui, words) + (strcmp(apt, t->s->icao) != 0 ? gw_text_w(t->f->f->mono, apt) + 8.0f : 0.0f) + 20.0f;
+    return gw_text_w(t->f->f->ui, words) + (strcmp(apt, t->s->icao) != 0 ? gw_text_w(t->f->f->mono, apt) + 8.0f : 0.0f) + CTL_DROP_W + 2.0f * CTL_IN;
 }
 
 /* One of its procedures in the words of a clearance, "LUMI2R from LUMIX"; a click opens the list to choose another. */
@@ -273,9 +366,8 @@ static void part(ctl *t, int pick, const char *apt, const char *words, struct nk
     ctl_nav *n = t->nav;
     const struct nk_user_font *ui = t->f->f->ui, *mono = t->f->f->mono;
     int open = n->pick == pick, off = ctl_off(t), other = strcmp(apt, t->s->icao) != 0; /* not the airport that everybody looks at */
-    float aw = other ? gw_text_w(mono, apt) + 8.0f : 0.0f, k;
+    float aw = other ? gw_text_w(mono, apt) + 8.0f : 0.0f, room = all - 2.0f * CTL_IN - CTL_DROP_W - aw;
     const char *write = pick == PICK_SID ? "sid " : pick == PICK_STAR ? "star " : "expect ";
-    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     ctl_count(t, 1);
     if (ctl_button(t, nk_rect(x, y, all, SMALL_H), "", "", off ? off : open ? SCT_ON : SCT_PLAIN)) {
         if (n->set == NULL)
@@ -292,12 +384,10 @@ static void part(ctl *t, int pick, const char *apt, const char *words, struct nk
             }
         }
     }
-    ctl_text(t, x + 10.0f, y + (SMALL_H - ui->height) / 2.0f, all - 30.0f - aw, words, ui, col);
+    ctl_text(t, x + CTL_IN, y + (SMALL_H - ui->height) / 2.0f, room, words, ui, col);
     if (other)
-        ctl_text(t, x + all - 20.0f - aw + 8.0f, y + (SMALL_H - mono->height) / 2.0f, aw, apt, mono, GW_FAINT);
-    k = open ? -2.5f : 2.5f;
-    nk_stroke_line(cv, x + all - 15.0f, y + 13.0f - k / 2.0f, x + all - 11.0f, y + 13.0f + k / 2.0f + k / 2.0f, 1.3f, GW_FAINT);
-    nk_stroke_line(cv, x + all - 11.0f, y + 13.0f + k / 2.0f + k / 2.0f, x + all - 7.0f, y + 13.0f - k / 2.0f, 1.3f, GW_FAINT);
+        ctl_text(t, x + CTL_IN + room + 8.0f, y + (SMALL_H - mono->height) / 2.0f, aw, apt, mono, GW_FAINT);
+    ctl_arrow(nk_window_get_canvas(t->f->ctx), x + all - CTL_IN - 4.0f, y + SMALL_H / 2.0f, open ? 1 : 0, GW_DIM);
 }
 
 /* "LUMI2R from LUMIX", "ILS 28L via NOLDA"; brief: only "LUMI2R". */
@@ -385,7 +475,7 @@ static const char *part_of(const ctl *t, const v2_sbx_aircraft *a, const v2_sbx_
 
 /* The list has the same line at its left as the map: from the symbol of one leg to that of the next. */
 enum { WAY_NOW = 0, WAY_NEXT, WAY_EXPECTED, WAY_MISSED, WAY_FLOWN, WAY_GAP };
-#define LINE_X 7.0f
+#define LINE_X 6.0f
 #define NAME_X 22.0f
 #define LIMIT_X 82.0f
 #define MILES_W 40.0f /* from the right: the minutes, and before them the miles */
@@ -516,7 +606,7 @@ static void miles_to(ctl *t, const v2_sbx_aircraft *a, double nm, float x, float
         return;
     gm_str_init(&s, z, sizeof z);
     gm_str_fixed(&s, nm / (double)a->gs_kt * 60.0, 0);
-    ctl_text_right(t, x + w - 2.0f, y, z, t->f->f->small, col);
+    ctl_text_right(t, x + w, y, z, t->f->f->small, col);
 }
 
 /* The whole route: from the departure on what is flown, dim, the leg it is on, and what is to come. */
@@ -546,7 +636,7 @@ static float legs(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x
     if (!a->on_ground)
         ctl_text_right(t, x + w - MILES_W, y + 5.0f, T(gui_sweatbox_plan_miles), q->small, GW_FAINT);
     if (a->gs_kt >= 30u)
-        ctl_text_right(t, x + w - 2.0f, y + 5.0f, T(gui_sweatbox_plan_minutes), q->small, GW_FAINT);
+        ctl_text_right(t, x + w, y + 5.0f, T(gui_sweatbox_plan_minutes), q->small, GW_FAINT);
     if (flown > 0) { /* what is behind it is behind one line */
         (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_plan_flown, flown), (int)flown);
         if (quiet(t, z, n->flown_open, x, y, w - 2.0f * MILES_W))
@@ -594,7 +684,7 @@ static float legs(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x
         else if (!done && !(l->flags & V2_SBX_L_HOLD))
             nm += l->nm10 / 10.0;
         if (sec != SEC_MISSED || !n->missed_shut || active) {
-            r = nk_rect(x + NAME_X - 6.0f, y, w - NAME_X + 10.0f, LEG_H);
+            r = nk_rect(x + NAME_X - 6.0f, y, w - NAME_X + 11.0f, LEG_H);
             lit = named && (n->on[0] != '\0' ? strcmp(n->on, l->name) == 0 : over(t, r));
             if (lit && over(t, r))
                 n->hot_next = (int)i + 1;
@@ -615,7 +705,7 @@ static float legs(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x
                 line_down(t, x + LINE_X, from, y + LEG_H / 2.0f, how);
             from = y + LEG_H / 2.0f;
             if (active)
-                nk_fill_rect(cv, nk_rect(x - 6.0f, y + 3.0f, 2.0f, LEG_H - 6.0f), 1.0f, NAV_GIVEN);
+                nk_fill_rect(cv, nk_rect(x - GW_EDGE + 2.0f, y + 3.0f, 3.0f, LEG_H - 6.0f), 1.5f, NAV_GIVEN); /* at the panel's edge, as in the list */
             sign(t, x + LINE_X, from, what, active ? 5.5f : what == SBN_SIGN_DOT ? 5.0f : 4.4f, 0.0f, own, active ? own : GW_PANEL);
             ctl_text(t, x + NAME_X, y + 4.0f, LIMIT_X - NAME_X - 2.0f, l->name, q->mono, col);
             sbn_chart_of(l, n->trans_ft > 0 ? n->trans_ft : 18000, &k);
@@ -631,8 +721,8 @@ static float legs(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x
                 miles_to(t, a, nm, x, y + 5.0f, w, active ? GW_TEXT : GW_DIM);
             y += LEG_H;
             if (open) { /* the line goes on beside it */
-                float h = ctl_nav_actions(t, 0, 0, w - NAME_X - 6.0f, l->name, l, 0), up = 6.0f;
-                nk_fill_rect(cv, nk_rect(x + NAME_X - 6.0f, y, w - NAME_X + 10.0f, h + (l->crs >= 0 && l->nm10 > 0 ? 30.0f : 10.0f)), 5.0f, nk_rgb(19, 27, 38));
+                float h = ctl_nav_actions(t, 0, 0, w - NAME_X - 1.0f, l->name, l, 0), up = 6.0f;
+                nk_fill_rect(cv, nk_rect(x + NAME_X - 6.0f, y, w - NAME_X + 11.0f, h + (l->crs >= 0 && l->nm10 > 0 ? 30.0f : 10.0f)), 5.0f, nk_rgb(19, 27, 38));
                 if (l->crs >= 0 && l->nm10 > 0) {
                     char crs[8], far_nm[16];
                     gm_str s;
@@ -644,7 +734,7 @@ static float legs(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x
                     ctl_text(t, x + NAME_X, y + 6.0f, w - NAME_X, z, q->small, GW_DIM);
                     up += 20.0f;
                 }
-                y += up + ctl_nav_actions(t, x + NAME_X, y + up, w - NAME_X - 2.0f, l->name, l, 1) + 6.0f;
+                y += up + ctl_nav_actions(t, x + NAME_X, y + up, w - NAME_X - 1.0f, l->name, l, 1) + 6.0f;
                 n->leg_end = y;
             }
         }
@@ -677,17 +767,18 @@ static int has_part(const ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f)
            (f != NULL && f->dep[0] != '\0' ? strcmp(f->dep, t->s->icao) == 0 : a->dep[0] == '\0' || strcmp(a->dep, t->s->icao) == 0);
 }
 
-void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct nk_rect r, float pad)
+void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct nk_rect r)
 {
     ctl_nav *n = t->nav;
     const v2_sbx_fms *f = s->f;
-    float x = r.x + pad, w = r.w - 2.0f * pad, y = r.y, width;
+    float x = r.x + GW_EDGE, w = r.w - 2.0f * GW_EDGE, y = r.y, width; /* the scroll bar is in the margin */
     static float tall = 600.0f; /* what the part that scrolls needed last */
     struct nk_rect body;
     struct nk_vec2 o;
     if (n->panel_ac != a->session) { /* what was open was for another aircraft */
         n->panel_ac = a->session;
         n->pick = PICK_NONE;
+        n->top_said = -2.0;
         n->pick_clear = 0; /* "Clear for it" was said of that one */
         n->leg_open = 0;
         n->missed_shut = 1; /* until it matters */
@@ -717,12 +808,11 @@ void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct n
     if (body.h < 2.5f * LEG_H) /* half a line of it says nothing */
         return;
     if (ctl_scroll_begin(t, "sbx-side", body, &t->side_x, &t->side_y, tall, GW_PANEL, &o, &width)) {
-        width -= 2.0f * pad - 2.0f;
         y = o.y;
         if (n->pick != PICK_NONE && n->set != NULL) /* the list is in place of the legs */
-            y += chooser(t, s, f, x, y, width);
+            y += chooser(t, a, s, f, x, y, w);
         else
-            y += f != NULL ? legs(t, a, f, x, y, width) : unknown(t, a, NULL, x, y, width);
+            y += f != NULL ? legs(t, a, f, x, y, w) : unknown(t, a, NULL, x, y, w);
         tall = y - o.y + 4.0f;
         ctl_scroll_end(t);
         if (n->leg_new && n->leg_open > 0 && n->leg_end > 0.0f) { /* what the click opened, as far down as it goes */

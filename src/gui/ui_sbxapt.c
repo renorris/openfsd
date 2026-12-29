@@ -868,6 +868,16 @@ static void show_doc(tab *t)
         all_of_it(t);
 }
 
+/* The box of the tools is as wide as the longest name wants. */
+static float tools_w(const edk *k)
+{
+    float w = 130.0f;
+    int i;
+    for (i = 0; i < (int)APE_TOOLS; i++)
+        w = fmaxf(w, ceilf(gw_text_w(k->f.f->ui, in_words(TOOL[i].name))) + 42.0f);
+    return w;
+}
+
 static void tools(tab *t, struct nk_rect r)
 {
     edk *k = &t->k;
@@ -900,13 +910,16 @@ static void card(tab *t, struct nk_rect r)
     const char *line = in_words(USAGE[e->tool]);
     struct nk_color col = GW_DIM;
     char z[400];
-    float lx;
+    float lx, bw;
     nk_fill_rect(k->cv, r, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, r, 8.0f, 1.0f, GW_LINE);
     k->about = 0;
     if (e->tool == APE_T_ROUTE) {
-        edk_label(k, nk_rect(a.x, a.y, 34.0f, a.h), T(gui_airport_card_from), k->f.f->ui, GW_DIM, 0);
-        if (edk_drop_button(k, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h),
+        struct nk_rect from;
+        lx = fmaxf(38.0f, ceilf(gw_text_w(k->f.f->ui, T(gui_airport_card_from))) + 6.0f);
+        from = nk_rect(a.x + lx, a.y, 106.0f, a.h);
+        edk_label(k, nk_rect(a.x, a.y, lx, a.h), T(gui_airport_card_from), k->f.f->ui, GW_DIM, 0);
+        if (edk_drop_button(k, from,
                             !e->route.have_start ? T(gui_airport_card_from_none) : e->route.from[0] ? e->route.from : T(gui_airport_card_from_map),
                             EDK_PLAIN, 1, T(gui_airport_card_from_tip))) {
             edk_item *it = calloc(e->now.d.ns + 1u, sizeof *it);
@@ -918,14 +931,17 @@ static void card(tab *t, struct nk_rect r)
                     it[n++].id = (int)i + 1;
                 }
             if (n > 0)
-                edk_menu(k, O_FROM, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h), it, n, 140.0f);
+                edk_menu(k, O_FROM, from, it, n, 140.0f);
             else
-                refuse(t, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h), T(gui_airport_why_no_stands_yet));
+                refuse(t, from, T(gui_airport_why_no_stands_yet));
             free(it);
         }
-        edk_label(k, nk_rect(a.x + 154.0f, a.y, 28.0f, a.h), T(gui_airport_card_taxi), k->f.f->ui, GW_DIM, 0);
-        (void)edk_field(k, F_WAY, nk_rect(a.x + 186.0f, a.y, a.w - 186.0f - 70.0f, a.h), e->route.path, "A B 27", 0);
-        if (edk_button(k, nk_rect(a.x + a.w - 62.0f, a.y, 62.0f, a.h), T(gui_airport_card_clear), EDK_PLAIN,
+        lx += from.w + 10.0f;
+        edk_label(k, nk_rect(a.x + lx, a.y, a.w - lx, a.h), T(gui_airport_card_taxi), k->f.f->ui, GW_DIM, 0);
+        lx += fmaxf(32.0f, ceilf(gw_text_w(k->f.f->ui, T(gui_airport_card_taxi))) + 6.0f);
+        bw = edk_fit(k, T(gui_airport_card_clear), 0, 62.0f);
+        (void)edk_field(k, F_WAY, nk_rect(a.x + lx, a.y, a.w - lx - bw - EDK_GAP, a.h), e->route.path, "A B 27", 0);
+        if (edk_button(k, nk_rect(a.x + a.w - bw, a.y, bw, a.h), T(gui_airport_card_clear), EDK_PLAIN,
                        e->route.have_start || e->route.path[0], T(gui_airport_card_clear_tip))) {
             edk_focus(k, 0);
             ape_route_clear(e);
@@ -958,17 +974,19 @@ static void card(tab *t, struct nk_rect r)
         edk_label(k, nk_rect(a.x, a.y, lx, a.h), T(gui_airport_card_next_name), k->f.f->ui, GW_DIM, 0);
         (void)edk_field(k, F_NEXT, nk_rect(a.x + lx, a.y, 100.0f, a.h), next, T(gui_airport_card_next_by_course), 0);
         if (e->tool == APE_T_TAXIWAY || e->tool == APE_T_RUNWAY) {
-            if (edk_check(k, nk_rect(a.x + lx + 114.0f, a.y, 160.0f, a.h), T(gui_airport_card_connect), e->connect,
+            bw = edk_fit(k, T(gui_airport_card_done), 0, 70.0f);
+            if (edk_check(k, nk_rect(a.x + lx + 114.0f, a.y, fminf(260.0f, a.w - lx - 114.0f - bw - EDK_GAP), a.h), T(gui_airport_card_connect), e->connect,
                           T(gui_airport_card_connect_tip)))
                 e->connect = !e->connect;
-            if (edk_button(k, nk_rect(a.x + a.w - 70.0f, a.y, 70.0f, a.h), T(gui_airport_card_done), EDK_PRIMARY, e->ndraft > 1u,
+            if (edk_button(k, nk_rect(a.x + a.w - bw, a.y, bw, a.h), T(gui_airport_card_done), EDK_PRIMARY, e->ndraft > 1u,
                            T(gui_airport_card_done_tip)))
                 (void)ape_finish(e);
         }
     } else {
         const sbx_surface *q = prime(t);
         int any = e->now.nsel > 0 || e->ring >= 0;
-        float bw = 74.0f;
+        bw = fminf(edk_fit(k, T(gui_airport_card_close_up), 0, edk_fit(k, T(gui_airport_card_duplicate), 0, edk_fit(k, T(gui_airport_card_delete), 0, 74.0f))),
+                   a.w / 4.0f - 6.0f);
         if (e->now.nsel > 1)
             (void)text_snprintf(z, sizeof z, TN(gui_airport_card_chosen, e->now.nsel), (int)e->now.nsel);
         else if (q != NULL)
@@ -991,10 +1009,12 @@ static void card(tab *t, struct nk_rect r)
 static void map(tab *t, struct nk_rect r)
 {
     edk *k = &t->k;
-    float cw = r.w - 160.0f < 600.0f ? r.w - 160.0f : 600.0f;
-    struct nk_rect tr = nk_rect(r.x + 10.0f, r.y + 10.0f, 130.0f, 8.0f + 31.0f * (float)APE_TOOLS - 2.0f),
-                   cr = nk_rect(r.x + 150.0f, r.y + 10.0f, cw, 78.0f), zr = nk_rect(r.x + r.w - 54.0f, r.y + r.h - 113.0f, 44.0f, 103.0f),
-                   sr = nk_rect(r.x + r.w - 140.0f, r.y + r.h - 40.0f, 78.0f, 30.0f);
+    const float tw = tools_w(k), cw = r.w - tw - 30.0f < 600.0f ? r.w - tw - 30.0f : 600.0f, zw = edk_fit(k, T(gui_airport_map_all), 0, 40.0f),
+                sw = edk_fit(k, T(gui_airport_map_show), 1, 78.0f);
+    struct nk_rect tr = nk_rect(r.x + GW_EDGE, r.y + GW_EDGE, tw, 8.0f + 31.0f * (float)APE_TOOLS - 2.0f),
+                   cr = nk_rect(tr.x + tr.w + EDK_GAP, r.y + GW_EDGE, cw, 78.0f),
+                   zr = nk_rect(r.x + r.w - GW_EDGE - zw - 4.0f, r.y + r.h - GW_EDGE - 103.0f, zw + 4.0f, 103.0f),
+                   sr = nk_rect(zr.x - EDK_GAP - sw, r.y + r.h - GW_EDGE - 28.0f, sw, 28.0f);
     const sbv_view *v = sbc_view(t->c);
     int moved = t->fitted && (v->cx != t->fit.cx || v->cy != t->fit.cy || v->ppf != t->fit.ppf);
     int i;
@@ -1042,7 +1062,7 @@ static void map(tab *t, struct nk_rect r)
     nk_fill_rect(k->cv, zr, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, zr, 8.0f, 1.0f, GW_LINE);
     for (i = 0; i < 3; i++)
-        if (edk_button(k, nk_rect(zr.x + 2.0f, zr.y + 2.0f + 33.0f * (float)i, 40.0f, 33.0f), Z[i].z, EDK_QUIET, 1, Z[i].tip)) {
+        if (edk_button(k, nk_rect(zr.x + 2.0f, zr.y + 2.0f + 33.0f * (float)i, zw, 33.0f), Z[i].z, EDK_QUIET, 1, Z[i].tip)) {
             if (i < 2)
                 sbc_step(t->c, i == 0 ? 1 : -1);
             else
@@ -1179,12 +1199,12 @@ static void chosen_runway(tab *t, int s, const sbx_surface *q)
     number(b, sizeof b, q->displaced_ft[0], 0);
     r = edk_row(k, z);
     (void)edk_field(k, F_DISP0, edk_part(r, 0, 2), b, "0", 0);
-    edk_label(k, edk_part(r, 1, 2), T(gui_airport_runway_displaced), k->f.f->ui, GW_DIM, 0);
+    edk_label_fit(k, edk_part(r, 1, 2), T(gui_airport_runway_displaced), k->f.f->ui, GW_DIM);
     (void)text_snprintf(z, sizeof z, T(gui_airport_runway_threshold), q->name2);
     number(b, sizeof b, q->displaced_ft[1], 0);
     r = edk_row(k, z);
     (void)edk_field(k, F_DISP1, edk_part(r, 0, 2), b, "0", 0);
-    edk_label(k, edk_part(r, 1, 2), T(gui_airport_runway_displaced), k->f.f->ui, GW_DIM, 0);
+    edk_label_fit(k, edk_part(r, 1, 2), T(gui_airport_runway_displaced), k->f.f->ui, GW_DIM);
     (void)text_snprintf(z, sizeof z, T(gui_airport_runway_landing), q->name);
     r = edk_row(k, z);
     n = edk_choices(k, r, side, 3, q->turnoff);
@@ -1223,7 +1243,7 @@ static void chosen_taxiway(tab *t, int s, const sbx_surface *q)
     else
         gw_copy(z, sizeof z, T(gui_airport_taxiway_one_piece));
     r = edk_row(k, T(gui_airport_taxiway_parts));
-    edk_label(k, edk_part(r, 0, 2), z, k->f.f->ui, GW_TEXT, 0);
+    edk_label_fit(k, edk_part(r, 0, 2), z, k->f.f->ui, GW_TEXT);
     if (edk_button(k, edk_part(r, 1, 2), T(gui_airport_taxiway_choose_parts), EDK_PLAIN, parts > 1,
                    parts > 1 ? T(gui_airport_taxiway_choose_parts_tip) : T(gui_airport_taxiway_choose_parts_none))) {
         ape_select_parts(e, s);
@@ -1514,10 +1534,10 @@ static void panel_airport(tab *t)
     edk_head(k, T(gui_airport_head_freq_head));
     for (i = 0; i < e->now.d.nfreq && i < (size_t)F_FREQS; i++) {
         r = edk_line(k, 28.0f);
-        (void)edk_field(k, F_FREQ + (int)i, nk_rect(r.x, r.y, r.w - 116.0f, r.h), e->now.d.freq[i].name, T(gui_airport_head_freq_name), 0);
+        (void)edk_field(k, F_FREQ + (int)i, nk_rect(r.x, r.y, r.w - 114.0f, r.h), e->now.d.freq[i].name, T(gui_airport_head_freq_name), 0);
         number(z, sizeof z, (double)e->now.d.freq[i].khz / 1000.0, 3);
-        (void)edk_field(k, F_MHZ + (int)i, nk_rect(r.x + r.w - 110.0f, r.y, 78.0f, r.h), z, "118.600", 0);
-        if (edk_button(k, nk_rect(r.x + r.w - 26.0f, r.y, 26.0f, r.h), "x", EDK_QUIET, 1, T(gui_airport_head_freq_remove_tip))) {
+        (void)edk_field(k, F_MHZ + (int)i, nk_rect(r.x + r.w - 108.0f, r.y, 78.0f, r.h), z, "118.600", 0);
+        if (edk_icon_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), EDK_CROSS, 1, T(gui_airport_head_freq_remove_tip))) {
             for (n = 0; n < F_FREQS; n++) { /* what was refused is of rows that move up now */
                 edk_forget(k, F_FREQ + n, 0);
                 edk_forget(k, F_MHZ + n, 0);
@@ -1530,8 +1550,8 @@ static void panel_airport(tab *t)
         r = edk_line(k, 28.0f);
         if (t->freq_added)
             edk_focus(k, F_FREQ_NEW);
-        (void)edk_field(k, F_FREQ_NEW, nk_rect(r.x, r.y, r.w - 116.0f, r.h), "", T(gui_airport_head_freq_add), 0);
-        (void)edk_field(k, F_MHZ_NEW, nk_rect(r.x + r.w - 110.0f, r.y, 78.0f, r.h), "", "118.600", 0);
+        (void)edk_field(k, F_FREQ_NEW, nk_rect(r.x, r.y, r.w - 114.0f, r.h), "", T(gui_airport_head_freq_add), 0);
+        (void)edk_field(k, F_MHZ_NEW, nk_rect(r.x + r.w - 108.0f, r.y, 78.0f, r.h), "", "118.600", 0);
     }
     t->freq_added = 0;
     edd_server(&t->d, F_SERVER);
@@ -1541,7 +1561,7 @@ static void panel_airport(tab *t)
     else
         gw_copy(z, sizeof z, T(gui_airport_head_pavement_none));
     r = edk_line(k, 28.0f);
-    edk_label(k, edk_part(r, 0, 2), z, k->f.f->ui, GW_TEXT, 0);
+    edk_label_fit(k, edk_part(r, 0, 2), z, k->f.f->ui, GW_TEXT);
     if (edk_button(k, edk_part(r, 1, 2), T(gui_airport_head_pavement_remove), EDK_PLAIN, e->now.d.nring > 0,
                    T(gui_airport_head_pavement_remove_tip)))
         (void)ape_drop_pavement(e, -1);
@@ -1638,7 +1658,7 @@ static void panel_list(tab *t, struct nk_rect r)
     t->list_to = 0;
     sort_list(t);
     k->about = 0;
-    (void)edk_field(k, F_FIND, nk_rect(r.x + 14.0f, r.y + 8.0f, r.w - 28.0f, 28.0f), t->find, T(gui_airport_list_find), 0);
+    (void)edk_field(k, F_FIND, nk_rect(r.x + GW_EDGE, r.y + 8.0f, r.w - 2.0f * GW_EDGE, 28.0f), t->find, T(gui_airport_list_find), 0);
     if (edk_over(k, list)) {
         t->list_top -= k->ctx->input.mouse.scroll_delta.y * 48.0f;
         k->ctx->input.mouse.scroll_delta.y = 0.0f;
@@ -1653,12 +1673,12 @@ static void panel_list(tab *t, struct nk_rect r)
             continue;
         seen_any = 1;
         list_head(g, (int)n, z, sizeof z);
-        edk_label(k, nk_rect(r.x + 14.0f, y + all, r.w - 40.0f, 28.0f), z, k->f.f->bold, GW_TEXT, 0);
+        edk_label(k, nk_rect(r.x + GW_EDGE, y + all, r.w - 2.0f * GW_EDGE, 28.0f), z, k->f.f->bold, GW_TEXT, 0);
         all += 28.0f;
         for (i = 0; i < t->norder; i++) {
             int si = t->order[i];
             const sbx_surface *q = &e->now.d.s[si];
-            struct nk_rect b = nk_rect(r.x + 8.0f, y + all, r.w - 26.0f, 24.0f);
+            struct nk_rect b = nk_rect(r.x + GW_EDGE, y + all, r.w - 2.0f * GW_EDGE, 24.0f);
             int on, parts, nth = 1;
             if (kind_rank(q->kind) != g || !listed(t, (size_t)si, want))
                 continue;
@@ -1673,7 +1693,7 @@ static void panel_list(tab *t, struct nk_rect r)
             if (on || edk_over(k, b))
                 nk_fill_rect(k->cv, b, 4.0f, on ? GW_ACCENT_DIM : GW_HOVER);
             words(z, sizeof z, q->name, q->name2[0] ? "/" : "", q->name2);
-            edk_label(k, nk_rect(b.x + 14.0f, b.y, 110.0f, b.h), z, k->f.f->ui, GW_TEXT, 0);
+            edk_label(k, nk_rect(b.x + 10.0f, b.y, 114.0f, b.h), z, k->f.f->ui, GW_TEXT, 0);
             parts = q->kind == SBX_TAXIWAY ? ape_parts(e, si, &nth) : 1;
             number(ft, sizeof ft, length_of(q), 0);
             if (parts > 1)
@@ -1696,7 +1716,7 @@ static void panel_list(tab *t, struct nk_rect r)
         all += 6.0f;
     }
     if (!seen_any)
-        edk_label(k, nk_rect(r.x + 14.0f, list.y + 4.0f, r.w - 28.0f, 24.0f), want[0] ? T(gui_airport_list_none_found) : T(gui_airport_list_nothing_yet),
+        edk_label(k, nk_rect(r.x + GW_EDGE, list.y + 4.0f, r.w - 2.0f * GW_EDGE, 24.0f), want[0] ? T(gui_airport_list_none_found) : T(gui_airport_list_nothing_yet),
                   k->f.f->ui, GW_DIM, 0);
     edk_scroll(k, O_LIST_BAR, nk_rect(r.x + r.w - 10.0f, list.y, 9.0f, list.h), 0, all + 8.0f, list.h, &t->list_top);
     nk_push_scissor(k->cv, clip);
@@ -1922,17 +1942,18 @@ static void begin(tab *t, struct nk_rect r)
 {
     edk *k = &t->k;
     float w = 560.0f, x = (float)(int)(r.x + (r.w - w) / 2.0f), y = r.y + 40.0f;
-    struct nk_rect b;
+    struct nk_rect b, in; /* in: where the controls of a card are */
     int lib = edd_has_library(&t->d), can;
     sbx_pt p;
     k->about = 0;
     gw_text(k->cv, x, y, T(gui_airport_begin_title), k->f.f->title, GW_TEXT);
     y += 40.0f;
     b = nk_rect(x, y, w, 92.0f);
+    in = nk_rect(b.x + 16.0f, b.y + 56.0f, w - 32.0f, 28.0f);
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), T(gui_airport_begin_file), k->f.f->bold, GW_TEXT, 0);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), T(gui_airport_begin_file_text), k->f.f->small, GW_DIM, 0);
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), T(gui_airport_begin_file_open), EDK_PRIMARY, 1,
+    if (edk_button(k, edk_part(in, 0, 2), T(gui_airport_begin_file_open), EDK_PRIMARY, 1,
                    T(gui_airport_begin_file_open_tip))) {
         filebox_ask a;
         memset(&a, 0, sizeof a);
@@ -1943,26 +1964,28 @@ static void begin(tab *t, struct nk_rect r)
         a.ud = t;
         sbw_file(t->w, &a);
     }
-    if (edk_drop_button(k, nk_rect(b.x + 154.0f, b.y + 56.0f, 160.0f, 28.0f), T(gui_airport_begin_server), EDK_PLAIN, lib,
+    if (edk_drop_button(k, edk_part(in, 1, 2), T(gui_airport_begin_server), EDK_PLAIN, lib,
                         lib ? T(gui_airport_begin_server_tip) : sbw_can_send(t->w) ? T(gui_airport_begin_server_none) : T(gui_airport_begin_server_offline)))
-        edd_library(&t->d, nk_rect(b.x + 154.0f, b.y + 56.0f, 160.0f, 28.0f));
+        edd_library(&t->d, edk_part(in, 1, 2));
     y += 104.0f;
     b = nk_rect(x, y, w, 92.0f);
+    in = nk_rect(b.x + 16.0f, b.y + 56.0f, w - 32.0f, 28.0f);
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), T(gui_airport_begin_xplane), k->f.f->bold, GW_TEXT, 0);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), T(gui_airport_begin_xplane_text), k->f.f->small, GW_DIM, 0);
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), T(gui_airport_begin_xplane_find), EDK_PLAIN, 1,
+    if (edk_button(k, in, T(gui_airport_begin_xplane_find), EDK_PLAIN, 1,
                    T(gui_airport_begin_xplane_find_tip)))
         xplane(t);
     y += 104.0f;
     b = nk_rect(x, y, w, 92.0f);
+    in = nk_rect(b.x + 16.0f, b.y + 56.0f, w - 32.0f, 28.0f);
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), T(gui_airport_begin_draw), k->f.f->bold, GW_TEXT, 0);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), T(gui_airport_begin_draw_text), k->f.f->small, GW_DIM, 0);
-    (void)edk_field(k, F_NEW_CODE, nk_rect(b.x + 16.0f, b.y + 56.0f, 90.0f, 28.0f), t->new_code, "EIDW", 0);
-    (void)edk_field(k, F_NEW_PLACE, nk_rect(b.x + 114.0f, b.y + 56.0f, 230.0f, 28.0f), t->new_place, "53.42 -6.27", 0);
+    (void)edk_field(k, F_NEW_CODE, edk_part(in, 0, 3), t->new_code, "EIDW", 0);
+    (void)edk_field(k, F_NEW_PLACE, edk_part(in, 1, 3), t->new_place, "53.42 -6.27", 0);
     can = ape_parse_pt(t->new_place, &p) == 0;
-    if (edk_button(k, nk_rect(b.x + 352.0f, b.y + 56.0f, 110.0f, 28.0f), T(gui_airport_begin_draw_begin), EDK_PLAIN, can,
+    if (edk_button(k, edk_part(in, 2, 3), T(gui_airport_begin_draw_begin), EDK_PLAIN, can,
                    can ? NULL : T(gui_airport_begin_draw_why)))
         edd_then(&t->d, begin_empty);
 }
@@ -2062,7 +2085,7 @@ static void frame(void *p, const sbw_frame *f)
         t->seen = t->e.now.rev;
         t->changed_at = f->now;
     }
-    (void)edd_bar(&t->d, bar, &more, 1);
+    (void)edd_bar(&t->d, bar, &more, 1, 0.0f);
     if (edd_picked(&t->d) == M_XPLANE)
         xplane(t);
     if (t->xp_page && t->e.now.rev != t->xp_rev)

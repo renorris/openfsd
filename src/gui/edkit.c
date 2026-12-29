@@ -254,6 +254,14 @@ void edk_label(edk *k, struct nk_rect r, const char *z, const struct nk_user_fon
     gw_text(k->cv, right ? r.x + r.w - w : r.x, whole(r.y + (r.h - f->height) / 2.0f), t, f, c);
 }
 
+void edk_label_fit(edk *k, struct nk_rect r, const char *z, const struct nk_user_font *f, struct nk_color c)
+{
+    f = gw_text_w(f, z) > r.w ? k->f.f->small : f;
+    edk_label(k, r, z, f, c, 0);
+    if (gw_text_w(f, z) > r.w)
+        edk_tip(k, r, z);
+}
+
 /* ---- fields ---------------------------------------------------------------------------- */
 
 static int kept_find(const edk *k, int id, unsigned long about)
@@ -1205,6 +1213,11 @@ int edk_icon_button(edk *k, struct nk_rect r, int icon, int enabled, const char 
     return hit;
 }
 
+float edk_fit(const edk *k, const char *label, int drop, float least)
+{
+    return maxf(least, whole(gw_text_w(k->f.f->ui, label) + (drop ? 33.5f : 19.5f)));
+}
+
 int edk_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip)
 {
     struct nk_context *ctx = k->ctx;
@@ -1376,9 +1389,9 @@ int edk_panel(edk *k, const char *name, struct nk_rect r, float *height)
         return 0;
     nk_layout_space_begin(k->ctx, NK_STATIC, maxf(1.0f, *height), INT_MAX);
     at = nk_layout_space_to_screen(k->ctx, nk_vec2(0.0f, 0.0f));
-    k->px = whole(at.x) + 14.0f;
+    k->px = whole(at.x) + GW_EDGE;
     k->p0 = k->py = whole(at.y) + 10.0f;
-    k->pw = r.w - 28.0f;
+    k->pw = r.w - 2.0f * GW_EDGE;
     k->p_height = height;
     return 1;
 }
@@ -1397,21 +1410,32 @@ void edk_panel_end(edk *k)
 struct nk_rect edk_line(edk *k, float h)
 {
     struct nk_rect r = nk_rect(k->px, k->py, k->pw, h);
-    k->py += h + 6.0f;
+    k->py += h + EDK_GAP;
     return r;
 }
 
 struct nk_rect edk_row(edk *k, const char *label)
 {
     struct nk_rect r = edk_line(k, 28.0f);
-    edk_label(k, nk_rect(r.x, r.y, LABEL_W - 8.0f, r.h), label, k->f.f->ui, GW_DIM, 0);
+    edk_label_fit(k, nk_rect(r.x, r.y, LABEL_W - 8.0f, r.h), label, k->f.f->ui, GW_DIM);
     return nk_rect(r.x + LABEL_W, r.y, r.w - LABEL_W, r.h);
 }
 
 struct nk_rect edk_part(struct nk_rect r, int i, int n)
 {
-    float gap = 6.0f, w = (r.w - gap * (float)(n - 1)) / (float)n, x0 = whole(r.x + (w + gap) * (float)i);
+    float gap = EDK_GAP, w = (r.w - gap * (float)(n - 1)) / (float)n, x0 = whole(r.x + (w + gap) * (float)i);
     return nk_rect(x0, r.y, whole(r.x + (w + gap) * (float)i + w) - x0, r.h);
+}
+
+struct nk_rect edk_rest(struct nk_rect r, int i, int n)
+{
+    struct nk_rect a = edk_part(r, i, n);
+    return nk_rect(a.x, r.y, r.x + r.w - a.x, r.h);
+}
+
+void edk_unit(edk *k, struct nk_rect r, const char *z)
+{
+    edk_label(k, nk_rect(r.x + r.w * 0.4f, r.y, r.w * 0.6f - 9.0f, r.h), z, k->f.f->small, GW_FAINT, 1);
 }
 
 void edk_space(edk *k, float h) { k->py += h; }
@@ -1502,21 +1526,22 @@ static void kind_many(int code, int n, char *z, size_t cap)
 static int issue_row(edk *k, struct nk_rect list, float *y, int severity, const char *text, const char *fix, int group, int in)
 {
     const gui_fonts *f = k->f.f;
-    float left = in ? 34.0f : 24.0f, w = list.w - 18.0f - left - 10.0f;
+    struct nk_rect q = nk_rect(list.x + 6.0f, *y, list.w - 6.0f - GW_EDGE, 0.0f), b; /* its text and its button end at the margin */
+    float left = in ? 30.0f : 20.0f, w = q.w - left - (group ? 22.0f : 0.0f);
     float th = edk_wrap(k->cv, f->small, text, 0, 0, w, 0, GW_TEXT, 0), h = th + 13.0f + (fix[0] ? 30.0f : 0.0f);
-    struct nk_rect q = nk_rect(list.x + 6.0f, *y, list.w - 18.0f, h), b;
     int did = 0, on_fix;
+    q.h = h;
     *y += h + 2.0f;
     if (q.y + q.h < list.y || q.y > list.y + list.h)
         return 0;
-    b = nk_rect(q.x + left, q.y + th + 7.0f, minf(w, gw_text_w(f->ui, fix) + 26.0f), 24.0f);
+    b = nk_rect(q.x + left, q.y + th + 7.0f, q.w - left, 24.0f);
     on_fix = fix[0] && edk_over(k, b);
     if (edk_over(k, q) && !on_fix)
         nk_fill_rect(k->cv, q, 6.0f, GW_HOVER);
-    gw_dot(k->cv, q.x + (in ? 24.0f : 12.0f), q.y + 13.0f, in ? 2.5f : 3.5f,
+    gw_dot(k->cv, q.x + (in ? 21.0f : 9.5f), q.y + 13.0f, in ? 2.5f : 3.5f,
            severity == SBX_ERROR ? GW_ERR : severity == SBX_WARN ? GW_WARN : GW_DIM);
     if (group) { /* a mark that says it opens */
-        float cx = q.x + q.w - 13.0f, cy = q.y + 13.0f, d = group == 2 ? 3.0f : -3.0f;
+        float cx = q.x + q.w - 8.0f, cy = q.y + 13.0f, d = group == 2 ? 3.0f : -3.0f;
         if (group == 2) {
             nk_stroke_line(k->cv, cx - 4.0f, cy - 2.0f, cx, cy + 2.0f, 1.5f, GW_DIM);
             nk_stroke_line(k->cv, cx, cy + 2.0f, cx + 4.0f, cy - 2.0f, 1.5f, GW_DIM);
@@ -1556,8 +1581,8 @@ int edk_issues(edk *k, int owner, struct nk_rect r, edk_problems *p, const sbx_i
         else
             gw_copy(z, sizeof z, e[0] ? e : w);
     }
-    edk_label(k, nk_rect(r.x + 14.0f, r.y + 6.0f, r.w - (can_all > 0 ? 120.0f : 28.0f), 28.0f), z, f->ui, l->n ? GW_TEXT : GW_DIM, 0);
-    if (can_all > 0 && edk_button(k, nk_rect(r.x + r.w - 98.0f, r.y + 7.0f, 84.0f, 26.0f), T(gui_edit_problems_fix_all), EDK_PLAIN, 1,
+    edk_label(k, nk_rect(r.x + GW_EDGE, r.y + 6.0f, r.w - 2.0f * GW_EDGE - (can_all > 0 ? 90.0f : 0.0f), 28.0f), z, f->ui, l->n ? GW_TEXT : GW_DIM, 0);
+    if (can_all > 0 && edk_button(k, nk_rect(r.x + r.w - GW_EDGE - 84.0f, r.y + 6.0f, 84.0f, 28.0f), T(gui_edit_problems_fix_all), EDK_PLAIN, 1,
                                   T(gui_edit_problems_fix_all_tip)))
         did = EDK_FIX_ALL;
     for (i = 0; i < l->n; i++)

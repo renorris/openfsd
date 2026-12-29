@@ -104,7 +104,8 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "on the ground, but in the air");
     if (a->hdg < 0.0 || a->hdg >= 360.0 || a->track < 0.0 || a->track >= 360.0 || a->gs_kt < 0.0)
         bad(k, s, c, "heading %.3f, track %.3f, speed %.3f", a->hdg, a->track, a->gs_kt);
-    if (fabs(a->bank) > (heli ? 20.0 : c->t->bank) + 1.0)
+    /* a helicopter: 20 degrees, or what 3 degrees a second need, which is how it turns in a hold */
+    if (fabs(a->bank) > (heli ? fmax(20.0, atan(3.0 * RAD * a->gs_kt * KT / G_FT) / RAD) : c->t->bank) + 1.0)
         bad(k, s, c, "bank %.1f", a->bank);
     if (a->pitch < -13.0 || a->pitch > 20.0)
         bad(k, s, c, "pitch %.1f", a->pitch);

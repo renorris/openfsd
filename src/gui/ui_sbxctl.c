@@ -20,7 +20,8 @@
 #define MAP_MIN_W 300.0f
 #define MAP_MIN_H 150.0f
 #define IN_VIEW 60.0f      /* an aircraft that is brought into view on the map is so far from its edge */
-#define CHIP_W 92.0f       /* whom the command is for */
+#define CHIP_W 92.0f       /* whom the command is for, at the left of its field, */
+#define SEND_W CHIP_W      /* and what sends it, at the right */
 #define TOLD_H 24.0f       /* a line over the command field */
 #define GONE_S 1.0          /* so long an aircraft may be missing before it counts as gone */
 #define OFFER_H 22.0f
@@ -83,7 +84,7 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_off_stand),
     TR(gui_sweatbox_off_altitude),
     TR(gui_sweatbox_off_empty),
-    TR(gui_sweatbox_off_busy),
+    TR(gui_sweatbox_off_busy), TR(gui_sweatbox_off_sending),
     TR(gui_sweatbox_off_old_server),
     TR(gui_sweatbox_off_other_airport),
     TR(gui_sweatbox_off_plan_route),
@@ -194,7 +195,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
     struct nk_style_button b = ctx->style.button;
     int kind = look & 7, hit = 0;
     struct nk_color text = GW_TEXT, dim = GW_FAINT, fill = C_NONE, over = GW_HOVER, edge = GW_LINE;
-    float lw, cw, room;
+    float lw, cw, room, tail = look & LOOK_DROP ? CTL_DROP_W : 0.0f, left;
     char z[160], q[80];
     gm_str s;
     gm_str_init(&s, z, sizeof z);
@@ -216,7 +217,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         text = GW_ERR;
         over = nk_rgb(66, 32, 36);
     }
-    room = r.w - 20.0f;
+    room = r.w - 2.0f * CTL_IN - tail;
     if ((look & LOOK_QUIET) && gw_text_w(ui, z) > room)
         ui = t->f->f->small;
     lw = gw_text_w(ui, z);
@@ -226,12 +227,14 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         cw = 0.0f;
         room = r.w - 4.0f;
     }
+    left = r.w < 46.0f || (shown[0] == '\0' && lw < room) ? r.x + (r.w - lw - tail) / 2.0f : r.x + CTL_IN; /* in the middle */
     if (look & LOOK_OFF) {
         struct nk_rect x;
         (void)nk_widget(&x, ctx);
         nk_stroke_rect(cv, r, 5.0f, 1.0f, nk_rgb(32, 39, 49));
-        ctl_text(t, r.w < 46.0f || (shown[0] == '\0' && lw < room) ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z,
-                 ui, nk_rgb(74, 84, 98));
+        ctl_text(t, left, r.y + (r.h - ui->height) / 2.0f, room, z, ui, nk_rgb(74, 84, 98));
+        if (tail > 0.0f)
+            ctl_arrow(cv, left + fminf(lw, room) + tail - 4.0f, r.y + r.h / 2.0f, 0, nk_rgb(74, 84, 98));
         ctl_grey(t, r, look);
         return 0;
     }
@@ -246,16 +249,17 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         t->under_next = button_is(r, label, cmd, look);
     hit = nk_button_label_styled(ctx, &b, "") && meant(t, button_is(r, label, cmd, look));
     if (r.h >= 36.0f && shown[0] != '\0') { /* two lines: there is room for all of the command */
-        ctl_text(t, r.x + 10.0f, r.y + 4.0f, room, z, ui, text);
-        ctl_text(t, r.x + 10.0f, r.y + 21.0f, room, shown, mono, dim);
+        ctl_text(t, r.x + CTL_IN, r.y + 4.0f, room, z, ui, text);
+        ctl_text(t, r.x + CTL_IN, r.y + 21.0f, room, shown, mono, dim);
         return hit;
     }
-    ctl_text(t, r.w < 46.0f || (shown[0] == '\0' && lw < room) ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z, ui,
-             text);
+    ctl_text(t, left, r.y + (r.h - ui->height) / 2.0f, room, z, ui, text);
+    if (tail > 0.0f)
+        ctl_arrow(cv, left + fminf(lw, room) + tail - 4.0f, r.y + r.h / 2.0f, 0, GW_DIM);
     room -= lw + 10.0f;
     if (cw > 0.0f && (room >= cw || room >= 80.0f)) { /* cut only when much of it is there */
         gw_fit(mono, shown, room, q, sizeof q);
-        ctl_text_right(t, r.x + r.w - 9.0f, r.y + (r.h - mono->height) / 2.0f, q, mono, dim);
+        ctl_text_right(t, r.x + r.w - CTL_IN, r.y + (r.h - mono->height) / 2.0f, q, mono, dim);
     }
     return hit;
 }
@@ -552,7 +556,7 @@ void ctl_select(ctl *t, uint64_t ac, int show)
         t->toast_on = e != NULL; /* another one's is marked in the list */
         if (sbw_focused(t->w) == EDIT_CMD || (sbw_focused(t->w) == 0 && t->line[0] != '\0'))
             sbw_focus(t->w, EDIT_CMD, t->bad[0] != '\0');
-        t->bring = 1;
+        t->bring = BRING_CLEAR;
     }
     a = ctl_sel(t);
     gw_copy(t->sel_cs, sizeof t->sel_cs, a != NULL ? a->callsign : "");
@@ -753,7 +757,7 @@ static void draw_offers(ctl *t, struct nk_rect p)
             return;
         }
         ctl_text(t, r.x + 8.0f, r.y + 5.0f, wide - 12.0f, t->hint.v[i].text, t->f->f->mono, GW_TEXT);
-        ctl_text(t, r.x + wide, r.y + 5.0f, r.w - wide - 6.0f, t->hint.v[i].note, t->f->f->small, GW_DIM);
+        ctl_text(t, r.x + wide, r.y + 5.0f, r.w - wide - 8.0f, t->hint.v[i].note, t->f->f->small, GW_DIM);
     }
     if (t->hint.more > 0 || (int)t->hint.n > shown) {
         int more = (int)(t->hint.more + t->hint.n - (size_t)shown);
@@ -837,8 +841,10 @@ static float offers_w(const ctl *t)
 static hanging over_at(ctl *t, struct nk_rect cmd, float from, float to)
 {
     hanging o;
-    const float x = from + 8.0f, most = cmd.x + cmd.w - 8.0f - x; /* what is written may lie over the panel while it is written */
-    float w = NK_MIN(to - 8.0f - x, 760.0f), wide = NK_MIN(most, NK_MAX(w, 560.0f)), h = 0.0f;
+    float w = NK_MIN(to - from - 2.0f * GW_EDGE, 760.0f);
+    const float x = t->desk != DESK_SHUT ? from + (to - from - w) / 2.0f : from + GW_EDGE, /* under a page, in the middle as the page */
+        most = cmd.x + cmd.w - GW_EDGE - x; /* what is written may lie over the panel while it is written */
+    float wide = NK_MIN(most, NK_MAX(w, 560.0f)), h = 0.0f;
     int level = SBW_NOTE;
     const char *said = sbw_said(t->w, &level);
     memset(&o, 0, sizeof o);
@@ -880,8 +886,7 @@ static void draw_refusal(ctl *t, struct nk_rect r)
     nk_fill_rect(cv, r, 6.0f, nk_rgb(58, 28, 33));
     nk_stroke_rect(cv, r, 6.0f, 1.0f, nk_rgb(122, 52, 58));
     gw_dot(cv, r.x + 16.0f, r.y + 17.0f, 4.0f, GW_ERR);
-    gw_at(ctx, nk_rect(right, r.y + 4.0f, 26.0f, 26.0f));
-    if (gw_button_flat(ctx, "x", GW_TEXT)) {
+    if (gw_shut(ctx, r.x + r.w - GW_EDGE, r.y + 4.0f, GW_TEXT)) {
         ctl_forgive(t, t->toast.ac);
         return;
     }
@@ -917,8 +922,7 @@ static void draw_said(ctl *t, struct nk_rect r)
         return;
     gw_dot(cv, r.x + 16.0f, r.y + 14.0f, 3.5f, level == SBW_ERROR ? GW_ERR : level == SBW_WARN ? GW_WARN : level == SBW_GOOD ? GW_OK : GW_FAINT);
     (void)gw_lines(cv, t->f->f->small, z, r.x + 30.0f, r.y + 7.0f, r.w - 66.0f, GW_TEXT, 1);
-    gw_at(ctx, nk_rect(r.x + r.w - 28.0f, r.y + 1.0f, 26.0f, 24.0f));
-    if (gw_button_flat(ctx, "x", GW_DIM))
+    if (gw_shut(ctx, r.x + r.w - GW_EDGE, r.y, GW_DIM))
         sbw_unsay(t->w);
 }
 
@@ -944,7 +948,7 @@ static void command_line(ctl *t, struct nk_rect r)
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     const gui_fonts *f = t->f->f;
-    float x = r.x + 10.0f, y = r.y + 6.0f, w;
+    float x = r.x + GW_EDGE, y = r.y + 6.0f, w;
     char who[24], z[16];
     static char was[sizeof t->line];
     const char *rest;
@@ -992,10 +996,10 @@ static void command_line(ctl *t, struct nk_rect r)
     if (t->sel_cs[0] != '\0') {
         gw_copy(who, sizeof who, mine ? z : t->sel_cs);
         nk_fill_rect(cv, nk_rect(x, y, CHIP_W, 28.0f), 5.0f, GW_ACCENT_DIM);
-        ctl_text(t, x + 9.0f, y + 6.0f, CHIP_W - 14.0f, who, f->bold, GW_TEXT);
+        ctl_text(t, x + CTL_IN, y + 6.0f, CHIP_W - 2.0f * CTL_IN, who, f->bold, GW_TEXT);
         x += CHIP_W + 6.0f;
     }
-    w = r.x + r.w - 10.0f - x - 86.0f;
+    w = r.x + r.w - GW_EDGE - SEND_W - 6.0f - x;
     edit = nk_rect(x, y, w, 28.0f);
     gw_copy(was, sizeof was, t->line);
     gw_at(ctx, edit);
@@ -1007,7 +1011,7 @@ static void command_line(ctl *t, struct nk_rect r)
         sbw_unsay(t->w); /* the user went on */
     if (strcmp(t->line, t->hint_line) != 0 && t->hist_at < t->nhist && strcmp(t->line, t->hist[t->hist_at]) != 0)
         t->hist_at = t->nhist; /* changed: it is a line of its own now */
-    if (ctl_button(t, nk_rect(r.x + r.w - 88.0f, y, 78.0f, 28.0f), T(gui_sweatbox_control_send), "",
+    if (ctl_button(t, nk_rect(r.x + r.w - GW_EDGE - SEND_W, y, SEND_W, 28.0f), T(gui_sweatbox_control_send), "",
                    ctl_off_net(t) ? ctl_off_net(t) : t->line[0] == '\0' ? LOOK_WHY(OFF_LINE) : SCT_FIRST) || (fl & NK_EDIT_COMMITED)) {
         ctl_send_line(t);
     }
@@ -1087,7 +1091,7 @@ static void next_waiting(ctl *t)
         return;
     }
     ctl_select(t, next != NULL ? next->session : first->session, 1);
-    t->bring = 2;
+    t->bring = BRING_VIEW;
 }
 
 static void shortcuts(ctl *t)
@@ -1209,17 +1213,19 @@ static void edges(ctl *t, struct nk_rect list, struct nk_rect log, float most_li
         nk_fill_rect(cv, nk_rect(log.x, log.y - 1.0f, log.w, 3.0f), 0.0f, GW_ACCENT);
 }
 
-/* The aircraft selected comes into the part of the map that is seen: when the panel would cover it, or from anywhere. map:
- * that part; under: how much of the map the panel covers. */
+/* The aircraft selected comes into the part of the map that is seen (BRING_*). map: that part; under: how much of the map the
+ * panel covers. */
 static void bring(ctl *t, struct nk_rect map, float under)
 {
     const ctl_pose *p = ctl_pose_of(t, t->sel);
     double x, y;
     if (t->bring && p != NULL) {
         sbv_screen(sbc_view(t->c), sbc_xy(t->c, p->at), &x, &y);
-        if (t->bring == 2 || (x > (double)(map.x + map.w) - 20.0 && x < (double)(map.x + map.w + under) && y > (double)map.y && y < (double)(map.y + map.h)))
+        if (t->bring == BRING_MIDDLE)
+            ctl_middle(t);
+        else if (t->bring == BRING_VIEW || (x > (double)(map.x + map.w) - 20.0 && x < (double)(map.x + map.w + under) && y > (double)map.y && y < (double)(map.y + map.h)))
             sbc_glide(t->c, p->at, IN_VIEW);
-        t->bring = 0;
+        t->bring = BRING_NOT;
     }
     t->moving |= sbc_gliding(t->c);
 }
@@ -1383,14 +1389,14 @@ static void parts(ctl *t, const sbw_frame *f)
     bring(t, map, panel ? side_w : 0.0f);
     if (t->brief_open && t->brief != NULL)
         ctl_briefing(t, ctl_briefing_at(t, map));
-    ctl_list(t, nk_rect(list.x, list.y, list.w - 2.0f, list.h));
+    ctl_list(t, nk_rect(list.x, list.y, list.w - 1.0f, list.h)); /* up to the line at its edge */
     t->log_under = o.all.h > 0.0f ? NK_MIN(o.all.h, log.h) : 0.0f;
     ctl_log(t, nk_rect(log.x, log.y + 1.0f, log.w, log.h - 1.0f));
     if (panel && (t->side == SIDE_ADD || ctl_sel(t) != NULL))
         ctl_side(t, side);
     else if (panel) { /* it is coming again: see sel_miss */
         nk_fill_rect(nk_window_get_canvas(f->ctx), side, 0.0f, GW_PANEL);
-        ctl_text(t, side.x + 13.0f, side.y + 10.0f, side.w - 26.0f, t->sel_cs, f->f->title, GW_DIM);
+        ctl_text(t, side.x + GW_EDGE, side.y + 10.0f, side.w - 2.0f * GW_EDGE, t->sel_cs, f->f->title, GW_DIM);
     }
     gw_mute_end(f->ctx, &m);
     command_line(t, cmd);

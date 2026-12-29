@@ -346,12 +346,10 @@ void ctl_plan(ctl *t)
     const char *path = ctl_way_line(t) + 4; /* "taxi", "push" */
     sbr_who who;
     sbx_pt from;
-    char to[24];
     int moved, push = ctl_pushing(t);
     if ((!ctl_taxiing(t) && !push) || t->apt == NULL || (!push && path[strspn(path, " ")] == '\0') || ways_of(t) == NULL) {
         t->planned = 0;
         t->plan_line[0] = '\0';
-        t->ncross = 0;
         return;
     }
     from.lat = a->lat_e7 * 1e-7;
@@ -368,14 +366,9 @@ void ctl_plan(ctl *t)
     sbx_route_free(&t->plan);
     memset(&t->plan, 0, sizeof t->plan);
     t->plan_err[0] = '\0';
-    t->ncross = 0;
     path += strspn(path, " ");
     who_taxies(t, a, push, &who);
     t->planned = sbr_plan(t->ways, &who, path, &t->plan, t->plan_err, sizeof t->plan_err) == 0 ? 1 : -1;
-    if (t->planned == 1 && !push) {
-        goes_to(ctl_way_line(t), to, sizeof to);
-        t->ncross = sbr_crossings(t->apt, t->plan.pt, t->plan.npt, to, t->cross, sizeof t->cross / sizeof t->cross[0]);
-    }
 }
 
 /* The taxi route or push back in the line is this one now. Whom it lets go first stays in front of it. */
@@ -549,43 +542,22 @@ static void taxi_hold(ctl *t, const char *name)
     put_route(t, sbr_hold(t->ways, &t->route, name), name);
 }
 
-/* Is the runway told to be held short of in the line? */
-static int held_short(const ctl *t, const char *name)
+/* It holds short there: a bar across its way p, at point i of n, and what for (name NULL: that is said elsewhere). */
+static void draw_hold(ctl *t, const sbx_pt *way, size_t n, size_t i, const char *name, uint64_t key)
 {
-    char other[SBX_NAME_MAX + 1] = "";
-    const char *p = ctl_way_line(t);
-    int in = 0, i = sbx_apt_find(t->apt, SBX_RUNWAY, name, NULL);
-    if (i >= 0)
-        gw_copy(other, sizeof other, strcmp(t->apt->s[i].name, name) == 0 ? t->apt->s[i].name2 : t->apt->s[i].name);
-    for (;;) {
-        size_t n;
-        char z[24];
-        p += strspn(p, " ");
-        n = strcspn(p, " ");
-        if (n == 0)
-            return 0;
-        if (n < sizeof z) {
-            memcpy(z, p, n);
-            z[n] = '\0';
-            gw_upper(z);
-            if (in && (strcmp(z, name) == 0 || (other[0] && strcmp(z, other) == 0)))
-                return 1;
-            in |= strcmp(z, "HS") == 0;
-        }
-        p += n;
-    }
-}
-
-/* It holds short there: a bar across its way, which comes from `before` (NULL: not known), and what for. */
-static void draw_hold(ctl *t, sbx_pt at, const sbx_pt *before, const char *name, uint64_t key)
-{
+    const sbx_pt at = way[i];
+    size_t a = i, b = i; /* the way leads from a to b there: the nearest points that are not at the same place */
     sbc_tag_def d;
     char z[96];
     memset(&d, 0, sizeof d);
     d.at = sbc_xy(t->c, at);
-    if (before != NULL && sbx_dist_ft(*before, at) > 0.5) {
-        const sbv_xy from = sbc_xy(t->c, *before);
-        const double dx = d.at.x - from.x, dy = d.at.y - from.y, half = fmax(9.0 / sbc_view(t->c)->ppf, 40.0) / hypot(dx, dy);
+    while (a > 0 && sbx_dist_ft(way[a], at) <= 0.5)
+        a--;
+    while (sbx_dist_ft(way[a], at) <= 0.5 && b + 1u < n && sbx_dist_ft(way[b], at) <= 0.5)
+        b++;
+    if (a != b && sbx_dist_ft(way[a], way[b]) > 0.5) {
+        const sbv_xy from = sbc_xy(t->c, way[a]), to = sbc_xy(t->c, way[b]);
+        const double dx = to.x - from.x, dy = to.y - from.y, half = fmax(9.0 / sbc_view(t->c)->ppf, 40.0) / hypot(dx, dy);
         sbv_xy p[2];
         p[0].x = d.at.x - dy * half, p[0].y = d.at.y + dx * half;
         p[1].x = d.at.x + dy * half, p[1].y = d.at.y - dx * half;
@@ -593,6 +565,8 @@ static void draw_hold(ctl *t, sbx_pt at, const sbx_pt *before, const char *name,
         sbc_line(t->c, SBC_OVER, p, 2, 3.0f, 0.0f, GW_WARN);
     } else
         sbc_symbol(t->c, SBC_OVER, d.at, SBC_SQUARE, 4.0f, 0.0f, GW_WARN);
+    if (name == NULL)
+        return;
     (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_hold_short), name);
     d.key = (1ull << 47) + key;
     d.must = 1; /* it is an instruction */
@@ -716,14 +690,14 @@ static sbx_pt pt_of(const v2_sbx_point *p)
 
 static void draw_holds(ctl *t, const v2_sbx_hold *h, size_t n, const v2_sbx_point *pt, size_t npt, unsigned held, uint64_t key)
 {
+    static sbx_pt p[V2_SBX_ROUTE_POINTS];
     const v2_sbx_aircraft *a = ctl_sel(t);
     size_t i;
+    for (i = 0; i < npt; i++)
+        p[i] = pt_of(&pt[i]);
     for (i = 0; i < n; i++)
-        if ((held >> i & 1u) && h[i].at < npt && h[i].name[0] != '\0' &&
-            !(a->st == SBX_ST_HOLD_SHORT && strcmp(a->hold_short, h[i].name) == 0)) { /* it stands there: its own label says it */
-            const sbx_pt at = pt_of(&pt[h[i].at]), before = pt_of(&pt[h[i].at > 0 ? h[i].at - 1u : 0]);
-            draw_hold(t, at, &before, h[i].name, key + i);
-        }
+        if ((held >> i & 1u) && h[i].at < npt && h[i].name[0] != '\0') /* where it stands its own label says it */
+            draw_hold(t, p, npt, h[i].at, a->st == SBX_ST_HOLD_SHORT && strcmp(a->hold_short, h[i].name) == 0 ? NULL : h[i].name, key + i);
 }
 
 /* The same of a way that was worked out here. */
@@ -732,7 +706,7 @@ static void way_holds(ctl *t, const sbx_route *w, uint64_t key)
     size_t i;
     for (i = 0; i < w->nhold; i++)
         if (w->hold[i].at < w->npt)
-            draw_hold(t, w->pt[w->hold[i].at], w->hold[i].at > 0 ? &w->pt[w->hold[i].at - 1u] : NULL, w->hold[i].name, key + i);
+            draw_hold(t, w->pt, w->npt, w->hold[i].at, w->hold[i].name, key + i);
 }
 
 /* What is left of the way that it is on: the points into p (room for one more than the record has), how many go tail first into *back. */
@@ -807,17 +781,6 @@ static void draw_told(ctl *t, int planned)
     way_holds(t, &g->way, 64u);
 }
 
-/* It holds short of a runway there by itself: nobody has to say so. */
-static int held_anyway(const ctl *t, const char *name)
-{
-    size_t i;
-    int rw = sbx_apt_find(t->apt, SBX_RUNWAY, name, NULL);
-    for (i = 0; i < t->plan.nhold; i++)
-        if (sbx_apt_find(t->apt, SBX_RUNWAY, t->plan.hold[i].name, NULL) == rw)
-            return !held_short(t, name);
-    return 0;
-}
-
 /* The points in the line, and the places that were clicked, which can be dragged. */
 static void draw_points(ctl *t)
 {
@@ -883,13 +846,6 @@ static void draw_way(ctl *t, const sbr_piece *next)
         push_end(t, t->plan.pt[t->plan.npt - 1u], t->plan.nose, NAV_LOOKED);
     else if (cut == t->plan.npt)
         way_end(t, t->plan.pt[t->plan.npt - 1u], NAV_LOOKED);
-    for (i = 0; i < t->ncross; i++) { /* runways on the way: a click holds short of one */
-        sbv_xy at = sbc_xy(t->c, t->cross[i].at);
-        if (held_short(t, t->cross[i].name) || held_anyway(t, t->cross[i].name))
-            continue;
-        sbc_symbol(t->c, SBC_OVER, at, SBC_DOT, 6.0f, 0.0f, nk_rgb(30, 24, 10));
-        sbc_symbol(t->c, SBC_OVER, at, SBC_RING, 6.0f, 2.0f, GW_WARN);
-    }
     way_holds(t, &t->plan, 1u);
 }
 
@@ -1162,7 +1118,6 @@ static void taxi_mode(ctl *t)
     sbc_mouse m = sbc_mouse_of(t->c);
     sbr_place p;
     char z[200];
-    size_t i;
     int point, on, kind, mark, push = ctl_pushing(t);
     draw_told(t, 1);
     if (t->apt == NULL || ready_route(t) != 0) {
@@ -1183,17 +1138,6 @@ static void taxi_mode(ctl *t)
         draw_way(t, NULL);
         t->click_ok = 0;
         ctl_send_line(t);
-        return;
-    }
-    for (i = 0; i < t->ncross && !point; i++) {
-        if (held_anyway(t, t->cross[i].name) || off_mouse(t, &m, t->cross[i].at) > 12.0)
-            continue;
-        draw_way(t, NULL);
-        (void)text_snprintf(z, sizeof z, held_short(t, t->cross[i].name) ? T(gui_sweatbox_map_click_cross) : T(gui_sweatbox_map_click_hold),
-                            t->cross[i].name);
-        ctl_beside(t, z, GW_WARN);
-        if (m.click)
-            taxi_hold(t, t->cross[i].name);
         return;
     }
     if (!point && !m.menu && on_aircraft(t, &m)) { /* not the stand under it, nor the taxiway */
@@ -1374,8 +1318,10 @@ void ctl_pick(ctl *t, uint64_t ac)
 {
     if (ctl_map_mode(t) == MAP_OTHER)
         name_it(t, ac);
-    else
+    else {
         ctl_select(t, ac, 0);
+        t->bring = BRING_MIDDLE;
+    }
 }
 
 void ctl_row_over(ctl *t, const v2_sbx_aircraft *a, struct nk_rect r)
@@ -1578,16 +1524,16 @@ static struct nk_rect tool_at(const ctl *t, struct nk_rect map, int which) /* < 
 {
     static const text_ref name[TOOLS] = {TR(gui_sweatbox_map_fit_airport), TR(gui_sweatbox_map_fit_all), TR(gui_sweatbox_navigation_layers)};
     const struct nk_rect brief = ctl_briefing_at(t, map);
-    float w[TOOLS], all = 0.0f, x;
+    float each = 0.0f, all, x;
     int i;
-    for (i = 0; i < TOOLS; i++)
-        all += w[i] = floorf(gw_text_w(t->f->f->small, text_get(text_lang_now, name[i]))) + 18.0f;
-    x = (brief.w > 0.0f ? brief.x : map.x + map.w) - 10.0f - all;
+    for (i = 0; i < TOOLS; i++) /* one as wide as the other */
+        each = fmaxf(each, floorf(gw_text_w(t->f->f->small, text_get(text_lang_now, name[i]))) + 18.0f);
+    each = fminf(each, floorf((map.w - 2.0f * GW_EDGE) / (float)TOOLS));
+    all = each * (float)TOOLS;
+    x = (brief.w > 0.0f ? brief.x : map.x + map.w) - GW_EDGE - all;
     if (which < 0)
-        return nk_rect(x, map.y + 10.0f, all, TOOL_H);
-    for (i = 0; i < which; i++)
-        x += w[i];
-    return nk_rect(x, map.y + 10.0f, w[which], TOOL_H);
+        return nk_rect(x, map.y + GW_EDGE, all, TOOL_H);
+    return nk_rect(x + each * (float)which, map.y + GW_EDGE, each, TOOL_H);
 }
 
 struct nk_rect ctl_layers_at(const ctl *t, struct nk_rect map) { return tool_at(t, map, TOOL_LAYERS); }
@@ -1606,7 +1552,7 @@ static int tool(ctl *t, struct nk_rect map, int which, const char *name, int on)
     b.rounding = 5.0f;
     gw_at(ctx, nk_rect(r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f));
     hit = nk_button_label_styled(ctx, &b, "");
-    ctl_text(t, r.x + 9.0f, r.y + (r.h - f->height) / 2.0f, r.w - 9.0f, name, f, GW_TEXT);
+    ctl_text(t, r.x + (r.w - gw_text_w(f, name)) / 2.0f, r.y + (r.h - f->height) / 2.0f, r.w, name, f, GW_TEXT);
     return hit;
 }
 
@@ -1756,22 +1702,21 @@ static int what_to_do(const ctl *t, saying *o)
  * where they are. */
 #define BANNER_W 540.0f
 #define BANNER_LEAST 400.0f
-#define BANNER_SIDE 11.0f
 static float banner_buttons(const ctl *t) { return ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f) + ctl_fit(t, T(gui_sweatbox_control_send), 0, 0.0f) + 6.0f; }
 
 static struct nk_rect banner_at(const ctl *t, struct nk_rect map, const saying *o)
 {
     const struct nk_rect corner = tool_at(t, map, -1);
-    float w = corner.x - 10.0f - map.x - 10.0f, h = 40.0f, y = corner.y;
+    float w = corner.x - GW_EDGE - map.x - GW_EDGE, h = 40.0f, y = corner.y;
     if (w < BANNER_LEAST) {
-        w = map.w - 20.0f;
-        y = corner.y + corner.h + 8.0f;
+        w = map.w - 2.0f * GW_EDGE;
+        y = corner.y + corner.h + CTL_GAP;
     }
     w = w > BANNER_W ? BANNER_W : w;
     if (o->so_far[0] != '\0')
-        h = 27.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, o->so_far, 0, 0, w - banner_buttons(t) - 3.0f * BANNER_SIDE - (o->bad ? 14.0f : 0.0f),
+        h = 27.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, o->so_far, 0, 0, w - banner_buttons(t) - 3.0f * GW_EDGE - (o->bad ? 14.0f : 0.0f),
                              GW_DIM, 0);
-    return nk_rect(map.x + 10.0f, y, w, h < 40.0f ? 40.0f : h);
+    return nk_rect(map.x + GW_EDGE, y, w, h < 40.0f ? 40.0f : h);
 }
 
 /* Everything that was begun is taken back. */
@@ -1790,8 +1735,8 @@ static void banner(ctl *t, const saying *o)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const struct nk_rect r = t->banner;
-    const float both = banner_buttons(t), stop = ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f), room = r.w - both - 3.0f * BANNER_SIDE,
-                x = r.x + BANNER_SIDE, right = r.x + r.w - 8.0f, y = r.y + (r.h > 60.0f ? 8.0f : (r.h - 26.0f) / 2.0f);
+    const float both = banner_buttons(t), stop = ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f), room = r.w - both - 3.0f * GW_EDGE,
+                x = r.x + GW_EDGE, right = r.x + r.w - GW_EDGE, y = r.y + (r.h > 60.0f ? 8.0f : (r.h - 26.0f) / 2.0f);
     const struct nk_user_font *ui = t->f->f->ui;
     ctl_card(cv, r);
     if (o->mode != MAP_SELECTS)
@@ -1833,7 +1778,7 @@ static struct nk_rect away_at(const ctl *t, struct nk_rect r, uint64_t ac, const
     (void)text_snprintf(z, cap, T(gui_sweatbox_map_away), cs, n);
     b.w = gw_text_w(t->f->f->small, z) + 38.0f;
     b.h = 24.0f;
-    hw = (double)(r.w - b.w) / 2.0 - 10.0;
+    hw = (double)(r.w - b.w) / 2.0 - (double)GW_EDGE;
     hh = (double)(r.h - b.h) / 2.0 - 44.0; /* clear of the buttons above and the scale below */
     kx = fabs(dx) > 1.0 ? hw / fabs(dx) : 1e9;
     ky = fabs(dy) > 1.0 ? hh / fabs(dy) : 1e9;
@@ -1846,7 +1791,7 @@ static struct nk_rect away_at(const ctl *t, struct nk_rect r, uint64_t ac, const
         float by = (float)((step + 1) / 2) * (step & 1 ? -18.0f : 18.0f);
         q.x += kx < ky ? 0.0f : by;
         q.y += kx < ky ? by : 0.0f;
-        if (q.x >= r.x + 10.0f && q.x + q.w <= r.x + r.w - 10.0f && q.y >= r.y + 44.0f && q.y + q.h <= r.y + r.h - 44.0f && !sbc_blocked(t->c, q) &&
+        if (q.x >= r.x + GW_EDGE - 0.5f && q.x + q.w <= r.x + r.w - GW_EDGE + 0.5f && q.y >= r.y + 44.0f && q.y + q.h <= r.y + r.h - 44.0f && !sbc_blocked(t->c, q) &&
             (i >= 20 || !sbc_line_in(t->c, q)))
             return q;
     }
@@ -1870,6 +1815,19 @@ static void look_at(ctl *t, uint64_t ac)
 }
 
 void ctl_look(ctl *t) { look_at(t, t->sel); }
+
+void ctl_middle(ctl *t)
+{
+    const v2_sbx_aircraft *a = ctl_sel(t);
+    const ctl_pose *p = ctl_pose_of(t, t->sel);
+    const sbv_view *v = sbc_view(t->c);
+    if (a == NULL || p == NULL)
+        return;
+    if (!a->on_ground && v->ppf > 0.0 && (double)v->w / v->ppf < NM) /* in the air so close a map would show nothing about it */
+        look_at(t, t->sel);
+    else
+        sbc_glide_mid(t->c, p->at);
+}
 
 /* A click there shows it. */
 static void draw_away(ctl *t, struct nk_rect r, struct nk_rect b, const char *z, uint64_t ac)

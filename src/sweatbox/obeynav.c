@@ -3540,6 +3540,7 @@ static ways ways_of(const call *k)
 int nav_obey(call *k, int *rc)
 {
     const ways was = ways_of(k);
+    const char *const said = k->args;
     ways now_is;
     size_t i;
     for (i = 0; i < sizeof todo / sizeof *todo; i++) {
@@ -3553,6 +3554,7 @@ int nav_obey(call *k, int *rc)
             *rc = NO(k, sweatbox_fms_no_data);
         else {
             *rc = todo[i].fn(k);
+            k->args = said; /* some put a line of their own there, which is gone now */
             if (*rc == 0 && k->c != NULL && k->c->plan != NULL) {
                 now_is = ways_of(k);
                 if (strcmp(k->cmd->name, "asfiled") == 0)

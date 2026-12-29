@@ -127,11 +127,4 @@ void sbr_pen_cancel(sbr_route *r);
 /* "53.42134/-6.27011", as a word of `taxi`: 1 and the place, or 0. */
 int sbr_is_point(const char *word, size_t n, sbx_pt *at);
 
-/* Where a way crosses runways, in its order, but not `not` (the one it goes to). */
-typedef struct {
-    char name[SBX_NAME_MAX + 1];
-    sbx_pt at;
-} sbr_cross;
-size_t sbr_crossings(const sbx_apt *a, const sbx_pt *pt, size_t n, const char *not, sbr_cross *out, size_t cap);
-
 #endif

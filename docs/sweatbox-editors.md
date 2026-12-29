@@ -19,8 +19,8 @@ begin with [the manual](sweatbox-manual.md).
 
 ## What both have in common
 
-- **File** at the top left has *New*, *Open*, *Save*, and what goes to the server or comes from it. You can also drop a file on
-  the window. It opens openfsd's own files and TWRTrainer's, and sees by itself what a file is.
+- **File** at the top left has *New*, *Open*, *Save on the server*, *Save as a file*, and what goes into the session. You can also drop a
+  file on the window. It opens openfsd's own files and TWRTrainer's, and sees by itself what a file is.
 - **Undo** and **Redo** take back every change, one step at a time. Dragging something is one step, however long it takes, and so is
   what you type in a field.
 - **Problems**, the last tab at the right, lists what is wrong while you work: red for what aircraft cannot use, amber for
@@ -32,8 +32,12 @@ begin with [the manual](sweatbox-manual.md).
 
 ## Your work is safe
 
-- *Save* writes openfsd's own format, `NAME.airport.json` or `NAME.scenario.json`. If you opened a TWRTrainer file, the
-  new file goes beside it, and the `.apt` or `.air` stays as it is.
+- **Save** puts your work on the server, in its library, where every session finds it. That goes for a new airport or scenario, for one from the
+  server, and for a file that you opened from this computer: the file stays as it is. The name there is in the panel *Airport* or
+  *Scenario*, under *On the server*. Before it replaces another file of yours, you are asked.
+- **File > Save as a file** (Ctrl+Shift+S) writes a file on this computer, in openfsd's own format: `NAME.airport.json` or `NAME.scenario.json`.
+- **Without a connection** to a server, *Save* writes the file on this computer too. If you opened a TWRTrainer file, the new file goes
+  beside it, and the `.apt` or `.air` stays as it is.
 - Before you close the window or open another file, you are asked about unsaved changes.
 - While there are any, the window keeps a copy in the folder of its settings, a few seconds behind you at most. After a crash or a power cut,
   the tab offers it at the next start: *Restore* or *Delete work*. What was typed in a field and not taken yet is in it, too.
@@ -96,7 +100,8 @@ when you pass the airport on. What is in the data and what is made up is in
 ### From an .apt file
 
 Open it like any other file. Then look at *Problems*: files made by hand often have taxiways that end just short of a runway, or a
-variation with the wrong sign, and most of that is put right with one click. *Save* writes `EIDW.airport.json` beside `EIDW.apt`.
+variation with the wrong sign, and most of that is put right with one click. *Save* puts it on the server as `EIDW`, or, without a server, writes
+`EIDW.airport.json` beside `EIDW.apt`.
 
 ### The tools
 
@@ -172,10 +177,10 @@ them at the end of the table. One Undo takes all of them away again.
 
 ## Into the session
 
-- *Load into session* saves the scenario in the server's library and starts it, in one step. The session is **paused** then: look
+- *Load into session* does what *Save* does and starts the scenario, in one step. The session is **paused** then: look
   at it, and press *Continue* in the tab *Control*.
 - If the server has no airport of that code, the one you see goes along with the scenario. If it has one, the session takes that. So when you
-  have changed the airport, press *Use in the session*, in the File menu of its tab, before the scenario: that puts it in the library, too. Or
+  have changed the airport, press *Use in the session*, in the File menu of its tab, before the scenario: that saves it on the server, too. Or
   tick *Keep the airport in the file* in the panel *Scenario*: then the scenario always has its own.
 - *Copy the session's aircraft* makes a new scenario of what flies in the session now. Aircraft that have not joined yet are not in it.
 - A file may be 1 MB. That is far more than a session holds. If a scenario is larger, saving says so, and you make two of it.
@@ -197,7 +202,7 @@ F1 shows the keys of the tab you are in.
 | Both | |
 |---|---|
 | Ctrl+N, Ctrl+O | new, open |
-| Ctrl+S, Ctrl+Shift+S | save, save under a new name |
+| Ctrl+S, Ctrl+Shift+S | save on the server, save as a file on this computer |
 | Ctrl+Z, Ctrl+Shift+Z | undo, redo |
 | Esc | close what is open, stop what is going on |
 

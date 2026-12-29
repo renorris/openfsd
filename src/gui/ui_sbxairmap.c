@@ -747,7 +747,7 @@ static void no_airport(airtab *t, struct nk_rect r)
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, w - 32.0f, 22.0f), z, k->f.f->bold, GW_TEXT, 0);
     (void)edk_wrap(k->cv, k->f.f->small, T(gui_scenario_map_needed_about),
                    b.x + 16.0f, b.y + 36.0f, w - 32.0f, 2, GW_DIM, 1);
-    q = nk_rect(b.x + 16.0f, b.y + 84.0f, 170.0f, 28.0f);
+    q = nk_rect(b.x + 16.0f, b.y + 84.0f, w - 32.0f, 28.0f);
     if (edk_drop_button(k, q, T(gui_scenario_map_choose), EDK_PRIMARY, t->want == 0, T(gui_scenario_map_choose_hint)))
         air_source_menu(t, q);
 }
@@ -767,14 +767,15 @@ static void offer(airtab *t, struct nk_rect r)
     edk *k = &t->k;
     char z[240];
     int n = aed_unnamed(&t->e);
+    const float bw = edk_fit(k, T(gui_scenario_map_not_now), 0, edk_fit(k, T(gui_scenario_map_name_stands), 0, 142.0f));
     (void)text_snprintf(z, sizeof z, TN(gui_scenario_map_unnamed, n), n);
     nk_fill_rect(k->cv, r, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, r, 8.0f, 1.0f, GW_LINE);
-    edk_label(k, nk_rect(r.x + 14.0f, r.y, r.w - 256.0f, r.h), z, k->f.f->ui, GW_TEXT, 0);
-    if (edk_button(k, nk_rect(r.x + r.w - 240.0f, r.y + 6.0f, 150.0f, 28.0f), T(gui_scenario_map_name_stands), EDK_PRIMARY, 1,
+    edk_label(k, nk_rect(r.x + GW_EDGE, r.y, r.w - 3.0f * GW_EDGE - 2.0f * (bw + EDK_GAP), r.h), z, k->f.f->ui, GW_TEXT, 0);
+    if (edk_button(k, nk_rect(r.x + r.w - 2.0f * (bw + EDK_GAP), r.y + 6.0f, bw, 28.0f), T(gui_scenario_map_name_stands), EDK_PRIMARY, 1,
                    T(gui_scenario_map_name_stands_hint)))
         air_name_places(t);
-    if (edk_button(k, nk_rect(r.x + r.w - 84.0f, r.y + 6.0f, 78.0f, 28.0f), T(gui_scenario_map_not_now), EDK_PLAIN, 1, T(gui_scenario_map_not_now_hint)))
+    if (edk_button(k, nk_rect(r.x + r.w - bw - EDK_GAP, r.y + 6.0f, bw, 28.0f), T(gui_scenario_map_not_now), EDK_PLAIN, 1, T(gui_scenario_map_not_now_hint)))
         t->offer = 0;
 }
 
@@ -792,9 +793,11 @@ void air_map(airtab *t, struct nk_rect r)
     } Z[4] = {{"+", T(gui_scenario_map_closer)}, {"-", T(gui_scenario_map_farther)},
               {T(gui_scenario_map_field), T(gui_scenario_map_field_hint)}, {T(gui_scenario_map_all), T(gui_scenario_map_all_hint)}};
     edk *k = &t->k;
-    struct nk_rect zr = nk_rect(r.x + r.w - 72.0f, r.y + r.h - 128.0f, 62.0f, 118.0f), sr = nk_rect(r.x + r.w - 158.0f, r.y + r.h - 38.0f, 78.0f, 28.0f);
-    float ow = r.w - 20.0f < 500.0f ? r.w - 20.0f : 500.0f;
-    struct nk_rect or = nk_rect((float)(int)(r.x + (r.w - ow) / 2.0f), r.y + 10.0f, ow, 40.0f);
+    const float zw = edk_fit(k, Z[3].z, 0, edk_fit(k, Z[2].z, 0, 58.0f)), sw = edk_fit(k, T(gui_scenario_map_show), 1, 78.0f);
+    struct nk_rect zr = nk_rect(r.x + r.w - GW_EDGE - zw - 4.0f, r.y + r.h - GW_EDGE - 118.0f, zw + 4.0f, 118.0f),
+                   sr = nk_rect(zr.x - EDK_GAP - sw, r.y + r.h - GW_EDGE - 28.0f, sw, 28.0f);
+    float ow = r.w - 2.0f * GW_EDGE < 540.0f ? r.w - 2.0f * GW_EDGE : 540.0f;
+    struct nk_rect or = nk_rect((float)(int)(r.x + (r.w - ow) / 2.0f), r.y + GW_EDGE, ow, 40.0f);
     int has = offered(t), i, live = k->f.live && !k->mute.used && k->hold == 0;
     const sbv_view *v = sbc_view(t->c);
     if (r.h < 40.0f)
@@ -839,7 +842,7 @@ void air_map(airtab *t, struct nk_rect r)
     nk_fill_rect(k->cv, zr, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, zr, 8.0f, 1.0f, GW_LINE);
     for (i = 0; i < 4; i++)
-        if (edk_button(k, nk_rect(zr.x + 2.0f, zr.y + 2.0f + 28.5f * (float)i, 58.0f, 28.5f), Z[i].z, EDK_QUIET, 1, Z[i].tip)) {
+        if (edk_button(k, nk_rect(zr.x + 2.0f, zr.y + 2.0f + 28.5f * (float)i, zw, 28.5f), Z[i].z, EDK_QUIET, 1, Z[i].tip)) {
             if (i < 2)
                 sbc_step(t->c, i == 0 ? 1 : -1);
             else

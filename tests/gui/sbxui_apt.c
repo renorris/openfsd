@@ -30,6 +30,7 @@ static void shot(const char *name)
 {
     char z[600];
     CHECK(bn_cut_text() == 0);
+    CHECK(editor_in_line(T(gui_airport_begin_title)));
     CHECK(sbx_apt_kit(sbw_tab_state(bn_w, SBW_AIRPORT))->unsaid == 0); /* every grey button says why */
     if (!others_text)
         CHECK(bn_dots() == 0);
@@ -593,7 +594,128 @@ static void library(void)
     bn_close();
 }
 
-/* The file dialog, and what TWRTrainer's format loses. */
+/* The bytes of a file of this test. */
+static void bytes_of(const char *name, buf *b)
+{
+    char z[600];
+    snprintf(z, sizeof z, "%s/%s", dir, name);
+    buf_init(b, SBX_FILE_MAX);
+    CHECK(gft_read(z, SBX_FILE_MAX, b) == 0);
+}
+
+/* Is there a file of that name, and are these its bytes? */
+static int still(const char *name, const buf *was)
+{
+    buf b;
+    int rc;
+    bytes_of(name, &b);
+    rc = b.len == was->len && memcmp(b.p, was->p, b.len) == 0;
+    buf_free(&b);
+    return rc;
+}
+
+/* Has the server's file the airport with this name? */
+static int on_server(const char *file, const char *name)
+{
+    size_t n = 0;
+    const char *z = desk_shelf(V2_SBX_F_AIRPORT, file, &n);
+    return z != NULL && slice_find(slice_make(z, n), name);
+}
+
+/* Connected, Save puts everything on the server, also what is new or came from this computer. A file is written by "Save as a
+ * file", and by Save when there is no server. */
+static void where_save_goes(void)
+{
+    char z[600];
+    buf was, b;
+    sbx_apt a;
+    int sent, i;
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(desk_apt(1), &b) == 0);
+    snprintf(z, sizeof z, "%s/mine.airport.json", dir);
+    {
+        FILE *f = fopen(z, "wb");
+        CHECK(f != NULL && fwrite(b.p, 1, b.len, f) == b.len);
+        if (f != NULL)
+            fclose(f);
+    }
+    buf_free(&b);
+    bytes_of("mine.airport.json", &was);
+    bn_open(1360, 860, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(3);
+    bn_frames(3);
+    /* a new one */
+    sbw_go(bn_w, SBW_AIRPORT);
+    bn_frames(3);
+    fill(T(gui_airport_begin_draw), "");
+    {
+        bn_text t;
+        CHECK(bn_find("EIDW", 1, 0, &t));
+        bn_click(t.r.x + 4.0f, t.r.y + 4.0f);
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        bn_type("EIYY");
+        bn_key(NK_KEY_TAB);
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        bn_type("53.42 -6.27");
+        bn_key(NK_KEY_ENTER);
+    }
+    CHECK(bn_click_on(T(gui_airport_begin_draw_begin)));
+    CHECK(bn_click_on(T(gui_airport_panel_airport)));
+    fill(T(gui_airport_head_name), "Brand new");
+    sent = desk_sent();
+    CHECK(bn_click_on(T(gui_edit_bar_save)));
+    bn_wait(0.5);
+    CHECK(!sbw_modal(bn_w) && desk_sent() == sent + 1 && strcmp(desk_last(), "(put) airport EIYY") == 0);
+    CHECK(on_server("EIYY", "Brand new") && !ape_dirty(model()) && bn_says(TEXT(T(gui_edit_server_saved), "EIYY")));
+    /* one of this computer, twice: also the second time without a question, and its file stays as it was */
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(doc()->ns == desk_apt(1)->ns);
+    CHECK(bn_click_on(T(gui_edit_bar_file)));
+    CHECK(bn_count(T(gui_edit_menu_save_server)) == 1 && bn_count(T(gui_edit_menu_save)) == 1); /* the button is still called Save */
+    bn_chord(GK_ESC, 0);
+    CHECK(bn_click_on(T(gui_airport_panel_airport)));
+    for (i = 0; i < 2; i++) {
+        fill(T(gui_airport_head_name), i ? "Second change" : "First change");
+        sent = desk_sent();
+        bn_chord('S', GK_MOD_CMD);
+        bn_wait(0.5);
+        CHECK(!sbw_modal(bn_w) && desk_sent() == sent + 1 && strcmp(desk_last(), "(put) airport mine") == 0);
+        CHECK(on_server("mine", i ? "Second change" : "First change") && !ape_dirty(model()));
+        CHECK(still("mine.airport.json", &was));
+    }
+    /* as a file: nothing is sent */
+    fill(T(gui_airport_head_name), "In a file");
+    sent = desk_sent();
+    bn_chord('S', GK_MOD_CMD | GK_MOD_SHIFT);
+    bn_frames(3);
+    CHECK(sbw_modal(bn_w) && bn_sees(T(gui_edit_save_title_airport)));
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    snprintf(z, sizeof z, "%s/beside", dir);
+    bn_type(z);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(read_file("beside.airport.json", &a) == 0 && strcmp(a.name, "In a file") == 0);
+    sbx_apt_free(&a);
+    CHECK(desk_sent() == sent && on_server("mine", "Second change") && still("mine.airport.json", &was));
+    bn_close();
+    /* without a server it goes into the file that it is from */
+    bn_open(1360, 860, 1.0f, "");
+    snprintf(z, sizeof z, "%s/mine.airport.json", dir);
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(bn_click_on(T(gui_airport_panel_airport)));
+    fill(T(gui_airport_head_name), "Here");
+    CHECK(bn_click_on(T(gui_edit_bar_save)));
+    bn_wait(0.5);
+    CHECK(!sbw_modal(bn_w) && !ape_dirty(model()) && !still("mine.airport.json", &was));
+    CHECK(read_file("mine.airport.json", &a) == 0 && strcmp(a.name, "Here") == 0);
+    sbx_apt_free(&a);
+    buf_free(&was);
+    bn_close();
+}
+
 /* An airport with something that cannot be read says so when it opens. */
 static void what_is_told(void)
 {
@@ -616,6 +738,7 @@ static void what_is_told(void)
     bn_close();
 }
 
+/* The file dialog, and what TWRTrainer's format loses. */
 static void files(void)
 {
     char z[600];
@@ -1007,6 +1130,7 @@ void airport_tab(const char *to)
     by_hand();
     unsaved();
     library();
+    where_save_goes();
     files();
     what_is_told();
     problems();

@@ -334,6 +334,18 @@ int gw_button_flat(struct nk_context *ctx, const char *label, struct nk_color c)
     return nk_button_label_styled(ctx, &b, label);
 }
 
+int gw_shut(struct nk_context *ctx, float right, float y, struct nk_color c)
+{
+    const struct nk_user_font *f = ctx->style.font;
+    const float w = gw_text_w(f, "x");
+    const struct nk_rect r = nk_rect(right - 13.0f - w / 2.0f, y, 26.0f, 26.0f);
+    int hit;
+    gw_at(ctx, r);
+    hit = gw_button_flat(ctx, "", c);
+    gw_text(nk_window_get_canvas(ctx), right - w, y + (r.h - f->height) / 2.0f, "x", f, c);
+    return hit;
+}
+
 int gw_button_danger(struct nk_context *ctx, const char *label)
 {
     struct nk_style_button b = ctx->style.button;

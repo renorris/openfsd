@@ -145,6 +145,10 @@ typedef struct ctl_nav {
     size_t nsign;
     int pick_clear;          /* a click on an approach clears the aircraft for it, not only tells it to expect it */
     int pick_open;           /* in it: the procedure whose transitions are shown, 1 the first */
+    char top[12];            /* the field for how high aircraft climb on this departure: what counts now, or what is typed */
+    double top_said;         /* sent then, when it was this: until that changes the field keeps what was typed, for a moment */
+    uint32_t top_ft;
+    int top_by;
     int leg_open;            /* the leg that was clicked, + 1 */
     uint32_t leg_fms;        /* of this plan */
     int leg_new;             /* it was opened just now: all of what is under it has to be in view */

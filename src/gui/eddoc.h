@@ -98,7 +98,7 @@ double edd_next(const edd *d);
  * the tab's own entries of the File menu, before the others (ids from 100);
  * edd_picked gives the one chosen, 0 none. Returns where the free part begins
  * and ends. */
-struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nmore);
+struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nmore, float keep);
 int edd_picked(edd *d);
 /* The rows "On the server" of a panel. id: a field's. */
 void edd_server(edd *d, int id);

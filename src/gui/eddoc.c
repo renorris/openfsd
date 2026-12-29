@@ -24,6 +24,9 @@ enum { ED_LOST = 1, ED_OTHER = 2 }; /* why saving over the file has to be asked 
 
 /* ---- the copy for a crash --------------------------------------------------------------------- */
 
+static float minf(float a, float b) { return a < b ? a : b; }
+static float maxf(float a, float b) { return a > b ? a : b; }
+
 static uint64_t hash_of(const char *p, size_t n)
 {
     uint64_t h = 14695981039346656037ull;
@@ -1175,10 +1178,10 @@ static void show_lost(edd *d)
     sbw_ask(d->w, &q);
 }
 
-struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nmore)
+struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nmore, float keep)
 {
     edk *k = d->k;
-    float x = r.x + 8.0f, y = r.y + 6.0f, h = r.h - 12.0f, right = r.x + r.w - 8.0f, room;
+    float x = r.x + GW_EDGE, y = r.y + 6.0f, h = r.h - 12.0f, right = r.x + r.w - GW_EDGE, room, bw;
     const char *u = d->open ? d->o->label(d->ud, 0) : NULL, *v = d->open ? d->o->label(d->ud, 1) : NULL;
     char tip[EDK_TIP];
     int dirty = d->open && d->o->dirty(d->ud), id, on_line = sbw_can_send(d->w);
@@ -1186,7 +1189,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     struct nk_rect b;
     nk_fill_rect(k->cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, r.x, r.y + r.h - 0.5f, r.x + r.w, r.y + r.h - 0.5f, 1.0f, GW_LINE);
-    b = nk_rect(x, y, 62.0f, h);
+    b = nk_rect(x, y, edk_fit(k, T(gui_edit_bar_file), 1, 62.0f), h);
     if (edk_drop_button(k, b, T(gui_edit_bar_file), EDK_QUIET, 1, NULL)) {
         edk_item it[32];
         size_t n = 0;
@@ -1206,23 +1209,25 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
 #undef ITEM
         edk_menu(k, OWNER_FILE, b, it, n, 240.0f);
     }
-    x += 68.0f;
+    x += b.w + EDK_GAP;
+    bw = maxf(edk_fit(k, T(gui_edit_bar_undo), 0, 54.0f), edk_fit(k, T(gui_edit_bar_redo), 0, 54.0f));
     if (u != NULL)
         (void)text_snprintf(tip, sizeof tip, T(gui_edit_bar_undo_tip), u);
-    if (edk_button(k, nk_rect(x, y, 54.0f, h), T(gui_edit_bar_undo), EDK_QUIET, u != NULL, u != NULL ? tip : T(gui_edit_bar_undo_nothing)))
+    if (edk_button(k, nk_rect(x, y, bw, h), T(gui_edit_bar_undo), EDK_QUIET, u != NULL, u != NULL ? tip : T(gui_edit_bar_undo_nothing)))
         undo(d, 0);
-    x += 56.0f;
+    x += bw + 2.0f;
     if (v != NULL)
         (void)text_snprintf(tip, sizeof tip, T(gui_edit_bar_redo_tip), v);
-    if (edk_button(k, nk_rect(x, y, 54.0f, h), T(gui_edit_bar_redo), EDK_QUIET, v != NULL, v != NULL ? tip : T(gui_edit_bar_redo_nothing)))
+    if (edk_button(k, nk_rect(x, y, bw, h), T(gui_edit_bar_redo), EDK_QUIET, v != NULL, v != NULL ? tip : T(gui_edit_bar_redo_nothing)))
         undo(d, 1);
-    x += 66.0f;
-    right -= 64.0f;
-    if (edk_button(k, nk_rect(right, y, 64.0f, h), T(gui_edit_bar_save), dirty ? EDK_PRIMARY : EDK_PLAIN, can_save,
+    x += bw + 12.0f;
+    bw = edk_fit(k, T(gui_edit_bar_save), 0, 64.0f);
+    right -= bw;
+    if (edk_button(k, nk_rect(right, y, bw, h), T(gui_edit_bar_save), dirty ? EDK_PRIMARY : EDK_PLAIN, can_save,
                    !can_save ? T(gui_edit_bar_save_tip_saved) : on_line ? T(gui_edit_bar_save_tip_server) : T(gui_edit_bar_save_tip)))
         (void)edd_save(d);
     /* What is open, and whether it is safe: set apart from the buttons, and always as wide. */
-    room = r.w < 1000.0f ? 300.0f : 420.0f;
+    room = minf(r.w < 1000.0f ? 300.0f : 420.0f, maxf(right - keep - x - 10.0f, 100.0f));
     if (d->open) {
         char state[240], first_part[100];
         const char *z = d->name[0] ? d->name : is_airport(d) ? T(gui_edit_bar_new_airport) : T(gui_edit_bar_new_scenario);
@@ -1251,7 +1256,8 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         room -= 16.0f;
         sw = gw_text_w(k->f.f->small, state) + 12.0f;
         nw = gw_text_w(k->f.f->bold, z) + 1.0f;
-        nw = nw < room - sw ? nw : room - sw;
+        sw = minf(sw, room * 0.7f);
+        nw = minf(nw, room - sw);
         edk_label(k, nk_rect(x, y, nw, h), z, k->f.f->bold, GW_TEXT, 0);
         b = nk_rect(x + nw + 10.0f, y + 1.0f, sw, h);
         if (bad[0] + bad[1] > 0 && edk_over(k, b))
@@ -1286,7 +1292,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         if (d->down)
             say(d, SBW_NOTE, T(gui_edit_server_fetching), d->down_name);
     }
-    return nk_rect(x, r.y, right - 8.0f - x, r.h);
+    return nk_rect(x, r.y, right - x, r.h);
 }
 
 int edd_picked(edd *d) { return edk_picked(d->k, OWNER_FILE); }
@@ -1301,7 +1307,7 @@ float edd_offer(edd *d, struct nk_rect r)
 {
     edk *k = d->k;
     char name[FL_NAME], age[100], z[FL_NAME + 400];
-    float h = 44.0f;
+    float h = 44.0f, bw = maxf(edk_fit(k, T(gui_edit_left_back), 0, 104.0f), edk_fit(k, T(gui_edit_left_drop), 0, 104.0f)), left;
     if (!eds_offer(&d->save, name, sizeof name, age, sizeof age))
         return 0.0f;
     if (name[0])
@@ -1311,11 +1317,12 @@ float edd_offer(edd *d, struct nk_rect r)
     nk_fill_rect(k->cv, nk_rect(r.x, r.y, r.w, h), 0.0f, GW_CARD);
     nk_fill_rect(k->cv, nk_rect(r.x, r.y, 3.0f, h), 0.0f, GW_WARN);
     nk_stroke_line(k->cv, r.x, r.y + h - 0.5f, r.x + r.w, r.y + h - 0.5f, 1.0f, GW_LINE);
-    edk_label(k, nk_rect(r.x + 16.0f, r.y, r.w - 250.0f, h), z, k->f.f->ui, GW_TEXT, 0);
-    edk_tip(k, nk_rect(r.x + 16.0f, r.y, r.w - 250.0f, h), z);
-    if (edk_button(k, nk_rect(r.x + r.w - 116.0f, r.y + 8.0f, 104.0f, 28.0f), T(gui_edit_left_back), EDK_PRIMARY, 1, T(gui_edit_left_back_tip)))
+    left = r.x + r.w - GW_EDGE - 2.0f * bw - EDK_GAP;
+    edk_label(k, nk_rect(r.x + GW_EDGE, r.y, left - r.x - 2.0f * GW_EDGE, h), z, k->f.f->ui, GW_TEXT, 0);
+    edk_tip(k, nk_rect(r.x + GW_EDGE, r.y, left - r.x - 2.0f * GW_EDGE, h), z);
+    if (edk_button(k, nk_rect(left + bw + EDK_GAP, r.y + 8.0f, bw, 28.0f), T(gui_edit_left_back), EDK_PRIMARY, 1, T(gui_edit_left_back_tip)))
         when_safe(d, EDD_LEFT);
-    if (edk_button(k, nk_rect(r.x + r.w - 226.0f, r.y + 8.0f, 104.0f, 28.0f), T(gui_edit_left_drop), EDK_PLAIN, 1, NULL)) {
+    if (edk_button(k, nk_rect(left, r.y + 8.0f, bw, 28.0f), T(gui_edit_left_drop), EDK_PLAIN, 1, NULL)) {
         sbw_question q;
         memset(&q, 0, sizeof q);
         q.title = T(gui_edit_left_drop_title);

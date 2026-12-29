@@ -31,6 +31,8 @@
 static const char *shots;
 static sbx_apt apt;
 
+static ctl *tab(void) { return sbw_tab_state(bn_w, SBW_CONTROL); }
+
 static void shot(const char *name)
 {
     char z[600];
@@ -99,10 +101,11 @@ static void tidy(const char *shot_name)
 
 static void clean(const char *name)
 {
-    int cut = bn_cut_text(), crossed = bn_crossed();
-    if (cut || crossed)
-        printf("%s: %d cut, %d crossed\n", name, cut, crossed);
-    CHECK(cut == 0 && crossed == 0);
+    /* the pages; for the panel there is a part of its own */
+    int cut = bn_cut_text(), crossed = bn_crossed(), even = tab()->desk == DESK_SHUT || control_in_line();
+    if (cut || crossed || !even)
+        printf("%s: %d cut, %d crossed%s\n", name, cut, crossed, even ? "" : ", not in line");
+    CHECK(cut == 0 && crossed == 0 && even);
     tidy(name);
     shot(name);
 }
@@ -112,8 +115,6 @@ static int owner_only(const char *path)
     struct stat st;
     return stat(path, &st) == 0 && (st.st_mode & 077) == 0;
 }
-
-static ctl *tab(void) { return sbw_tab_state(bn_w, SBW_CONTROL); }
 
 typedef struct { float x, y; } px;
 
@@ -169,6 +170,29 @@ static void import_done(void)
     }
     CHECK(!ctl_nav_busy(tab()));
     bn_wait(0.5);
+}
+
+static void away(void) /* the mouse, to where nothing is */
+{
+    bn_move(500.0f, 500.0f);
+    bn_frames(3);
+}
+
+/* Every place to import from has its button: this is the one of that path. 1 when all of it is done by this one click. */
+static int import_from(const char *path)
+{
+    const char *label = bn_fill(T(gui_sweatbox_navdata_import), "XXDB");
+    bn_text row, x;
+    int i;
+    bn_frames(1);
+    CHECK(bn_find(path, 1, 0, &row));
+    for (i = 0; bn_find(label, 1, i, &x) && fabsf(x.r.y - row.r.y) > 4.0f; i++) {}
+    CHECK(bn_find(label, 1, i, &x));
+    if (!bn_find(label, 1, i, &x))
+        return 0;
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    import_done();
+    return tab()->nav->done[0] != '\0' && strcmp(tab()->nav->path, path) == 0;
 }
 
 static void hear(void *ctx, const char *line) { gw_copy(ctx, 400, line); }
@@ -235,8 +259,7 @@ static void pages(void)
     CHECK(bn_sees("2601") && bn_says(bn_fill(T(gui_sweatbox_navdata_expired), "2026-02-18")) && bn_says(T(gui_sweatbox_navdata_expired_text)));
     CHECK(desk_sent() == 0);
     clean("read");
-    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
-    import_done();
+    CHECK(import_from(XPLANE));
     bn_wait(1.0);
     CHECK(strcmp(desk_last(), "navdata XXDB 2601") == 0 && strcmp(s->navdata, "XXDB 2601") == 0);
     CHECK(desk_shelf(V2_SBX_F_NAVDATA, "XXDB 2601", &n) != NULL && n > 1000u);
@@ -281,8 +304,7 @@ static void pages(void)
     /* data that says it may be passed on can be shared, with a question before */
     sbw_drop(bn_w, ARINC);
     import_done();
-    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
-    import_done();
+    CHECK(import_from(ARINC));
     bn_wait(1.0);
     on_row("XXDB 2601", 1);
     clean("arinc");
@@ -305,8 +327,7 @@ static void pages(void)
     bn_frames(3);
     import_done();
     CHECK(strcmp(tab()->nav->path, ARINC) == 0);
-    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
-    import_done();
+    CHECK(import_from(ARINC));
     bn_wait(1.0);
     CHECK(desk_session[0].navdata[0] != '\0');
     /* one that is kept, sent again over a slow line: its row says how far that is */
@@ -318,6 +339,7 @@ static void pages(void)
     CHECK(bn_click_on(T(gui_sweatbox_desk_use)));
     bn_wait(0.5);
     CHECK(bn_says(bn_fill(T(gui_sweatbox_desk_sending), "XXDB 2601", 0)) && s->navdata[0] == '\0');
+    CHECK(bn_says(T(gui_sweatbox_off_sending))); /* its button is still there, but grey */
     clean("sending");
     desk_full = 0;
     bn_wait(1.5);
@@ -376,8 +398,7 @@ static void pages(void)
     sent = desk_sent();
     sbw_drop(bn_w, XPLANE);
     import_done();
-    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
-    import_done();
+    CHECK(import_from(XPLANE));
     bn_wait(1.0);
     CHECK(desk_sent() == sent && bn_says(T(gui_sweatbox_navdata_not_sent)) && !bn_says(T(gui_sweatbox_navdata_private)));
     clean("watching");
@@ -390,6 +411,150 @@ static void pages(void)
     CHECK(bn_says(T(gui_sweatbox_navdata_server_old)));
     clean("old-server");
     bn_close();
+}
+
+/* A copy of the ARINC 424 file, `times` as long, with another cycle in it. */
+static void other_file(const char *path, int times, const char *cycle)
+{
+    static char z[64 * 1024];
+    FILE *f = fopen(ARINC, "rb");
+    size_t n = f != NULL ? fread(z, 1, sizeof z, f) : 0, i;
+    CHECK(n > 0 && n < sizeof z);
+    if (f != NULL)
+        (void)fclose(f);
+    for (i = 0; i + 4u < n; i++)
+        if (memcmp(z + i, "2601", 4) == 0)
+            memcpy(z + i, cycle, 4);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f == NULL)
+        return;
+    while (times > 0 && fwrite(z, 1, n, f) == n)
+        times--;
+    CHECK(times == 0);
+    CHECK(fclose(f) == 0);
+}
+
+static void world(int closed);
+
+/* The page in every state that it can be in, at each width: its rows end where those of the other pages do, their buttons stand in one
+ * column, and nothing is cut off. */
+static void states(int w, int h, float scale)
+{
+    char name[48], deep[600], big[620], old[620], dir[600];
+    ctl_nav *n;
+    int i;
+    snprintf(dir, sizeof dir, "%s/navdata", getenv("HOME"));
+    (void)plat_remove_tree(dir);
+    snprintf(deep, sizeof deep, "%s/%s", getenv("HOME"), "a folder with a name that is as long as they are in a library of games");
+    (void)plat_mkdir(deep);
+    snprintf(big, sizeof big, "%s/large file.txt", deep);
+    snprintf(old, sizeof old, "%s/old.txt", getenv("HOME"));
+    other_file(big, 1500, "2601");
+    other_file(old, 1, "2512");
+    bn_open(w, h, scale, "");
+#define STATE(what) (snprintf(name, sizeof name, "page-%d-%s", w, what), bn_move(80.0f, (float)h - 120.0f), bn_frames(3), clean(name))
+    /* no session, and a session without an airport: what comes first */
+    desk_reset();
+    desk_scene(0);
+    desk_current = 0;
+    desk_sessions = 0;
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(0.5);
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    CHECK(bn_says(T(gui_sweatbox_navdata_no_session)));
+    STATE("no-session");
+    session(1.0);
+    desk_current = 1;
+    desk_session[0].icao[0] = desk_session[0].airport[0] = '\0';
+    desk_tell();
+    bn_wait(1.0);
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    CHECK(bn_says(T(gui_sweatbox_navdata_no_airport)));
+    STATE("no-airport");
+    CHECK(bn_find(T(gui_sweatbox_desk_nav_airports), 1, 1, NULL)); /* the way there, beside the one in the list of pages */
+    session(1.0);
+    desk_tell();
+    bn_wait(1.0);
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    n = tab()->nav;
+    /* nothing is imported, and there is no X-Plane */
+    CHECK(n->nsource == 0 && bn_says(T(gui_sweatbox_navdata_no_source)) && bn_says(bn_fill(T(gui_sweatbox_navdata_session_none), "XXDB")));
+    CHECK(bn_sees(bn_ask(T(gui_sweatbox_navdata_choose))) && bn_says(T(gui_sweatbox_navdata_drop)));
+    STATE("none");
+    /* an error */
+    sbw_drop(bn_w, "tests/fixtures/sweatbox/nav/gen.py");
+    import_done();
+    CHECK(nvi_state(n->imp) == NVI_FAILED && bn_says(nvi_why(n->imp)));
+    STATE("error");
+    /* it is read, which can be stopped; and its path is too long: the end of that is what matters */
+    sbw_drop(bn_w, big);
+    bn_frames(1);
+    CHECK(nvi_state(n->imp) == NVI_READING && bn_sees(T(gui_sweatbox_navdata_stop)) && bn_sees_like(bn_fill(T(gui_sweatbox_navdata_reading), 0)));
+    CHECK(bn_sees("/large file.txt"));
+    snprintf(name, sizeof name, "page-%d-reading", w);
+    clean(name);
+    import_done(); /* a picture takes longer than that */
+    sbw_drop(bn_w, big);
+    bn_frames(1);
+    CHECK(bn_click_on(T(gui_sweatbox_navdata_stop)));
+    bn_frames(2);
+    CHECK(!ctl_nav_busy(tab()) && nvi_state(n->imp) == NVI_NONE && !bn_sees(T(gui_sweatbox_navdata_stop)));
+    /* imported, with one click from a place that was not the chosen one; the mouse on each row brings the rest up */
+    sbw_drop(bn_w, old);
+    import_done();
+    sbw_drop(bn_w, XPLANE);
+    import_done();
+    STATE("read");
+    CHECK(import_from(old));
+    bn_wait(1.0);
+    CHECK(strcmp(n->done, "XXDB 2512") == 0 && strcmp(desk_session[0].navdata, "XXDB 2512") == 0 && n->from == NAV_OWN);
+    STATE("imported");
+    for (i = 0; i < 2; i++) {
+        on_row("XXDB 2512", i);
+        CHECK(bn_sees(T(gui_sweatbox_desk_airports_in_use)) && bn_sees(i == 0 ? T(gui_sweatbox_navdata_remove) : T(gui_sweatbox_desk_delete)));
+        snprintf(name, sizeof name, "page-%d-imported-row-%d", w, i);
+        clean(name);
+    }
+    /* the session flies by another account's, and what this computer has is of an older cycle */
+    world(1);
+    bn_wait(1.0);
+    CHECK(n->from == NAV_OTHER_CYCLE && bn_says(bn_fill(T(gui_sweatbox_navdata_map_other), "2512")));
+    STATE("older");
+    for (i = 0; i < 2; i++) {
+        on_row("XXDB 2512", i);
+        CHECK(bn_sees(i == 0 ? T(gui_sweatbox_navdata_remove) : T(gui_sweatbox_desk_delete)));
+        snprintf(name, sizeof name, "page-%d-older-row-%d", w, i);
+        clean(name);
+    }
+    /* an X-Plane is there, with data of its own and data that was added: a place each below what was used last, and what it is at the
+     * end of its row */
+    for (i = 0; i < 4; i++) {
+        static const char *const IN[4] = {"", "/Custom Data", "/Resources", "/Resources/default data"};
+        snprintf(dir, sizeof dir, "%s/X-Plane 12%s", getenv("HOME"), IN[i]);
+        CHECK(plat_mkdir(dir) == 0);
+        if (i == 0 || i == 2)
+            continue;
+        snprintf(big, sizeof big, "%s/earth_fix.dat", dir);
+        other_file(big, 1, "2601");
+    }
+    n->looked = n->nsource = 0;
+    n->path[0] = '\0';
+    bn_frames(3);
+    CHECK(n->nsource == 3 && bn_sees(T(gui_sweatbox_navdata_source_last)) && bn_sees("/X-Plane 12/Custom Data") && bn_sees("/X-Plane 12/Resources/default data"));
+    CHECK(bn_sees(T(gui_sweatbox_navdata_source_own)) && bn_sees(T(gui_sweatbox_navdata_source_came)));
+    STATE("found");
+#undef STATE
+    bn_close();
+    snprintf(dir, sizeof dir, "%s/X-Plane 12", getenv("HOME"));
+    (void)plat_remove_tree(dir);
+    snprintf(dir, sizeof dir, "%s/navdata", getenv("HOME"));
+    (void)plat_remove_tree(deep);
+    (void)remove(old);
+    (void)plat_remove_tree(dir);
 }
 
 /* The invented world as the session's data, which the server sends (closed: does not). */
@@ -462,12 +627,6 @@ static void press_part(const char *z)
     bn_frames(3);
 }
 
-static void away(void) /* the mouse, to where nothing is */
-{
-    bn_move(500.0f, 500.0f);
-    bn_frames(3);
-}
-
 /* An arrival: from the list of arrivals to the approach, each looked at before it is given. */
 static void arrival(void)
 {
@@ -492,7 +651,7 @@ static void arrival(void)
     bn_frames(3);
     CHECK(bn_click_on("28L"));
     bn_frames(3);
-    CHECK(bn_sees("LUMI2R") && bn_sees("ROSD1N"));
+    CHECK(bn_sees("LUMI2R") && bn_sees("ROSD1N") && !bn_sees(T(gui_sweatbox_plan_top))); /* that is for departures */
     hover_text("LUMI2R");
     CHECK(n->try_is == 1 && strcmp(n->try_line, "star lumi2r 28l") == 0 && bn_sees("DB501") && desk_sent() == 0);
     clean("look");
@@ -504,7 +663,7 @@ static void arrival(void)
     away();
     f = sbxc_fms(sbw_box(bn_w), tab()->sel);
     CHECK(f != NULL && strcmp(f->star, "LUMI2R") == 0 && n->pick == PICK_NONE);
-    CHECK(bn_says(T(gui_sweatbox_plan_on_plan)) && bn_sees(bn_fill(T(gui_sweatbox_plan_star_from), "LUMI2R", "LUMIX")) && bn_sees("FL070"));
+    CHECK(bn_says(T(gui_sweatbox_plan_on_plan)) && bn_sees("LUMI2R") && bn_sees("FL070"));
     clean("star");
     /* the approach that comes: it is only told; then it is cleared for it */
     CHECK(bn_click_on(T(gui_sweatbox_plan_no_approach)));
@@ -870,6 +1029,64 @@ static void gliding(void)
     bn_close();
 }
 
+/* The field for the top altitude, at the right of its label; the click selects what is in it. */
+static void in_top_field(const char *type)
+{
+    bn_text x;
+    int i;
+    CHECK(bn_find(T(gui_sweatbox_plan_top), 1, 0, &x));
+    bn_click(x.r.x + 160.0f, x.r.y + 5.0f);
+    bn_frames(3);
+    CHECK(sbw_focused(bn_w) == EDIT_TOP);
+    if (type[0] != '\0')
+        bn_type(type);
+    else
+        for (i = 0; i < 8; i++)
+            bn_key(NK_KEY_BACKSPACE);
+    bn_frames(2);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.5);
+}
+
+/* How high aircraft climb on the departure, in the list of departures: what counts and why, and Enter sets it for all on it. */
+static void top_altitude(void)
+{
+    const v2_sbx_aircraft *a = ctl_sel(tab());
+    ctl_nav *n = tab()->nav;
+    char was[12];
+    int sent0, by = a->sid_top_by;
+    uint32_t ft = a->sid_top;
+    CHECK(a->on_ground && ft > 0 && (by == V2_SBX_TOP_PATH || by == V2_SBX_TOP_AIRPORT));
+    CHECK(!bn_sees(T(gui_sweatbox_plan_top))); /* only while a departure is chosen */
+    press_part(bn_fill(T(gui_sweatbox_plan_sid_to), "LUMI1A", "LUMIX"));
+    CHECK(n->pick == PICK_SID && bn_sees(T(gui_sweatbox_plan_top)));
+    snprintf(was, sizeof was, "%u", (unsigned)ft);
+    CHECK(strcmp(n->top, was) == 0 && bn_sees(by == V2_SBX_TOP_PATH ? T(gui_sweatbox_plan_top_path) : T(gui_sweatbox_plan_top_airport)));
+    away();
+    clean("top-first");
+    in_top_field("9000");
+    a = ctl_sel(tab());
+    CHECK(sent_like("topalt lumi 9000") && a->sid_top == 9000u && a->sid_top_by == V2_SBX_TOP_SET);
+    CHECK(n->pick == PICK_SID && strcmp(n->top, "9000") == 0 && bn_sees(T(gui_sweatbox_plan_top_set)) && sbw_focused(bn_w) != EDIT_TOP);
+    away();
+    clean("top-set");
+    sent0 = desk_sent();
+    in_top_field("9000"); /* that is what it is */
+    CHECK(desk_sent() == sent0);
+    in_top_field("high");
+    CHECK(desk_sent() == sent0 && bn_says(T(gui_sweatbox_aircraft_bad_altitude)));
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.5);
+    if (n->pick != PICK_SID)
+        press_part(bn_fill(T(gui_sweatbox_plan_sid_to), "LUMI1A", "LUMIX"));
+    CHECK(strcmp(n->top, "9000") == 0); /* what was wrong is gone with the field */
+    in_top_field("");
+    a = ctl_sel(tab());
+    CHECK(sent_like("topalt lumi off") && a->sid_top == ft && a->sid_top_by == by && strcmp(n->top, was) == 0);
+    press_part(bn_fill(T(gui_sweatbox_plan_sid_to), "LUMI1A", "LUMIX"));
+    CHECK(n->pick == PICK_NONE);
+}
+
 /* On the ground: a departure and its line, before it moves; and in a session whose data is somebody else's. */
 static void departure(void)
 {
@@ -891,6 +1108,7 @@ static void departure(void)
     CHECK(sent_like("*: sid lumi1a.lumix 28r"));
     away();
     clean("sid");
+    top_altitude();
     CHECK(desk_navdata("XXDB 2601", 1) == 0);
     bn_wait(1.0);
     CHECK(n->from == NAV_NOWHERE && n->set == NULL && sbxc_nav(sbw_box(bn_w)) == SBXC_NAVDATA_PRIVATE);
@@ -1149,6 +1367,9 @@ void navigation_pictures(const char *to)
 static void all_of_it(void)
 {
     pages();
+    states(1360, 1000, 1.0f);
+    states(900, 700, 1.0f);
+    states(1700, 1100, 1.5f);
     arrival(); /* these three in one window */
     clicks();
     departure();

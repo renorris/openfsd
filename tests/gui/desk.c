@@ -516,6 +516,8 @@ static void from_sim(void)
         o->waits_s = a->waits == SBX_WAITS_NO ? -1 : (int32_t)a->waits_s;
         gw_copy(o->behind, sizeof o->behind, a->behind);
         o->cleared_land = a->cleared_land != 0;
+        o->sid_top = (uint32_t)whole(a->sid_top);
+        o->sid_top_by = (uint8_t)a->sid_top_by;
         gw_copy(o->contact, sizeof o->contact, a->contact);
     }
 }
@@ -1108,8 +1110,8 @@ static const actor cast[] = {
     {"BAW837", "A20N", 'J', 'L', 'I', SBX_ST_PARKED, -2050, -540, 240, 0, 273, 0, "Parked at 104", "", "", "", "104"},
     {"EIN45P", "AT76", 'T', 'L', 'I', SBX_ST_POSITION, 4900, 2600, 240, 0, 273, 0, "Lined up on 28R", "Waiting for takeoff clearance", "28R", "", "28R"},
     {"EIABC", "C172", 'P', 'S', 'V', SBX_ST_DOWNWIND, 2000, 9300, 1240, 92, 93, 0, "Left downwind 28R", "Touch and go", "28R", "", ""},
-    {"EIDEF", "PA28", 'P', 'S', 'V', SBX_ST_FINAL, 13500, 2600, 760, 71, 273, -480, "Final 28R, 1.4 nm", "Full stop", "28R", "", ""},
-    {"DLH4WN", "A321", 'J', 'L', 'I', SBX_ST_FINAL, 42000, 2600, 2150, 158, 273, -760, "Final 28R, 6.1 nm", "Full stop", "28R", "", ""},
+    {"EIDEF", "PA28", 'P', 'S', 'V', SBX_ST_FINAL, 13500, 2600, 760, 71, 273, -480, "Final 28R, cleared to land", "Full stop", "28R", "", ""},
+    {"DLH4WN", "A321", 'J', 'L', 'I', SBX_ST_FINAL, 42000, 2600, 2150, 158, 273, -760, "Final 28R, not cleared to land", "Full stop", "28R", "", ""},
     {"AFR61JK", "A318", 'J', 'L', 'I', SBX_ST_CLEAR, -3000, 2250, 240, 0, 183, 0, "Clear of 28R on E", "Waiting for taxi instructions", "", "", "E"},
     {"UAE161", "B77W", 'J', 'H', 'I', SBX_ST_DEPARTING, -14000, 3400, 2900, 187, 281, 2350, "Climbing out", "Climb 5000", "28R", "", ""},
     {"EIN9KR", "A320", 'J', 'L', 'I', SBX_ST_FOLLOW, 700, 1700, 240, 0, 93, 0, "Waiting behind RYR4CX", "Taxi to 28R via K A G", "28R", "", "A"},
@@ -1181,6 +1183,12 @@ void desk_scene(int n)
         a->vs_fpm = c->vs;
         a->on_ground = c->alt == 240;
         a->st = (uint8_t)c->st;
+        if (c->st == SBX_ST_FINAL && c->rules == 'V')
+            a->cleared_land = 1;
+        else if (c->st == SBX_ST_FINAL) { /* it is far out, and waits for that: what only the server can say */
+            a->waits = V2_SBX_WAITS_YOU;
+            a->waits_s = 1791;
+        }
         gw_copy(a->status, sizeof a->status, c->status);
         gw_copy(a->todo, sizeof a->todo, c->todo);
         gw_copy(a->runway, sizeof a->runway, c->runway);

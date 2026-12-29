@@ -23,11 +23,47 @@
 
 static const char *shots;
 
+/* The buttons and fields of the list, the panel, and the pages are in line. */
+static int in_line(const ctl *t)
+{
+    const struct nk_rect all = bn_window();
+    const float top = 41.0f, h = all.h - top;
+    const sbv_view *v = sbc_view(t->c);
+    if (t->desk != DESK_SHUT) {
+        const float nav = t->desk_nav, w = fminf(all.w - nav - 48.0f, 760.0f);
+        return bn_ragged(nk_rect(0, top, nav, h), GW_EDGE) == 0 && bn_ragged(nk_rect(nav + (float)(int)((all.w - nav - w) / 2.0f), top, w, h), 0.0f) == 0;
+    }
+    return bn_ragged(nk_rect(0, top, v->x, h - 40.0f), GW_EDGE) == 0 && bn_ragged(nk_rect(v->x + v->w, top, all.w - v->x - v->w, h - 40.0f), GW_EDGE) == 0;
+}
+
+int control_in_line(void)
+{
+    const ctl *t = bn_w != NULL && sbw_tab_shown(bn_w) == SBW_CONTROL ? sbw_tab_state(bn_w, SBW_CONTROL) : NULL;
+    /* in another language a word may be too long for its column: then the choices share the row by their words */
+    return t == NULL || text_lang_now != 0 || sbw_modal(bn_w) || in_line(t);
+}
+
+/* The rows of an editor's panel, and of its cards to begin with, stand in equal columns between equal margins. */
+int editor_in_line(const char *begin_title)
+{
+    const struct nk_rect all = bn_window();
+    const float side = all.w < 1100.0f ? 300.0f : 330.0f;
+    if (sbw_modal(bn_w))
+        return 1;
+    if (bn_find(begin_title, 1, 0, NULL))
+        return bn_ragged(nk_rect((float)(int)((all.w - 560.0f) / 2.0f), 100.0f, 560.0f, all.h - 130.0f), 16.0f) == 0;
+    return bn_ragged(nk_rect(all.w - side, 118.0f, side, all.h - 144.0f), GW_EDGE) == 0;
+}
+
 static void shot(const char *name)
 {
     char z[600];
     const ctl *t = bn_w != NULL && sbw_tab_shown(bn_w) == SBW_CONTROL ? sbw_tab_state(bn_w, SBW_CONTROL) : NULL;
+    int even = control_in_line();
     CHECK(t == NULL || t->unsaid == 0); /* every grey button says why */
+    CHECK(even);
+    if (!even)
+        printf("  in %s\n", name);
     if (shots == NULL)
         return;
     snprintf(z, sizeof z, "%.500s/%.80s.png", shots, name);
@@ -233,6 +269,9 @@ static void control(int w, int h, float scale, int n)
     bn_frames(8);
 }
 
+static const char *cmd_line(void) { return ((ctl *)sbw_tab_state(bn_w, SBW_CONTROL))->line; }
+static ctl *tab(void) { return sbw_tab_state(bn_w, SBW_CONTROL); }
+
 /* The number behind a heading of the list, -1: there is no such heading. */
 static int headed(const char *heading)
 {
@@ -258,12 +297,163 @@ static void from_menu(const char *words)
     bn_key(NK_KEY_ENTER);
 }
 
+static void heard(void *ctx, const char *line) { gw_copy(ctx, 400, line); }
+
+/* How far the aircraft selected is from the middle of what can be seen of the map, between the list and the panel. */
+static double off_middle(void)
+{
+    const sbv_view *v = sbc_view(tab()->c);
+    const ctl_pose *p = ctl_pose_of(tab(), tab()->sel);
+    double x, y;
+    CHECK(p != NULL && v->x >= 300.0f && v->x + v->w <= 1060.5f);
+    if (p == NULL)
+        return 1e9;
+    sbv_screen(v, sbc_xy(tab()->c, p->at), &x, &y);
+    return hypot(x - (double)(v->x + v->w / 2.0f), y - (double)(v->y + v->h / 2.0f));
+}
+
+/* The row of an aircraft in the list, not on its name: that can be on the map, too. */
+static void click_row(const char *cs)
+{
+    bn_text x;
+    int i, row = 0;
+    for (i = 0; !row && bn_find(cs, 1, i, &x); i++)
+        row = x.r.x < 100.0f;
+    CHECK(row);
+    if (row)
+        bn_click(x.r.x + 150.0f, x.r.y + 6.0f);
+}
+
+/* A click on an aircraft's row: it is selected, and goes to the middle of the map. */
+static void test_row(void)
+{
+    const sbv_view *v;
+    double ppf;
+    bn_text x;
+    int n, i;
+    control(1360, 860, 1.0f, 16);
+    v = sbc_view(tab()->c);
+    ppf = v->ppf;
+    /* on the map, though not under the panel; far outside of it; and a parked one */
+    click_row("RYR4CX");
+    bn_wait(0.05);
+    CHECK(tab()->sel == desk_find("RYR4CX")->session && off_middle() > 30.0); /* one sees where it goes */
+    bn_wait(0.5);
+    CHECK(off_middle() < 3.0);
+    click_row("EIABC");
+    bn_wait(0.5);
+    CHECK(tab()->sel == desk_find("EIABC")->session && off_middle() < 12.0); /* it flies on */
+    click_row("EIDEF");
+    bn_wait(0.5);
+    CHECK(off_middle() < 12.0 && v->ppf == ppf); /* how much is seen stays */
+    /* once: then the map is the user's again, until the next click there, on the same row too */
+    bn_drag(700.0f, 600.0f, 520.0f, 500.0f);
+    bn_wait(1.0);
+    CHECK(off_middle() > 150.0);
+    click_row("EIDEF");
+    bn_wait(0.5);
+    CHECK(off_middle() < 2.0 && v->ppf == ppf);
+    /* the button of a row is a command, and leaves the map alone */
+    bn_drag(700.0f, 600.0f, 520.0f, 500.0f);
+    n = desk_sent();
+    ppf = v->cx;
+    for (i = 0; bn_find(take_off("EIN45P"), 1, i, &x) && x.r.x > 300.0f; i++) {}
+    bn_click(x.r.x + 4.0f, x.r.y + 4.0f);
+    bn_wait(0.5);
+    CHECK(desk_sent() == n + 1 && strstr(desk_last(), ": cto") != NULL && v->cx == ppf && tab()->sel == desk_find("EIDEF")->session);
+    /* while a line asks for another aircraft its row only names it */
+    click_row("EIN9KR");
+    bn_wait(0.5);
+    CHECK(off_middle() < 2.0);
+    ctl_write(tab(), "giveway ");
+    bn_wait(0.2);
+    ppf = v->cx;
+    click_row("RYR4CX");
+    bn_wait(0.5);
+    CHECK(v->cx == ppf && tab()->sel == desk_find("EIN9KR")->session && strcmp(cmd_line(), "giveway ryr4cx") == 0);
+    /* a way that is being drawn is kept for its aircraft */
+    ctl_write(tab(), "taxi a");
+    bn_wait(0.2);
+    click_row("RYR4CX");
+    bn_wait(0.5);
+    CHECK(tab()->sel == desk_find("RYR4CX")->session && cmd_line()[0] == '\0' && off_middle() < 2.0);
+    click_row("EIN9KR");
+    bn_wait(0.5);
+    CHECK(strcmp(cmd_line(), "taxi a") == 0 && off_middle() < 2.0);
+    ctl_write(tab(), "");
+    /* on the map a click selects, and nothing moves */
+    ppf = v->cx;
+    ctl_select(tab(), desk_find("RYR4CX")->session, 1);
+    bn_wait(0.5);
+    CHECK(v->cx == ppf);
+    /* from very close: on the ground it stays so; one in the air has a mile around it, as with a click on the pointer at the map's edge */
+    bn_move(680.0f, 400.0f);
+    bn_wheel(12.0f);
+    bn_wait(0.3);
+    ppf = v->ppf;
+    CHECK((double)v->w / ppf < 0.9 * 6076.12);
+    click_row("EIN9KR");
+    bn_wait(0.5);
+    CHECK(v->ppf == ppf && off_middle() < 2.0);
+    ctl_select(tab(), desk_find("EIABC")->session, 1); /* it is not in view: a pointer at the edge goes there */
+    bn_wait(0.5);
+    CHECK(v->ppf == ppf && bn_sees_like(bn_fill(T(gui_sweatbox_map_away), "EIABC", "*")));
+    ctl_select(tab(), desk_find("EIN9KR")->session, 1);
+    click_row("EIABC");
+    bn_wait(0.5);
+    CHECK(v->ppf < ppf && fabs((double)v->h / v->ppf - 6076.12) < 700.0 && off_middle() < 2.0);
+    bn_close();
+}
+
+/* One that comes down without a landing clearance waits for the instructor, until it has one. */
+static void test_final(void)
+{
+    const char *land = bn_fill(T(gui_sweatbox_action_clear_to_land), "28L");
+    char cs[12], last[400] = "";
+    bn_text x;
+    int i, n;
+    control(1360, 860, 1.0f, 0);
+    desk_fly(1.0);
+    CHECK(sbx_sim_command(desk_sim(), 0, "add i l j 28l 6 a320", heard, last) == 0);
+    sbx_sim_set_paused(desk_sim(), 0);
+    bn_wait(1.5);
+    CHECK(desk_nac == 1);
+    if (desk_nac != 1) {
+        bn_close();
+        return;
+    }
+    snprintf(cs, sizeof cs, "%s", desk_ac[0].callsign);
+    CHECK(headed(T(gui_sweatbox_list_waiting)) == 1 && headed(T(gui_sweatbox_list_moving)) == -1);
+    CHECK(bn_find(land, 1, 0, &x) && x.r.x < 300.0f);
+    CHECK(bn_find(desk_ac[0].status, 1, 0, &x) && nk_color_u32(x.col) == nk_color_u32(GW_WARN));
+    click_row(cs);
+    bn_wait(0.5);
+    shot("final-waits");
+    for (i = n = 0; bn_find(desk_find(cs)->status, 1, i, &x); i++) /* on its row and at the head of the panel */
+        n += nk_color_u32(x.col) == nk_color_u32(GW_WARN);
+    CHECK(n == 2 && bn_count(land) == 2);
+    n = desk_sent();
+    for (i = 0; bn_find(land, 1, i, &x) && x.r.x > 300.0f; i++) {}
+    bn_click(x.r.x + 4.0f, x.r.y + 4.0f);
+    CHECK(desk_sent() == n + 1 && strstr(desk_last(), ": cl 28l") != NULL);
+    bn_wait(1.1); /* its record comes once a second */
+    CHECK(desk_find(cs)->cleared_land && bn_count(land) == 0); /* also with the mouse still there, when no row goes elsewhere */
+    for (i = n = 0; bn_find(desk_find(cs)->status, 1, i, &x); i++)
+        n += nk_color_u32(x.col) == nk_color_u32(GW_WARN);
+    CHECK(i == 2 && n == 0);
+    bn_move(680.0f, 700.0f);
+    bn_wait(0.2);
+    CHECK(headed(T(gui_sweatbox_list_waiting)) == -1 && headed(T(gui_sweatbox_list_moving)) == 1);
+    shot("final-cleared");
+    bn_close();
+}
+
 static void test_control(void)
 {
     int n;
     control(1360, 860, 1.0f, 16);
     shot("control");
-    CHECK(headed(T(gui_sweatbox_list_waiting)) == 4);
+    CHECK(headed(T(gui_sweatbox_list_waiting)) == 5);
     /* an aircraft is selected and told something by a click */
     CHECK(bn_click_on("EIN12A"));
     bn_wait(0.5);
@@ -272,11 +462,9 @@ static void test_control(void)
     CHECK(bn_click_on(take_off("EIN12A")));
     CHECK(desk_sent() == n + 1);
     CHECK(strcmp(desk_last(), "EIN12A: cto") == 0);
-    /* on downwind, out of the map's view: a pointer at its edge goes there */
     bn_click_on("EIABC");
     bn_wait(0.5);
     shot("downwind");
-    CHECK(bn_sees_like(bn_fill(T(gui_sweatbox_map_away), "EIABC", "1.*")));
     bn_click_on("EIXYZ");
     bn_wait(0.5);
     shot("flying");
@@ -308,8 +496,6 @@ static void click_map(double e, double n, int button)
     }
 }
 
-static const char *cmd_line(void) { return ((ctl *)sbw_tab_state(bn_w, SBW_CONTROL))->line; }
-static ctl *tab(void) { return sbw_tab_state(bn_w, SBW_CONTROL); }
 
 /* Wait until an aircraft of the real simulation is in this state, at most so many seconds of the window. */
 static v2_sbx_aircraft *until(const char *cs, int st, double most)
@@ -322,6 +508,45 @@ static v2_sbx_aircraft *until(const char *cs, int st, double most)
     if (a == NULL || a->st != st)
         printf("%s: wanted status %d, it is %s (%d)\n", cs, st, a ? a->status : "gone", a ? a->st : -1);
     return a;
+}
+
+/* The bars across ways where they hold short, on the part of the map that is in view: yellow, over a dark edge. */
+typedef struct {
+    float x[8], y[8];
+    int n;
+} bars;
+
+static void bar(void *ud, float x0, float y0, float x1, float y1, float width, struct nk_color col)
+{
+    bars *b = ud;
+    if (width < 2.5f || width > 3.5f || nk_color_u32(col) != nk_color_u32(GW_WARN) || hypotf(x1 - x0, y1 - y0) < 17.0f || b->n == 8)
+        return;
+    b->x[b->n] = (x0 + x1) / 2.0f;
+    b->y[b->n++] = (y0 + y1) / 2.0f;
+}
+
+/* How many there are with all of the airport in view; -1 when one of them is not there from close by. */
+static int bars_near_and_far(void)
+{
+    sbc *c = tab()->c;
+    bars all, near_;
+    int i, k, lost = 0;
+    memset(&all, 0, sizeof all);
+    sbc_fit_airport(c);
+    bn_wait(0.3);
+    sbc_each_line(c, bar, &all);
+    for (i = 0; i < all.n; i++) {
+        memset(&near_, 0, sizeof near_);
+        bn_move(all.x[i], all.y[i]);
+        bn_wheel(6.0f);
+        bn_wait(0.3);
+        sbc_each_line(c, bar, &near_);
+        for (k = 0; k < near_.n && hypotf(near_.x[k] - all.x[i], near_.y[k] - all.y[i]) > 3.0f; k++) {}
+        lost += k == near_.n;
+        sbc_fit_airport(c);
+        bn_wait(0.3);
+    }
+    return lost ? -1 : all.n;
 }
 
 /* The real simulation behind the real window: an aircraft is put on a stand,
@@ -366,22 +591,25 @@ static void test_flight(void)
     CHECK(tab()->planned == 1);
     CHECK(bn_sees(bn_fill(T(gui_sweatbox_map_hold_short), "28R")));
     shot("taxi");
-    /* the crossing runway is a place to hold short of: a click there, and back */
-    CHECK(tab()->ncross == 1);
-    if (tab()->ncross == 1) {
-        const ctl *t = tab();
-        double x, y;
-        sbv_screen(sbc_view(t->c), sbc_xy(t->c, t->cross[0].at), &x, &y);
-        bn_click((float)x, (float)y);
-        CHECK(strstr(cmd_line(), " hs ") != NULL);
-        CHECK(tab()->planned == 1 && tab()->plan.nhold == 2);
-        shot("taxi-hold");
-        bn_click((float)x, (float)y);
-        CHECK(strstr(cmd_line(), " hs ") == NULL);
-    }
+    /* it holds short of the runway that it crosses, too: nobody has to say so, and the map shows both */
+    CHECK(tab()->plan.nhold == 2 && strstr(cmd_line(), " hs ") == NULL);
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_map_hold_short), "19")));
+    CHECK(bars_near_and_far() == 2);
     bn_key(NK_KEY_ENTER);
     CHECK(strstr(desk_last(), ": taxi ") != NULL);
     CHECK(cmd_line()[0] == '\0');
+    bn_wait(0.5);
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_map_hold_short), "19")) && bn_sees(bn_fill(T(gui_sweatbox_map_hold_short), "28R")));
+    CHECK(bars_near_and_far() == 2); /* and on its way once it has the instruction */
+    shot("taxi-sent");
+    a = until(cs, SBX_ST_HOLD_SHORT, 60.0);
+    CHECK(a != NULL && strcmp(a->hold_short, "19") == 0);
+    bn_wait(0.5);
+    CHECK(bars_near_and_far() == 2); /* it stands at the first */
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_action_cross_runway), "19")));
+    CHECK(strstr(desk_last(), ": cross 19") != NULL);
+    bn_wait(0.5);
+    CHECK(bars_near_and_far() == 1); /* it is let over that one */
     a = until(cs, SBX_ST_HOLD_SHORT, 60.0);
     if (a == NULL)
         return;
@@ -858,8 +1086,8 @@ static void test_list(void)
     bn_chord('F', GK_MOD_CMD);
     CHECK(sbw_focused(bn_w) == EDIT_FILTER);
     bn_type("waiting");
-    CHECK(t->list.n == 4);
-    CHECK(bn_sees(bn_fill(T(gui_sweatbox_list_matching), 4, 16)));
+    CHECK(t->list.n == 5);
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_list_matching), 5, 16)));
     shot("filter");
     bn_close();
 }
@@ -1052,6 +1280,16 @@ static void write_right(const char *label, const char *z)
     bn_text x;
     CHECK(bn_find(label, 1, 0, &x));
     bn_click(x.r.x + 176.0f, x.r.y + 8.0f);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_type(z);
+}
+
+/* And into one of the Settings page, in a wide window: its fields end at the right side of the page. */
+static void write_setting(const char *label, const char *z)
+{
+    bn_text x;
+    CHECK(bn_find(label, 1, 0, &x));
+    bn_click(x.r.x + 760.0f - 150.0f, x.r.y + 10.0f);
     bn_key(NK_KEY_TEXT_SELECT_ALL);
     bn_type(z);
 }
@@ -1493,6 +1731,7 @@ static int file_there(const char *name)
 static void test_files(void)
 {
     char path[900];
+    bn_text at;
     buf b;
     int n;
     (void)mkdir(TMP, 0755);
@@ -1515,6 +1754,10 @@ static void test_files(void)
     shot("desk-airports");
     CHECK(bn_sees(T(gui_sweatbox_desk_airports_in_use)) && bn_cut_text() == 0 && bn_crossed() == 0);
     CHECK(!bn_sees(T(gui_sweatbox_desk_delete)) && bn_count(T(gui_sweatbox_control_hint)) == 0); /* only what one needs here */
+    CHECK(bn_find("EIZZ", 1, 1, &at)); /* the first one is the session's, above. What else can be done with it does not cover "in use" */
+    bn_move(at.r.x + 6.0f, at.r.y + 6.0f);
+    bn_frames(2);
+    CHECK(bn_sees(T(gui_sweatbox_desk_edit)) && bn_sees(T(gui_sweatbox_desk_delete)) && bn_sees(T(gui_sweatbox_desk_airports_in_use)) && control_in_line());
     /* from a file: chosen, sent and used in one step */
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))));
     CHECK(bn_sees(T(gui_sweatbox_desk_airports_open)));
@@ -2073,25 +2316,25 @@ static void test_settings(void)
     open_desk();
     bn_click_on(T(gui_sweatbox_desk_nav_settings));
     CHECK(bn_find(T(gui_sweatbox_desk_settings_spacing), 1, 0, &x));
-    bn_click(x.r.x - 20.0f, x.r.y + 10.0f); /* the check mark, or anywhere on its row */
+    bn_click(x.r.x + 760.0f - 9.0f, x.r.y + 10.0f); /* the check mark, or anywhere on its row */
     CHECK(strcmp(desk_last(), "spacing off") == 0);
     bn_wait(0.3);
     bn_click(x.r.x + 40.0f, x.r.y + 10.0f);
     CHECK(strcmp(desk_last(), "spacing on") == 0);
     /* a field has what is set, and its button is there once that is changed */
     CHECK(tab()->taxi_kt[0] == '\0' && bn_sees(T(gui_sweatbox_desk_settings_taxi_speed_usual)) && bn_count(T(gui_sweatbox_desk_settings_set)) == 0);
-    write_right(T(gui_sweatbox_desk_settings_taxi_speed), "20");
+    write_setting(T(gui_sweatbox_desk_settings_taxi_speed), "20");
     shot("settings-changed");
     CHECK(bn_click_on(T(gui_sweatbox_desk_settings_set)));
     CHECK(strcmp(desk_last(), "taxispeed 20") == 0);
     bn_wait(0.3);
     CHECK(strcmp(tab()->taxi_kt, "20") == 0 && bn_count(T(gui_sweatbox_desk_settings_set)) == 0);
-    write_right(T(gui_sweatbox_desk_settings_taxi_speed), "2");
+    write_setting(T(gui_sweatbox_desk_settings_taxi_speed), "2");
     bn_key(NK_KEY_BACKSPACE); /* empty: the usual speeds again */
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "taxispeed normal") == 0);
     bn_wait(0.3);
-    write_right(T(gui_sweatbox_desk_settings_frequency), "123.450");
+    write_setting(T(gui_sweatbox_desk_settings_frequency), "123.450");
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "freq 123.450") == 0);
     /* another instructor changes it: the field shows that */
@@ -2099,12 +2342,12 @@ static void test_settings(void)
     desk_tell();
     bn_wait(0.5);
     CHECK(strcmp(tab()->freq, "121.950") == 0);
-    write_right(T(gui_sweatbox_desk_settings_allow_name), "eick_i_twr");
+    write_setting(T(gui_sweatbox_desk_settings_allow_name), "eick_i_twr");
     CHECK(bn_click_on(T(gui_sweatbox_desk_settings_allow)));
     CHECK(strcmp(desk_last(), "allow eick_i_twr") == 0 && tab()->allow[0] == '\0');
     /* what is refused is said on the page */
     desk_refuse("freq", "A frequency is 118.000 to 136.990.");
-    write_right(T(gui_sweatbox_desk_settings_frequency), "99");
+    write_setting(T(gui_sweatbox_desk_settings_frequency), "99");
     bn_key(NK_KEY_ENTER);
     bn_wait(0.3);
     CHECK(bn_says("A frequency is 118.000 to 136.990."));
@@ -2216,7 +2459,7 @@ static int do_settings(void)
     int n = desk_sent();
     if (!bn_find(T(gui_sweatbox_desk_settings_spacing), 1, 0, &x))
         return 0;
-    bn_click(x.r.x - 20.0f, x.r.y + 10.0f);
+    bn_click(x.r.x + 20.0f, x.r.y + 10.0f);
     return desk_sent() == n + 1 && strcmp(desk_last(), "spacing off") == 0;
 }
 static int do_commands(void) { return bn_click_on("taxi PATH [hs POINTS]") && strcmp(cmd_line(), "taxi ") == 0; }
@@ -2521,6 +2764,8 @@ static void control_tab(void)
     test_two_windows();
     test_store();
     test_control();
+    test_row();
+    test_final();
     test_numbers();
     test_errors();
     test_keys();

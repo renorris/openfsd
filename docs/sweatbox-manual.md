@@ -72,7 +72,7 @@ At the right of the map is the **briefing**: what the author of the scenario wro
 - **Right:** the aircraft you clicked: what it does, and buttons for what you can say to it now. The blue one is the likeliest.
 - **Bottom:** what the pilots report, and a line to type in. You can leave that line alone for now.
 
-**Amber means "waiting for you".** F2 goes to the next aircraft that waits.
+**Amber means "waiting for you"**: for a clearance to taxi, to cross a runway, to take off or to land. F2 goes to the next aircraft that waits.
 
 ### 4. Push it back
 
@@ -101,8 +101,7 @@ You can also choose the way yourself: click taxiways one after the other, and th
 - **Not what you wanted?** Backspace takes back the last click. You can also drag a point you clicked to another place. **Cancel** drops
   the whole route.
 - **Stop somewhere on the way?** The route ends where you clicked last. Send it, and the aircraft waits there.
-
-- **An amber ring** is a runway that the way goes over. Click the ring, and the aircraft stops before that runway.
+- **An amber bar** is where it holds short. There is one before every runway on the way. A right-click on a taxiway adds another.
 
 ![Choosing the way to the runway: it is blue, with a bar where the aircraft will stop](images/sweatbox/taxi.png)
 
@@ -111,7 +110,7 @@ bar across the line is where it will stop.
 
 ![On its way: the rest of the route is green](images/sweatbox/route.png)
 
-It never enters a departure runway without being told. After a minute and a half it turns amber: *Holding short of 28L*. The
+It never enters a runway without being told. After a minute and a half it turns amber: *Holding short of 28L*. The
 line is also the one of runway 16, which crosses there, so it waits for both.
 
 *Too slow for you?* Press the arrow beside **Back 30 s** at the top, and choose **1 min** under **Forward**.
@@ -132,9 +131,13 @@ You can also press **Cleared for take-off 28L** at once: then it lines up and go
 
 ![Adding aircraft: choose what it is and where it begins](images/sweatbox/add.png)
 
-A new aircraft appears on the approach, behind BAW834, which came with the scenario. The form closes, and the new one is selected. Each lands
-by itself, leaves the runway and waits, amber, for you to say where to park. Press **Taxi to a stand...** and click one. If runway 16 is on
-the way, it stops before that and turns amber again: press **Cross 16**. Once it has parked it stays on its stand.
+A new aircraft appears on the approach, behind BAW834, which came with the scenario. The form closes, and the new one is selected.
+
+4. Both are amber: *Final 28R, not cleared to land*. Press **Cleared to land 28R** for each of them, at the right or on the list.
+5. BAW834 lands, leaves the runway and waits, amber, for you to say where to park. Click it, press **Taxi to a stand...** and click one.
+6. If runway 16 is on the way, it stops before that and turns amber again: press **Cross 16**.
+
+Then it parks, and stays on its stand. An aircraft lands without your clearance too: it is amber so that you and your student do not forget it.
 
 You can also say all of this before it has stopped. While it is on final, press **Exit at...**: blue rings show where it can leave the
 runway, and you click one. **Then taxi...** and a click on a stand let it go there without waiting. Both also work while it rolls along the
@@ -244,7 +247,7 @@ Drawing one goes like this. Every tool has a key.
 3. **Stand** (P): click where aircraft park.
 4. **Try a route** (W): click a stand and then the way to the runway. Green means it works.
 5. Look at **Problems** at the right. Many of them have a button that puts them right.
-6. **Save**.
+6. **Save**. It is on the server then, for every session. Without a server you get a file on this computer.
 
 You cannot break anything: **Undo** takes back every step, and the window keeps a copy of your work if the computer crashes.
 
@@ -262,7 +265,7 @@ It works like a spreadsheet, one row for each aircraft.
 2. The place is a stand (`101`) or a final (`final 28L 8`, for 8 miles out). You can also drag the aircraft on the map.
 3. Under **After**, write when it should appear: `5:00` is five minutes into the lesson.
 4. In a hurry? **Add many** makes a whole wave of departures or arrivals.
-5. **Load into session** starts it, paused.
+5. **Load into session** saves it on the server and starts it, paused. **Save** only saves it.
 
 Your `.air` files from TWRTrainer open here too. Drop one on the window.
 
@@ -277,7 +280,7 @@ The airport in these pictures is invented, and so are its fixes.
 
 1. Load your airport into the session.
 2. Press **Session** at the top right, then **Navigation data**.
-3. If X-Plane 11 or 12 is on this computer, it is in the list already: press **Import for** and your airport's code. If not, press
+3. If X-Plane 11 or 12 is on this computer, it is in the list already: press **Import for** and your airport's code beside it. If not, press
    **Choose file...**.
 
 You can also drop a folder, a zip or an ARINC 424 file on the window. It says what it found, and you press **Import for**.
@@ -385,7 +388,8 @@ EIN123, taxi f1 e1 28l
 
 ## Coming from TWRTrainer
 
-- **Your files work.** Open `.apt` and `.air` files anywhere a file is asked for. They are never changed: when you save, a new file appears beside them.
+- **Your files work.** Open `.apt` and `.air` files anywhere a file is asked for. They are never changed: *Save* puts what you made of them on the server, or
+  in a new file beside them when there is no server.
 - **Your commands work**, with the same names and meanings.
 - **What is new:** the server does the flying, so nobody's computer has to; several instructors in one session; going back in
   time; `arrivals` and `departures` for many aircraft at once; saved sessions; and editors for both kinds of files.

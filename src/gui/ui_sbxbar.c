@@ -51,7 +51,7 @@ void ctl_row(ctl *t, struct nk_rect r)
     const gui_fonts *f = t->f->f;
     const v2_sbx_session *s = t->s;
     const char *pause = T(gui_sweatbox_control_pause), *go_on = T(gui_sweatbox_control_go_on);
-    float x = r.x + 13.0f, right = r.x + r.w, y = r.y + 6.0f, h = r.h - 12.0f, mid = r.y + r.h / 2.0f, w;
+    float x = r.x + GW_EDGE, right = r.x + r.w, y = r.y + 6.0f, h = r.h - 12.0f, mid = r.y + r.h / 2.0f, w;
     char z[160], q[24], line[16];
     gm_str o;
     int off = ctl_off(t), lost = ctl_off_net(t);
@@ -63,13 +63,12 @@ void ctl_row(ctl *t, struct nk_rect r)
     x += w + 12.0f;
     ctl_time(z, sizeof z, s->elapsed_s);
     gw_text(cv, x, mid - f->title->height / 2.0f, z, f->title, s->paused ? GW_WARN : GW_TEXT);
-    x += gw_text_w(f->title, s->elapsed_s < 36000u ? "0:00:00" : "00:00:00") + 16.0f;
+    x += gw_text_w(f->title, s->elapsed_s < 36000u ? "0:00:00" : "00:00:00") + 14.0f;
 
-    w = wide_as(t, T(gui_sweatbox_control_session)) + 12.0f;
+    w = wide_as(t, T(gui_sweatbox_control_session)) + CTL_DROP_W;
     right -= w;
-    if (ctl_button(t, nk_rect(right, y, w, h), T(gui_sweatbox_control_session), "", (t->desk ? SCT_ON : SCT_PLAIN) | LOOK_STAYS))
+    if (ctl_button(t, nk_rect(right, y, w, h), T(gui_sweatbox_control_session), "", (t->desk ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP))
         ctl_drop_open(t, MENU_SESSION, nk_rect(right, y, w, h));
-    ctl_arrow(cv, right + w - 13.0f, mid, 0, GW_DIM);
     w = wide_as(t, T(gui_sweatbox_control_add));
     if (lost && right - w - 8.0f < x - 10.0f) /* the network's state is written out, and nothing can be sent */
         return;
@@ -84,13 +83,12 @@ void ctl_row(ctl *t, struct nk_rect r)
     (void)text_snprintf(z, sizeof z, T(gui_sweatbox_control_back), BACK_S);
     w = wide_as(t, z);
     if (right - 32.0f - w < x - 10.0f) { /* a long language in a small window: only the menu, which has these seconds, too */
-        w = wide_as(t, T(gui_sweatbox_menu_back)) + 12.0f;
+        w = wide_as(t, T(gui_sweatbox_menu_back)) + CTL_DROP_W;
         if (lost && right - w - 8.0f < x - 10.0f)
             return;
         right -= w + 8.0f;
-        if (ctl_button(t, nk_rect(right, y, w, h), T(gui_sweatbox_menu_back), "", SCT_PLAIN | LOOK_STAYS | ctl_off(t)))
+        if (ctl_button(t, nk_rect(right, y, w, h), T(gui_sweatbox_menu_back), "", SCT_PLAIN | LOOK_STAYS | LOOK_DROP | ctl_off(t)))
             ctl_drop_open(t, MENU_BACK, nk_rect(right, y, w, h));
-        ctl_arrow(cv, right + w - 13.0f, mid, 0, ctl_off(t) ? nk_rgb(74, 84, 98) : GW_DIM);
     } else {
         right -= 24.0f + 8.0f;
         if (ctl_button(t, nk_rect(right, y, 24.0f, h), "", "", SCT_PLAIN | LOOK_STAYS | ctl_off(t)))

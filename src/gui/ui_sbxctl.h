@@ -26,7 +26,7 @@
 #include "sweatbox/sim.h"
 
 /* Text fields (sbw_edit): the keyboard stays where it is by these. */
-enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD };
+enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD };
 
 /* What an answer is waited for, beyond showing it. */
 enum { FOR_NOTHING = 0, FOR_BRIEFING, FOR_EDIT, FOR_USE };
@@ -137,7 +137,7 @@ typedef struct {
     int fold, folded;        /* FOLD_*; and what that is now */
     char filter[64];
     int panel;               /* the panel lay over the map in the last frame */
-    int bring;               /* the aircraft selected into view on the map: 1 if the panel would cover it, 2 from anywhere */
+    int bring;               /* BRING_*: where the aircraft selected goes on the map in the next frame */
     float list_w, log_h;     /* sizes the user drags; 0: the usual ones. log_h STRIP_H: three lines */
     float log_under;         /* so much of the messages lies under what hangs over the command field, from below */
     float log_full;          /* as large as the messages were when they were open */
@@ -213,8 +213,6 @@ typedef struct {
     double plan_at;
     sbx_pt plan_from;
     uint32_t plan_told;      /* as way_told */
-    sbr_cross cross[12];
-    size_t ncross;
     ctl_gone gone[GONE_MAX];
     /* the side */
     int side;                /* SIDE_* */
@@ -296,12 +294,14 @@ void ctl_send_line(ctl *t);                    /* send what is in the command li
  * nk_layout_space_begin and _end, r in the window. */
 /* or'ed to look: red; it cannot be pressed; a dialog follows ("…"); it stays where it is whatever it says (a switch, "Add" with the
  * next stand), so a second press is meant for it too */
-/* QUIET: its command is only in the hint, not on it; SMALL: in the small letters */
-enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIET = 128, LOOK_SMALL = 1 << 16 };
+/* QUIET: its command is only in the hint, not on it; SMALL: in the small letters; DROP: something hangs down from it, which an arrow
+ * behind its words says */
+enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIET = 128, LOOK_SMALL = 1 << 16, LOOK_DROP = 1 << 17 };
+#define CTL_DROP_W 15.0f /* what the arrow takes */
 /* A button that is grey says why, on hover and in the status line when it is clicked all the same: LOOK_WHY(OFF_*) in its
  * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
 enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
-       OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY,
+       OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY, OFF_SENDING,
        OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_REASONS };
 #define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
 int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
@@ -309,6 +309,10 @@ int ctl_off_net(const ctl *t); /* 0, or why the server takes none */
 const char *ctl_reason(int look); /* the reason in it, as a sentence; "" none */
 void ctl_grey(ctl *t, struct nk_rect r, int look); /* something else that is grey, for the same reasons */
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look);
+#define CTL_IN 8.0f        /* the words of a button are at least so far from its sides */
+#define CTL_GAP 6.0f       /* between buttons, and between what one chooses from: halves are the same halves everywhere */
+#define CTL_CHOICE_H 27.0f /* a row of choices */
+#define CTL_STEP (CTL_CHOICE_H + CTL_GAP)
 void ctl_tip(ctl *t, struct nk_rect r, const char *cmd); /* the mouse is on r, and that stands for this command: said beside it after a moment */
 void ctl_tip_words(ctl *t, struct nk_rect r, const char *z); /* the mouse is where these words are cut: all of them, below r */
 /* For what can be pressed and is none of those: in each frame, hit: it was. 1: and this command was meant, it has not only just come
@@ -337,10 +341,15 @@ void ctl_ring(ctl *t, sbx_pt at, float size, struct nk_color col);
 void ctl_beside(ctl *t, const char *z, struct nk_color col); /* a note beside the mouse */
 void ctl_fit_all(ctl *t);
 void ctl_look(ctl *t);                         /* the map goes to the aircraft selected */
+void ctl_middle(ctl *t);                       /* the same after a click on its row: it can be seen where the map goes, and how much it shows stays */
+enum { BRING_NOT = 0,
+       BRING_CLEAR,  /* into the part of the map that is seen, if the panel would cover it */
+       BRING_VIEW,   /* into that part, from anywhere */
+       BRING_MIDDLE }; /* to the middle of it */
 /* What a click on the map is for now: the banner at its top says it, so nothing else has to. */
 enum { MAP_SELECTS = 0, MAP_TAXI, MAP_PUSH, MAP_EXIT, MAP_CROSS, MAP_ADD, MAP_FIX, MAP_OTHER };
 int ctl_map_mode(const ctl *t);
-void ctl_pick(ctl *t, uint64_t ac);            /* a click on its row: it is selected, or named in the line where another aircraft belongs there */
+void ctl_pick(ctl *t, uint64_t ac);            /* a click on its row: it is selected and goes to the middle of the map, or is named in the line where another aircraft belongs there */
 void ctl_row_over(ctl *t, const v2_sbx_aircraft *a, struct nk_rect r); /* ... and what the row looks like then, drawn over it */
 struct nk_rect ctl_layers_at(const ctl *t, struct nk_rect map); /* the button for the layers */
 void ctl_plan(ctl *t);                         /* work out the way of the line in the command line */
@@ -385,6 +394,25 @@ int ctl_desk_esc(ctl *t);                      /* Esc on a page: 1 when it was f
 void ctl_brief_frame(ctl *t);                  /* once in a frame: the briefing goes when the exercise begins */
 /* How wide a button is with this on it, at least so wide: another language may have longer words. asks: "..." follows (LOOK_ASK). */
 float ctl_fit(const ctl *t, const char *label, int asks, float least);
+/* The pages: a title and what it is about, headings over their parts (all > 0: only a few of so many are below it, and `page` has the
+ * others), and rows. y goes on to what is below. */
+#define CTL_ROW_H 32.0f
+void ctl_heading(ctl *t, float x, float *y, float w, const char *title, const char *text);
+void ctl_section(ctl *t, float x, float *y, float w, const char *name, int all, int page);
+float ctl_row_button_w(const ctl *t);          /* the buttons at the right of all pages stand in one column, as wide as the widest */
+typedef struct {
+    const char *name, *facts;
+    const char *button;                        /* beside the row, in that column; NULL: none */
+    int look;                                  /* the button's */
+    int on;                                    /* it is the one that is chosen */
+    int used;                                  /* it says "in use" where the others have their button */
+    float name_w;                              /* where the facts begin; 0: as on the other pages */
+    float more;                                /* so much is needed at its end for buttons while the mouse is there */
+    float button_w;                            /* 0: ctl_row_button_w */
+    const struct nk_color *tint;               /* the facts'; NULL: dim */
+} ctl_item;
+int ctl_entry(ctl *t, float x, float *y, float w, const ctl_item *r); /* 1: its button was pressed */
+int ctl_over_row(const ctl *t, float x, float y, float w); /* is the mouse in the row at y, or at its button? */
 /* A field to search in. It has the keyboard as soon as it is there, so its hint stays until something is typed. */
 nk_flags ctl_find(ctl *t, struct nk_rect r, int id, char *text, int cap, const char *hint, nk_flags flags);
 void ctl_fetched(ctl *t, const ctl_sent *s);   /* a file that was asked for has come */

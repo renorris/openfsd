@@ -1067,31 +1067,31 @@ static void place(airtab *t)
         }
         r = edk_row(k, T(gui_scenario_place_heading));
         number(z, sizeof z, d->heading, 0);
-        (void)edk_field(k, AF_HDG, edk_part(r, 0, 2), d->have_heading ? z : "", z, 0);
-        unit(t, edk_part(r, 1, 2), d->have_heading ? T(gui_scenario_place_magnetic) : T(gui_scenario_place_of_stand));
+        (void)edk_field(k, AF_HDG, edk_part(r, 0, 3), d->have_heading ? z : "", z, 0);
+        unit(t, edk_rest(r, 1, 3), d->have_heading ? T(gui_scenario_place_magnetic) : T(gui_scenario_place_of_stand));
         r = edk_row(k, "");
         unit(t, r, many ? T(gui_scenario_place_others) : T(gui_scenario_place_ready));
     } else if (now == 1) {
         r = edk_row(k, T(gui_scenario_place_runway));
-        q = nk_rect(r.x, r.y, 62.0f, r.h);
+        q = edk_part(r, 0, 2);
         if (edk_drop_button(k, q, d->at_name, EDK_PLAIN, e->apt != NULL, T(gui_scenario_place_runway_hint)))
             runway_menu(t, q, AO_RUNWAY, d->at_name);
         miles(z, sizeof z, d->at_nm);
-        (void)edk_field(k, AF_NM, nk_rect(r.x + 68.0f, r.y, 54.0f, r.h), z, "8", 0);
-        unit(t, nk_rect(r.x + 128.0f, r.y, r.w - 128.0f, r.h), T(gui_scenario_place_miles_out));
+        (void)edk_field(k, AF_NM, edk_part(r, 1, 2), z, "8", 0);
+        edk_unit(k, edk_part(r, 1, 2), T(gui_scenario_place_miles_out));
         r = edk_row(k, T(gui_scenario_place_height));
         number(z, sizeof z, d->alt_ft, 0);
-        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), d->have_alt ? z : "", z, 0);
-        unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_alt ? T(gui_scenario_place_feet) : T(gui_scenario_place_feet_auto));
+        (void)edk_field(k, AF_ALT, edk_part(r, 0, 3), d->have_alt ? z : "", z, 0);
+        unit(t, edk_rest(r, 1, 3), d->have_alt ? T(gui_scenario_place_feet) : T(gui_scenario_place_feet_auto));
         r = edk_row(k, many ? T(gui_scenario_place_spacing) : T(gui_scenario_place_speed));
         if (many) {
             miles(z, sizeof z, t->every_nm);
-            (void)edk_field(k, AF_EVERY_NM, nk_rect(r.x, r.y, 62.0f, r.h), z, "4", 0);
-            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), T(gui_scenario_place_miles_behind));
+            (void)edk_field(k, AF_EVERY_NM, edk_part(r, 0, 3), z, "4", 0);
+            unit(t, edk_rest(r, 1, 3), T(gui_scenario_place_miles_behind));
         } else {
             number(z, sizeof z, d->speed_kt, 0);
-            (void)edk_field(k, AF_SPEED, nk_rect(r.x, r.y, 62.0f, r.h), d->have_speed ? z : "", z, 0);
-            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_speed ? T(gui_scenario_place_knots) : T(gui_scenario_place_knots_auto));
+            (void)edk_field(k, AF_SPEED, edk_part(r, 0, 3), d->have_speed ? z : "", z, 0);
+            unit(t, edk_rest(r, 1, 3), d->have_speed ? T(gui_scenario_place_knots) : T(gui_scenario_place_knots_auto));
         }
     } else {
         char lat[24];
@@ -1099,11 +1099,11 @@ static void place(airtab *t)
         if (now == 2) {
             r = edk_row(k, T(gui_scenario_place_bearing));
             number(z, sizeof z, d->at_bearing, 0);
-            (void)edk_field(k, AF_BEARING, nk_rect(r.x, r.y, 46.0f, r.h), z, "360", 0);
-            unit(t, nk_rect(r.x + 50.0f, r.y, 14.0f, r.h), "\xc2\xb0");
+            (void)edk_field(k, AF_BEARING, edk_part(r, 0, 2), z, "360", 0);
+            edk_unit(k, edk_part(r, 0, 2), "\xc2\xb0");
             miles(z, sizeof z, d->at_nm);
-            (void)edk_field(k, AF_NM, nk_rect(r.x + 66.0f, r.y, 50.0f, r.h), z, "8", 0);
-            unit(t, nk_rect(r.x + 122.0f, r.y, r.w - 122.0f, r.h), T(gui_scenario_place_miles_out));
+            (void)edk_field(k, AF_NM, edk_part(r, 1, 2), z, "8", 0);
+            edk_unit(k, edk_part(r, 1, 2), T(gui_scenario_place_miles_out));
         } else if (now < 0) {
             r = edk_row(k, T(gui_scenario_place_position));
             aed_put_place(d, z, sizeof z);
@@ -1119,17 +1119,17 @@ static void place(airtab *t)
         }
         r = edk_row(k, T(gui_scenario_place_height));
         number(z, sizeof z, d->alt_ft, 0); /* what nobody gave is only worked out, or not known yet */
-        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) || (now < 0 && !d->have_alt) ? "" : z,
+        (void)edk_field(k, AF_ALT, edk_part(r, 0, 2), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) || (now < 0 && !d->have_alt) ? "" : z,
                         now < 0 ? "" : T(gui_scenario_place_ground), 0);
-        unit(t, nk_rect(r.x + 66.0f, r.y, 20.0f, r.h), T(gui_scenario_place_feet));
+        edk_unit(k, edk_part(r, 0, 2), T(gui_scenario_place_feet));
         number(z, sizeof z, d->speed_kt, 0);
-        (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) || (now < 0 && !d->have_speed) ? "" : z,
+        (void)edk_field(k, AF_SPEED, edk_part(r, 1, 2), sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) || (now < 0 && !d->have_speed) ? "" : z,
                         now < 0 ? "" : z, 0);
-        unit(t, nk_rect(r.x + 142.0f, r.y, r.w - 142.0f, r.h), T(gui_scenario_place_knots));
+        edk_unit(k, edk_part(r, 1, 2), T(gui_scenario_place_knots));
         r = edk_row(k, T(gui_scenario_place_heading));
         number(z, sizeof z, d->heading, 0);
-        (void)edk_field(k, AF_HDG, nk_rect(r.x, r.y, 62.0f, r.h), z, "360", 0);
-        unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), T(gui_scenario_place_magnetic));
+        (void)edk_field(k, AF_HDG, edk_part(r, 0, 3), z, "360", 0);
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_place_magnetic));
     }
     id = edk_picked(k, AO_STAND);
     if (id > 0 && e->apt != NULL && (size_t)id <= e->apt->ns) {
@@ -1169,14 +1169,14 @@ static void commands(airtab *t)
         edk_label(k, nk_rect(r.x, r.y, 16.0f, r.h), "", k->f.f->small, GW_FAINT, 0);
         if (typed != NULL)
             suggest_commands(t, typed);
-        (void)edk_field(k, AF_CMD + (int)i, nk_rect(r.x, r.y, r.w - (is ? 78.0f : 0.0f), r.h), is ? d->cmd[i] : "", is ? "" : n ? T(gui_scenario_one_commands_next) : "taxi A B 27", 0);
+        (void)edk_field(k, AF_CMD + (int)i, nk_rect(r.x, r.y, r.w - (is ? 90.0f : 0.0f), r.h), is ? d->cmd[i] : "", is ? "" : n ? T(gui_scenario_one_commands_next) : "taxi A B 27", 0);
         d = shown(t); /* leaving a field can have changed it */
         if (d == NULL || d->ncmd != n)
             break;
         if (is) {
-            if (edk_icon_button(k, nk_rect(r.x + r.w - 74.0f, r.y, 24.0f, r.h), EDK_UP_ARROW, i > 0, T(gui_scenario_one_earlier)) && aed_move_command(e, subject(t), i, 0) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 84.0f, r.y, 24.0f, r.h), EDK_UP_ARROW, i > 0, T(gui_scenario_one_earlier)) && aed_move_command(e, subject(t), i, 0) == 0)
                 break;
-            if (edk_icon_button(k, nk_rect(r.x + r.w - 49.0f, r.y, 24.0f, r.h), EDK_DOWN_ARROW, i + 1u < n, T(gui_scenario_one_later)) && aed_move_command(e, subject(t), i, 1) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 54.0f, r.y, 24.0f, r.h), EDK_DOWN_ARROW, i + 1u < n, T(gui_scenario_one_later)) && aed_move_command(e, subject(t), i, 1) == 0)
                 break;
             if (edk_icon_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), EDK_CROSS, 1, T(gui_scenario_one_remove))) {
                 char why[AED_WHY];
@@ -1213,7 +1213,7 @@ static void own_problems(airtab *t)
         (void)edk_wrap(k->cv, k->f.f->small, x.text, r.x + 14.0f, r.y, w, 0, GW_TEXT, 1);
         if (can == 1) {
             r = edk_line(k, 26.0f);
-            if (edk_button(k, nk_rect(r.x + 14.0f, r.y, r.w - 14.0f, r.h), label, EDK_PLAIN, 1, NULL)) {
+            if (edk_button(k, r, label, EDK_PLAIN, 1, NULL)) {
                 (void)aed_fix(e, &x);
                 t->reveal = 1;
                 return;
@@ -1263,7 +1263,8 @@ static void panel_one(airtab *t)
         field(t, edk_row(k, T(gui_scenario_one_callsign)), AED_C_CALLSIGN, "EIN123", 0);
     }
     r = edk_row(k, T(gui_scenario_one_type));
-    field(t, nk_rect(r.x, r.y, 72.0f, r.h), AED_C_TYPE, "A320", 0);
+    common(t, AED_C_TYPE, z, sizeof z, &same);
+    field(t, edk_part(r, 0, same ? 3 : 2), AED_C_TYPE, "A320", 0); /* that they are different has to fit in it */
     d = shown(t);
     if (d == NULL)
         return;
@@ -1272,7 +1273,7 @@ static void panel_one(airtab *t)
         air_type_words(d->type, z, sizeof z);
         if (z[0] == '\0')
             gw_copy(z, sizeof z, T(gui_scenario_kind_unknown));
-        edk_label(k, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), z, k->f.f->small, GW_DIM, 0);
+        edk_label_fit(k, edk_rest(r, 1, 3), z, k->f.f->small, GW_DIM);
     }
     common(t, AED_C_RULES, z, sizeof z, &same);
     i = !same ? -1 : d->rules == 'I' ? 0 : d->rules == 'V' ? 1 : d->rules == 'S' ? 2 : 3;
@@ -1298,12 +1299,12 @@ static void panel_one(airtab *t)
     field(t, edk_row(k, T(gui_scenario_one_remarks)), AED_C_REMARKS, "", 0);
     edk_head(k, T(gui_scenario_one_transponder));
     r = edk_line(k, 28.0f);
-    field(t, nk_rect(r.x, r.y, 72.0f, r.h), AED_C_SQUAWK, T(gui_scenario_one_no_squawk), 0);
+    field(t, edk_part(r, 0, 2), AED_C_SQUAWK, T(gui_scenario_one_no_squawk), 0);
     common(t, AED_C_XPDR, z, sizeof z, &same);
     d = shown(t);
     if (d == NULL)
         return;
-    i = edk_choices(k, nk_rect(r.x + 82.0f, r.y, r.w - 82.0f, r.h), MODE, 2, !same ? -1 : d->mode == 'S');
+    i = edk_choices(k, edk_part(r, 1, 2), MODE, 2, !same ? -1 : d->mode == 'S');
     if (i >= 0) {
         (void)aed_set_marked(e, AED_C_XPDR, i ? "standby" : "normal", why, sizeof why);
         return;
@@ -1312,16 +1313,16 @@ static void panel_one(airtab *t)
     if (many > 1u) {
         r = edk_row(k, T(gui_scenario_one_first));
         aed_put_time(d->delay_s, z, sizeof z);
-        (void)edk_field(k, AF_FIRST_S, nk_rect(r.x, r.y, 72.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), T(gui_scenario_one_first_unit));
+        (void)edk_field(k, AF_FIRST_S, edk_part(r, 0, 3), z, "0:00", 0);
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_one_first_unit));
         r = edk_row(k, T(gui_scenario_one_each));
         aed_put_time(t->every_s, z, sizeof z);
-        (void)edk_field(k, AF_EVERY_S, nk_rect(r.x, r.y, 72.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), T(gui_scenario_one_each_unit));
+        (void)edk_field(k, AF_EVERY_S, edk_part(r, 0, 3), z, "0:00", 0);
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_one_each_unit));
     } else {
         r = edk_row(k, T(gui_scenario_one_after));
-        field(t, nk_rect(r.x, r.y, 72.0f, r.h), AED_C_AFTER, "0:00", 0);
-        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), T(gui_scenario_one_time_unit));
+        field(t, edk_part(r, 0, 3), AED_C_AFTER, "0:00", 0);
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_one_time_unit));
     }
     edk_head(k, T(gui_scenario_one_commands));
     commands(t);
@@ -1400,14 +1401,14 @@ static void panel_many(airtab *t)
         gen_kind(t, (aed_gen_kind)i);
     r = edk_row(k, T(gui_scenario_many_count));
     number(z, sizeof z, g->count, 0);
-    (void)edk_field(k, AG_COUNT, nk_rect(r.x, r.y, 54.0f, r.h), z, "8", 0);
+    (void)edk_field(k, AG_COUNT, edk_part(r, 0, 3), z, "8", 0);
     if (g->kind != AED_G_DEPARTURES) {
-        unit(t, nk_rect(r.x + 62.0f, r.y, 52.0f, r.h), T(gui_scenario_many_runway));
-        q = nk_rect(r.x + r.w - 66.0f, r.y, 66.0f, r.h);
+        unit(t, edk_part(r, 1, 3), T(gui_scenario_many_runway));
+        q = edk_part(r, 2, 3);
         if (edk_drop_button(k, q, g->runway[0] ? g->runway : "-", EDK_PLAIN, t->e.apt != NULL, T(gui_scenario_many_runway_hint)))
             runway_menu(t, q, AO_GEN_RWY, g->runway);
     } else
-        unit(t, nk_rect(r.x + 62.0f, r.y, r.w - 62.0f, r.h), T(gui_scenario_many_on_stands));
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_many_on_stands));
     rw = runway_picked(t, AO_GEN_RWY);
     if (rw != NULL)
         gw_copy(g->runway, sizeof g->runway, rw);
@@ -1438,21 +1439,21 @@ static void panel_many(airtab *t)
         g->all_there = i >= 0 ? i == 0 : g->all_there;
         r = edk_row(k, T(gui_scenario_many_first_at));
         miles(z, sizeof z, g->first_nm);
-        (void)edk_field(k, AG_FIRST_NM, nk_rect(r.x, r.y, 54.0f, r.h), z, "8", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_miles_from));
+        (void)edk_field(k, AG_FIRST_NM, edk_part(r, 0, 3), z, "8", 0);
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_many_miles_from));
         r = edk_row(k, T(gui_scenario_many_spacing));
         miles(z, sizeof z, g->every_nm);
-        (void)edk_field(k, AG_EVERY_NM, nk_rect(r.x, r.y, 54.0f, r.h), z, "5", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_miles_behind));
+        (void)edk_field(k, AG_EVERY_NM, edk_part(r, 0, 3), z, "5", 0);
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_many_miles_behind));
     } else {
         r = edk_row(k, T(gui_scenario_many_first_after));
         aed_put_time(g->first_s, z, sizeof z);
-        (void)edk_field(k, AG_FIRST_S, nk_rect(r.x, r.y, 54.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_time_unit));
+        (void)edk_field(k, AG_FIRST_S, edk_part(r, 0, 3), z, "0:00", 0);
+        unit(t, edk_rest(r, 1, 3), T(gui_scenario_many_time_unit));
         r = edk_row(k, T(gui_scenario_many_others_every));
         aed_put_time(g->every_s, z, sizeof z);
-        (void)edk_field(k, AG_EVERY_S, nk_rect(r.x, r.y, 54.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), g->every_s ? T(gui_scenario_many_time_unit) : T(gui_scenario_many_at_once));
+        (void)edk_field(k, AG_EVERY_S, edk_part(r, 0, 3), z, "0:00", 0);
+        unit(t, edk_rest(r, 1, 3), g->every_s ? T(gui_scenario_many_time_unit) : T(gui_scenario_many_at_once));
         gap += 34.0f;
     }
     r = edk_row(k, T(gui_scenario_many_squawk));
@@ -1462,14 +1463,14 @@ static void panel_many(airtab *t)
         gm_str_init(&s, z, sizeof z);
         gm_str_zpad(&s, (unsigned)g->squawk, 4);
     }
-    (void)edk_field(k, AG_SQUAWK, nk_rect(r.x, r.y, 54.0f, r.h), z, T(gui_scenario_many_squawk_empty), 0);
-    unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_squawk_unit));
+    (void)edk_field(k, AG_SQUAWK, edk_part(r, 0, 3), z, T(gui_scenario_many_squawk_empty), 0);
+    unit(t, edk_rest(r, 1, 3), T(gui_scenario_many_squawk_unit));
     gen_text(t, T(gui_scenario_many_heading), AG_HEADING, t->g_heading, T(gui_scenario_many_heading_empty));
     preview(t);
     n = t->have_made ? sbx_air_count(&t->made) : 0;
     edk_space(k, 4.0f + gap); /* the buttons are at the same place for all three */
     r = edk_line(k, 28.0f);
-    if (edk_button(k, nk_rect(r.x, r.y, r.w - 96.0f, r.h), n == 1 ? T(gui_scenario_many_add_one) : T(gui_scenario_many_add), EDK_PRIMARY, n > 0, n > 0 ? T(gui_scenario_many_add_hint) : t->made_why)) {
+    if (edk_button(k, edk_part(r, 0, 2), n == 1 ? T(gui_scenario_many_add_one) : T(gui_scenario_many_add), EDK_PRIMARY, n > 0, n > 0 ? T(gui_scenario_many_add_hint) : t->made_why)) {
         aed_seal(&t->e);
         if (aed_take(&t->e, &t->made, t->g_heading) == 0) {
             t->at_new = 0;
@@ -1480,7 +1481,7 @@ static void panel_many(airtab *t)
         }
         return;
     }
-    if (edk_button(k, nk_rect(r.x + r.w - 90.0f, r.y, 90.0f, r.h), T(gui_scenario_many_other), EDK_PLAIN, n > 0, T(gui_scenario_many_other_hint)))
+    if (edk_button(k, edk_part(r, 1, 2), T(gui_scenario_many_other), EDK_PLAIN, n > 0, T(gui_scenario_many_other_hint)))
         g->seed++;
     if (!t->have_made) {
         edk_words(k, t->made_why, GW_ERR, 0);
@@ -1596,12 +1597,12 @@ static void panel_file(airtab *t)
     k->about = 0;
     edk_head(k, T(gui_scenario_file_title));
     (void)edk_field(k, AF_TITLE, edk_row(k, T(gui_scenario_file_name)), e->head.title, T(gui_scenario_file_name_empty), 0);
-    (void)edk_field(k, AF_AIRPORT, edk_part(edk_row(k, T(gui_scenario_file_airport)), 0, 2), e->head.airport, e->apt != NULL ? e->apt->icao : "EIDW", 0);
+    (void)edk_field(k, AF_AIRPORT, edk_row(k, T(gui_scenario_file_airport)), e->head.airport, e->apt != NULL ? e->apt->icao : "EIDW", 0);
     r = edk_row(k, T(gui_scenario_file_source));
     air_source_words(t, z, sizeof z);
-    edk_label(k, nk_rect(r.x, r.y, r.w - 78.0f, r.h), z, k->f.f->small, e->apt != NULL ? GW_TEXT : GW_WARN, 0);
-    edk_tip(k, nk_rect(r.x, r.y, r.w - 78.0f, r.h), t->src == AIR_FROM_FILE ? t->src_path : NULL);
-    r = nk_rect(r.x + r.w - 72.0f, r.y, 72.0f, r.h);
+    edk_label_fit(k, edk_part(r, 0, 2), z, k->f.f->small, e->apt != NULL ? GW_TEXT : GW_WARN);
+    edk_tip(k, edk_part(r, 0, 2), t->src == AIR_FROM_FILE ? t->src_path : NULL);
+    r = edk_part(r, 1, 2);
     if (edk_drop_button(k, r, T(gui_scenario_file_other), EDK_PLAIN, 1, T(gui_scenario_file_other_hint)))
         air_source_menu(t, r);
     if (edk_check(k, edk_line(k, 24.0f), T(gui_scenario_file_embed), e->head.embed, T(gui_scenario_file_embed_hint)))
@@ -1730,7 +1731,7 @@ static void begin(airtab *t, struct nk_rect r)
 {
     edk *k = &t->k;
     float w = 560.0f, x = (float)(int)(r.x + (r.w - w) / 2.0f), y = r.y + 40.0f;
-    struct nk_rect b, q;
+    struct nk_rect b, in, q;
     int lib = edd_has_library(&t->d);
     const sbx_apt *a = sbw_apt(t->w, SBW_APT_EDITOR, NULL);
     a = a != NULL ? a : sbw_apt(t->w, SBW_APT_SESSION, NULL);
@@ -1745,17 +1746,18 @@ static void begin(airtab *t, struct nk_rect r)
         nk_fill_rect(k->cv, b, 8.0f, GW_CARD);                                                                                        \
         edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), (title), k->f.f->bold, GW_TEXT, 0);                            \
         edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), (says), k->f.f->small, GW_DIM, 0);                          \
+        in = nk_rect(b.x + 16.0f, b.y + 56.0f, w - 32.0f, 28.0f);                                                                     \
         y += (h) + 12.0f;                                                                                                             \
     } while (0)
     CARD(92.0f, T(gui_scenario_begin_new), T(gui_scenario_begin_new_about));
-    if (edk_field(k, AF_NEW_CODE, nk_rect(b.x + 16.0f, b.y + 56.0f, 90.0f, 28.0f), t->new_code, "EIDW", 0))
+    if (edk_field(k, AF_NEW_CODE, edk_part(in, 0, 2), t->new_code, "EIDW", 0))
         t->code_touched = 1;
-    if (edk_button(k, nk_rect(b.x + 114.0f, b.y + 56.0f, 110.0f, 28.0f), T(gui_scenario_begin_new_button), EDK_PRIMARY, 1, T(gui_scenario_begin_new_hint))) {
+    if (edk_button(k, edk_part(in, 1, 2), T(gui_scenario_begin_new_button), EDK_PRIMARY, 1, T(gui_scenario_begin_new_hint))) {
         (void)edk_flush(k);
         edd_then(&t->d, begin_new);
     }
     CARD(92.0f, T(gui_scenario_begin_file), T(gui_scenario_begin_file_about));
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), T(gui_scenario_begin_file_button), EDK_PLAIN, 1, T(gui_scenario_begin_file_hint))) {
+    if (edk_button(k, edk_part(in, 0, 2), T(gui_scenario_begin_file_button), EDK_PLAIN, 1, T(gui_scenario_begin_file_hint))) {
         filebox_ask f;
         memset(&f, 0, sizeof f);
         f.title = T(gui_scenario_begin_dialog);
@@ -1765,12 +1767,12 @@ static void begin(airtab *t, struct nk_rect r)
         f.ud = t;
         sbw_file(t->w, &f);
     }
-    q = nk_rect(b.x + 154.0f, b.y + 56.0f, 160.0f, 28.0f);
+    q = edk_part(in, 1, 2);
     if (edk_drop_button(k, q, T(gui_scenario_begin_library), EDK_PLAIN, lib,
                         lib ? T(gui_scenario_begin_library_hint) : sbw_can_send(t->w) ? T(gui_scenario_begin_library_empty) : T(gui_scenario_begin_library_offline)))
         edd_library(&t->d, q);
     CARD(92.0f, T(gui_scenario_begin_session), T(gui_scenario_begin_session_about));
-    session_button(t, nk_rect(b.x + 16.0f, b.y + 56.0f, 200.0f, 28.0f));
+    session_button(t, in);
 #undef CARD
 }
 
@@ -1798,24 +1800,27 @@ static void frame(void *p, const sbw_frame *f)
     airtab *t = p;
     edk *k = &t->k;
     struct nk_rect a = f->area, bar = nk_rect(a.x, a.y, a.w, BAR), rest, left, q;
-    float side = a.w < 1100.0f ? 300.0f : 330.0f, off, was = t->split;
+    float side = a.w < 1100.0f ? 300.0f : 330.0f, off, was = t->split, load, many, new;
     edk_begin(k, f);
     keys(t);
     if (t->e.rev != t->seen) {
         t->seen = t->e.rev;
         t->changed_at = f->now;
     }
-    q = edd_bar(&t->d, bar, NULL, 0);
+    load = edk_fit(k, T(gui_scenario_load), 0, 126.0f);
+    many = edk_fit(k, T(gui_scenario_add_many), 0, 76.0f);
+    new = edk_fit(k, T(gui_scenario_new), 0, 96.0f);
+    q = edd_bar(&t->d, bar, NULL, 0, beginning(t) ? 0.0f : load + many + new + 3.0f * EDK_GAP);
     if (!beginning(t)) {
         float x = q.x + q.w, y = a.y + 6.0f;
-        x -= 132.0f;
-        edd_use_button(&t->d, nk_rect(x, y, 126.0f, 28.0f), T(gui_scenario_load));
-        x -= 82.0f;
-        if (edk_button(k, nk_rect(x, y, 76.0f, 28.0f), T(gui_scenario_add_many), t->panel == AIR_MANY ? EDK_ON : EDK_PLAIN, 1, T(gui_scenario_add_many_hint)))
+        x -= load + EDK_GAP;
+        edd_use_button(&t->d, nk_rect(x, y, load, 28.0f), T(gui_scenario_load));
+        x -= many + EDK_GAP;
+        if (edk_button(k, nk_rect(x, y, many, 28.0f), T(gui_scenario_add_many), t->panel == AIR_MANY ? EDK_ON : EDK_PLAIN, 1, T(gui_scenario_add_many_hint)))
             t->panel = AIR_MANY;
-        x -= 102.0f;
-        if (edk_button(k, nk_rect(x, y, 96.0f, 28.0f), T(gui_scenario_new), EDK_PLAIN, 1, T(gui_scenario_new_hint)))
-            air_do(t, AM_NEW, nk_rect(x, y, 96.0f, 28.0f));
+        x -= new + EDK_GAP;
+        if (edk_button(k, nk_rect(x, y, new, 28.0f), T(gui_scenario_new), EDK_PLAIN, 1, T(gui_scenario_new_hint)))
+            air_do(t, AM_NEW, nk_rect(x, y, new, 28.0f));
     }
     off = edd_offer(&t->d, nk_rect(a.x, a.y + BAR, a.w, a.h - BAR));
     rest = nk_rect(a.x, a.y + BAR + off, a.w, a.h - BAR - off);

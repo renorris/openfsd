@@ -16,7 +16,6 @@
 #define ROWS_OPEN 6
 #define FIELD_H 43.0f        /* with its label */
 #define BUTTON_H 30.0f
-#define GAP 6.0f
 #define LEGS_H 210.0f       /* what is below it wants so much, in a low window */
 #define ANSWER_S 4.0         /* so long what was sent stays, until the server has it */
 
@@ -232,7 +231,7 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
     ctl_filing *d = draft_of(t, a->session);
     const char *here = t->s != NULL ? t->s->icao : "", *rules[2];
     int id = sbw_focused(t->w), in = id >= EDIT_ROUTE && id <= EDIT_KIND, open, enter = 0, rc = SBF_OK, most, vfr;
-    float y0 = y, wide = (w - 2.0f * GAP) / 3.0f, half = (w - GAP) / 2.0f;
+    float y0 = y, wide = (w - 2.0f * CTL_GAP) / 3.0f, half = (w - CTL_GAP) / 2.0f;
     char line[SBX_LINE_MAX + 1u] = "";
     static sbf_plan is, before;
     sbf_plan *p = &is;
@@ -264,9 +263,9 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
     }
     if (open)
         rc = sbf_line(p, a, t->nav->set, here, line, sizeof line);
-    most = (int)((room - 14.0f - (open ? 3.0f * GAP + FIELD_H + BUTTON_H + 20.0f : LEGS_H)) / row_h(t));
+    most = (int)((room - 14.0f - (open ? 3.0f * CTL_GAP + FIELD_H + BUTTON_H + 20.0f : LEGS_H)) / row_h(t));
     most = most < 1 ? 1 : most > (open ? ROWS_OPEN : ROWS_IDLE) ? (open ? ROWS_OPEN : ROWS_IDLE) : most;
-    y += route(t, p->route, sizeof p->route, open, open && (rc == SBF_EMPTY || rc == SBF_LONG), x, y, w, most, &fl) + GAP;
+    y += route(t, p->route, sizeof p->route, open, open && (rc == SBF_EMPTY || rc == SBF_LONG), x, y, w, most, &fl) + CTL_GAP;
     if (!open) {
         if ((fl & NK_EDIT_ACTIVE) && !ctl_off(t)) {
             if (d != NULL)
@@ -276,16 +275,16 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
         return y - y0;
     }
     enter |= small(t, EDIT_LEVEL, nk_rect(x, y, wide, FIELD_H), T(gui_sweatbox_plan_level), p->level, sizeof p->level, "FL340", rc == SBF_LEVEL);
-    enter |= small(t, EDIT_KIND, nk_rect(x + wide + GAP, y, wide, FIELD_H), T(gui_sweatbox_plan_type), p->type, sizeof p->type, "A320", rc == SBF_TYPE);
+    enter |= small(t, EDIT_KIND, nk_rect(x + wide + CTL_GAP, y, wide, FIELD_H), T(gui_sweatbox_plan_type), p->type, sizeof p->type, "A320", rc == SBF_TYPE);
     rules[0] = "IFR";
     rules[1] = "VFR";
     vfr = p->vfr != 0;
-    (void)ctl_choices(t, x + 2.0f * (wide + GAP), y + 17.0f, wide, rules, 2, &vfr);
+    (void)ctl_choices(t, x + 2.0f * (wide + CTL_GAP), y + FIELD_H - CTL_CHOICE_H, wide, rules, 2, &vfr);
     p->vfr = vfr;
     if (!sbf_same(p, &before)) /* what was wrong with it, or why it was refused, is over */
         sbw_unsay(t->w);
     ctl_count(t, 2);
-    y += FIELD_H + GAP;
+    y += FIELD_H + CTL_GAP;
     if (t->nav->set != NULL && t->s != NULL && sbxc_has_nav(t->s)) {
         char dep[8], arr[8];
         sbf_ends(p, a, t->nav->set, here, dep, arr);
@@ -301,10 +300,10 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
     if (ctl_button(t, nk_rect(x, y, half, BUTTON_H), T(gui_sweatbox_plan_file), line,
                    (ctl_off(t) ? ctl_off(t) : wrong(rc) ? wrong(rc) : sbf_same(&d->was, &d->now) ? LOOK_WHY(OFF_SAME) : SCT_FIRST) | LOOK_QUIET | LOOK_STAYS))
         enter = 1;
-    if (ctl_button(t, nk_rect(x + half + GAP, y, half, BUTTON_H), T(gui_sweatbox_plan_cancel), "", SCT_PLAIN | LOOK_QUIET | LOOK_STAYS))
+    if (ctl_button(t, nk_rect(x + half + CTL_GAP, y, half, BUTTON_H), T(gui_sweatbox_plan_cancel), "", SCT_PLAIN | LOOK_QUIET | LOOK_STAYS))
         forget(t, d);
     else if (enter)
         file(t, d, rc, line);
-    y += BUTTON_H + GAP;
+    y += BUTTON_H + CTL_GAP;
     return y - y0;
 }

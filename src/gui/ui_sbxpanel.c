@@ -13,8 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PAD 13.0f          /* at both sides */
-#define GAP 6.0f           /* between buttons */
 #define PART_GAP 12.0f     /* between the parts of the panel */
 #define ACT_H 30.0f
 #define CELL_H 60.0f
@@ -342,15 +340,14 @@ static float head(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w)
     else
         (void)text_snprintf(z, sizeof z, a->xpdr == SBX_XPDR_STANDBY ? T(gui_sweatbox_aircraft_code_standby) : T(gui_sweatbox_aircraft_code_ident), code);
     sw = gw_text_w(f->mono, z);
-    if (words(t, nk_rect(x + w - 32.0f - sw, y + 2.0f, sw, 22.0f), z, f->mono, a->xpdr == SBX_XPDR_IDENT ? GW_OK : GW_DIM, "sq ") && !ctl_off(t))
+    if (words(t, nk_rect(x + w - 24.0f - sw, y + 2.0f, sw, 22.0f), z, f->mono, a->xpdr == SBX_XPDR_IDENT ? GW_OK : GW_DIM, "sq ") && !ctl_off(t))
         ctl_begin(t, "sq ");
     gm_str_init(&s, z, sizeof z);
     gm_str_puts(&s, a->type);
     gm_str_puts(&s, a->rules == 'V' ? "  VFR" : "");
-    ctl_text(t, x + cw + 10.0f, y + 7.0f, w - cw - sw - 56.0f, z, f->small, GW_DIM);
-    gw_at(ctx, nk_rect(x + w - 20.0f, y - 1.0f, 26.0f, 26.0f));
+    ctl_text(t, x + cw + 10.0f, y + 7.0f, w - cw - sw - 48.0f, z, f->small, GW_DIM);
     ctl_count(t, 1);
-    if (gw_button_flat(ctx, "x", GW_DIM))
+    if (gw_shut(ctx, x + w, y - 1.0f, GW_DIM))
         ctl_select(t, 0, 0);
     return 32.0f;
 }
@@ -475,7 +472,7 @@ static void cell(ctl *t, const sca_seen *s, int i, struct nk_rect r, int shown)
     char *text = cell_text(t, i), z[24], back[24];
     int which = CELL[i].which, focused = sbw_focused(t->w) == CELL[i].id, open = focused || text[0] != '\0' || t->act->cell == which, off = ctl_off(t), by = 0, came,
         is = i == 0 ? (int)(a->hdg == 0 ? 360 : a->hdg) : i == 1 ? a->alt_ft : (int)a->gs_kt, want = sca_assigned(s, which, back);
-    struct nk_rect field = nk_rect(r.x + 3.0f, r.y + 19.0f, r.w - 6.0f, 24.0f);
+    struct nk_rect field = nk_rect(r.x, r.y + 18.0f, r.w, 26.0f);
     ctl_count(t, 1);
     if (want == 0 && i == 0)
         want = 360;
@@ -505,7 +502,7 @@ static void cell(ctl *t, const sca_seen *s, int i, struct nk_rect r, int shown)
         open_cell(t, i, 0);
         open = 1;
     }
-    ctl_text(t, r.x + 9.0f, r.y + 5.0f, r.w, text_get(text_lang_now, CELL[i].name), f->small, GW_FAINT);
+    ctl_text(t, r.x + 8.0f, r.y + 5.0f, r.w, text_get(text_lang_now, CELL[i].name), f->small, GW_FAINT);
     ctl_num(z, sizeof z, is, i == 0 ? 3 : 0);
     if (open) {
         nk_flags fl;
@@ -521,7 +518,7 @@ static void cell(ctl *t, const sca_seen *s, int i, struct nk_rect r, int shown)
         if (text[0] != '\0' && !(sca_filled(&n) & which)) /* no number of that kind, or not yet */
             nk_stroke_rect(cv, field, 4.0f, 1.0f, GW_WARN);
     } else {
-        gw_text(cv, r.x + 9.0f, r.y + 20.0f, z, f->title, off ? GW_DIM : GW_TEXT);
+        gw_text(cv, r.x + 8.0f, r.y + 20.0f, z, f->title, off ? GW_DIM : GW_TEXT);
         gw_at(ctx, nk_rect(r.x, r.y, r.w, CELL_H - 18.0f));
         if (off)
             ctl_grey(t, r, off);
@@ -536,9 +533,9 @@ static void cell(ctl *t, const sca_seen *s, int i, struct nk_rect r, int shown)
     if (want < 0)
         return;
     ctl_num(z, sizeof z, want, i == 0 ? 3 : 0);
-    ctl_text(t, r.x + 9.0f, r.y + r.h - 15.0f, r.w - 30.0f, z, f->small, GW_OK);
+    ctl_text(t, r.x + 8.0f, r.y + r.h - 15.0f, r.w - 28.0f, z, f->small, GW_OK);
     if (back[0] != '\0' && !off) {
-        struct nk_rect c = nk_rect(r.x + r.w - 21.0f, r.y + r.h - 19.0f, 18.0f, 18.0f);
+        struct nk_rect c = nk_rect(r.x + r.w - 20.0f, r.y + r.h - 19.0f, 18.0f, 18.0f);
         struct nk_color col = over(t, c) ? GW_TEXT : GW_FAINT;
         struct nk_style_button b = ctx->style.button;
         b.normal = b.active = nk_style_item_color(nk_rgba(0, 0, 0, 0));
@@ -590,10 +587,10 @@ static float cell_row(ctl *t, const sca_seen *s, float x, float y, float w)
     }
     if (n == 0)
         return 0.0f;
-    each = (w - GAP * (float)(n - 1)) / (float)n;
+    each = (w - CTL_GAP * (float)(n - 1)) / (float)n;
     for (i = 0; i < (size_t)n; i++) {
         const char *label = text_get(text_lang_now, R[on[i]].label);
-        float lw = gw_text_w(f, label), bw = wide + 6.0f <= each ? each : lw + (w - GAP * (float)(n - 1) - all) / (float)n; /* as each needs: a longer language */
+        float lw = gw_text_w(f, label), bw = wide + 6.0f <= each ? each : lw + (w - CTL_GAP * (float)(n - 1) - all) / (float)n; /* as each needs: a longer language */
         struct nk_rect r = nk_rect(x, y, bw, ROW_H);
         int turn = R[on[i]].turn, grey = off ? off : turn != 0 && !(sca_filled(&v) & SCA_HDG) ? LOOK_WHY(OFF_HDG) : 0;
         sca_action a;
@@ -611,9 +608,9 @@ static float cell_row(ctl *t, const sca_seen *s, float x, float y, float w)
             }
         }
         ctl_text(t, x + (bw - lw) / 2.0f, y + (ROW_H - f->height) / 2.0f, bw, label, f, grey ? nk_rgb(74, 84, 98) : GW_TEXT);
-        x += bw + GAP;
+        x += bw + CTL_GAP;
     }
-    return ROW_H + GAP;
+    return ROW_H + CTL_GAP;
 }
 
 /* At the runway a heading goes along with the take-off: a line with a field, the other numbers mean nothing yet. */
@@ -623,29 +620,29 @@ static float take_off_heading(ctl *t, const sca_seen *s, float x, float y, float
     char back[24];
     int want = sca_assigned(s, SCA_HDG, back);
     nk_flags fl;
-    float each = (w - 2.0f * GAP) / 3.0f; /* where the third number is in the air */
-    struct nk_rect r = nk_rect(x + w - each, y, each, 27.0f);
+    float half = (w - CTL_GAP) / 2.0f; /* as the buttons below it */
+    struct nk_rect r = nk_rect(x + half + CTL_GAP, y, half, ACT_H);
     char z[8] = "";
     ctl_count(t, 1);
-    ctl_text(t, x, y + 6.0f, w - each - GAP, T(gui_sweatbox_aircraft_heading_after), t->f->f->small, GW_DIM);
+    ctl_text(t, x, y + 8.0f, half, T(gui_sweatbox_aircraft_heading_after), t->f->f->small, GW_DIM);
     if (want >= 0)
         ctl_num(z, sizeof z, want == 0 ? 360 : want, 3);
     if (off) {
-        ctl_text_right(t, x + w, y + 6.0f, z, t->f->f->small, GW_OK);
-        return 27.0f + PART_GAP;
+        ctl_text_right(t, x + w, y + 8.0f, z, t->f->f->small, GW_OK);
+        return ACT_H + PART_GAP;
     }
     gw_at(t->f->ctx, r);
     fl = sbw_edit(t->f, EDIT_HDG, t->hdg, 7, nk_filter_ascii, z, (nk_flags)NK_EDIT_FIELD | (nk_flags)NK_EDIT_SIG_ENTER);
     if (fl & NK_EDIT_ACTIVE)
         t->act->cell = SCA_HDG;
     t->act->take_off = (fl & NK_EDIT_COMMITED) != 0;
-    return 27.0f + PART_GAP;
+    return ACT_H + PART_GAP;
 }
 
 static float numbers(ctl *t, const sca_seen *s, float x, float y, float w)
 {
     int shown = sca_cells(s), i, k = 0;
-    float each = (w - 2.0f * GAP) / 3.0f, y0 = y;
+    float each = (w - 2.0f * CTL_GAP) / 3.0f, y0 = y;
     sca_numbers n;
     sca_action a;
     if (shown == 0) {
@@ -661,24 +658,24 @@ static float numbers(ctl *t, const sca_seen *s, float x, float y, float w)
         return take_off_heading(t, s, x, y, w);
     for (i = 0; i < 3; i++)
         if (shown & CELL[i].which)
-            cell(t, s, i, nk_rect(x + (each + GAP) * (float)k++, y, each, CELL_H), shown);
-    y += CELL_H + GAP;
+            cell(t, s, i, nk_rect(x + (each + CTL_GAP) * (float)k++, y, each, CELL_H), shown);
+    y += CELL_H + CTL_GAP;
     if (t->act->cell != 0)
         y += cell_row(t, s, x, y, w);
     ctl_numbers(t, &n);
     if (sca_say_numbers(s, &n, 0, &a) != 0) { /* alone, by mouse; Enter does the same */
         if (ctl_say_button(t, nk_rect(x, y, w, ACT_H), &a, 0))
             send_numbers(t, s, 0);
-        y += ACT_H + GAP;
+        y += ACT_H + CTL_GAP;
     }
-    return y - y0 + PART_GAP - GAP;
+    return y - y0 + PART_GAP - CTL_GAP;
 }
 
 /* ---- the instructions -------------------------------------------------------------------------------------- */
 
 static float label_w(const ctl *t, const sca_action *a)
 {
-    return gw_text_w(t->f->f->ui, a->label) + (asks(a->line) || a->what == SCA_ENTERS ? gw_text_w(t->f->f->ui, "\xe2\x80\xa6") : 0.0f) + 14.0f;
+    return gw_text_w(t->f->f->ui, a->label) + (asks(a->line) || a->what == SCA_ENTERS ? gw_text_w(t->f->f->ui, "\xe2\x80\xa6") : 0.0f) + 2.0f * CTL_IN;
 }
 
 static void press(ctl *t, const sca_seen *s, const sca_action *a, int used, int came)
@@ -694,7 +691,7 @@ static void press(ctl *t, const sca_seen *s, const sca_action *a, int used, int 
  * "More..." only. */
 static float buttons(ctl *t, const sca_seen *s, const sca_action *v, size_t n, float x, float y, float w, float end)
 {
-    float y0 = y, half = (w - GAP) / 2.0f;
+    float y0 = y, half = (w - CTL_GAP) / 2.0f;
     size_t i, j;
     int k, done[SCA_BUTTONS] = {0};
     sca_numbers num;
@@ -715,13 +712,13 @@ static float buttons(ctl *t, const sca_seen *s, const sca_action *v, size_t n, f
                     at[1] = j;
                 }
         for (k = 0; k <= two; k++) {
-            struct nk_rect r = nk_rect(x + (half + GAP) * (float)k, y, two ? half : w, ACT_H);
+            struct nk_rect r = nk_rect(x + (half + CTL_GAP) * (float)k, y, two ? half : w, ACT_H);
             int came = just_came(t, r, v[at[k]].line); /* without the numbers: those were typed */
             done[at[k]] = 1;
             if (ctl_say_button(t, r, &a[k], 0))
                 press(t, s, &a[k], used[k], came);
         }
-        y += ACT_H + GAP;
+        y += ACT_H + CTL_GAP;
     }
     return y - y0;
 }
@@ -729,7 +726,7 @@ static float buttons(ctl *t, const sca_seen *s, const sca_action *v, size_t n, f
 /* Do they need two rows? */
 static int two_rows(const ctl *t, float w, const char *const *name, int n)
 {
-    float each = (w - 3.0f * (float)(n - 1)) / (float)n;
+    float each = (w - CTL_GAP * (float)(n - 1)) / (float)n;
     int i, wide = 0;
     for (i = 0; i < n; i++)
         wide |= gw_text_w(t->f->f->small, name[i]) + 8.0f > each;
@@ -741,21 +738,21 @@ static int two_rows(const ctl *t, float w, const char *const *name, int n)
 static float four(ctl *t, float x, float y, float w, const char *const *name, const char *const *line, int n, int *on)
 {
     int i, two = two_rows(t, w, name, n), cols = two ? 2 : n;
-    float each = (w - 3.0f * (float)(cols - 1)) / (float)cols;
+    float each = (w - CTL_GAP * (float)(cols - 1)) / (float)cols;
     ctl_count(t, n);
     for (i = 0; i < n && line != NULL; i++) {
-        struct nk_rect r = nk_rect(x + (each + 3.0f) * (float)(i % cols), y + 28.0f * (float)(i / cols), each, 25.0f);
+        struct nk_rect r = nk_rect(x + (each + CTL_GAP) * (float)(i % cols), y + CTL_STEP * (float)(i / cols), each, CTL_CHOICE_H);
         if (over(t, r))
             ctl_tip(t, r, line[i]);
     }
     if (two) {
         int a = *on < 2 ? *on : -1, b = *on >= 2 ? *on - 2 : -1, wa = a, wb = b;
         (void)ctl_choices(t, x, y, w, name, 2, &a);
-        (void)ctl_choices(t, x, y + 28.0f, w, name + 2, n - 2, &b);
+        (void)ctl_choices(t, x, y + CTL_STEP, w, name + 2, n - 2, &b);
         *on = a != wa ? a : b != wb ? b + 2 : *on;
     } else
         (void)ctl_choices(t, x, y, w, name, n, on);
-    return two ? 56.0f : 28.0f;
+    return two ? 2.0f * CTL_STEP : CTL_STEP;
 }
 
 /* How it lands, in small choices of which one is on: the height it will take, and drawing it. */
@@ -766,7 +763,7 @@ static float landings_h(const ctl *t, const sca_seen *s, float w)
     int i, n = (int)sca_landings(s, v);
     for (i = 0; i < n; i++)
         name[i] = v[i].label;
-    return n == 0 ? 0.0f : two_rows(t, w, name, n) ? 59.0f : 31.0f;
+    return n == 0 ? 0.0f : two_rows(t, w, name, n) ? 2.0f * CTL_STEP : CTL_STEP;
 }
 
 static float landings(ctl *t, const sca_seen *s, float x, float y, float w)
@@ -783,17 +780,16 @@ static float landings(ctl *t, const sca_seen *s, float x, float y, float w)
         on = v[i].kind == SCT_ON ? i : on;
     }
     was = on;
-    y += 3.0f;
     came = just_came(t, nk_rect(x, y, w, 25.0f), v[0].line);
     if (off) {
         ctl_count(t, n);
         ctl_text(t, x, y + 5.0f, w, v[on].label, t->f->f->small, GW_DIM);
-        return 28.0f;
+        return CTL_STEP;
     }
     h = four(t, x, y, w, name, line, n, &on);
     if (on != was && !too_soon(t, came))
         ctl_say(t, s->a->session, v[on].line);
-    return h + 3.0f;
+    return h;
 }
 
 /* Into the circuit: the runway, the side, where it begins; and the button that says it. */
@@ -815,12 +811,11 @@ static float pattern_form(ctl *t, const sca_seen *s, float x, float y, float w)
     for (i = 0; i < n; i++)
         rw = strcmp(names[i], p->form_rwy) == 0 ? i : rw;
     ctl_text(t, x, y + 4.0f, w - 40.0f, T(gui_sweatbox_action_enter_pattern), t->f->f->small, GW_DIM);
-    gw_at(t->f->ctx, nk_rect(x + w - 20.0f, y - 2.0f, 26.0f, 26.0f));
     ctl_count(t, 1);
-    if (gw_button_flat(t->f->ctx, "x", GW_DIM))
+    if (gw_shut(t->f->ctx, x + w, y - 2.0f, GW_DIM))
         p->form = 0;
     y += 26.0f;
-    y += ctl_runways(t, x, y, w, names, n, &rw) + 3.0f;
+    y += ctl_runways(t, x, y, w, names, n, &rw);
     ctl_count(t, n);
     if (n > 0)
         gw_copy(p->form_rwy, sizeof p->form_rwy, names[rw]);
@@ -828,7 +823,7 @@ static float pattern_form(ctl *t, const sca_seen *s, float x, float y, float w)
     part[SCA_DOWNWIND_LEG] = T(gui_sweatbox_aircraft_part_downwind);
     part[SCA_BASE_LEG] = T(gui_sweatbox_aircraft_part_base);
     part[SCA_STRAIGHT_IN] = T(gui_sweatbox_aircraft_part_final);
-    y += four(t, x, y, w, part, NULL, SCA_PARTS, &p->form_part) + 3.0f;
+    y += four(t, x, y, w, part, NULL, SCA_PARTS, &p->form_part);
     if (p->form_part != SCA_STRAIGHT_IN) {
         side[0] = T(gui_sweatbox_aircraft_side_left);
         side[1] = T(gui_sweatbox_aircraft_side_right);
@@ -836,9 +831,8 @@ static float pattern_form(ctl *t, const sca_seen *s, float x, float y, float w)
         (void)ctl_choices(t, x, y, w, side, 2, &right);
         p->form_side = right ? 1 : -1;
         ctl_count(t, 2);
-        y += 31.0f;
+        y += CTL_STEP;
     }
-    y += 3.0f;
     if (sca_join(s, p->form_rwy, p->form_side, p->form_part, &a)) {
         int used;
         ctl_numbers(t, &num);
@@ -848,7 +842,7 @@ static float pattern_form(ctl *t, const sca_seen *s, float x, float y, float w)
             ctl_numbers_said(t, used);
             p->form = 0;
         }
-        y += ACT_H + GAP;
+        y += ACT_H + CTL_GAP;
     }
     return y - y0;
 }
@@ -860,7 +854,7 @@ void ctl_side(ctl *t, struct nk_rect r)
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const v2_sbx_aircraft *a = ctl_sel(t);
     ctl_act *p = t->act;
-    float x = r.x + PAD, w = r.w - 2.0f * PAD, y = r.y + 10.0f, foot, bottom = r.y + r.h - 10.0f;
+    float x = r.x + GW_EDGE, w = r.w - 2.0f * GW_EDGE, y = r.y + 10.0f, foot, bottom = r.y + r.h - 10.0f;
     sca_action v[SCA_BUTTONS], around, more, with;
     sca_numbers num;
     sca_seen s;
@@ -883,7 +877,7 @@ void ctl_side(ctl *t, struct nk_rect r)
     spots_begin(t, a->session);
     y += head(t, a, x, y, w);
     y += doing(t, a, x, y, w, r.h < 460.0f ? 1 : 2);
-    foot = bottom - (goes ? 2.0f * ACT_H + GAP : ACT_H);
+    foot = bottom - (goes ? 2.0f * ACT_H + CTL_GAP : ACT_H);
     /* in a low window the list of approaches, and the flight plan while it is being changed, has the place of the numbers and buttons until one is chosen: those with numbers in them need more */
     ctl_numbers(t, &num);
     choosing = !p->folded && ((r.h < (sca_filled(&num) ? 680.0f : 560.0f) && t->nav->pick != PICK_NONE && t->nav->panel_ac == a->session) ||
@@ -894,14 +888,14 @@ void ctl_side(ctl *t, struct nk_rect r)
     if (p->form && (n == 0 || !sca_can(&s, "ef "))) /* it went where there is no circuit to enter */
         p->form = 0;
     if (choosing) {
-        y -= GAP; /* nothing of it is here */
+        y -= CTL_GAP; /* nothing of it is here */
     } else if (p->form)
         y += pattern_form(t, &s, x, y, w);
     else {
-        y += buttons(t, &s, v, n, x, y, w, foot - GAP - landings_h(t, &s, w));
+        y += buttons(t, &s, v, n, x, y, w, foot - CTL_GAP - landings_h(t, &s, w));
         y += landings(t, &s, x, y, w);
     }
-    y += GAP;
+    y += CTL_GAP;
     if (p->take_off) { /* Enter says what the button says, "Heading 250, cleared for take-off 28L" */
         size_t i;
         ctl_numbers(t, &num);
@@ -922,12 +916,12 @@ void ctl_side(ctl *t, struct nk_rect r)
     }
     if (goes) {
         int used, came;
-        foot -= ACT_H + GAP;
+        foot -= ACT_H + CTL_GAP;
         ctl_numbers(t, &num);
         used = sca_with(&s, &around, &num, &with);
         came = just_came(t, nk_rect(x, foot, w, ACT_H), around.line);
         if (ctl_say_button(t, nk_rect(x, foot, w, ACT_H), &with, 0))
             press(t, &s, &with, used, came);
     }
-    ctl_plan_part(t, a, &s, nk_rect(r.x, y, r.w, foot - 10.0f - y), PAD);
+    ctl_plan_part(t, a, &s, nk_rect(r.x, y, r.w, foot - 10.0f - y));
 }

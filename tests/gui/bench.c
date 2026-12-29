@@ -46,6 +46,11 @@ static struct {
 } fill[8192];     /* what is not transparent, in the order it is drawn */
 static int nfill;
 static int ntext;
+static struct {
+    struct nk_rect r;
+    int hidden, card;
+} box[2048];      /* what has a border: buttons and fields, and cards, which have rounder corners */
+static int nbox;
 
 void bn_check(int ok, const char *file, int line, const char *what)
 {
@@ -405,6 +410,11 @@ static void cover(struct nk_rect r)
         if (r.x <= t->r.x + 1.0f && r.y <= t->r.y + 1.0f && r.x + r.w >= t->r.x + t->r.w - 1.0f && r.y + r.h >= t->r.y + t->r.h - 1.0f)
             hidden[i] = 1;
     }
+    for (i = 0; i < nbox; i++) {
+        const struct nk_rect *b = &box[i].r;
+        if (r.x <= b->x + 1.0f && r.y <= b->y + 1.0f && r.x + r.w >= b->x + b->w - 1.0f && r.y + r.h >= b->y + b->h - 1.0f)
+            box[i].hidden = 1;
+    }
 }
 
 static void add_text(struct nk_rect r, struct nk_rect clip, const char *z, size_t n, struct nk_color col)
@@ -436,7 +446,7 @@ static void gather(void)
 {
     const struct nk_command *c;
     struct nk_rect clip = nk_rect(0, 0, W, H);
-    ntext = nfill = 0;
+    ntext = nfill = nbox = 0;
     nk_foreach(c, &bn_ctx)
     {
         if (c->type == NK_COMMAND_SCISSOR) {
@@ -452,6 +462,13 @@ static void gather(void)
                 r.w = x1 - r.x;
                 r.h = y1 - r.y;
                 cover(r);
+            }
+        } else if (c->type == NK_COMMAND_RECT) {
+            const struct nk_command_rect *q = (const struct nk_command_rect *)c;
+            if (nbox < (int)(sizeof box / sizeof box[0]) && gw_in_rect(clip, (float)q->x + (float)q->w / 2.0f, (float)q->y + (float)q->h / 2.0f)) {
+                box[nbox].r = nk_rect(q->x, q->y, q->w, q->h);
+                box[nbox].card = q->rounding >= 6;
+                box[nbox++].hidden = 0;
             }
         } else if (c->type == NK_COMMAND_TEXT) {
             const struct nk_command_text *t = (const struct nk_command_text *)c;
@@ -695,6 +712,134 @@ int bn_dots(void)
         n++;
     }
     return n;
+}
+
+/* Is a text in this part of a row? */
+static int text_in(float x0, float x1, float y0, float y1)
+{
+    int i;
+    for (i = 0; i < ntext; i++) {
+        float x = texts[i].r.x + texts[i].r.w / 2.0f, y = texts[i].r.y + texts[i].r.h / 2.0f;
+        if (visible(&texts[i]) && !on_canvas[i] && x > x0 && x < x1 && y > y0 && y < y1)
+            return 1;
+    }
+    return 0;
+}
+
+/* Do they stand in 1 to 6 equal columns between x0 and x1? */
+static int in_columns(const struct nk_rect *r, int n, float x0, float x1, float gap)
+{
+    int k, i;
+    for (k = 1; k <= 6; k++) {
+        float step = (x1 - x0 + gap) / (float)k;
+        for (i = 0; i < n; i++) {
+            float a = (r[i].x - x0) / step, b = (r[i].x + r[i].w + gap - x0) / step;
+            if (fabsf(a - floorf(a + 0.5f)) * step > 1.5f || fabsf(b - floorf(b + 0.5f)) * step > 1.5f)
+                break;
+        }
+        if (i == n)
+            return 1;
+    }
+    return 0;
+}
+
+/* Has the row above or below the same boxes? Then they are the columns of a table. */
+static int in_table(const struct nk_rect *row, int n)
+{
+    int i, j, k;
+    for (i = 0; i < nbox; i++) {
+        const struct nk_rect b = box[i].r;
+        if (box[i].hidden || fabsf(b.x - row[0].x) > 1.0f || fabsf(b.w - row[0].w) > 1.0f || fabsf(b.y - row[0].y) < 10.0f || fabsf(b.y - row[0].y) > 45.0f)
+            continue;
+        for (j = 1; j < n; j++) {
+            for (k = 0; k < nbox && (fabsf(box[k].r.y - b.y) > 1.0f || fabsf(box[k].r.x - row[j].x) > 1.0f || fabsf(box[k].r.w - row[j].w) > 1.0f); k++) {}
+            if (k == nbox)
+                break;
+        }
+        if (j == n)
+            return 1;
+    }
+    return 0;
+}
+
+struct nk_rect bn_window(void) { return nk_rect(0, 0, W, H); }
+
+int bn_ragged(struct nk_rect part, float edge)
+{
+    static unsigned char done[sizeof box / sizeof box[0]];
+    int i, k, n, bad = 0;
+    float behind = 0.0f, beside = 0.0f; /* where the buttons behind fields begin, and the fields beside labels */
+    int words;
+    memset(done, 0, sizeof done);
+    for (i = 0; i < nbox; i++) {
+        const struct nk_rect a = box[i].r;
+        struct nk_rect row[16], t;
+        const char *what = NULL;
+        float left = part.x + edge, right = part.x + part.w - edge, at, gap = 6.0f;
+        if (done[i] || box[i].hidden || box[i].card || a.h < 18.0f || a.h > 42.0f || a.x < part.x - 1.0f || a.x + a.w > part.x + part.w + 1.0f || a.y < part.y ||
+            a.y + a.h > part.y + part.h)
+            continue;
+        for (n = 0, k = i; k < nbox && n < 16; k++) {
+            const struct nk_rect b = box[k].r;
+            if (box[k].hidden || box[k].card || b.h < 18.0f || b.h > 42.0f || b.x < part.x - 1.0f || b.x + b.w > part.x + part.w + 1.0f || b.y + b.h / 2.0f < a.y ||
+                b.y + b.h / 2.0f > a.y + a.h)
+                continue;
+            done[k] = 1;
+            row[n++] = b;
+        }
+        for (k = 1; k < n; k++) /* from left to right */
+            for (t = row[k]; k > 0 && row[k - 1].x > t.x; k--) {
+                row[k] = row[k - 1];
+                row[k - 1] = t;
+            }
+        for (k = 0; k < i; k++) { /* on a card that hangs over the part: as far from one side of it as from the other */
+            const struct nk_rect c = box[k].r;
+            if (box[k].card && !box[k].hidden && c.x <= row[0].x && c.y <= a.y && c.x + c.w >= row[n - 1].x + row[n - 1].w && c.y + c.h >= a.y + a.h &&
+                c.w < part.w && row[0].x - c.x < 17.0f) {
+                left = row[0].x;
+                right = c.x + c.w - (left - c.x);
+            }
+        }
+        for (k = 1; k < n; k++)
+            if (fabsf(row[k].h - row[0].h) > 1.0f || fabsf(row[k].y - row[0].y) > 1.0f)
+                what = "not as high as each other";
+        words = fabsf(row[n - 1].x + row[n - 1].w - right) > 1.0f && text_in(row[n - 1].x + row[n - 1].w, right, a.y, a.y + a.h);
+        if (fabsf(row[n - 1].x + row[n - 1].w - right) > 1.0f && !words)
+            what = "a hole at the right";
+        if (words && beside > 0.0f && row[0].x > left + 1.5f) /* words stand where the rows above it have their button */
+            right = beside - gap;
+        if (n > 1 && row[n - 1].w <= row[n - 1].h + 2.0f && row[0].w > row[0].h + 2.0f) { /* a small square belongs to the field before it */
+            right = row[n - 1].x - gap;
+            n--;
+        }
+        for (k = 0, at = left; k < n; at = row[k].x + row[k].w + gap, k++)
+            if (row[k].x < at - 1.5f || (row[k].x > at + 1.5f && !text_in(at - gap, row[k].x, a.y, a.y + a.h)))
+                what = row[k].x < at ? "too close" : "a hole";
+        if (what == NULL && n > 0 && row[0].x > left + 1.5f) { /* behind a label */
+            if (row[0].w > row[0].h + 2.0f) {
+                beside = beside > 0.0f ? beside : row[0].x;
+                what = fabsf(row[0].x - beside) > 1.0f && fabsf(row[0].x - behind) > 1.0f && fabsf(row[n - 1].x - beside) > 1.0f &&
+                               !(words && fabsf(row[n - 1].x + row[n - 1].w - right) < 1.5f) ? "not under the others" : NULL;
+                if (what == NULL && n > 1 && !in_columns(row, n, row[0].x, right, gap)) { /* they share what is left, or what is left before the button */
+                    behind = behind > 0.0f ? behind : row[n - 1].x;
+                    if (fabsf(row[n - 1].x - behind) > 1.0f || !in_columns(row, n - 1, row[0].x, row[n - 1].x - gap, gap))
+                        what = "not in equal columns";
+                }
+            }
+        } else if (what == NULL && n == 2 && row[1].w < 0.25f * (right - left)) {
+            behind = behind > 0.0f ? behind : row[1].x;
+            what = fabsf(row[1].x - behind) > 1.0f ? "not under the others" : NULL;
+        } else if (what == NULL && !in_columns(row, n, left, right, gap))
+            what = "not in equal columns";
+        if (what == NULL || (n > 1 && in_table(row, n)))
+            continue;
+        bad++;
+        fprintf(stderr, "a row of buttons, %s, at y %.0f between %.0f and %.0f:", what, (double)a.y, (double)left, (double)(part.x + part.w - edge));
+        for (k = 0; k < n; k++)
+            fprintf(stderr, " %.0f+%.0f", (double)row[k].x, (double)row[k].w);
+        fprintf(stderr, "\n");
+    }
+    return bad;
 }
 
 /* ---- pictures: Nuklear's triangles, drawn here ---- */

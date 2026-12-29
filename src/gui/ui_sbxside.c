@@ -58,7 +58,9 @@ int ctl_choices_snug(ctl *t, float x, float y, float w, const char *const *name,
     struct nk_context *ctx = t->f->ctx;
     int i, hit = 0;
     const struct nk_user_font *f = t->f->f->small;
-    float each = (w - 3.0f * (float)(n - 1)) / (float)n, spare = w - 3.0f * (float)(n - 1);
+    float each = (w - CTL_GAP * (float)(n - 1)) / (float)n, spare = w - CTL_GAP * (float)(n - 1);
+    for (i = 0; i < n; i++)
+        snug = snug || gw_text_w(f, name[i]) + 6.0f > each; /* rather than cut a long word */
     for (i = 0; i < n && snug; i++)
         spare -= gw_text_w(f, name[i]);
     for (i = 0; i < n; i++) {
@@ -67,8 +69,8 @@ int ctl_choices_snug(ctl *t, float x, float y, float w, const char *const *name,
         struct nk_rect r;
         if (snug)
             each = tw + spare / (float)n;
-        r = nk_rect(x, y, each, 25.0f);
-        x += each + 3.0f;
+        r = nk_rect(x, y, each, CTL_CHOICE_H);
+        x += each + CTL_GAP;
         b.normal = nk_style_item_color(i == *sel ? GW_ACCENT_DIM : GW_FIELD);
         b.hover = b.active = nk_style_item_color(i == *sel ? GW_ACCENT_DIM : GW_HOVER);
         b.border = 1.0f;
@@ -79,7 +81,7 @@ int ctl_choices_snug(ctl *t, float x, float y, float w, const char *const *name,
             *sel = i;
             hit = 1;
         }
-        ctl_text(t, r.x + (tw + 6.0f < each ? (each - tw) / 2.0f : 3.0f), y + 6.0f, each - 5.0f, name[i], f, i == *sel ? GW_TEXT : GW_DIM);
+        ctl_text(t, r.x + (tw + 6.0f < each ? (each - tw) / 2.0f : 3.0f), y + (CTL_CHOICE_H - f->height) / 2.0f, each - 5.0f, name[i], f, i == *sel ? GW_TEXT : GW_DIM);
     }
     return hit;
 }
@@ -89,20 +91,33 @@ int ctl_choices(ctl *t, float x, float y, float w, const char *const *name, int 
     return ctl_choices_snug(t, x, y, w, name, n, sel, 0);
 }
 
-/* All runway ends, up to six in a row, all rows full where that can be: the height it takes. */
+/* How many in a row, so that all rows are full: 0 where that cannot be. */
+static int full_rows(int n, float w)
+{
+    static const int most[] = {6, 5, 7, 8, 4};
+    size_t i;
+    if (n <= 6)
+        return n;
+    for (i = 0; i < sizeof most / sizeof most[0]; i++)
+        if (n % most[i] == 0 && (w + CTL_GAP) / (float)most[i] - CTL_GAP >= 28.0f)
+            return most[i];
+    return 0;
+}
+
+/* All runway ends, all rows full where that can be: the height it takes. */
 float ctl_runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MAX + 1], int n, int *sel)
 {
-    int row, cols = n <= 6 ? n : n <= 8 ? 4 : n <= 10 ? 5 : 6;
+    int row, full = full_rows(n, w), cols = full > 0 ? full : 6;
     for (row = 0; row * cols < n; row++) {
-        const char *z[6];
+        const char *z[8];
         int i, k = n - row * cols > cols ? cols : n - row * cols, on = *sel - row * cols;
         for (i = 0; i < k; i++)
             z[i] = names[row * cols + i];
         on = on < 0 || on >= k ? -1 : on;
-        if (ctl_choices(t, x, y + 28.0f * (float)row, (w + 3.0f) * (float)k / (float)cols - 3.0f, z, k, &on))
+        if (ctl_choices(t, x, y + CTL_STEP * (float)row, (w + CTL_GAP) * (float)k / (float)cols - CTL_GAP, z, k, &on))
             *sel = row * cols + on;
     }
-    return 28.0f * (float)row;
+    return CTL_STEP * (float)row;
 }
 
 nk_flags ctl_number(ctl *t, int id, struct nk_rect r, const char *label, char *text, int cap, const char *hint, int off)

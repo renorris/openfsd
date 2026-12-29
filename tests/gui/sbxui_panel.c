@@ -627,10 +627,12 @@ static void by_anybody(int data, uint32_t seed, int steps)
 static void shot(const char *name, int wide)
 {
     char z[600];
-    int cut = bn_cut_text(), crossed = bn_crossed();
-    if (cut || crossed)
-        printf("%s-%d: %d cut, %d crossed\n", name, wide, cut, crossed);
-    CHECK(cut == 0 && crossed == 0);
+    const struct nk_rect all = bn_window();
+    const float side = all.w < 1100.0f ? 270.0f : 300.0f;
+    int cut = bn_cut_text(), crossed = bn_crossed(), ragged = bn_ragged(nk_rect(all.w - side, 41.0f, side, all.h - 81.0f), GW_EDGE);
+    if (cut || crossed || ragged)
+        printf("%s-%d: %d cut, %d crossed, %d rows out of line\n", name, wide, cut, crossed, ragged);
+    CHECK(cut == 0 && crossed == 0 && ragged == 0);
     if (shots == NULL)
         return;
     snprintf(z, sizeof z, "%s/panel-%s-%d.png", shots, name, wide);
@@ -644,18 +646,6 @@ static int there(const sca_action *a)
     return bn_find(asks_more(a->line) || a->what == SCA_ENTERS ? bn_ask(a->label) : a->label, 1, 0, &x);
 }
 
-/* Where it is there. */
-static int on_panel(const sca_action *a, bn_text *x)
-{
-    const char *z = asks_more(a->line) || a->what == SCA_ENTERS ? bn_ask(a->label) : a->label;
-    int k;
-    memset(x, 0, sizeof *x);
-    for (k = 0; bn_find(z, 1, k, x); k++)
-        if (x->r.x > 1060.0f)
-            return 1;
-    return 0;
-}
-
 /* The most buttons and fields that there may be, the head and the foot with them; a row that one chooses from is one, and so are a
  * number and its cross. Texts that can be clicked are two: the squawk, and the last instruction. */
 #define MOST 14 /* the heading of the flight plan and its text are two of them, with every aircraft */
@@ -666,7 +656,7 @@ static void look(const char *name, const char *cs, int state)
     const ctl_act *p = tab()->act;
     sca_seen s;
     size_t n, i, first = 0;
-    bn_text above, last;
+    bn_text last;
     int is;
     CHECK(rec(cs) != NULL);
     if (rec(cs) == NULL)
@@ -691,9 +681,7 @@ static void look(const char *name, const char *cs, int state)
                first ? v[0].label : "-");
     for (i = 0; i < n; i++) /* all are there, no wheel is needed, and none has its command written on it */
         CHECK(there(&v[i]));
-    if (n > 1u && v[n - 1u].kind != SCT_FIRST && on_panel(&v[n - 2u], &above) && on_panel(&v[n - 1u], &last)) /* alone in its row: no wider than half */
-        CHECK(fabsf(above.r.y - last.r.y) < 3.0f || last.r.w > 110.0f || last.r.x + last.r.w / 2.0f < 1200.0f);
-    CHECK(bn_find(bn_ask(T(gui_sweatbox_aircraft_more)), 1, 0, &last) && fabsf(last.r.x + last.r.w / 2.0f - 1214.0f) < 8.0f); /* as on the others */
+    CHECK(bn_find(bn_ask(T(gui_sweatbox_aircraft_more)), 1, 0, &last) && fabsf(last.r.x + last.r.w / 2.0f - 1210.0f) < 1.0f); /* in the middle, as on the others */
     shot(name, 1360);
     bn_resize(1024, 640);
     bn_frames(4);

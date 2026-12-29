@@ -42,6 +42,7 @@ extern const struct nk_color GW_WARN;
 extern const struct nk_color GW_ERR;
 
 #define GW_ROW 30.0f   /* a row of fields and buttons */
+#define GW_EDGE 12.0f  /* what is in a part of the sweatbox window begins and ends so far from its edges; a scroll bar is in that room */
 #define GW_LINE_H 18.0f /* a line of text */
 #define GW_PAD 16.0f   /* inside a card */
 
@@ -88,6 +89,7 @@ void gw_heading(struct nk_context *ctx, const char *z, const struct nk_user_font
 int gw_button_primary(struct nk_context *ctx, const char *label, int enabled);
 int gw_button(struct nk_context *ctx, const char *label, int enabled);
 int gw_button_flat(struct nk_context *ctx, const char *label, struct nk_color c);
+int gw_shut(struct nk_context *ctx, float right, float y, struct nk_color c); /* the "x" that shuts or empties something: it ends at `right`, y: of its 26 x 26 */
 int gw_button_danger(struct nk_context *ctx, const char *label);
 
 /* A text field with a hint shown while it is empty and not focused. */

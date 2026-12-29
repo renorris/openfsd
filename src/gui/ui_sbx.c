@@ -399,7 +399,7 @@ static void say_fmt(sbw *w, int level, const char *fmt, ...)
 
 const char *sbw_file_dir(const sbw *w) { return filebox_is_open(w->fb) ? filebox_dir(w->fb) : NULL; }
 
-static int modal(const sbw *w) { return w->asking || filebox_is_open(w->fb) || w->help; }
+int sbw_modal(const sbw *w) { return w->asking || filebox_is_open(w->fb) || w->help; }
 
 void sbw_file(sbw *w, const filebox_ask *a)
 {
@@ -721,7 +721,7 @@ static void close_next(sbw *w)
 
 void sbw_close(sbw *w)
 {
-    if (w->closing && modal(w))
+    if (w->closing && sbw_modal(w))
         return; /* it is being asked */
     w->closing = 0;
     w->help = 0;
@@ -967,7 +967,7 @@ static const char *net_state(const sbw *w, struct nk_color *dot)
 static struct nk_rect bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
-    float x = 10.0f, right;
+    float x = GW_EDGE, right;
     int i;
     struct nk_color dot;
     const char *state = net_state(w, &dot), *name = w->l.net == SBW_NO_NET ? "" : sbw_net_name(w);
@@ -987,7 +987,7 @@ static struct nk_rect bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, fl
             gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 4.0f, GW_ERR);
         x += tw + 4.0f;
     }
-    right = width - 14.0f;
+    right = width - GW_EDGE;
     if (state[0]) { /* in full while it is not up; else its name comes when the mouse is on the dot */
         right -= gw_text_w(f->small, state);
         gw_text(cv, right, (BAR_H - f->small->height) / 2.0f, state, f->small, GW_DIM);
@@ -1034,10 +1034,12 @@ static void status(sbw *w, struct nk_context *ctx, const gui_fonts *f, float wid
         gw_fit(f->small, w->say, width - hw - 60.0f, z, sizeof z);
         gw_text(cv, c.a ? 26.0f : 12.0f, r.y + 6.0f, z, f->small, level == SBW_ERROR ? GW_TEXT : GW_DIM);
     }
-    gw_at(ctx, nk_rect(width - hw - 42.0f, r.y + 2.0f, hw + 36.0f, STATUS_H - 3.0f));
+    gw_at(ctx, nk_rect(width - hw - 2.0f * GW_EDGE, r.y + 2.0f, hw + 2.0f * GW_EDGE, STATUS_H - 3.0f));
     nk_style_push_font(ctx, f->small);
+    nk_style_push_vec2(ctx, &ctx->style.button.padding, nk_vec2(0, 0));
     if (gw_button_flat(ctx, hint, GW_FAINT))
         sbw_help(w);
+    nk_style_pop_vec2(ctx);
     nk_style_pop_font(ctx);
 }
 
@@ -1046,13 +1048,19 @@ static void draw_question(sbw *w, struct nk_context *ctx, const gui_fonts *f, fl
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     const struct nk_input *in = &ctx->input;
     float pw = width - 40.0f < 480.0f ? width - 40.0f : 480.0f, th = gw_lines(cv, f->ui, w->q_text, 0, 0, pw - 48.0f, GW_DIM, 0),
-          tt = gw_lines(cv, f->bold, w->q_title, 0, 0, pw - 48.0f, GW_TEXT, 0), most = height - 60.0f - tt - 110.0f, x, ph;
+          tt = gw_lines(cv, f->bold, w->q_title, 0, 0, pw - 48.0f, GW_TEXT, 0), most, ph;
+    float inner = pw - 48.0f, each = (inner - 6.0f * (float)(w->q_n - 1)) / (float)w->q_n, bottom;
     struct nk_rect r;
-    int i, hit = -2, scroll = th > most;
+    int i, hit = -2, scroll, one = 1; /* its answers in one row, or one below the other: as wide as each other in both */
+    for (i = 0; i < w->q_n; i++)
+        one &= gw_text_w(f->ui, w->q_answer[i]) + 24.0f <= each;
+    bottom = one ? 110.0f : 110.0f + (GW_ROW + 6.0f) * (float)(w->q_n - 1);
+    most = height - 60.0f - tt - bottom;
+    scroll = th > most;
     if (scroll) /* the bar takes room */
         th = gw_lines(cv, f->ui, w->q_text, 0, 0, pw - 66.0f, GW_DIM, 0);
     most = most < 40.0f ? 40.0f : most;
-    ph = tt + (scroll ? most : th) + 110.0f;
+    ph = tt + (scroll ? most : th) + bottom;
     r = nk_rect((float)(int)((width - pw) / 2.0f), (float)(int)((height - ph) / 2.0f), pw, ph);
     nk_fill_rect(cv, r, 10.0f, GW_CARD);
     nk_stroke_rect(cv, r, 10.0f, 1.0f, GW_LINE);
@@ -1083,18 +1091,16 @@ static void draw_question(sbw *w, struct nk_context *ctx, const gui_fonts *f, fl
         gw_pop_bg(ctx);
         nk_stroke_line(cv, r.x + 24.0f, view.y + most + 6.0f, r.x + pw - 24.0f, view.y + most + 6.0f, 1.0f, GW_LINE);
     }
-    x = r.x + pw - 24.0f;
-    for (i = 0; i < w->q_n; i++) { /* the first, which Enter takes, at the right */
-        float bw = gw_text_w(f->ui, w->q_answer[i]) + 34.0f;
+    for (i = 0; i < w->q_n; i++) { /* the first, which Enter takes, at the right, or on top */
+        struct nk_rect at = nk_rect(r.x + 24.0f + (each + 6.0f) * (float)(w->q_n - 1 - i), r.y + ph - 24.0f - GW_ROW, each, GW_ROW);
         int b;
-        bw = bw < 96.0f ? 96.0f : bw;
-        x -= bw;
-        gw_at(ctx, nk_rect(x, r.y + ph - 50.0f, bw, GW_ROW));
+        if (!one)
+            at = nk_rect(r.x + 24.0f, r.y + ph - 24.0f - GW_ROW - (GW_ROW + 6.0f) * (float)(w->q_n - 1 - i), inner, GW_ROW);
+        gw_at(ctx, at);
         b = i == w->q_danger ? gw_button_danger(ctx, w->q_answer[i])
             : i == 0 ? gw_button_primary(ctx, w->q_answer[i], 1) : gw_button(ctx, w->q_answer[i], 1);
         if (b && ripe)
             hit = i;
-        x -= 10.0f;
     }
     if (chord == GK_ESC)
         hit = -1;
@@ -1179,7 +1185,7 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
 {
     static const nk_flags flags = (nk_flags)NK_WINDOW_NO_SCROLLBAR | (nk_flags)NK_WINDOW_BACKGROUND;
     struct nk_rect all = nk_rect(0, 0, width, height);
-    int was = modal(w), tab_chord = 0;
+    int was = sbw_modal(w), tab_chord = 0;
     gw_mute m;
     m.used = 0;
     w->now = now;
@@ -1231,7 +1237,7 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
     }
     nk_end(ctx);
     gw_pop_bg(ctx);
-    if (modal(w)) { /* above everything, and all input is its own */
+    if (sbw_modal(w)) { /* above everything, and all input is its own */
         int ripe;
         if (w->modal_at < 0.0) {
             w->modal_at = now;

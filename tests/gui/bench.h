@@ -88,6 +88,13 @@ int bn_cut_text(void);
 int bn_crossed(void);
 /* Text shortened to fit, with an ellipsis: how many (printed). With a test's own short names there should be none. */
 int bn_dots(void);
+/* Buttons and fields in this part of the window that are not in line, of the last frame: how many rows of them (printed). All in a
+ * row are equally high and stand in equal columns, a gap between them, and the row goes from `edge` within one side of the part to
+ * `edge` within the other; where it has a hole there is a text in it, their label. A small square at the end of a row has its own
+ * width, and so has a button behind a field, or behind the row of a list: but all of these in the part are as wide as each other. Where
+ * words stand in the place of that button, others end in front of them. Rows with the same boxes below each other are a table. */
+int bn_ragged(struct nk_rect part, float edge);
+struct nk_rect bn_window(void);       /* all of it */
 /* A sum over everything the last frame would draw: the same picture, the same number. */
 uint64_t bn_hash(void);
 size_t bn_vertices(void);

@@ -7563,6 +7563,7 @@ stand = "No stand is free."
 altitude = "Enter the altitude first."
 empty = "The session has no aircraft."
 busy = "The files are being read."
+sending = "This data is being sent to the server."
 old_server = "This server cannot keep navigation data. It needs an update."
 other_airport = "This data is for another airport than the session's."
 # The flight plan while it is being changed. "EIDW", "EGLL", "FL340", "8500" and "A320" are examples: keep them.
@@ -7945,7 +7946,6 @@ points_full = "A taxi instruction cannot be longer. Send it, then continue from 
 hold_short = "hold short of {point}"
 # Beside the mouse: what a click does.
 click_cross = "cross {runway}"
-click_hold = "hold short of {runway}"
 # The same on another aircraft, which the instruction names. {callsign}: "EIN123".
 click_gives_way = "give way to {callsign}"
 click_follows = "follow {callsign}"
@@ -8389,7 +8389,7 @@ source_own = "added to X-Plane"
 source_came = "came with X-Plane"
 import = "Import for {airport}"
 choose = "Choose file"
-drop = "or drop a file or folder here"
+drop = "Drop a file or folder here"
 
 # The dialog for a file: its title, and the kinds of files.
 open = "Choose navigation data"
@@ -8516,6 +8516,19 @@ clear = "Clear for it"
 vectors = "Vectors"
 no_transition = "Direct"
 no_procedures = "There is none for this runway."
+# In the list of departures: how high aircraft climb on the one that this aircraft has. Label of a field, about 16 characters fit. In
+# the field, behind the number, stands where that is from, about 10 characters: this aircraft was given its own altitude; it was set
+# for the departure; the published path of the departure ends there; it is what the airport has for all.
+# The tips say the same as sentences. {sid}: the departure, "LUMI".
+top = "Top altitude"
+top_told = "its own"
+top_set = "set"
+top_path = "path"
+top_airport = "airport"
+top_told_tip = "You gave this aircraft its own altitude. What you write here counts for the others on {sid}."
+top_set_tip = "This is set for all aircraft on {sid}. Empty the field to take it back."
+top_path_tip = "The path of {sid} ends at this altitude. What you write here counts for all aircraft on it."
+top_airport_tip = "{sid} has no altitude of its own, so the one of the airport counts. What you write here counts for all aircraft on it."
 
 # In the list of its points: the heading of those of the missed approach, a click shows or hides them; and a gap: nothing leads
 # from one point to the next, so the aircraft needs vectors.

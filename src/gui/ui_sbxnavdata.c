@@ -5,6 +5,7 @@
  * the page about it. See ui_sbxnav.h. */
 #include "gui/ui_sbxnav.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,7 +13,6 @@
 
 #define CONF_SOURCE "navdata.source"
 #define CONF_LAYERS "navdata.layers"
-#define ROW_H 44.0f
 enum { OWN_CAME = 0 /* with X-Plane */, OWN_ADDED /* to X-Plane, by the user */, OWN_CHOSEN /* by the user, here */ };
 
 /* ---- which data the window uses --------------------------------------------------------------- */
@@ -394,15 +394,6 @@ static int facts(const ctl *t, char *out, size_t cap, const char *source, const 
     return over;
 }
 
-/* A row: 1 while the mouse is there, which is when what is seldom needed comes up in it. */
-static int row(ctl *t, struct nk_rect r, int on)
-{
-    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
-    int over = t->f->live && gw_in_rect(r, t->f->ctx->input.mouse.pos.x, t->f->ctx->input.mouse.pos.y);
-    nk_fill_rect(cv, r, 5.0f, on ? nk_rgb(28, 44, 66) : over ? nk_rgb(27, 34, 44) : GW_CARD);
-    return over;
-}
-
 static void file_chosen(void *ud, const char *path)
 {
     if (path == NULL)
@@ -457,50 +448,80 @@ static void ask(ctl *t, const char *line, const char *name, const char *title, c
     sbw_ask(t->w, &q);
 }
 
+#define PART 12.0f          /* below each part of the page, as on the others */
+
+/* The column of buttons is that of the other pages: only an airport with a long name can make it wider. */
+static float button_w(const ctl *t)
+{
+    char z[120];
+    float w = ctl_row_button_w(t);
+    if (t->s == NULL || t->s->icao[0] == '\0')
+        return w;
+    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_import), t->s->icao);
+    return ctl_fit(t, z, 0, w);
+}
+
+/* How wide the buttons are that come up in a row, all of them. */
+static float more_w(const ctl *t)
+{
+    return ctl_fit(t, T(gui_sweatbox_navdata_unshare), 0,
+                   ctl_fit(t, T(gui_sweatbox_navdata_share), 1, ctl_fit(t, T(gui_sweatbox_navdata_remove), 0, ctl_fit(t, T(gui_sweatbox_desk_delete), 0, 64.0f))));
+}
+
 /* What the session flies by now. */
 static float session_part(ctl *t, float x, float y, float w)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const gui_fonts *f = t->f->f;
     const ctl_nav *n = t->nav;
-    const char *say = NULL;
-    char z[300];
-    float y0 = y, bw;
-    int over = 0;
+    const char *say = NULL, *below = NULL;
+    char name[300], z[300];
+    float y0 = y, bw = button_w(t);
+    ctl_item r;
     if (t->s == NULL || t->s->icao[0] == '\0') { /* what comes first, and the way there */
-        y += gw_lines(cv, f->ui, t->s == NULL ? T(gui_sweatbox_navdata_no_session) : T(gui_sweatbox_navdata_no_airport), x, y, w, GW_DIM, 1) + 12.0f;
-        if (ctl_button(t, nk_rect(x, y, 160.0f, 32.0f), t->s == NULL ? T(gui_sweatbox_desk_nav_sessions) : T(gui_sweatbox_desk_nav_airports), "", SCT_FIRST))
+        const char *first = t->s == NULL ? T(gui_sweatbox_navdata_no_session) : T(gui_sweatbox_navdata_no_airport);
+        float room = w - bw - 2.0f * GW_EDGE, h = gw_lines(cv, f->ui, first, x, y, room, GW_DIM, 0), high = fmaxf(h, CTL_ROW_H);
+        (void)gw_lines(cv, f->ui, first, x, y + (float)(int)((high - h) / 2.0f) + 2.0f, room, GW_DIM, 1); /* as high as the words of the button */
+        if (ctl_button(t, nk_rect(x + w - bw, y + (float)(int)((high - CTL_ROW_H) / 2.0f), bw, CTL_ROW_H),
+                       t->s == NULL ? T(gui_sweatbox_desk_nav_sessions) : T(gui_sweatbox_desk_nav_airports), "", SCT_FIRST))
             ctl_desk_go(t, t->s == NULL ? DESK_SESSIONS : DESK_AIRPORTS);
-        return y - y0 + 52.0f;
+        return high + CTL_GAP + PART;
     }
-    (void)row(t, nk_rect(x, y, w, ROW_H), sbxc_has_nav(t->s));
+    memset(&r, 0, sizeof r);
+    r.name = name;
+    r.facts = z;
+    r.button_w = bw;
     if (!sbxc_has_nav(t->s)) {
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_session_none), t->s->icao);
-        ctl_text(t, x + 14.0f, y + 6.0f, w - 28.0f, z, f->bold, GW_TEXT);
-        ctl_text(t, x + 14.0f, y + 25.0f, w - 28.0f,
-                 t->v->server.max_navdata == 0 ? T(gui_sweatbox_navdata_server_old) : T(gui_sweatbox_navdata_session_none_text), f->small, GW_DIM);
-        y += ROW_H + 6.0f;
+        (void)text_snprintf(name, sizeof name, T(gui_sweatbox_navdata_session_none), t->s->icao);
+        r.facts = t->v->server.max_navdata == 0 ? T(gui_sweatbox_navdata_server_old) : T(gui_sweatbox_navdata_session_none_text);
     } else {
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_session), t->s->icao, t->s->navdata);
+        (void)text_snprintf(name, sizeof name, T(gui_sweatbox_navdata_session), t->s->icao, t->s->navdata);
         if (t->s->navdata[0] == '\0') /* another account's: its name does not come */
-            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_session_private), t->s->icao);
-        bw = ctl_fit(t, T(gui_sweatbox_navdata_off), 0, 88.0f);
-        ctl_text(t, x + 14.0f, y + 6.0f, w - bw - 32.0f, z, f->bold, GW_TEXT);
-        over = facts(t, z, sizeof z, "", t->s->nav_cycle, t->s->nav_to);
-        ctl_text(t, x + 14.0f, y + 25.0f, w - bw - 32.0f, z, f->small, over ? GW_WARN : GW_DIM);
-        if (ctl_button(t, nk_rect(x + w - bw - 10.0f, y + 7.0f, bw, 30.0f), T(gui_sweatbox_navdata_off), "", SCT_PLAIN | ctl_off(t)))
-            ctl_say(t, 0, "navdata off");
-        y += ROW_H + 6.0f;
+            (void)text_snprintf(name, sizeof name, T(gui_sweatbox_navdata_session_private), t->s->icao);
+        if (facts(t, z, sizeof z, "", t->s->nav_cycle, t->s->nav_to))
+            r.tint = &GW_WARN;
+        r.on = 1;
+        r.button = T(gui_sweatbox_navdata_off);
+        r.look = SCT_PLAIN | ctl_off(t);
         if (sbxc_nav(sbw_box(t->w)) == SBXC_NAVDATA_PRIVATE && n->set == NULL)
             say = T(gui_sweatbox_navdata_private_other);
     }
+    r.name_w = gw_text_w(f->ui, name) + 2.0f * GW_EDGE; /* one row: what is known of it is right behind it, */
+    if (gw_text_w(f->small, r.facts) > (r.button != NULL ? w - bw - CTL_GAP : w) - r.name_w - 2.0f * GW_EDGE) {
+        below = r.facts; /* or below it, in a narrow window and a language with long words */
+        r.facts = "";
+    }
+    if (ctl_entry(t, x, &y, w, &r))
+        ctl_say(t, 0, "navdata off");
+    if (below != NULL)
+        y += gw_lines(cv, f->small, below, x + GW_EDGE, y, w - 2.0f * GW_EDGE, r.tint != NULL ? *r.tint : GW_DIM, 1);
     if (n->from == NAV_OTHER_CYCLE && sbxc_has_nav(t->s)) {
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_map_other), n->about.cycle);
         say = z;
     }
     if (say != NULL)
-        y += gw_lines(cv, f->small, say, x + 14.0f, y, w - 28.0f, GW_DIM, 1);
-    return y - y0 + 14.0f;
+        y += gw_lines(cv, f->small, say, x + GW_EDGE, y, w - 2.0f * GW_EDGE, GW_DIM, 1);
+    return y - y0 + PART;
 }
 
 /* What is being done, how far it is, and how it ended. */
@@ -514,17 +535,27 @@ static float progress(ctl *t, float x, float y, float w)
     size_t i;
     char z[500];
     float y0 = y;
-    if (state == NVI_READING) {
+    if (state == NVI_READING) { /* a row: what is done, a bar, and the button that stops it */
+        ctl_item r;
+        float at, long_w;
+        memset(&r, 0, sizeof r);
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_reading), 100);
+        at = GW_EDGE + gw_text_w(f->ui, z) + 2.0f * GW_EDGE; /* it begins at the same place all the time */
         part = nvi_percent(n->imp);
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_reading), part);
-        ctl_text(t, x, y, w - 100.0f, z, f->ui, GW_TEXT);
-        nk_fill_rect(cv, nk_rect(x, y + 24.0f, w - 100.0f, 8.0f), 4.0f, GW_FIELD);
-        nk_fill_rect(cv, nk_rect(x, y + 24.0f, (w - 100.0f) * (float)part / 100.0f, 8.0f), 4.0f, GW_ACCENT);
-        if (ctl_button(t, nk_rect(x + w - 88.0f, y + 4.0f, 88.0f, 28.0f), T(gui_sweatbox_navdata_stop), "", SCT_PLAIN)) {
+        r.name = z;
+        r.facts = "";
+        r.name_w = at + GW_EDGE;
+        r.button = T(gui_sweatbox_navdata_stop);
+        r.button_w = button_w(t);
+        if (ctl_entry(t, x, &y, w, &r)) {
             nvi_stop(n->imp);
             n->go = GO_NOWHERE;
         }
-        return 46.0f;
+        long_w = w - r.button_w - CTL_GAP - GW_EDGE - at;
+        nk_fill_rect(cv, nk_rect(x + at, y0 + 12.0f, long_w, 8.0f), 4.0f, GW_FIELD);
+        nk_fill_rect(cv, nk_rect(x + at, y0 + 12.0f, long_w * (float)part / 100.0f, 8.0f), 4.0f, GW_ACCENT);
+        return y - y0;
     }
     if (state == NVI_FAILED)
         y += gw_lines(cv, f->ui, nvi_why(n->imp), x, y, w, GW_ERR, 1) + 6.0f;
@@ -553,198 +584,243 @@ static float progress(ctl *t, float x, float y, float w)
             ctl_text(t, x, y, w, z, f->small, GW_DIM);
             y += 17.0f;
             for (i = 0; i < n->notes && i < sizeof n->note / sizeof n->note[0]; i++)
-                y += gw_lines(cv, f->small, n->note[i], x + 14.0f, y, w - 14.0f, GW_FAINT, 1);
+                y += gw_lines(cv, f->small, n->note[i], x + GW_EDGE, y, w - 2.0f * GW_EDGE, GW_FAINT, 1);
             y += 4.0f;
         }
     }
     return y - y0;
 }
 
+/* A path in so much room: when it is too long its first folders go, because the last ones say which X-Plane it is. */
+static void path_fit(const struct nk_user_font *f, const char *path, float w, char *out, size_t cap)
+{
+    const char *p = path;
+    gm_str s;
+    gw_copy(out, cap, path);
+    while (gw_text_w(f, out) > w) {
+        p += strcspn(p + 1, "/\\") + 1u;
+        if (*p == '\0' || p[1] == '\0') {
+            gw_fit(f, path, w, out, cap);
+            return;
+        }
+        gm_str_init(&s, out, cap);
+        gm_str_puts(&s, "\xe2\x80\xa6");
+        gm_str_puts(&s, p);
+    }
+}
+
+/* Where data can be imported from: rows with one that is chosen, whose files are read first and what they are is said, each with the
+ * button that does all of it. */
 static float import_part(ctl *t, float x, float y, float w)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const gui_fonts *f = t->f->f;
     ctl_nav *n = t->nav;
-    char z[120];
-    float y0 = y, half;
-    int i, busy = ctl_nav_busy(t), none;
+    char z[120], path[FL_PATH + 4u];
+    float y0 = y, bw = button_w(t), wide = w - bw - CTL_GAP;
+    int i, busy = ctl_nav_busy(t);
+    struct nk_rect drop;
     look(t);
     if (t->s == NULL || t->s->icao[0] == '\0') /* only what somebody dropped here */
-        return n->imp != NULL ? progress(t, x, y, w) + 14.0f : 0.0f;
-    none = n->path[0] == '\0';
-    gw_text(cv, x, y, T(gui_sweatbox_navdata_import_head), f->bold, GW_DIM);
-    y += 26.0f;
+        return n->imp != NULL ? progress(t, x, y, w) + PART : 0.0f;
+    ctl_section(t, x, &y, w, T(gui_sweatbox_navdata_import_head), 0, 0);
     if (n->nsource == 0)
-        y += gw_lines(cv, f->ui, T(gui_sweatbox_navdata_no_source), x, y, w, GW_DIM, 1) + 8.0f;
+        y += gw_lines(cv, f->ui, T(gui_sweatbox_navdata_no_source), x, y, w, GW_DIM, 1) + CTL_GAP;
+    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_import), t->s->icao);
     for (i = 0; i < n->nsource; i++) {
-        struct nk_rect r = nk_rect(x, y, w, 30.0f);
         struct nk_style_button b = t->f->ctx->style.button;
+        float top = y, tw;
         int on = strcmp(n->source[i], n->path) == 0;
         const char *tag = i == 0 && strcmp(n->source[0], sbw_conf(t->w, CONF_SOURCE)) == 0 ? T(gui_sweatbox_navdata_source_last)
                           : n->own[i] == OWN_CHOSEN ? "" : n->own[i] ? T(gui_sweatbox_navdata_source_own) : T(gui_sweatbox_navdata_source_came);
-        float tw = gw_text_w(f->small, tag);
-        row(t, r, on);
+        ctl_item r;
+        memset(&r, 0, sizeof r);
+        r.name = r.facts = "";
+        r.on = on;
+        r.button = z;
+        r.button_w = bw;
+        r.look = busy ? LOOK_WHY(OFF_BUSY) : on && !sbxc_has_nav(t->s) ? SCT_FIRST : SCT_PLAIN;
+        if (ctl_entry(t, x, &y, w, &r)) {
+            if (!on)
+                read_source(t, n->source[i]);
+            import(t);
+            break; /* the list may be another one now */
+        }
+        tw = tag[0] ? gw_text_w(f->small, tag) + GW_EDGE : 0.0f;
         b.normal = b.hover = b.active = nk_style_item_color(nk_rgba(0, 0, 0, 0));
         b.border = 0.0f;
-        gw_at(t->f->ctx, r);
-        if (nk_button_label_styled(t->f->ctx, &b, "") && !busy)
+        gw_at(t->f->ctx, nk_rect(x, top, wide, CTL_ROW_H));
+        if (nk_button_label_styled(t->f->ctx, &b, "") && !busy) {
             read_source(t, n->source[i]);
-        gw_dot(cv, x + 15.0f, y + 15.0f, 5.0f, GW_LINE);
-        gw_dot(cv, x + 15.0f, y + 15.0f, 4.0f, on ? GW_ACCENT : GW_BG);
-        ctl_text(t, x + 30.0f, y + 7.0f, w - tw - 58.0f, n->source[i], f->ui, GW_TEXT);
-        ctl_text_right(t, x + w - 12.0f, y + 9.0f, tag, f->small, GW_FAINT);
-        y += 34.0f;
+            break;
+        }
+        gw_dot(cv, x + GW_EDGE + 5.0f, top + 16.0f, 5.0f, GW_LINE);
+        gw_dot(cv, x + GW_EDGE + 5.0f, top + 16.0f, 4.0f, on ? GW_ACCENT : GW_BG);
+        path_fit(f->ui, n->source[i], wide - 30.0f - tw - GW_EDGE, path, sizeof path);
+        ctl_text(t, x + 30.0f, top + 8.0f, wide - 30.0f - tw - GW_EDGE, path, f->ui, GW_TEXT);
+        ctl_text_right(t, x + wide - GW_EDGE, top + 9.0f, tag, f->small, GW_FAINT);
     }
-    y += 6.0f;
-    half = ctl_fit(t, T(gui_sweatbox_navdata_choose), 1, 160.0f);
-    if (!none) {
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_import), t->s->icao);
-        half = ctl_fit(t, z, 0, half);
-        if (ctl_button(t, nk_rect(x, y, half, 32.0f), z, "", busy ? LOOK_WHY(OFF_BUSY) : sbxc_has_nav(t->s) ? SCT_PLAIN : SCT_FIRST))
-            import(t);
-        x += half + 8.0f;
-    }
-    if (ctl_button(t, nk_rect(x, y, half, 32.0f), T(gui_sweatbox_navdata_choose), "", LOOK_ASK | (busy ? LOOK_WHY(OFF_BUSY) : none ? SCT_FIRST : SCT_PLAIN)))
+    drop = nk_rect(x, y, wide, CTL_ROW_H); /* the whole window takes it, but this says so */
+    nk_stroke_rect(cv, drop, 5.0f, 1.0f, GW_LINE);
+    ctl_text(t, x + GW_EDGE, y + 8.0f, wide - 2.0f * GW_EDGE, T(gui_sweatbox_navdata_drop), f->ui, GW_DIM);
+    if (ctl_button(t, nk_rect(x + w - bw, y, bw, CTL_ROW_H), T(gui_sweatbox_navdata_choose), "",
+                   LOOK_ASK | (busy ? LOOK_WHY(OFF_BUSY) : n->nsource == 0 && !sbxc_has_nav(t->s) ? SCT_FIRST : SCT_PLAIN)))
         ask_file(t);
-    ctl_text(t, x + half + 14.0f, y + 9.0f, w - (none ? 1.0f : 2.0f) * half - 22.0f, T(gui_sweatbox_navdata_drop), f->small, GW_DIM);
-    x -= none ? 0.0f : half + 8.0f;
-    y += 44.0f;
+    y += CTL_ROW_H + 12.0f;
     y += progress(t, x, y, w);
-    return y - y0 + 14.0f;
+    return y - y0 + PART;
+}
+
+/* What comes up in a row of the two lists while the mouse is there: `at` buttons from its end, all as wide as each other. */
+static int more(ctl *t, float x, float top, float w, int at, const char *label, int look)
+{
+    float each = more_w(t);
+    return ctl_button(t, nk_rect(x + w - button_w(t) - (float)(at + 1) * (each + CTL_GAP), top, each, CTL_ROW_H), label, "", look);
+}
+
+/* Where what is known of a set begins: behind the longest name of both lists. */
+static float names_w(const ctl *t, float w)
+{
+    const struct nk_user_font *f = t->f->f->ui;
+    float most = 0.0f;
+    size_t i;
+    for (i = 0; i < nvk_count(t->nav->keep); i++)
+        most = fmaxf(most, gw_text_w(f, nvk_at(t->nav->keep, i)->name));
+    for (i = 0; i < t->v->nfiles; i++)
+        if (t->v->files[i].kind == V2_SBX_F_NAVDATA)
+            most = fmaxf(most, gw_text_w(f, t->v->files[i].name));
+    return fminf(most + 2.0f * GW_EDGE, 0.36f * w);
 }
 
 /* Sets on this computer. */
 static float kept_part(ctl *t, float x, float y, float w)
 {
-    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
-    const gui_fonts *f = t->f->f;
     ctl_nav *n = t->nav;
     float y0 = y;
     size_t i;
     char z[300];
-    float uw = ctl_fit(t, T(gui_sweatbox_desk_use), 0, 88.0f), rw = ctl_fit(t, T(gui_sweatbox_navdata_remove), 0, 88.0f);
     if (nvk_count(n->keep) == 0)
         return 0.0f;
-    gw_text(cv, x, y, T(gui_sweatbox_navdata_kept_head), f->bold, GW_DIM);
-    y += 26.0f;
+    ctl_section(t, x, &y, w, T(gui_sweatbox_navdata_kept_head), 0, 0);
     for (i = 0; i < nvk_count(n->keep); i++) {
         const nvk_set *k = nvk_at(n->keep, i);
-        int here = t->s != NULL && strcmp(t->s->icao, k->about.icao) == 0, over,
-            use = here && strcmp(t->s->navdata, k->name) == 0 && mine_there(t, k->name) != NULL,
-            off = ctl_off(t) ? ctl_off(t) : t->v->server.max_navdata == 0 ? LOOK_WHY(OFF_OLD_SERVER) : !here ? LOOK_WHY(OFF_OTHER_AIRPORT) : 0, part = 0,
-            goes = sending(t, &part) && strcmp(n->sent_name, k->name) == 0, at = row(t, nk_rect(x, y, w, ROW_H), use);
-        if (goes)
-            ; /* what there is to say is below its name */
-        else if (use)
-            ctl_text(t, x + w - uw + 4.0f, y + 15.0f, uw - 14.0f, T(gui_sweatbox_desk_airports_in_use), f->small, GW_OK);
-        else if (ctl_button(t, nk_rect(x + w - uw - 10.0f, y + 7.0f, uw, 30.0f), T(gui_sweatbox_desk_use), "", SCT_PLAIN | off))
+        float top = y;
+        int here = t->s != NULL && strcmp(t->s->icao, k->about.icao) == 0, part = 0, goes = sending(t, &part) && strcmp(n->sent_name, k->name) == 0,
+            off = ctl_off(t) ? ctl_off(t) : t->v->server.max_navdata == 0 ? LOOK_WHY(OFF_OLD_SERVER) : !here ? LOOK_WHY(OFF_OTHER_AIRPORT) : 0;
+        ctl_item r;
+        memset(&r, 0, sizeof r);
+        r.name = k->name;
+        r.facts = z;
+        r.name_w = names_w(t, w);
+        r.button_w = button_w(t);
+        r.more = more_w(t) + CTL_GAP;
+        if (facts(t, z, sizeof z, k->about.source, "", k->about.to))
+            r.tint = &GW_WARN;
+        if (goes) {
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_sending), k->name, part);
+            r.tint = &GW_OK;
+            off = LOOK_WHY(OFF_SENDING);
+        }
+        r.used = !goes && here && strcmp(t->s->navdata, k->name) == 0 && mine_there(t, k->name) != NULL;
+        r.button = r.used ? NULL : T(gui_sweatbox_desk_use);
+        r.look = SCT_PLAIN | off;
+        if (ctl_entry(t, x, &y, w, &r))
             give(t, (int)i, 0);
-        if (at && ctl_button(t, nk_rect(x + w - uw - rw - 16.0f, y + 7.0f, rw, 30.0f), T(gui_sweatbox_navdata_remove), "", LOOK_DANGER)) {
+        if (ctl_over_row(t, x, top, w) && more(t, x, top, w, 0, T(gui_sweatbox_navdata_remove), LOOK_DANGER)) {
             (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_remove_text), k->name);
             n->rm_kept = (int)i;
             ask(t, "", "", T(gui_sweatbox_navdata_remove_title), z, T(gui_sweatbox_navdata_remove), 1, do_remove);
         }
-        ctl_text(t, x + 14.0f, y + 6.0f, w - uw - rw - 44.0f, k->name, f->bold, GW_TEXT);
-        over = facts(t, z, sizeof z, k->about.source, "", k->about.to);
-        if (goes)
-            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_sending), k->name, part);
-        ctl_text(t, x + 14.0f, y + 25.0f, w - uw - rw - 44.0f, z, f->small, goes ? GW_OK : over ? GW_WARN : GW_DIM);
-        y += ROW_H + 6.0f;
     }
-    return y - y0 + 14.0f;
+    return y - y0 + PART;
+}
+
+/* The question before a file is deleted. By its name alone the server would take the administrator's own. */
+static void ask_delete(ctl *t, const v2_sbx_file *e, int own)
+{
+    char whose[V2_SBX_FILENAME_MAX + 16], z[400];
+    gm_str s;
+    gm_str_init(&s, whose, sizeof whose);
+    gm_str_puts(&s, e->name);
+    if (own)
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_remove_text), e->name);
+    else {
+        gm_str_puts(&s, " @");
+        gm_str_u64(&s, e->owner_cid);
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_delete_other), e->name, e->owner);
+    }
+    ask(t, "rm navdata ", whose, T(gui_sweatbox_desk_remove_title), z, T(gui_sweatbox_desk_remove_yes), 1, do_line);
+}
+
+static void say2(ctl *t, const char *command, const char *name)
+{
+    char line[V2_SBX_FILENAME_MAX + 32];
+    gm_str s;
+    gm_str_init(&s, line, sizeof line);
+    gm_str_puts(&s, command);
+    gm_str_puts(&s, name);
+    ctl_say(t, 0, line);
 }
 
 /* Files on the server: the user's own, and those that others share. */
 static float server_part(ctl *t, float x, float y, float w)
 {
-    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
-    const gui_fonts *f = t->f->f;
     float y0 = y;
     size_t i;
     int any = 0, off = ctl_off(t), net = ctl_off_net(t);
-    float uw = ctl_fit(t, T(gui_sweatbox_desk_use), 0, 88.0f);
-    char z[400], line[V2_SBX_FILENAME_MAX + 32];
+    char z[400];
     for (i = 0; i < t->v->nfiles; i++) {
         const v2_sbx_file *e = &t->v->files[i];
-        float bx = x + w - uw - 10.0f, bw;
+        float top;
         int own = is_own(t, e), hidden = !own && mine_there(t, e->name) != NULL, /* by this name the user's own comes first */
-            at, here = t->s != NULL && strcmp(t->s->icao, e->icao) == 0, use = here && !hidden && strcmp(t->s->navdata, e->name) == 0;
+            here = t->s != NULL && strcmp(t->s->icao, e->icao) == 0, only = hidden || e->closed, /* only to delete, for an administrator */
+            share = own && (e->shared || ctl_nav_may_share(e->source)); /* never for data that says whose it is */
+        ctl_item r;
         gm_str s;
-        if (e->kind != V2_SBX_F_NAVDATA || ((hidden || e->closed) && !e->mine))
+        if (e->kind != V2_SBX_F_NAVDATA || (only && !e->mine))
             continue;
-        if (!any) {
-            gw_text(cv, x, y, T(gui_sweatbox_navdata_server_head), f->bold, GW_DIM);
-            y += 26.0f;
-            any = 1;
-        }
-        at = row(t, nk_rect(x, y, w, ROW_H), use);
-        gm_str_init(&s, line, sizeof line);
-        gm_str_puts(&s, "navdata ");
-        gm_str_puts(&s, e->name);
-        if (use)
-            ctl_text(t, bx + 14.0f, y + 15.0f, uw - 14.0f, T(gui_sweatbox_desk_airports_in_use), f->small, GW_OK);
-        else if (hidden || e->closed)
-            ; /* only to delete, for an administrator */
-        else if (ctl_button(t, nk_rect(bx, y + 7.0f, uw, 30.0f), T(gui_sweatbox_desk_use), "", SCT_PLAIN | (off ? off : here ? 0 : LOOK_WHY(OFF_OTHER_AIRPORT))))
-            ctl_say(t, 0, line);
-        if (e->mine && at) {
-            bw = ctl_fit(t, T(gui_sweatbox_desk_delete), 0, 88.0f);
-            bx -= bw + 6.0f;
-            if (ctl_button(t, nk_rect(bx, y + 7.0f, bw, 30.0f), T(gui_sweatbox_desk_delete), "", LOOK_DANGER | net)) {
-                char whose[V2_SBX_FILENAME_MAX + 16];
-                gm_str_init(&s, whose, sizeof whose);
-                gm_str_puts(&s, e->name);
-                if (own)
-                    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_remove_text), e->name);
-                else { /* by its name alone the server would take the administrator's own */
-                    gm_str_puts(&s, " @");
-                    gm_str_u64(&s, e->owner_cid);
-                    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_delete_other), e->name, e->owner);
-                }
-                ask(t, "rm navdata ", whose, T(gui_sweatbox_desk_remove_title), z, T(gui_sweatbox_desk_remove_yes), 1, do_line);
-            }
-            if (!own)
-                ; /* only who has it can share it, or not any more */
-            else if (e->shared) {
-                bw = ctl_fit(t, T(gui_sweatbox_navdata_unshare), 0, 118.0f);
-                bx -= bw + 6.0f;
-                if (ctl_button(t, nk_rect(bx, y + 7.0f, bw, 30.0f), T(gui_sweatbox_navdata_unshare), "", SCT_PLAIN | net)) {
-                    gm_str_init(&s, line, sizeof line);
-                    gm_str_puts(&s, "unshare navdata ");
-                    gm_str_puts(&s, e->name);
-                    ctl_say(t, 0, line);
-                }
-            } else if (ctl_nav_may_share(e->source)) { /* never for data that says whose it is */
-                bw = ctl_fit(t, T(gui_sweatbox_navdata_share), 1, 88.0f);
-                bx -= bw + 6.0f;
-                if (ctl_button(t, nk_rect(bx, y + 7.0f, bw, 30.0f), T(gui_sweatbox_navdata_share), "", LOOK_ASK | net))
-                    ask(t, "share navdata ", e->name, T(gui_sweatbox_navdata_share_title), T(gui_sweatbox_navdata_share_text), T(gui_sweatbox_navdata_share), 0,
-                        do_line);
-            }
-        }
-        ctl_text(t, x + 14.0f, y + 6.0f, bx - x - 24.0f, e->name, f->bold, GW_TEXT);
-        (void)facts(t, z, sizeof z, e->source, "", e->to);
-        gm_str_init(&s, line, sizeof line);
+        if (!any)
+            ctl_section(t, x, &y, w, T(gui_sweatbox_navdata_server_head), 0, 0);
+        any = 1;
+        top = y;
+        memset(&r, 0, sizeof r);
+        r.name = e->name;
+        r.facts = z;
+        r.name_w = names_w(t, w);
+        r.button_w = button_w(t);
+        r.more = only ? r.button_w + CTL_GAP : e->mine ? (float)(1 + share) * (more_w(t) + CTL_GAP) : 0.0f;
+        r.used = !only && here && strcmp(t->s->navdata, e->name) == 0;
+        r.button = r.used || only ? NULL : T(gui_sweatbox_desk_use);
+        r.look = SCT_PLAIN | (off ? off : here ? 0 : LOOK_WHY(OFF_OTHER_AIRPORT));
+        if (facts(t, z, sizeof z, e->source, "", e->to))
+            r.tint = &GW_WARN;
+        gm_str_init(&s, z + strlen(z), sizeof z - strlen(z));
         gm_str_puts(&s, z[0] != '\0' ? "   " : "");
         gm_str_puts(&s, e->shared ? T(gui_sweatbox_navdata_is_shared) : T(gui_sweatbox_navdata_is_private));
         if (!own && e->owner[0]) {
             gm_str_puts(&s, "   ");
             gm_str_fmt(&s, T(gui_sweatbox_desk_by), e->owner);
         }
-        gw_copy(z + strlen(z), sizeof z - strlen(z), line);
-        ctl_text(t, x + 14.0f, y + 25.0f, bx - x - 24.0f, z, f->small, is_over(t, e->to) ? GW_WARN : GW_DIM);
-        y += ROW_H + 6.0f;
+        if (ctl_entry(t, x, &y, w, &r))
+            say2(t, "navdata ", e->name);
+        if (!e->mine || !ctl_over_row(t, x, top, w))
+            continue;
+        if (only ? ctl_button(t, nk_rect(x + w - r.button_w, top, r.button_w, CTL_ROW_H), T(gui_sweatbox_desk_delete), "", LOOK_DANGER | net)
+                 : more(t, x, top, w, 0, T(gui_sweatbox_desk_delete), LOOK_DANGER | net))
+            ask_delete(t, e, own);
+        if (share && e->shared) {
+            if (more(t, x, top, w, 1, T(gui_sweatbox_navdata_unshare), SCT_PLAIN | net))
+                say2(t, "unshare navdata ", e->name);
+        } else if (share && more(t, x, top, w, 1, T(gui_sweatbox_navdata_share), LOOK_ASK | net))
+            ask(t, "share navdata ", e->name, T(gui_sweatbox_navdata_share_title), T(gui_sweatbox_navdata_share_text), T(gui_sweatbox_navdata_share), 0, do_line);
     }
     return y - y0;
 }
 
 float ctl_nav_page(ctl *t, float x, float y, float w)
 {
-    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     float y0 = y;
-    gw_text(cv, x, y, T(gui_sweatbox_desk_nav_navdata), t->f->f->title, GW_TEXT);
-    y += 28.0f;
-    y += gw_lines(cv, t->f->f->ui, T(gui_sweatbox_navdata_text), x, y, w, GW_DIM, 1) + 14.0f;
+    ctl_heading(t, x, &y, w, T(gui_sweatbox_desk_nav_navdata), T(gui_sweatbox_navdata_text));
     y += session_part(t, x, y, w);
     y += import_part(t, x, y, w);
     y += kept_part(t, x, y, w);
@@ -777,7 +853,7 @@ float ctl_nav_offer_h(ctl *t, float w)
     h = gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->ui, z, 0, 0, w, GW_DIM, 0) + 8.0f;
     if (ctl_nav_busy(t) || sending(t, &part))
         return h + 42.0f;
-    return h + (nvk_find(t->nav->keep, t->s->icao, NULL, 1) >= 0 || sbw_conf(t->w, CONF_SOURCE)[0] ? 32.0f : 0.0f) + 40.0f;
+    return h + (nvk_find(t->nav->keep, t->s->icao, NULL, 1) >= 0 || sbw_conf(t->w, CONF_SOURCE)[0] ? 34.0f : 0.0f) + 40.0f;
 }
 
 float ctl_nav_offer(ctl *t, float x, float y, float w)
@@ -821,7 +897,7 @@ float ctl_nav_offer(ctl *t, float x, float y, float w)
         }
     }
     if (i >= 0 || last[0])
-        y += 32.0f;
+        y += 34.0f;
     if (ctl_button(t, nk_rect(x, y, w, 28.0f), T(gui_sweatbox_navdata_offer_page), "", LOOK_ASK)) {
         t->desk = DESK_NAVDATA;
         t->desk_y = 0;

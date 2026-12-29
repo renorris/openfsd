@@ -111,7 +111,7 @@ void ctl_menu(ctl *t);
 int ctl_act_esc(ctl *t);                       /* Esc: 1, something of this was closed or emptied */
 
 /* Shared by the panel's files. The flight plan's part (ui_sbxplan.c) takes all of r, pad at both sides of what it draws. */
-void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct nk_rect r, float pad);
+void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct nk_rect r);
 int ctl_say_button(ctl *t, struct nk_rect r, const sca_action *a, int look);
 /* The words of a route that it cannot fly to, in a line for the instructor: the height that takes. */
 float ctl_plan_unknown(ctl *t, const char *route, const char *dep, const char *arr, const v2_sbx_fms *f, float x, float y, float w);

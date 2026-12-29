@@ -49,6 +49,7 @@ static void shot(const char *name)
 {
     char z[600];
     CHECK(bn_cut_text() == 0);
+    CHECK(editor_in_line(T(gui_scenario_begin_title)));
     CHECK(sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO))->unsaid == 0); /* every grey button says why */
     if (!others_text)
         CHECK(dots() == 0);
@@ -1536,6 +1537,104 @@ static void library(void)
     bn_close();
 }
 
+/* Has the server's file a flight with this callsign first? */
+static int on_server(const char *file, const char *callsign)
+{
+    sbx_air a;
+    size_t n = 0;
+    const char *z = desk_shelf(V2_SBX_F_SCENARIO, file, &n);
+    int rc;
+    if (z == NULL || sbx_scenario_read(slice_make(z, n), &a, NULL, NULL) != 0)
+        return 0;
+    rc = a.n > 0 && a.e[0].is_ac && strcmp(a.e[0].ac.callsign, callsign) == 0;
+    sbx_air_free(&a);
+    return rc;
+}
+
+static void rename_first(const char *callsign)
+{
+    click_cell(0, AED_C_CALLSIGN);
+    bn_type(callsign);
+    bn_key(NK_KEY_ENTER);
+}
+
+/* Connected, Save puts everything on the server, also what is new or came from this computer. A file is written by "Save as a
+ * file", and by Save when there is no server. */
+static void where_save_goes(void)
+{
+    static const char *const ROW[] = {"EIN101", "A320", "104", "IFR", "", "EGLL", NULL};
+    char z[600];
+    buf was, b;
+    sbx_air a;
+    int sent, i;
+    /* a new one */
+    begin_eizz(1360, 860, 1.0f);
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(3);
+    bn_frames(3);
+    row(ROW);
+    bn_wait(0.3);
+    CHECK(aed_document(model(), &a) == 0);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_scenario_write(&a, &b) == 0);
+    sbx_air_free(&a);
+    write_in("mine.scenario.json", b.p, b.len); /* and the same as a file, for later */
+    buf_free(&b);
+    bytes_of("mine.scenario.json", &was);
+    sent = desk_sent();
+    CHECK(bn_click_on(T(gui_edit_bar_save)));
+    bn_wait(0.5);
+    CHECK(!sbw_modal(bn_w) && desk_sent() == sent + 1 && strncmp(desk_last(), "(put) scenario ", 15) == 0);
+    CHECK(on_server(desk_last() + 15, "EIN101") && !aed_dirty(model()));
+    /* one of this computer, twice: also the second time without a question, and its file stays as it was */
+    snprintf(z, sizeof z, "%s/mine.scenario.json", dir);
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(bn_sees("mine.scenario.json") && !aed_dirty(model()));
+    for (i = 0; i < 2; i++) {
+        rename_first(i ? "EIN3" : "EIN2");
+        sent = desk_sent();
+        bn_chord('S', GK_MOD_CMD);
+        bn_wait(0.5);
+        CHECK(!sbw_modal(bn_w) && desk_sent() == sent + 1 && strcmp(desk_last(), "(put) scenario mine") == 0);
+        CHECK(on_server("mine", i ? "EIN3" : "EIN2") && !aed_dirty(model()));
+        bytes_of("mine.scenario.json", &b);
+        CHECK(equal(&b, &was));
+        buf_free(&b);
+    }
+    /* as a file: nothing is sent */
+    rename_first("EIN4");
+    sent = desk_sent();
+    bn_chord('S', GK_MOD_CMD | GK_MOD_SHIFT);
+    bn_frames(3);
+    CHECK(sbw_modal(bn_w) && bn_sees(T(gui_edit_save_title_scenario)));
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    snprintf(z, sizeof z, "%s/beside", dir);
+    bn_type(z);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(read_air("beside.scenario.json", &a, NULL) == 0 && strcmp(a.e[0].ac.callsign, "EIN4") == 0);
+    sbx_air_free(&a);
+    CHECK(desk_sent() == sent && on_server("mine", "EIN3"));
+    bytes_of("mine.scenario.json", &b);
+    CHECK(equal(&b, &was));
+    buf_free(&b);
+    buf_free(&was);
+    bn_close();
+    /* without a server it goes into the file that it is from */
+    bn_open(1360, 860, 1.0f, "");
+    snprintf(z, sizeof z, "%s/mine.scenario.json", dir);
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    rename_first("EIN5");
+    CHECK(bn_click_on(T(gui_edit_bar_save)));
+    bn_wait(0.5);
+    CHECK(!sbw_modal(bn_w) && !aed_dirty(model()));
+    CHECK(read_air("mine.scenario.json", &a, NULL) == 0 && strcmp(a.e[0].ac.callsign, "EIN5") == 0);
+    sbx_air_free(&a);
+    bn_close();
+}
+
 /* EIZZ under another code, as a file. */
 static void as_code(const char *icao, const char *file, int shelf)
 {
@@ -2106,6 +2205,7 @@ void scenario_tab(const char *to)
     trouble();
     unsaved();
     library();
+    where_save_goes();
     sources();
     grey();
     look();

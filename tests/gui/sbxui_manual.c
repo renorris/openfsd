@@ -199,6 +199,19 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     CHECK(strstr(desk_last(), " 28r ") != NULL);
     bn_wait(1.0);
     CHECK(tab()->side == SIDE_AIRCRAFT && ctl_sel(tab()) != NULL && ctl_sel(tab())->st == SBX_ST_FINAL); /* it is selected, and the form is gone */
+    c = desk_find("BAW834");
+    printf("the lesson: BAW834, %s, waits %d\n", c->status, c->waits);
+    /* both wait for the landing clearance: the new one gets it with the blue button, the other one in the list */
+    CHECK(c->st == SBX_ST_FINAL && c->waits == V2_SBX_WAITS_YOU && ctl_sel(tab())->waits == V2_SBX_WAITS_YOU);
+    CHECK(bn_count(bn_fill(T(gui_sweatbox_action_clear_to_land), "28R")) == 3);
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_action_clear_to_land), "28R")));
+    printf("the lesson: %s\n", desk_last());
+    CHECK(strstr(desk_last(), ": cl 28r") != NULL && strncmp(desk_last(), "BAW834", 6) != 0);
+    bn_wait(1.5);
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_action_clear_to_land), "28R")));
+    CHECK(strcmp(desk_last(), "BAW834: cl 28r") == 0);
+    bn_wait(1.5);
+    CHECK(desk_find("BAW834")->cleared_land && ctl_sel(tab())->cleared_land && bn_count(bn_fill(T(gui_sweatbox_action_clear_to_land), "28R")) == 0);
     until("BAW834", SBX_ST_CLEAR, 120.0);
     bn_chord(GK_ESC, 0);
     CHECK(bn_click_on("BAW834"));
@@ -207,7 +220,7 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     bn_type("@311l");
     bn_key(NK_KEY_ENTER);
     printf("the lesson: %s\n", desk_last());
-    for (i = 0; i < 6000 && desk_find("BAW834") != NULL; i++) { /* over the runways on its way */
+    for (i = 0; i < 6000 && desk_find("BAW834") != NULL && desk_find("BAW834")->st != SBX_ST_PARKED; i++) { /* over the runways on its way */
         const v2_sbx_aircraft *b = desk_find("BAW834");
         if (b->st == SBX_ST_HOLD_SHORT || b->st == SBX_ST_CLEAR) {
             printf("the lesson: BAW834, %s, %s\n", b->status, b->todo);
@@ -216,7 +229,9 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
         }
         bn_frames(6);
     }
-    CHECK(desk_find("BAW834") == NULL);
+    bn_wait(5.0);
+    c = desk_find("BAW834");
+    CHECK(c != NULL && c->st == SBX_ST_PARKED); /* and there it stays */
     bn_close();
 }
 

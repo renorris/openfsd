@@ -550,7 +550,7 @@ static void over_question(filebox *b, struct nk_context *ctx, struct nk_rect r, 
     gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 70.0f, T(gui_files_exists), f->ui, GW_TEXT);
     gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 44.0f, z, f->bold, GW_TEXT);
     gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 18.0f, T(gui_files_replace_warning), f->ui, GW_DIM);
-    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + r.w - 276.0f, r.y + r.h - 48.0f, 120.0f, GW_ROW)));
+    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + r.w - 278.0f, r.y + r.h - 48.0f, 126.0f, GW_ROW)));
     no = gw_button(ctx, T(gui_files_keep), 1);
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + r.w - 146.0f, r.y + r.h - 48.0f, 126.0f, GW_ROW)));
     yes = gw_button_danger(ctx, T(gui_files_replace));
@@ -688,7 +688,7 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
             }
         }
     }
-    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + w - 230.0f, y, 100.0f, GW_ROW)));
+    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + w - 226.0f, y, 100.0f, GW_ROW)));
     hit = gw_button(ctx, T(gui_files_cancel), 1);
     ok = b->save ? b->text[0] != '\0' : b->sel >= 0 || b->text[0] != '\0';
     take = nk_rect(r.x + w - 120.0f, y, 100.0f, GW_ROW);

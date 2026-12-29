@@ -105,6 +105,15 @@ static void test_waiting(void)
     a.waits_s = -1; /* it says no, whatever that looks like */
     T_EQ_INT(sct_waits(&a), 0);
     T_EQ_INT(sct_waited(&a, 100), -1);
+    ac(&a, 1, "EIN12A", SBX_ST_FINAL); /* an older server does not say who is cleared to land: nobody waits for that, or all of them always would */
+    T_EQ_INT(sct_waits(&a), 0);
+    a.waits = V2_SBX_WAITS_YOU; /* one that knows of it says it in the same words */
+    a.waits_s = 60;
+    T_EQ_INT(sct_group(&a), SCT_WAITING);
+    a.cleared_land = 1;
+    a.waits = V2_SBX_WAITS_NO;
+    a.waits_s = -1;
+    T_EQ_INT(sct_group(&a), SCT_MOVING);
     ac(&a, 1, "EIN12A", SBX_ST_FLYING); /* no guess would have found it */
     T_EQ_INT(sct_waits(&a), 0);
     a.waits = V2_SBX_WAITS_YOU;
@@ -739,7 +748,6 @@ static void test_route(void)
     sbr_route r;
     sbr_piece pc;
     sbr_place to;
-    sbr_cross cr[4];
     sbr_who who = jet(grid(100, -300), "", -1.0), out = jet(grid(1000, 700), "C", 180.0);
     sbx_pt line[2];
     char was[SBX_LINE_MAX + 1];
@@ -842,11 +850,6 @@ static void test_route(void)
     T_ASSERT(strlen(r.line) <= SBX_LINE_MAX);
     T_ASSERT(!sbr_is_point("a", 1, &line[0]) && !sbr_is_point("28L", 3, &line[0]) && !sbr_is_point("53.4/", 5, &line[0]) &&
              !sbr_is_point("95.1/-6.2", 9, &line[0]) && sbr_is_point("-53.4/+6.2", 10, &line[0]) == sbr_is_point("-53.4/6.2", 9, &line[0]));
-    line[0] = grid(0, 0);
-    line[1] = grid(6000, 1);
-    T_EQ_INT(sbr_crossings(&a, line, 2, "27", cr, 4), 1);
-    T_EQ_STR(cr[0].name, "4");
-    T_EQ_INT(sbr_crossings(&a, line, 2, "22", cr, 4), 0);
 
     T_CASE("sbxroute: places that are moved");
     sbr_begin(&r, &who, "taxi ");

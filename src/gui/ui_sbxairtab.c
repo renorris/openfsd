@@ -1134,12 +1134,13 @@ out:
 
 void air_low(airtab *t, struct nk_rect r)
 {
+    static const text_ref DO[4] = {TR(gui_scenario_table_fill), TR(gui_scenario_table_duplicate), TR(gui_scenario_table_delete), TR(gui_scenario_table_more)};
     const char *const LOW[] = {T(gui_scenario_table_table), T(gui_scenario_table_time_line)};
     edk *k = &t->k;
     const aed *e = &t->e;
     struct nk_rect s = nk_rect(r.x, r.y, r.w, STRIP), q;
     const char *typed;
-    float x = s.x + 8.0f, y = s.y + 4.0f, h = 28.0f, right = s.x + s.w - 8.0f, count_w = r.w >= 700.0f ? 120.0f : 0.0f;
+    float x = s.x + GW_EDGE, y = s.y + 4.0f, h = 28.0f, right = s.x + s.w - GW_EDGE, low_w = r.w >= 700.0f ? 168.0f : 144.0f, bw = 0.0f, count_w = r.w >= 700.0f ? 120.0f : 0.0f;
     int i, any, many;
     char z[160];
     i = edk_picked(k, AO_CONTEXT);
@@ -1153,13 +1154,19 @@ void air_low(airtab *t, struct nk_rect r)
     many = e->nmark > 1;
     nk_fill_rect(k->cv, s, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, s.x, s.y + STRIP - 0.5f, s.x + s.w, s.y + STRIP - 0.5f, 1.0f, GW_LINE);
-    i = edk_choices(k, nk_rect(x, y, 168.0f, h), LOW, 2, t->low);
+    for (i = 0; i < 2; i++)
+        low_w = maxf(low_w, 2.0f * whole(gw_text_w(k->f.f->ui, LOW[i]) + 12.0f));
+    low_w = minf(low_w, whole(r.w * 0.36f));
+    i = edk_choices(k, nk_rect(x, y, low_w, h), LOW, 2, t->low);
     if (i >= 0) {
         t->low = i;
         t->reveal = 1;
         sbw_conf_set(t->w, "air.low", i ? "times" : "table");
     }
-    x += 176.0f;
+    x += low_w + EDK_GAP;
+    for (i = 0; i < 4; i++) /* they are as wide as each other */
+        bw = maxf(bw, gw_text_w(k->f.f->ui, text_get(text_lang_now, DO[i])) + (i == 3 ? 34.0f : 20.0f));
+    bw = minf(bw, whole((right - x - 60.0f) / 4.0f - EDK_GAP)); /* and leave room to search */
     /* What is typed in the search is looked for as it is typed. */
     typed = edk_typing(k, AF_FIND);
     if (typed != NULL && strcmp(typed, t->find) != 0) {
@@ -1172,27 +1179,27 @@ void air_low(airtab *t, struct nk_rect r)
         t->reveal = 2;
     }
     k->about = 0;
-    (void)edk_field(k, AF_FIND, nk_rect(x, y, minf(116.0f, right - 302.0f - x), h), t->find, T(gui_scenario_table_find), 0);
-    x += 124.0f;
+    (void)edk_field(k, AF_FIND, nk_rect(x, y, minf(116.0f, right - 4.0f * (bw + EDK_GAP) - x), h), t->find, T(gui_scenario_table_find), 0);
+    x += 116.0f + EDK_GAP;
     if (count_w > 0.0f) {
         const int n = many ? (int)air_chosen(t) : (int)aed_count(e);
         (void)text_snprintf(z, sizeof z, many ? TN(gui_scenario_table_chosen, n) : TN(gui_scenario_table_aircraft, n), n);
         edk_label(k, nk_rect(x + 4.0f, y, count_w - 8.0f, h), z, k->f.f->small, many ? GW_ACCENT : GW_DIM, 0);
     }
-    right -= 64.0f;
-    q = nk_rect(right, y, 64.0f, h);
+    right -= bw;
+    q = nk_rect(right, y, bw, h);
     if (edk_drop_button(k, q, T(gui_scenario_table_more), EDK_PLAIN, 1, T(gui_scenario_table_more_hint)))
         context(t, q);
-    right -= 66.0f;
-    q = nk_rect(right, y, 60.0f, h);
+    right -= bw + EDK_GAP;
+    q = nk_rect(right, y, bw, h);
     if (edk_button(k, q, T(gui_scenario_table_delete), EDK_PLAIN, any, any ? T(gui_scenario_table_delete_hint) : T(gui_scenario_table_choose_row)))
         air_do(t, AM_DELETE, q);
-    right -= 84.0f;
-    q = nk_rect(right, y, 78.0f, h);
+    right -= bw + EDK_GAP;
+    q = nk_rect(right, y, bw, h);
     if (edk_button(k, q, T(gui_scenario_table_duplicate), EDK_PLAIN, any, any ? T(gui_scenario_table_duplicate_hint) : T(gui_scenario_table_choose_row)))
         air_do(t, AM_DUPLICATE, q);
-    right -= 80.0f;
-    q = nk_rect(right, y, 74.0f, h);
+    right -= bw + EDK_GAP;
+    q = nk_rect(right, y, bw, h);
     if (edk_button(k, q, T(gui_scenario_table_fill), EDK_PLAIN, many && t->low == AIR_TABLE,
                    many ? T(gui_scenario_table_fill_hint)
                         : T(gui_scenario_table_fill_none)))

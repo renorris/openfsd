@@ -211,7 +211,7 @@ static void results(sxp *x, struct nk_rect r)
             gw_copy(z, sizeof z, T(gui_xplane_file_none_found));
         else
             (void)text_snprintf(z, sizeof z, TN(gui_xplane_file_count, n), n);
-        (void)edk_wrap(k->cv, k->f.f->ui, z, r.x + 16.0f, r.y + 6.0f, r.w - 32.0f, 3, GW_DIM, 1);
+        (void)edk_wrap(k->cv, k->f.f->ui, z, r.x + GW_EDGE, r.y + 6.0f, r.w - 2.0f * GW_EDGE, 3, GW_DIM, 1);
         return;
     }
     if (edk_over(k, r)) {
@@ -229,7 +229,7 @@ static void results(sxp *x, struct nk_rect r)
     nk_push_scissor(k->cv, r);
     for (i = (size_t)(x->top / ROW); i < x->nhit; i++) {
         const aptdat_entry *e = x->hit[i];
-        struct nk_rect b = nk_rect(r.x + 8.0f, r.y + ROW * (float)i - x->top, r.w - 26.0f, ROW - 2.0f);
+        struct nk_rect b = nk_rect(r.x + GW_EDGE, r.y + ROW * (float)i - x->top, r.w - 2.0f * GW_EDGE, ROW - 2.0f);
         const char *code = e->icao[0] ? e->icao : e->id;
         float w = gw_text_w(k->f.f->bold, code);
         if (b.y > r.y + r.h)
@@ -256,7 +256,7 @@ static void results(sxp *x, struct nk_rect r)
 static void listing(sxp *x, struct nk_rect r)
 {
     edk *k = x->k;
-    struct nk_rect b = nk_rect(r.x + 16.0f, r.y + 32.0f, r.w - 32.0f, 8.0f);
+    struct nk_rect b = nk_rect(r.x + GW_EDGE, r.y + 32.0f, r.w - 2.0f * GW_EDGE, 8.0f);
     char z[160];
     int part = xpd_percent(x->d);
     (void)text_snprintf(z, sizeof z, T(gui_xplane_file_listing), part);
@@ -265,7 +265,7 @@ static void listing(sxp *x, struct nk_rect r)
     if (part > 0)
         nk_fill_rect(k->cv, nk_rect(b.x, b.y, b.w * (float)part / 100.0f, b.h), 4.0f, GW_ACCENT);
     (void)edk_wrap(k->cv, k->f.f->small, T(gui_xplane_file_listing_text), b.x, b.y + 16.0f, b.w, 2, GW_DIM, 1);
-    if (edk_button(k, nk_rect(b.x, b.y + 58.0f, 90.0f, 28.0f), T(gui_xplane_file_stop), EDK_PLAIN, 1, T(gui_xplane_file_stop_tip)))
+    if (edk_button(k, nk_rect(b.x, b.y + 58.0f, b.w, 28.0f), T(gui_xplane_file_stop), EDK_PLAIN, 1, T(gui_xplane_file_stop_tip)))
         xpd_stop(x->d);
 }
 
@@ -273,14 +273,14 @@ static void side(sxp *x, struct nk_rect r)
 {
     edk *k = x->k;
     const char *path = xpd_path(x->d), *typed;
-    struct nk_rect b = nk_rect(r.x + r.w - 96.0f, r.y + 50.0f, 80.0f, 28.0f), list = nk_rect(r.x, r.y + 130.0f, r.w, r.h - 130.0f - 84.0f);
+    struct nk_rect b = nk_rect(r.x + r.w - GW_EDGE - 80.0f, r.y + 50.0f, 80.0f, 28.0f), list = nk_rect(r.x, r.y + 130.0f, r.w, r.h - 130.0f - 84.0f);
     int state = xpd_state(x->d), i;
     nk_fill_rect(k->cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, r.x + r.w - 0.5f, r.y, r.x + r.w - 0.5f, r.y + r.h, 1.0f, GW_LINE);
-    gw_text(k->cv, r.x + 16.0f, r.y + 14.0f, T(gui_xplane_file_title), k->f.f->title, GW_TEXT);
-    edk_label(k, nk_rect(r.x + 16.0f, b.y, r.w - 124.0f, 28.0f), path[0] ? path : T(gui_xplane_file_none), k->f.f->small, GW_DIM, 0);
+    gw_text(k->cv, r.x + GW_EDGE, r.y + 14.0f, T(gui_xplane_file_title), k->f.f->title, GW_TEXT);
+    edk_label(k, nk_rect(r.x + GW_EDGE, b.y, b.x - r.x - GW_EDGE - EDK_GAP, 28.0f), path[0] ? path : T(gui_xplane_file_none), k->f.f->small, GW_DIM, 0);
     if (path[0])
-        edk_tip(k, nk_rect(r.x + 16.0f, b.y, r.w - 124.0f, 28.0f), path);
+        edk_tip(k, nk_rect(r.x + GW_EDGE, b.y, b.x - r.x - GW_EDGE - EDK_GAP, 28.0f), path);
     if (edk_drop_button(k, b, T(gui_xplane_file_file), EDK_PLAIN, 1, T(gui_xplane_file_file_tip)))
         file_menu(x, b);
     i = edk_picked(k, O_XP_FILE);
@@ -295,7 +295,7 @@ static void side(sxp *x, struct nk_rect r)
         if (edk_key(k, NK_KEY_DOWN))
             step(x, 1);
     }
-    (void)edk_field(k, F_XP_FIND, nk_rect(r.x + 16.0f, r.y + 90.0f, r.w - 32.0f, 28.0f), x->find, T(gui_xplane_file_find), 0);
+    (void)edk_field(k, F_XP_FIND, nk_rect(r.x + GW_EDGE, r.y + 90.0f, r.w - 2.0f * GW_EDGE, 28.0f), x->find, T(gui_xplane_file_find), 0);
     typed = edk_typing(k, F_XP_FIND);
     if (typed != NULL)
         gw_copy(x->find, sizeof x->find, typed);
@@ -306,13 +306,13 @@ static void side(sxp *x, struct nk_rect r)
     } else if (state == XPD_LISTING)
         listing(x, list);
     else if (state == XPD_FAILED) {
-        (void)edk_wrap(k->cv, k->f.f->ui, xpd_why(x->d), list.x + 16.0f, list.y + 6.0f, list.w - 32.0f, 4, GW_ERR, 1);
-        if (edk_button(k, nk_rect(list.x + 16.0f, list.y + 84.0f, 90.0f, 28.0f), T(gui_xplane_file_again), EDK_PLAIN, 1, T(gui_xplane_file_again_tip)))
+        (void)edk_wrap(k->cv, k->f.f->ui, xpd_why(x->d), list.x + GW_EDGE, list.y + 6.0f, list.w - 2.0f * GW_EDGE, 4, GW_ERR, 1);
+        if (edk_button(k, nk_rect(list.x + GW_EDGE, list.y + 84.0f, list.w - 2.0f * GW_EDGE, 28.0f), T(gui_xplane_file_again), EDK_PLAIN, 1, T(gui_xplane_file_again_tip)))
             use_file(x, path);
     }
-    nk_stroke_line(k->cv, r.x + 16.0f, r.y + r.h - 80.0f, r.x + r.w - 16.0f, r.y + r.h - 80.0f, 1.0f, GW_LINE);
+    nk_stroke_line(k->cv, r.x + GW_EDGE, r.y + r.h - 80.0f, r.x + r.w - GW_EDGE, r.y + r.h - 80.0f, 1.0f, GW_LINE);
     (void)edk_wrap(k->cv, k->f.f->small, T(gui_xplane_file_licence),
-                   r.x + 16.0f, r.y + r.h - 72.0f, r.w - 32.0f, 4, GW_DIM, 1);
+                   r.x + GW_EDGE, r.y + r.h - 72.0f, r.w - 2.0f * GW_EDGE, 4, GW_DIM, 1);
 }
 
 /* ---- the right side ------------------------------------------------------------------------------- */
@@ -351,14 +351,14 @@ static void options(sxp *x, struct nk_rect r)
     edk_label(k, nk_rect(r.x, r.y, r.w, 22.0f), T(gui_xplane_take_head), k->f.f->bold, GW_TEXT, 0);
     for (i = 0; i < 6; i++) {
         int *on = (int *)(void *)((char *)&x->how + O[i].at);
-        struct nk_rect b = nk_rect(r.x + (float)(i / 3) * (r.w / 2.0f), r.y + 24.0f + 26.0f * (float)(i % 3), r.w / 2.0f - 6.0f, 24.0f);
+        struct nk_rect b = nk_rect(r.x + (float)(i / 3) * (r.w / 2.0f), r.y + 24.0f + 26.0f * (float)(i % 3), r.w / 2.0f - EDK_GAP, 24.0f);
         if (edk_check(k, b, text_get(text_lang_now, O[i].z), *on, text_get(text_lang_now, O[i].tip))) {
             *on = !*on;
             changed = 1;
         }
     }
-    i = edk_choices(k, nk_rect(r.x, r.y + 108.0f, r.w - 6.0f, 26.0f), D, 3, now);
-    edk_tip(k, nk_rect(r.x, r.y + 108.0f, r.w - 6.0f, 26.0f), T(gui_xplane_take_points_tip));
+    i = edk_choices(k, nk_rect(r.x, r.y + 108.0f, r.w, 28.0f), D, 3, now);
+    edk_tip(k, nk_rect(r.x, r.y + 108.0f, r.w, 28.0f), T(gui_xplane_take_points_tip));
     if (i >= 0 && i != now) {
         x->how.simplify_ft = FT[i];
         changed = 1;
@@ -428,7 +428,7 @@ static int preview(sxp *x, struct nk_rect r, const char *not_behind)
 {
     edk *k = x->k;
     struct nk_rect map = nk_rect(r.x, r.y + FACTS, r.w, r.h - FACTS - STRIP), card = nk_rect(r.x, r.y, r.w, FACTS),
-                   strip = nk_rect(r.x, r.y + r.h - STRIP, r.w, STRIP), b, all = nk_rect(r.x + r.w - 54.0f, map.y + map.h - 43.0f, 44.0f, 33.0f);
+                   strip = nk_rect(r.x, r.y + r.h - STRIP, r.w, STRIP), b, all = nk_rect(r.x + r.w - GW_EDGE - 44.0f, map.y + map.h - GW_EDGE - 33.0f, 44.0f, 33.0f);
     const xpd_result *m = xpd_made(x->d);
     int busy = xpd_busy(x->d), can = busy || (m != NULL && m->ok), raw = busy || (m != NULL && m->have_raw), out = SXP_STAY;
     float half = (float)(int)(r.w * 0.46f);
@@ -457,13 +457,12 @@ static int preview(sxp *x, struct nk_rect r, const char *not_behind)
     facts(x, card, m, k->f.now - x->asked_at > SLOW_S);
     nk_fill_rect(k->cv, strip, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, strip.x, strip.y + 0.5f, strip.x + strip.w, strip.y + 0.5f, 1.0f, GW_LINE);
-    options(x, nk_rect(strip.x + 16.0f, strip.y + 8.0f, half - 24.0f, STRIP - 60.0f));
-    what_changed(x, nk_rect(strip.x + half + 8.0f, strip.y + 8.0f, strip.w - half - 16.0f, STRIP - 60.0f), m);
-    b = nk_rect(strip.x + strip.w - 156.0f, strip.y + STRIP - 40.0f, 140.0f, 30.0f);
+    options(x, nk_rect(strip.x + GW_EDGE, strip.y + 8.0f, half - 2.0f * GW_EDGE, STRIP - 60.0f));
+    what_changed(x, nk_rect(strip.x + half + GW_EDGE, strip.y + 8.0f, strip.w - half - 2.0f * GW_EDGE, STRIP - 60.0f), m);
+    b = nk_rect(strip.x + strip.w - GW_EDGE - 150.0f, strip.y + STRIP - 40.0f, 150.0f, 28.0f);
     if (edk_button(k, b, T(gui_xplane_take_use), EDK_PRIMARY, can, can ? T(gui_xplane_take_use_tip) : T(gui_xplane_take_use_why)))
         x->want = SXP_USE;
-    b.x -= 158.0f;
-    b.w = 150.0f;
+    b.x -= b.w + EDK_GAP;
     if (edk_button(k, b, T(gui_xplane_take_trace), EDK_PLAIN, not_behind == NULL && raw,
                    !raw ? T(gui_xplane_take_trace_why) : not_behind != NULL ? not_behind : T(gui_xplane_take_trace_tip)))
         x->want = SXP_BEHIND;
@@ -498,7 +497,7 @@ int sxp_page(sxp *x, struct nk_rect r, const char *not_behind)
     else
         ask_for_file(x, right);
     nk_push_scissor(k->cv, r);
-    if (edk_button(k, nk_rect(r.x + r.w - 76.0f, r.y + 10.0f, 66.0f, 30.0f), T(gui_xplane_back), EDK_PLAIN, 1, T(gui_xplane_back_tip)))
+    if (edk_button(k, nk_rect(r.x + r.w - GW_EDGE - 66.0f, r.y + GW_EDGE, 66.0f, 28.0f), T(gui_xplane_back), EDK_PLAIN, 1, T(gui_xplane_back_tip)))
         out = SXP_BACK;
     nk_push_scissor(k->cv, clip);
     return out;

@@ -22,9 +22,9 @@
 #define NM SBV_FT_PER_NM
 #define REACH 14.0f        /* units: so near a fix the mouse is on it */
 #define MENU_W 256.0f
-#define LAYERS_W 164.0f
-#define LAYERS_H 164.0f
-#define LAYERS_LOW 104.0f /* two and two side by side */
+#define LAYERS_W 172.0f
+#define LAYERS_H 172.0f
+#define LAYERS_LOW 108.0f /* two and two side by side */
 #define OFFER_W 264.0f /* what is said where the switches would be, while the session has no data */
 #define TRY_S 1.0          /* what a command would do is worked out again after this: the aircraft flies on */
 #define OFF_LINE (3.0 * NM) /* a fix this far from the line is not on it; a turn before it cuts the corner by less */
@@ -832,7 +832,7 @@ static void open_menu(ctl *t, struct nk_rect map, const char *name, sbx_pt at, f
     n->menu = 1;
     gw_copy(n->menu_fix, sizeof n->menu_fix, name);
     n->menu_at = at;
-    h = 40.0f + ctl_nav_actions(t, 0, 0, MENU_W - 20.0f, n->menu_fix, NULL, 0);
+    h = 40.0f + ctl_nav_actions(t, 0, 0, MENU_W - 2.0f * GW_EDGE, n->menu_fix, NULL, 0);
     x = x + 10.0f + MENU_W > map.x + map.w ? x - 10.0f - MENU_W : x + 10.0f;
     y = y + h > map.y + map.h - 6.0f ? map.y + map.h - 6.0f - h : y;
     n->menu_box = nk_rect(x < map.x + 6.0f ? map.x + 6.0f : x, y < map.y + 6.0f ? map.y + 6.0f : y, MENU_W, h);
@@ -862,16 +862,16 @@ static struct nk_rect popover(ctl *t, struct nk_rect map)
 {
     const struct nk_rect b = ctl_layers_at(t, map), said = t->banner;
     const float right = b.x + b.w;
-    float w = LAYERS_W, h = LAYERS_H, y = b.y + b.h + 6.0f, offer = ctl_nav_offer_h(t, OFFER_W - 20.0f);
+    float w = LAYERS_W, h = LAYERS_H, y = b.y + b.h + 6.0f, offer = ctl_nav_offer_h(t, OFFER_W - 2.0f * GW_EDGE);
     if (said.w > 0.0f && said.y > b.y && said.x + said.w > right - OFFER_W) /* what a click does now is said there */
         y = said.y + said.h + 6.0f;
     if (offer > 0.0f) {
         w = OFFER_W;
         h = offer + 10.0f + (t->nav->set != NULL ? LAYERS_LOW : 0.0f);
     } else if (t->nav->set == NULL)
-        h = 10.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, no_layers(t), 0.0f, 0.0f, w - 20.0f, GW_DIM, 0) + 10.0f + 34.0f;
+        h = 10.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, no_layers(t), 0.0f, 0.0f, w - 2.0f * GW_EDGE, GW_DIM, 0) + 8.0f + 38.0f;
     else if (y + h > map.y + map.h - 4.0f) {
-        w = fminf(2.0f * w - 8.0f, map.w - 20.0f);
+        w = fminf(2.0f * w - 2.0f * GW_EDGE + 6.0f, map.w - 2.0f * GW_EDGE);
         h = LAYERS_LOW;
     }
     return nk_rect(right - w, y, w, h);
@@ -1120,26 +1120,29 @@ float ctl_nav_actions(ctl *t, float x, float y, float w, const char *fix, const 
     const struct nk_input *in = &t->f->ctx->input;
     char line[V2_SBX_LINE_MAX + 1];
     float half = (w - 6.0f) / 2.0f;
-    size_t i, k = 0; /* in halves of a row */
-    int off = ctl_off(t), planned = leg != NULL;
+    size_t i, n = 0, row = 0, col = 0;
+    int off = ctl_off(t), planned = leg != NULL, is[LAST + 1];
     for (i = 0; f != NULL && !planned && i < f->nleg; i++)
         planned = !(f->leg[i].flags & V2_SBX_L_DONE) && strcmp(f->leg[i].name, fix) == 0;
-    for (i = 0; i <= LAST; i++) {
-        int wide = i <= ONLY, how = i == LAST ? SEND : A[i].how;
-        const char *label = i == LAST ? T(gui_sweatbox_navigation_do_delete_after)
-                            : i == DIRECT && f != NULL ? T(gui_sweatbox_navigation_do_direct_on) : text_get(text_lang_now, A[i].label);
-        struct nk_rect r;
-        if (i == LAST ? leg == NULL || leg->sec != 0 || up_to(f, leg, line, sizeof line) != 0 : (i == SKIP && !planned) || (i == ONLY && f == NULL))
-            continue; /* only with a plan, and for a fix of it */
-        r = nk_rect(x + (k & 1u ? half + 6.0f : 0.0f), y + 30.0f * (float)(k / 2u), wide ? w : half, 26.0f);
-        k += wide ? 2u : 1u;
+    for (i = 0; i <= LAST; i++) /* some only with a plan, and for a fix of it */
+        if (i == LAST ? leg != NULL && leg->sec == 0 && up_to(f, leg, line, sizeof line) == 0 : (i != SKIP || planned) && (i != ONLY || f != NULL))
+            is[n++] = (int)i;
+    for (i = 0; i < n; i++) { /* two in a row; the first ones, and one that has no other beside it, take all of theirs */
+        const int what = is[i], wide = what <= ONLY || (col == 0 && i + 1u == n), how = what == LAST ? SEND : A[what].how;
+        const char *label = what == LAST ? T(gui_sweatbox_navigation_do_delete_after)
+                            : what == DIRECT && f != NULL ? T(gui_sweatbox_navigation_do_direct_on) : text_get(text_lang_now, A[what].label);
+        const struct nk_rect r = nk_rect(x + (half + 6.0f) * (float)col, y + 32.0f * (float)row, wide ? w : half, 26.0f);
+        col = wide || col > 0 ? 0 : 1u;
+        row += col == 0;
         if (!draw)
             continue;
-        if (i != LAST)
-            with_name(i == ONLY && knows_only() ? "dct " : A[i].cmd, fix, i == ONLY && knows_only() ? " only" : A[i].behind, line, sizeof line);
+        if (what == LAST)
+            (void)up_to(f, leg, line, sizeof line);
+        else
+            with_name(what == ONLY && knows_only() ? "dct " : A[what].cmd, fix, what == ONLY && knows_only() ? " only" : A[what].behind, line, sizeof line);
         if (how == SEND && !off && t->f->live && gw_in_rect(r, in->mouse.pos.x, in->mouse.pos.y))
             gw_copy(t->nav->preview_next, sizeof t->nav->preview_next, line);
-        if (ctl_button(t, r, label, line, (how == WRITE ? LOOK_ASK : i == DIRECT ? SCT_FIRST : SCT_PLAIN) | off)) {
+        if (ctl_button(t, r, label, line, LOOK_QUIET | (how == WRITE ? LOOK_ASK : what == DIRECT ? SCT_FIRST : SCT_PLAIN) | off)) {
             if (how == SEND)
                 ctl_say(t, t->sel, line);
             else
@@ -1148,7 +1151,7 @@ float ctl_nav_actions(ctl *t, float x, float y, float w, const char *fix, const 
             t->nav->leg_open = 0;
         }
     }
-    return 30.0f * (float)((k + 1u) / 2u);
+    return 32.0f * (float)(row + col);
 }
 
 /* ---- above the map ------------------------------------------------------------------------------------------ */
@@ -1176,8 +1179,8 @@ static void menu(ctl *t)
         gm_str_puts(&s, "   ");
         gm_str_puts(&s, khz);
     }
-    ctl_text(t, b.x + 12.0f, b.y + 9.0f, b.w - 24.0f, z, t->f->f->bold, GW_TEXT);
-    (void)ctl_nav_actions(t, b.x + 10.0f, b.y + 34.0f, b.w - 20.0f, n->menu_fix, NULL, 1);
+    ctl_text(t, b.x + GW_EDGE, b.y + 9.0f, b.w - 2.0f * GW_EDGE, z, t->f->f->bold, GW_TEXT);
+    (void)ctl_nav_actions(t, b.x + GW_EDGE, b.y + 34.0f, b.w - 2.0f * GW_EDGE, n->menu_fix, NULL, 1);
 }
 
 static void layer_switches(ctl *t, struct nk_rect p)
@@ -1190,15 +1193,15 @@ static void layer_switches(ctl *t, struct nk_rect p)
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     ctl_nav *n = t->nav;
     char z[120];
-    float offer = ctl_nav_offer_h(t, p.w - 20.0f);
+    float offer = ctl_nav_offer_h(t, p.w - 2.0f * GW_EDGE);
     int wide = p.h < LAYERS_H || offer > 0.0f;
-    float each = wide ? (p.w - 22.0f) / 2.0f : p.w - 16.0f;
+    float each = wide ? (p.w - 2.0f * GW_EDGE - 6.0f) / 2.0f : p.w - 2.0f * GW_EDGE;
     size_t i;
     nk_fill_rect(cv, p, 7.0f, nk_rgba(16, 21, 29, 248));
     nk_stroke_rect(cv, p, 7.0f, 1.0f, GW_LINE);
     if (offer > 0.0f) { /* the session has none: one click for what this computer has */
         float low = n->set != NULL ? LAYERS_LOW : 0.0f;
-        (void)ctl_nav_offer(t, p.x + 10.0f, p.y + 10.0f + low, p.w - 20.0f);
+        (void)ctl_nav_offer(t, p.x + GW_EDGE, p.y + 10.0f + low, p.w - 2.0f * GW_EDGE);
         if (t->desk != DESK_SHUT) {
             n->layers_open = 0;
             return;
@@ -1208,8 +1211,8 @@ static void layer_switches(ctl *t, struct nk_rect p)
         p.h = low; /* what is here can be seen all the same */
     }
     if (n->set == NULL) { /* none to be shown: what to do about it */
-        (void)gw_lines(cv, t->f->f->small, no_layers(t), p.x + 10.0f, p.y + 10.0f, p.w - 20.0f, GW_DIM, 1);
-        if (ctl_button(t, nk_rect(p.x + 8.0f, p.y + p.h - 34.0f, p.w - 16.0f, 26.0f), T(gui_sweatbox_navdata_offer_page), "", LOOK_ASK)) {
+        (void)gw_lines(cv, t->f->f->small, no_layers(t), p.x + GW_EDGE, p.y + 10.0f, p.w - 2.0f * GW_EDGE, GW_DIM, 1);
+        if (ctl_button(t, nk_rect(p.x + GW_EDGE, p.y + p.h - 38.0f, p.w - 2.0f * GW_EDGE, 26.0f), T(gui_sweatbox_navdata_offer_page), "", LOOK_ASK)) {
             t->desk = DESK_NAVDATA;
             t->desk_y = 0;
             n->layers_open = 0;
@@ -1217,7 +1220,7 @@ static void layer_switches(ctl *t, struct nk_rect p)
         return;
     }
     for (i = 0; i < 4; i++)
-        if (ctl_button(t, nk_rect(p.x + 8.0f + (wide && (i & 1u) ? each + 6.0f : 0.0f), p.y + 8.0f + 30.0f * (float)(wide ? i / 2u : i), each, 26.0f), text_get(text_lang_now, L[i].name), "",
+        if (ctl_button(t, nk_rect(p.x + GW_EDGE + (wide && (i & 1u) ? each + 6.0f : 0.0f), p.y + GW_EDGE + 32.0f * (float)(wide ? i / 2u : i), each, 26.0f), text_get(text_lang_now, L[i].name), "",
                        n->layers & L[i].bit ? SCT_ON : SCT_PLAIN)) {
             char k[8];
             n->layers ^= L[i].bit;
@@ -1225,7 +1228,7 @@ static void layer_switches(ctl *t, struct nk_rect p)
             sbw_conf_set(t->w, "navdata.layers", k);
         }
     (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_cycle), n->about.cycle);
-    ctl_text(t, p.x + 10.0f, p.y + p.h - 30.0f, p.w - 20.0f, n->about.cycle[0] ? z : n->about.source, t->f->f->small, n->from == NAV_OTHER_CYCLE ? GW_WARN : GW_FAINT);
+    ctl_text(t, p.x + GW_EDGE, p.y + p.h - 28.0f, p.w - 2.0f * GW_EDGE, n->about.cycle[0] ? z : n->about.source, t->f->f->small, n->from == NAV_OTHER_CYCLE ? GW_WARN : GW_FAINT);
 }
 
 void ctl_nav_over(ctl *t, struct nk_rect map)

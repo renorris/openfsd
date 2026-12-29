@@ -241,7 +241,7 @@ static void hang(ctl *t, struct nk_rect at, struct nk_rect r)
     hint = list == L_KIND ? T(gui_sweatbox_add_find_kind) : most == 360 ? T(gui_sweatbox_add_find_degrees) : most > 0 ? T(gui_sweatbox_add_find_number)
            : T(gui_sweatbox_add_find);
     tall = ROW_H * (float)(n > 0 ? n : 1);
-    o = nk_rect(r.x + 13.0f, at.y + at.h + 3.0f, r.w - 26.0f, tall + 42.0f);
+    o = nk_rect(r.x + GW_EDGE, at.y + at.h + 3.0f, r.w - 2.0f * GW_EDGE, tall + 42.0f);
     if (o.y + o.h > r.y + r.h - 8.0f && o.h > 42.0f + 6.0f * ROW_H) /* it scrolls, or begins higher up */
         o.h = r.y + r.h - 8.0f - o.y > 42.0f + 6.0f * ROW_H ? r.y + r.h - 8.0f - o.y : 42.0f + 6.0f * ROW_H;
     if (o.y + o.h > r.y + r.h - 8.0f)
@@ -352,7 +352,7 @@ static void line_of(ctl *t, struct nk_rect r, int list, const char *label, const
     struct nk_rect at = nk_rect(r.x + lw, r.y, r.w - lw, FIELD_H);
     float nw = gw_text_w(f->small, note), x = at.x + at.w - 14.0f, y = at.y + FIELD_H / 2.0f;
     int open = t->adding.list == list;
-    if (gw_text_w(f->ui, value) + nw + 46.0f > at.w) { /* no room for both: the list has it */
+    if (gw_text_w(f->ui, value) + nw + 50.0f > at.w) { /* no room for both: the list has it */
         note = "";
         nw = 0.0f;
     }
@@ -382,8 +382,7 @@ static void line_of(ctl *t, struct nk_rect r, int list, const char *label, const
         t->adding.at = at;
     ctl_text(t, at.x + 9.0f, at.y + 6.0f, at.w - 40.0f - (nw > 0.0f ? nw + 8.0f : 0.0f), value, f->ui, GW_TEXT);
     ctl_text_right(t, x - 12.0f, at.y + 7.0f, note, f->small, GW_DIM);
-    nk_stroke_line(cv, x - 4.0f, y - 2.0f, x, y + 2.0f, 1.5f, GW_DIM);
-    nk_stroke_line(cv, x, y + 2.0f, x + 4.0f, y - 2.0f, 1.5f, GW_DIM);
+    ctl_arrow(cv, x, y, open ? 1 : 0, GW_DIM);
 }
 
 static void usual(ctl *t)
@@ -442,7 +441,7 @@ static float form(ctl *t, float x, float y, float w)
     struct nk_rect r;
     char lines[SBA_LINES], value[48], note[48];
     float y0 = y;
-    int why = ctl_off(t), no_apt = t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : 0, place = no_apt, i, k, alt = 0;
+    int why = ctl_off(t), no_apt = t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : 0, place = no_apt, k, alt = 0;
     if (ctl_choices(t, x, y, w, how, 3, &t->add_how))
         a->list = L_NONE;
     f->how = t->add_how == ADD_STAND ? SBA_STAND : t->add_how == ADD_FINAL ? SBA_FINAL : SBA_INBOUND;
@@ -510,10 +509,8 @@ static float form(ctl *t, float x, float y, float w)
     }
     if (!why && gw_in_rect(r, ctx->input.mouse.pos.x, ctx->input.mouse.pos.y))
         ctl_tip(t, r, lines); /* what it stands for */
-    y += 42.0f;
-    i = (int)gw_text_w(fo->ui, a->more ? T(gui_sweatbox_add_less) : T(gui_sweatbox_add_more)) + 32;
-    gw_at(ctx, nk_rect(x - 16.0f, y, (float)i, FIELD_H));
-    if (gw_button_flat(ctx, a->more ? T(gui_sweatbox_add_less) : T(gui_sweatbox_add_more), GW_ACCENT))
+    y += 34.0f + CTL_GAP;
+    if (ctl_button(t, nk_rect(x, y, w, FIELD_H), a->more ? T(gui_sweatbox_add_less) : T(gui_sweatbox_add_more), "", SCT_PLAIN | LOOK_QUIET))
         a->more = !a->more;
     return y + STEP - y0;
 }
@@ -552,14 +549,13 @@ void ctl_add_side(ctl *t, struct nk_rect r)
     if (!a->shown)
         begin(t);
     follow(t);
-    gw_text(nk_window_get_canvas(ctx), r.x + 13.0f, r.y + 10.0f, T(gui_sweatbox_add_title), t->f->f->title, GW_TEXT);
+    gw_text(nk_window_get_canvas(ctx), r.x + GW_EDGE, r.y + 10.0f, T(gui_sweatbox_add_title), t->f->f->title, GW_TEXT);
     if (a->list != L_NONE && gw_in_rect(a->over, mouse.x, mouse.y))
         gw_mute_begin(ctx, &m, 0); /* it hangs over them */
-    gw_at(ctx, nk_rect(r.x + r.w - 39.0f, r.y + 8.0f, 28.0f, 28.0f));
-    if (gw_button_flat(ctx, "x", GW_DIM))
+    if (gw_shut(ctx, r.x + r.w - GW_EDGE, r.y + 9.0f, GW_DIM))
         t->side = SIDE_AIRCRAFT;
-    if (ctl_scroll_begin(t, "sbx-side", nk_rect(r.x + 2.0f, r.y + 46.0f, r.w - 2.0f, r.h - 46.0f), &t->side_x, &t->side_y, tall, GW_PANEL, &o, &width)) {
-        tall = form(t, o.x + 11.0f, o.y, width - 24.0f);
+    if (ctl_scroll_begin(t, "sbx-side", nk_rect(r.x + 1.0f, r.y + 46.0f, r.w - 1.0f, r.h - 46.0f), &t->side_x, &t->side_y, tall, GW_PANEL, &o, &width)) {
+        tall = form(t, r.x + GW_EDGE, o.y, r.w - 2.0f * GW_EDGE); /* the scroll bar is in the margin */
         ctl_scroll_end(t);
     }
     gw_mute_end(ctx, &m);

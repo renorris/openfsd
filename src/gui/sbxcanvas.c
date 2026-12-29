@@ -657,18 +657,27 @@ void sbc_reveal(sbc *c, sbx_pt at, float margin)
     }
 }
 
-void sbc_glide(sbc *c, sbx_pt at, float margin)
+static void glide_to(sbc *c, sbv_xy mid)
 {
-    double dx, dy;
-    if (!out_by(c, at, margin, &dx, &dy))
-        return;
     by_hand(c);
     c->glide = 1;
     c->glide_from.x = c->v.cx;
     c->glide_from.y = c->v.cy;
-    c->glide_to.x = c->v.cx - dx / c->v.ppf;
-    c->glide_to.y = c->v.cy + dy / c->v.ppf;
+    c->glide_to = mid;
 }
+
+void sbc_glide(sbc *c, sbx_pt at, float margin)
+{
+    double dx, dy;
+    sbv_xy to;
+    if (!out_by(c, at, margin, &dx, &dy))
+        return;
+    to.x = c->v.cx - dx / c->v.ppf;
+    to.y = c->v.cy + dy / c->v.ppf;
+    glide_to(c, to);
+}
+
+void sbc_glide_mid(sbc *c, sbx_pt at) { glide_to(c, sbc_xy(c, at)); }
 
 int sbc_gliding(const sbc *c) { return c->glide != 0; }
 void sbc_keep(sbc *c) { c->keep_it = 1; }
@@ -2696,6 +2705,16 @@ void sbc_each_beside(const sbc *c, void (*fn)(void *ud, float x0, float y0, floa
     size_t i;
     for (i = 0; i + 1u < c->beside.n; i += 2u)
         fn(ud, (float)k[i].x, (float)k[i].y, (float)k[i + 1u].x, (float)k[i + 1u].y);
+}
+
+void sbc_each_line(const sbc *c, void (*fn)(void *ud, float x0, float y0, float x1, float y1, float width, struct nk_color col), void *ud)
+{
+    size_t i;
+    for (i = 0; i < c->it.n; i++) {
+        const item *it = &ITEM(c)[i];
+        if (it->kind == I_LINE && it->n == 2u)
+            fn(ud, DP(c)[it->first].x, DP(c)[it->first].y, DP(c)[it->first + 1u].x, DP(c)[it->first + 1u].y, it->width, it->col);
+    }
 }
 
 void sbc_each_cover(const sbc *c, void (*fn)(void *ud, struct nk_rect r), void *ud)

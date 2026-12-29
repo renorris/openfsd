@@ -3310,35 +3310,3 @@ void sbr_pen_cancel(sbr_route *r)
     if (r->x != NULL)
         r->x->pen = 0;
 }
-
-/* ---- crossings ------------------------------------------------------------------------- */
-
-size_t sbr_crossings(const sbx_apt *a, const sbx_pt *pt, size_t n, const char *not, sbr_cross *out, size_t cap)
-{
-    size_t i, k, j, have = 0;
-    double c;
-    if (n < 2u)
-        return 0;
-    c = cos(pt[0].lat * 3.14159265358979323846 / 180.0);
-    for (i = 0; i + 1u < n; i++)
-        for (k = 0; k < a->ns; k++) {
-            const sbx_surface *s = &a->s[k];
-            if (s->kind != SBX_RUNWAY || same(s->name, not) || same(s->name2, not))
-                continue;
-            for (j = 0; j + 1u < s->npt; j++) {
-                double ax = (pt[i + 1u].lon - pt[i].lon) * c, ay = pt[i + 1u].lat - pt[i].lat,
-                       bx = (s->pt[j + 1u].lon - s->pt[j].lon) * c, by = s->pt[j + 1u].lat - s->pt[j].lat,
-                       dx = (s->pt[j].lon - pt[i].lon) * c, dy = s->pt[j].lat - pt[i].lat, det = ax * by - ay * bx, u, v;
-                if (fabs(det) < 1e-16)
-                    continue;
-                u = (dx * by - dy * bx) / det;
-                v = (dx * ay - dy * ax) / det;
-                if (u < 0.0 || u >= 1.0 || v < 0.0 || v > 1.0 || have == cap || (have > 0 && same(out[have - 1u].name, s->name)))
-                    continue;
-                memcpy(out[have].name, s->name, sizeof out[0].name);
-                out[have].at.lat = pt[i].lat + u * (pt[i + 1u].lat - pt[i].lat);
-                out[have++].at.lon = pt[i].lon + u * (pt[i + 1u].lon - pt[i].lon);
-            }
-        }
-    return have;
-}
