@@ -938,6 +938,7 @@ static int runway_line(sbx_navxp *x, const char *icao, slice s)
     int k, other;
     memset(g, 0, sizeof g);
     memset(&r, 0, sizeof r);
+    memset(&t, 0, sizeof t);
     if (fields(&s, f, 9) < 8 || fields(&s, g, 4) == 0) {
         x->got.left[SBX_NG_LINE]++;
         return 0;
