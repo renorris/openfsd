@@ -103,6 +103,12 @@ typedef struct {
     sbx_route r;
     char err[APE_WHY];
     unsigned long rev;           /* of the document it was planned on; 0: plan again */
+    size_t end;                  /* the path from here on is the place that was clicked last; it goes when the route goes on. 0: none */
+    /* what a click where the mouse is would make of it */
+    char next[256];
+    int next_ok;
+    sbx_route next_r;
+    unsigned long next_rev;
 } ape_route;
 
 /* What can be done about an issue: nothing here, a click does it, a click leads
@@ -313,7 +319,10 @@ int ape_parts(const ape *e, int s, int *nth);
 int ape_route_from(ape *e, const char *parking);  /* 0, -1: no such space */
 void ape_route_at(ape *e, sbx_pt at);
 void ape_route_path(ape *e, const char *path);
-void ape_route_add(ape *e, int s, sbx_pt near);   /* the surface clicked goes to the end of the path */
+/* The surface clicked goes to the end of the path; on a taxiway the route ends where it was clicked, until it goes on. */
+void ape_route_add(ape *e, int s, sbx_pt near);
+/* The same, only to look at: into route.next and next_r. 1, or 0: nothing would be added, or there is no such way. */
+int ape_route_try(ape *e, int s, sbx_pt near);
 void ape_route_update(ape *e);                    /* plan it, if anything changed */
 void ape_route_clear(ape *e);
 

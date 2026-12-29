@@ -711,9 +711,17 @@ static void draw_drawing(tab *t)
 static void draw_route(tab *t)
 {
     const ape_route *r = &t->e.route;
+    const ape_hit *h = &t->e.over;
     int i;
     if (t->e.tool != APE_T_ROUTE)
         return;
+    if (h->kind != APE_H_NONE && (r->path[0] || t->e.now.d.s[h->s].kind != SBX_PARKING) && ape_route_try(&t->e, h->s, h->at) &&
+        r->next_r.npt > 1) { /* what a click there would make of it */
+        struct nk_color c = GW_OK;
+        c.a = 130;
+        line_of(t, SBC_OVER, r->next_r.pt, r->next_r.npt, 3.0f, 0.0f, c);
+        sbc_symbol(t->c, SBC_OVER, sbc_xy(t->c, r->next_r.pt[r->next_r.npt - 1u]), SBC_RING, 5.0f, 2.0f, GW_OK);
+    }
     if (r->ok && r->r.npt > 1) {
         line_of(t, SBC_OVER, r->r.pt, r->r.npt, 4.0f, 0.0f, GW_OK);
         for (i = 0; i < (int)r->r.nhold; i++) {
@@ -2158,6 +2166,7 @@ static int save(void *p)
 }
 
 static int waits(void *p) { return edd_waits(&((tab *)p)->d); }
+static int named(void *p, char *name, size_t cap) { return edd_named(&((tab *)p)->d, name, cap); }
 static void poll(void *p) { edd_transfers(&((tab *)p)->d); }
 
 static const text_ref HELP[] = {
@@ -2171,4 +2180,4 @@ static const text_ref HELP[] = {
     TR(gui_sweatbox_key_ctrl_z), TR(gui_sweatbox_help_airport_undo), TR(gui_sweatbox_key_ctrl_s), TR(gui_sweatbox_help_airport_save),
     TR(gui_sweatbox_key_ctrl_n), TR(gui_sweatbox_help_airport_new), NULL};
 
-const sbw_tab sbx_tab_airport = {TR(gui_sweatbox_tab_airport), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};
+const sbw_tab sbx_tab_airport = {TR(gui_sweatbox_tab_airport), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits, named, NULL};

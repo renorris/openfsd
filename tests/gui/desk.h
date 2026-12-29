@@ -22,9 +22,11 @@ extern uint32_t desk_current;
 extern v2_sbx_aircraft desk_ac[DESK_AC];
 extern int desk_nac;
 extern v2_sbx_file desk_file[32];
+#define DESK_CID 1000001u /* the account that is signed in */
 extern int desk_files;
 extern int desk_retries;       /* how often the window asked to connect again */
 extern int desk_supported;     /* the server knows of sweatboxes (1) */
+extern int desk_full;          /* the connection takes no pieces of files now (0) */
 extern int desk_slow;          /* after a reset the aircraft come that many frames later (0) */
 extern int desk_silent;        /* it does not answer (0) */
 extern int desk_flood;         /* so many lines come after the next answers, at once */
@@ -42,8 +44,12 @@ void desk_fly(double speed);
 void desk_lesson(const sbx_apt *a, const sbx_air *air, const char *name, double speed);
 sbx_sim *desk_sim(void);
 v2c *desk_client(void);
+uint32_t desk_net_ms(void); /* the network's time, for what moves */
 void desk_step(sbw *w, int first); /* the bench calls it each frame */
 void desk_airport(const sbx_apt *a); /* the session has this one now, NULL none: sent as a file */
+/* It flies by this file of the library (desk_shelve, V2_SBX_F_NAVDATA) from now on, "" none. closed: it is somebody
+ * else's and private, so the window hears its cycle, not its name. 0, or -1: there is no such file. */
+int desk_navdata(const char *name, int closed);
 void desk_tell(void);          /* everything is sent again in the next frame, with what has changed */
 
 /* The next command (or the next that begins with `word`) is refused with this. */

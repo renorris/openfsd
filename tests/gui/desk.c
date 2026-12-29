@@ -11,9 +11,11 @@
 
 #include "bench.h"
 #include "client/internal.h"
+#include "gui/sbxtry.h"
 #include "gui/sbxview.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
+#include "sweatbox/navdata.h"
 #include "sweatbox/sim.h"
 
 v2_sbx_server desk_server;
@@ -24,7 +26,7 @@ v2_sbx_aircraft desk_ac[DESK_AC];
 int desk_nac;
 v2_sbx_file desk_file[32];
 int desk_files;
-int desk_retries, desk_supported, desk_silent, desk_slow, desk_hold, desk_flood;
+int desk_retries, desk_supported, desk_silent, desk_slow, desk_hold, desk_flood, desk_full;
 static int aircraft_in;       /* frames until they are sent */
 
 static struct v2c client;
@@ -65,6 +67,8 @@ static uint64_t told_gone[DESK_AC];
 static int ngone;
 static buf live;               /* the airport of the session joined, as a file */
 static int tell_live;
+static buf live_nav;           /* its navigation data, as a file: nothing of it when it is private */
+static int tell_nav;
 static sbx_sim *sim;           /* desk_fly: the real one flies */
 static double sim_at, sim_told, sim_speed;
 static uint32_t say_id;
@@ -73,6 +77,7 @@ static int said_lines;
 /* ---- what client/sweatbox.c wants of the client core ---- */
 
 v2c *desk_client(void) { return &client; }
+uint32_t desk_net_ms(void) { return 4294960000u + (uint32_t)(bn_now * 1000.0); } /* over 2^32 soon */
 uint64_t v2c_server_caps(const v2c *c)
 {
     (void)c;
@@ -140,9 +145,24 @@ void desk_shelve(int kind, const char *name, const char *p, size_t n)
         gw_copy(desk_file[i].name, sizeof desk_file[i].name, name);
         gw_copy(desk_file[i].owner, sizeof desk_file[i].owner, "SBX1");
         desk_file[i].mine = 1;
+        desk_file[i].owner_cid = DESK_CID;
         desk_files++;
     }
     desk_file[i].size = (uint32_t)n;
+    if (kind == V2_SBX_F_NAVDATA) { /* what the file says of itself */
+        const sbx_nav *nav = NULL;
+        sbx_nav_about about;
+        char err[200];
+        if (sbx_nav_read(slice_make(p, n), &nav, 0, err, sizeof err) == 0) {
+            sbx_nav_get_about(nav, &about);
+            gw_copy(desk_file[i].icao, sizeof desk_file[i].icao, about.icao);
+            gw_copy(desk_file[i].cycle, sizeof desk_file[i].cycle, about.cycle);
+            gw_copy(desk_file[i].from, sizeof desk_file[i].from, about.from);
+            gw_copy(desk_file[i].to, sizeof desk_file[i].to, about.to);
+            gw_copy(desk_file[i].source, sizeof desk_file[i].source, about.source);
+        }
+        sbx_nav_drop(nav);
+    }
     desk_file[i].changed = 1798700000u + 60u * ++saves; /* a minute later than the last one */
     tell = 1;
 }
@@ -179,6 +199,8 @@ static void shelve_piece(const v2_sweatbox_file *f)
 int v2c_send(v2c *c, v2_msg *m)
 {
     (void)c;
+    if (desk_full && m->type == V2_MSG_SWEATBOX_FILE && m->u.sbx_file.op == V2_SBX_OP_PUT)
+        return -1;
     if (m->type == V2_MSG_SWEATBOX_COMMAND && ninbox < 64) {
         asked *a = &inbox[ninbox++];
         size_t n = m->u.sbx_command.line.n;
@@ -187,7 +209,7 @@ int v2c_send(v2c *c, v2_msg *m)
         n = n < V2_SBX_LINE_MAX ? n : V2_SBX_LINE_MAX;
         memcpy(a->line, m->u.sbx_command.line.p, n);
         a->line[n] = '\0';
-        if (strcmp(a->line, "watch") != 0)
+        if (strncmp(a->line, "watch", 5) != 0)
             note(a->aircraft, a->line);
     } else if (m->type == V2_MSG_SWEATBOX_FILE && ninbox < 64) {
         const v2_sweatbox_file *f = &m->u.sbx_file;
@@ -207,8 +229,8 @@ int v2c_send(v2c *c, v2_msg *m)
             asked *a = &inbox[ninbox++];
             a->id = f->id;
             a->aircraft = 0;
-            snprintf(a->line, sizeof a->line, "(put) %s %.*s", f->kind == V2_SBX_F_AIRPORT ? "airport" : "scenario", (int)f->name.n,
-                     f->name.p);
+            snprintf(a->line, sizeof a->line, "(put) %s %.*s", f->kind == V2_SBX_F_AIRPORT ? "airport" : f->kind == V2_SBX_F_NAVDATA ? "navdata" : "scenario",
+                     (int)f->name.n, f->name.p);
             note(0, a->line);
         }
     }
@@ -290,6 +312,42 @@ void desk_airport(const sbx_apt *a)
     tell_live = 1;
 }
 
+/* The session's navigation data from now on: that file of the library, "" none. 0, or -1: there is no such file. */
+int desk_navdata(const char *name, int closed)
+{
+    v2_sbx_session *s = current();
+    sbx_nav_about about;
+    const sbx_nav *nav = NULL;
+    size_t n = 0;
+    const char *p = name[0] != '\0' ? desk_shelf(V2_SBX_F_NAVDATA, name, &n) : NULL;
+    char err[200] = "";
+    if (s == NULL || (name[0] != '\0' && p == NULL))
+        return -1;
+    memset(&about, 0, sizeof about);
+    if (p != NULL) {
+        CHECK(sbx_nav_read(slice_make(p, n), &nav, 0, err, sizeof err) == 0);
+        if (nav == NULL)
+            return -1;
+        sbx_nav_get_about(nav, &about);
+    }
+    if (sim != NULL)
+        sbx_sim_set_nav(sim, nav, name);
+    sbx_nav_drop(nav);
+    gw_copy(s->navdata, sizeof s->navdata, closed ? "" : name); /* its name is for its owner */
+    gw_copy(s->nav_cycle, sizeof s->nav_cycle, about.cycle);
+    gw_copy(s->nav_to, sizeof s->nav_to, about.to);
+    s->nav_private = closed != 0;
+    buf_free(&live_nav);
+    buf_init(&live_nav, V2_SBX_NAVDATA_MAX);
+    if (p != NULL && !closed)
+        buf_put(&live_nav, p, n);
+    tell_nav = tell = 1;
+    return 0;
+}
+
+static v2_sbx_file file_gone[8]; /* what the window is still to be told */
+static int nfile_gone;
+
 static void rm(int kind, const char *name)
 {
     int i = on_shelf(kind, slice_cstr(name));
@@ -299,6 +357,9 @@ static void rm(int kind, const char *name)
     }
     for (i = 0; i < desk_files; i++)
         if (desk_file[i].kind == kind && strcmp(desk_file[i].name, name) == 0) {
+            if (nfile_gone < 8)
+                file_gone[nfile_gone++] = desk_file[i];
+            tell = 1;
             memmove(&desk_file[i], &desk_file[i + 1], (size_t)(--desk_files - i) * sizeof desk_file[0]);
             break;
         }
@@ -306,7 +367,8 @@ static void rm(int kind, const char *name)
 
 static int kind_of_word(const char *z)
 {
-    return begins(z, "airport") ? V2_SBX_F_AIRPORT : begins(z, "scenario") ? V2_SBX_F_SCENARIO : V2_SBX_F_SAVED;
+    return begins(z, "airport") ? V2_SBX_F_AIRPORT : begins(z, "scenario") ? V2_SBX_F_SCENARIO
+           : begins(z, "navdata") ? V2_SBX_F_NAVDATA : V2_SBX_F_SAVED;
 }
 
 /* ---- the real simulation ---- */
@@ -386,6 +448,7 @@ static void from_sim(void)
     s->spacing = st.spacing != 0;
     s->delete_parked = st.delete_parked != 0;
     s->reports = st.reports != 0;
+    s->taxi_kt = (uint32_t)st.taxi_kt;
     s->waiting = (uint32_t)sbx_sim_waiting(sim, &next);
     s->next_s = (uint32_t)next;
     s->rewind_s = s->elapsed_s > SBX_REWIND_S ? SBX_REWIND_S : s->elapsed_s;
@@ -435,10 +498,45 @@ static void from_sim(void)
         o->way = a->way;
         o->way_ft = (uint32_t)whole(a->way_ft);
         o->way_held = a->way_held;
+        o->fms = a->fms;
+        o->fms_leg = a->fms != 0 ? a->fms_leg : -1;
+        o->lnav = (uint8_t)a->lnav;
+        o->vnav = (uint8_t)a->vnav;
+        gw_copy(o->next, sizeof o->next, a->next);
+        o->next_nm10 = a->fms == 0 || a->next_nm < 0 ? -1 : whole(a->next_nm * 10.0);
+        o->next_s = a->fms == 0 || a->next_s < 0 ? -1 : whole(a->next_s);
+        gw_copy(o->approach, sizeof o->approach, a->approach);
+        o->app_cleared = (uint8_t)a->app_cleared;
+        o->missed = a->missed != 0;
+        gw_copy(o->exit, sizeof o->exit, a->exit);
+        o->exit_side = a->exit_side;
     }
 }
 
 /* The way an aircraft taxies, as the server tells it. */
+/* Its flight plan and the line it will fly, as the server puts them into records. */
+static int plan_from_sim(uint64_t session, v2_sbx_fms *f, v2_sbx_fms_line *l)
+{
+    static sbx_fms w;
+    size_t i;
+    if (sim == NULL || !sbx_sim_fms(sim, (uint32_t)(session - 1000u), &w))
+        return 0;
+    if (f != NULL) {
+        sbt_plan(&w, f);
+        f->session = session;
+        return 1;
+    }
+    memset(l, 0, sizeof *l);
+    l->session = session;
+    l->fms = w.no;
+    for (i = 0; i < w.npt && i < V2_SBX_FMS_POINTS; i++) {
+        l->point[i].lat_e7 = (int32_t)(w.pt[i].lat * 1e7);
+        l->point[i].lon_e7 = (int32_t)(w.pt[i].lon * 1e7);
+    }
+    l->npoint = (uint32_t)i;
+    return 1;
+}
+
 static int route_from_sim(uint64_t session, v2_sbx_route *o)
 {
     static sbx_way w;
@@ -510,8 +608,8 @@ static void obey(const asked *a)
     if (obey_sim(a))
         return;
     tell = 1;
-    if (strcmp(a->line, "watch") == 0)
-        reset_ac = tell_live = 1;
+    if (begins(a->line, "watch"))
+        reset_ac = tell_live = tell_nav = 1;
     else if (strcmp(a->line, "p") == 0 && s != NULL)
         s->paused = 1;
     else if (strcmp(a->line, "un") == 0 && s != NULL)
@@ -544,6 +642,17 @@ static void obey(const asked *a)
             s->paused = 1;
             say(a->id, V2_SBX_R_LINE, 0, "It is paused; go on with: un");
         }
+    } else if (begins(a->line, "navdata")) {
+        if (desk_navdata(strcmp(a->line, "navdata off") == 0 || a->line[7] == '\0' ? "" : a->line + 8, 0) != 0) {
+            say(a->id, V2_SBX_R_ERROR, 0, "There is no such file.");
+            return;
+        }
+    } else if (begins(a->line, "share navdata") || begins(a->line, "unshare navdata")) {
+        const char *name = strstr(a->line, "navdata ");
+        int i;
+        for (i = 0; name != NULL && i < desk_files; i++)
+            if (desk_file[i].kind == V2_SBX_F_NAVDATA && strcmp(desk_file[i].name, name + 8) == 0)
+                desk_file[i].shared = a->line[0] == 's';
     } else if (begins(a->line, "rm")) {
         const char *name = strchr(a->line + 3, ' ');
         rm(kind_of_word(a->line + 3), name != NULL ? name + 1 : "");
@@ -555,6 +664,8 @@ static void obey(const asked *a)
         s->delete_parked = strcmp(a->line, "autodel on") == 0;
     else if (s != NULL && begins(a->line, "reports"))
         s->reports = strcmp(a->line, "reports on") == 0;
+    else if (s != NULL && begins(a->line, "taxispeed"))
+        s->taxi_kt = (uint32_t)strtoul(a->line + 9, NULL, 10); /* "normal": 0 */
     else if (begins(a->line, "sweatbox rating"))
         desk_server.min_rating = (uint8_t)(a->line[16] - '0');
     else if (strcmp(a->line, "del") == 0)
@@ -709,6 +820,18 @@ void desk_step(sbw *w, int first)
                     r.kind = V2_SBX_K_ROUTE;
                     put(w, &r);
                 }
+                if (desk_ac[i].fms != 0 && plan_from_sim(desk_ac[i].session, &r.u.fms, NULL)) {
+                    r.kind = V2_SBX_K_FMS;
+                    put(w, &r);
+                    (void)plan_from_sim(desk_ac[i].session, NULL, &r.u.line);
+                    r.kind = V2_SBX_K_FMS_LINE;
+                    put(w, &r);
+                }
+            }
+            for (i = 0; i < nfile_gone; i++) {
+                r.kind = V2_SBX_K_FILE_GONE;
+                r.u.file = file_gone[i];
+                put(w, &r);
             }
             for (i = 0; i < desk_files; i++) {
                 r.kind = V2_SBX_K_FILE;
@@ -716,12 +839,15 @@ void desk_step(sbw *w, int first)
                 put(w, &r);
             }
         }
-        ngone = 0;
+        ngone = nfile_gone = 0;
         reset_ac = 0;
         flush(w);
         if (tell_live && desk_server.enabled && desk_server.may_operate)
             file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, "", live.p, desk_current ? live.len : 0);
         tell_live = 0;
+        if (tell_nav && desk_server.enabled && desk_server.may_operate)
+            file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_NAVDATA, "", live_nav.p, desk_current ? live_nav.len : 0);
+        tell_nav = 0;
     }
 }
 
@@ -733,6 +859,7 @@ void desk_reset(void)
     desk_server.min_rating = 8;
     desk_server.max_sessions = 8;
     desk_server.max_aircraft = 200;
+    desk_server.max_navdata = V2_SBX_NAVDATA_MAX;
     desk_sessions = desk_nac = desk_files = desk_retries = desk_silent = 0;
     while (nshelf > 0) {
         nshelf--;
@@ -741,13 +868,15 @@ void desk_reset(void)
     }
     desk_current = 0;
     desk_supported = 1;
-    ninbox = noutbox = nsent = ngone = 0;
+    ninbox = noutbox = nsent = ngone = nfile_gone = 0;
     refuse_why[0] = '\0';
     tell = reset_ac = 1;
-    nwanted = desk_slow = desk_hold = desk_flood = aircraft_in = 0;
+    nwanted = desk_slow = desk_hold = desk_flood = desk_full = aircraft_in = 0;
     sbx_sim_free(sim);
     sim = NULL;
     desk_airport(NULL);
+    buf_free(&live_nav);
+    tell_nav = 1;
 }
 
 /* ---- the airport ---- */
@@ -950,7 +1079,7 @@ static const actor cast[] = {
     {"AFR61JK", "A318", 'J', 'L', 'I', SBX_ST_CLEAR, -3000, 2250, 240, 0, 183, 0, "Clear of 28R on E", "Waiting for taxi instructions", "", "", "E"},
     {"UAE161", "B77W", 'J', 'H', 'I', SBX_ST_DEPARTING, -14000, 3400, 2900, 187, 281, 2350, "Climbing out", "Climb 5000", "28R", "", ""},
     {"EIN9KR", "A320", 'J', 'L', 'I', SBX_ST_FOLLOW, 700, 1700, 240, 0, 93, 0, "Waiting behind RYR4CX", "Taxi to 28R via K A G", "28R", "", "A"},
-    {"EIXYZ", "R44", 'H', 'S', 'V', SBX_ST_FLYING, 6000, -9000, 1000, 80, 330, 0, "Flying heading 330", "", "", "", ""},
+    {"EIXYZ", "R44", 'H', 'S', 'V', SBX_ST_FLYING, 6000, -9000, 1000, 80, 330, 0, "Heading 330", "", "", "", ""},
     {"EIGHI", "C152", 'P', 'S', 'V', SBX_ST_STOPPED, 2600, -2800, 240, 0, 273, 0, "Stopped on 28L", "Stop and go: waiting for go", "28L", "", "28L"},
     {"SAS1Q", "CRJ9", 'J', 'L', 'I', SBX_ST_HOLD, -1700, -900, 240, 0, 3, 0, "Holding position", "Taxi to 28R via K A G", "28R", "", "K"},
     {"KLM93B", "E190", 'J', 'L', 'I', SBX_ST_LANDING, -400, 2600, 240, 96, 273, 0, "Landing on 28R", "Exit left", "28R", "", "28R"},

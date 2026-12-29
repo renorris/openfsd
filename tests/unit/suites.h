@@ -74,7 +74,10 @@
     X(gui_sbxview)  \
     X(gui_sbxctl)   \
     X(gui_sbxroute) \
+    X(gui_sbxgo)    \
+    X(gui_sbxnav)   \
     X(gui_filelist) \
+    X(gui_zip)      \
     X(gui_sbxterm) \
     X(gui_aptedit)  \
     X(gui_airedit)  \
@@ -107,6 +110,7 @@
     X(sbx_fmsjoin)      \
     X(sbx_life)        \
     X(sbx_due)         \
+    X(sbx_motion)      \
     X(adapter_window)   \
     X(adapter_il)       \
     X(adapter_native)

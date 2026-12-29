@@ -106,7 +106,7 @@ LIB_SRC  = $(filter-out src/gui/% src/voice/% src/audio/%,$(sort $(wildcard src/
 GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c src/gui/session.c src/gui/settings.c \
                src/gui/mapstat.c src/gui/lang.c
 # updates, the pure half: version order, release choice, the signed manifest
-GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
+GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/inflate.c
 # the user's clients, the pure half: where each is, its row's words, requests from outside
 GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 # input between two frames, in order
@@ -119,6 +119,8 @@ GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sb
 GUI_CORE_SRC += src/gui/sbxterm.c src/gui/lineedit.c
 # its editors without their screens
 GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
+# its navigation, without a window
+GUI_CORE_SRC += src/gui/sbxnav.c src/gui/sbxtry.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o) $(call text_obj,gui)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
@@ -533,8 +535,9 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c src/gui/ui_voice.c
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
-              src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
-              src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c src/gui/ui_sbxaptxp.c src/gui/xpdata.c
+              src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/sbxsign.c src/gui/filebox.c \
+              src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c src/gui/ui_sbxaptxp.c src/gui/xpdata.c src/gui/navimport.c \
+              src/gui/navkeep.c src/gui/ui_sbxnavdata.c src/gui/ui_sbxnavmap.c src/gui/ui_sbxplan.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 # the sweatbox terminal
 GUI_UI_SRC += src/gui/sbxcli.c src/gui/sbxfiles.c
@@ -630,11 +633,12 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
-SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_lost sbxui_any sbxui_xp sbxui_manual bench desk)
+SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_lost sbxui_any sbxui_xp sbxui_nav sbxui_manual \
+                                               sbxui_draw sbxui_fms bench desk) $(BUILD)/tests/unit/nav_world.o
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
-                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute \
-                                                  aptedit airedit airgen fetch) \
+                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute sbxpose \
+                                                  aptedit airedit airgen fetch unzip inflate sbxnav sbxtry) $(BUILD)/src/app/keys.o \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH) $(call text_obj,gui)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
@@ -647,8 +651,8 @@ $(BUILD)/sbxlive: $(BUILD)/tests/gui/live.o $(BUILD)/tests/gui/bench.o $(SBX_UI_
 	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(VOICE_LIBS) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
 # The sweatbox terminal alone (tests/gui/cli.py); no OpenGL needed.
-$(BUILD)/sbxcli: $(patsubst %,$(BUILD)/%.o,tests/gui/cli src/gui/app src/gui/sbxcli src/gui/sbxfiles src/gui/platform) \
-                 $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ) $(VOICE_LIB_OBJ)
+$(BUILD)/sbxcli: $(patsubst %,$(BUILD)/%.o,tests/gui/cli src/gui/app src/gui/sbxcli src/gui/sbxfiles src/gui/platform \
+                                              src/gui/navimport src/gui/navkeep src/gui/xpdata src/gui/fetch src/gui/widgets) $(NK_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ) $(VOICE_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(VOICE_LIBS) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
 sbx-check: $(BUILD)/sbxui
@@ -686,14 +690,18 @@ adapters-check: $(BUILD)/release-sign $(BUILD)/clients-test
 	bash tests/gui/adapters-release.sh
 
 FUZZ_SECONDS ?= 60
-FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
+# in the order in which they are read
+NAV_XP    = $(addprefix tests/fixtures/sweatbox/nav/xplane/,cycle_info.txt earth_fix.dat earth_nav.dat earth_awy.dat earth_hold.dat \
+                       earth_mora.dat earth_aptmeta.dat CIFP/XXDB.dat CIFP/XXNB.dat)
+FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(BUILD)/tests/unit/nav_world.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
              $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
                        $(BUILD)/src/v2/% $(BUILD)/src/transport/% $(BUILD)/src/sweatbox/% \
                        $(BUILD)/src/cluster/raft_wire.o $(BUILD)/src/ctl/wire.o $(BUILD)/src/ctl/vwire.o,$(LIB_OBJ))) $(MONO_OBJ) \
            $(BUILD)/src/client/stun.o $(BUILD)/src/net/portmap_wire.o $(BUILD)/src/net/udp.o $(BUILD)/src/net/xdp.o \
-           $(BUILD)/src/net/sock.o $(TEXT_BOTH)
+           $(BUILD)/src/net/sock.o $(BUILD)/src/gui/inflate.o $(BUILD)/src/gui/unzip.o $(TEXT_BOTH) $(call text_obj,gui)
 
+$(BUILD)/tests/fuzz/fuzz.o: ALL_CFLAGS += -Itests/unit
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -703,7 +711,8 @@ fuzz:
 	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv) \
 	    $(wildcard tests/fixtures/v2/messages/*.txt) $(wildcard tests/fixtures/v2/state/*.tsv) \
 	    $(wildcard tests/fixtures/v2/voice/*.tsv) tests/fixtures/v2/opus.tsv tests/fixtures/ctl/voice.tsv \
-	    $(wildcard $(addprefix tests/fixtures/sweatbox/*,.apt .air .apt.dat .json))
+	    $(wildcard $(addprefix tests/fixtures/sweatbox/*,.apt .air .apt.dat .json)) tests/fixtures/sweatbox/nav/arinc424.txt \
+	    $(NAV_XP)
 
 # Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC
 # stays the native compiler when CC is a cross compiler.

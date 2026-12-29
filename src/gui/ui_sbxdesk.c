@@ -4,6 +4,7 @@
 /* The Control tab's desk: sessions, the server's files, settings and all
  * commands; and what is shown when there is nothing to steer. See ui_sbxctl.h. */
 #include "gui/ui_sbxctl.h"
+#include "gui/ui_sbxnav.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,8 @@ static ctl_sent *expect(ctl *t, uint32_t cmd, int why, int file, const char *nam
     gw_copy(s->line, sizeof s->line, name);
     return s;
 }
+
+void ctl_expect_use(ctl *t, uint32_t cmd, int file, const char *name) { (void)expect(t, cmd, FOR_USE, file, name); }
 
 static void say2(ctl *t, const char *a, const char *b)
 {
@@ -192,7 +195,7 @@ void ctl_fetched(ctl *t, const ctl_sent *s)
     size_t n = 0;
     if (s->why == FOR_USE) { /* stored: now it is loaded */
         t->up_cmd = 0;
-        say2(t, s->file == V2_SBX_F_AIRPORT ? "airport " : "scenario ", s->line);
+        say2(t, s->file == V2_SBX_F_AIRPORT ? "airport " : s->file == V2_SBX_F_NAVDATA ? "navdata " : "scenario ", s->line);
         return;
     }
     if (!sbw_take(t->w, s->cmd, &data, &n))
@@ -237,8 +240,7 @@ void ctl_edit(ctl *t)
     free(data);
 }
 
-/* "2026-12-03", of a time in seconds since 1970. */
-static void date_of(char *out, size_t cap, uint64_t sec)
+void ctl_date(char *out, size_t cap, uint64_t sec)
 {
     uint64_t d = sec / 86400u + 719468u, era = d / 146097u, doe = d % 146097u,
              yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u, doy = doe - (365u * yoe + yoe / 4u - yoe / 100u),
@@ -429,7 +431,7 @@ static float page_files(ctl *t, float x, float y, float w, int k)
             gm_str_fmt(&s, TN(gui_sweatbox_desk_aircraft, e->aircraft), (int)e->aircraft);
             gm_str_puts(&s, "   ");
         }
-        date_of(day, sizeof day, e->changed);
+        ctl_date(day, sizeof day, e->changed);
         gm_str_puts(&s, day);
         if (e->owner[0]) {
             gm_str_puts(&s, "   ");
@@ -451,7 +453,7 @@ static float toggle(ctl *t, float x, float y, float w, const char *name, const c
     gm_str_init(&s, line, sizeof line);
     gm_str_puts(&s, word);
     gm_str_puts(&s, on ? " off" : " on");
-    if (ctl_button(t, nk_rect(x, y, 170.0f, 30.0f), on ? T(gui_sweatbox_desk_settings_on) : T(gui_sweatbox_desk_settings_off), line, (on ? SCT_ON : SCT_PLAIN) | off))
+    if (ctl_button(t, nk_rect(x, y, 170.0f, 30.0f), on ? T(gui_sweatbox_desk_settings_on) : T(gui_sweatbox_desk_settings_off), line, (on ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | off))
         ctl_say(t, 0, line);
     ctl_text(t, x + 184.0f, y, w - 184.0f, name, t->f->f->ui, GW_TEXT);
     ctl_text(t, x + 184.0f, y + 17.0f, w - 184.0f, text, t->f->f->small, GW_DIM);
@@ -498,6 +500,11 @@ static float page_settings(ctl *t, float x, float y, float w)
         y += toggle(t, x, y, w, T(gui_sweatbox_desk_settings_reports), T(gui_sweatbox_desk_settings_reports_about), "reports",
                     t->s->reports, off);
         y += 6.0f;
+        if (t->s->taxi_kt > 0)
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_settings_taxi_speed), (int)t->s->taxi_kt);
+        else
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_settings_taxi_speed_normal), SBX_TAXI_KT_MIN, SBX_TAXI_KT_MAX);
+        y += setting(t, x, y, w, EDIT_TAXI, t->taxi_kt, (int)sizeof t->taxi_kt, "15", T(gui_sweatbox_desk_settings_set_taxi_speed), "taxispeed", z, off);
         gm_str_init(&s, n, sizeof n);
         gm_str_zpad(&s, t->s->freq_khz / 1000u, 1);
         gm_str_putc(&s, '.');
@@ -606,8 +613,13 @@ void ctl_close_session(void *ud, int answer)
 
 void ctl_desk(ctl *t, struct nk_rect r)
 {
-    const char *const nav[] = {T(gui_sweatbox_desk_nav_sessions), T(gui_sweatbox_desk_nav_airports), T(gui_sweatbox_desk_nav_scenarios),
-                               T(gui_sweatbox_desk_nav_saved), T(gui_sweatbox_desk_nav_settings), T(gui_sweatbox_desk_nav_commands)};
+    static const struct {
+        int desk;
+        text_ref name;
+    } NAV[] = {{DESK_SESSIONS, TR(gui_sweatbox_desk_nav_sessions)},   {DESK_AIRPORTS, TR(gui_sweatbox_desk_nav_airports)},
+               {DESK_NAVDATA, TR(gui_sweatbox_desk_nav_navdata)},     {DESK_SCENARIOS, TR(gui_sweatbox_desk_nav_scenarios)},
+               {DESK_SAVED, TR(gui_sweatbox_desk_nav_saved)},         {DESK_SETTINGS, TR(gui_sweatbox_desk_nav_settings)},
+               {DESK_COMMANDS, TR(gui_sweatbox_desk_nav_commands)}};
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     struct nk_rect body = nk_rect(r.x + NAV_W, r.y, r.w - NAV_W, r.h);
@@ -617,10 +629,10 @@ void ctl_desk(ctl *t, struct nk_rect r)
     nk_fill_rect(cv, r, 0.0f, GW_BG);
     nk_fill_rect(cv, nk_rect(r.x, r.y, NAV_W, r.h), 0.0f, GW_PANEL);
     nk_stroke_line(cv, r.x + NAV_W - 0.5f, r.y, r.x + NAV_W - 0.5f, r.y + r.h, 1.0f, GW_LINE);
-    for (i = 0; i < 6; i++)
-        if (ctl_button(t, nk_rect(r.x + 10.0f, r.y + 12.0f + 36.0f * (float)i, NAV_W - 20.0f, 30.0f), nav[i], "",
-                       t->desk == DESK_SESSIONS + i ? SCT_FIRST : SCT_PLAIN) && t->desk != DESK_SESSIONS + i) {
-            t->desk = DESK_SESSIONS + i;
+    for (i = 0; i < (int)(sizeof NAV / sizeof NAV[0]); i++)
+        if (ctl_button(t, nk_rect(r.x + 10.0f, r.y + 12.0f + 36.0f * (float)i, NAV_W - 20.0f, 30.0f), text_get(text_lang_now, NAV[i].name), "",
+                       t->desk == NAV[i].desk ? SCT_FIRST : SCT_PLAIN) && t->desk != NAV[i].desk) {
+            t->desk = NAV[i].desk;
             t->desk_y = 0;
         }
     if (t->s != NULL && ctl_button(t, nk_rect(r.x + 10.0f, r.y + r.h - 42.0f, NAV_W - 20.0f, 30.0f), T(gui_sweatbox_desk_nav_back), "", SCT_PLAIN))
@@ -634,6 +646,7 @@ void ctl_desk(ctl *t, struct nk_rect r)
     case DESK_SESSIONS: t->desk_tall = page_sessions(t, x, o.y, w); break;
     case DESK_SETTINGS: t->desk_tall = page_settings(t, x, o.y, w); break;
     case DESK_COMMANDS: t->desk_tall = page_commands(t, x, o.y, w); break;
+    case DESK_NAVDATA: t->desk_tall = ctl_nav_page(t, x, o.y, w); break;
     default: t->desk_tall = page_files(t, x, o.y, w, t->desk - DESK_AIRPORTS); break;
     }
     t->desk_tall += 36.0f;

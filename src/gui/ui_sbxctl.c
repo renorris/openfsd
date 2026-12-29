@@ -5,6 +5,7 @@
  * tab itself, what was sent and answered, the session's bar and the command line. */
 #include "gui/ui_sbxctl.h"
 #include "gui/edkit.h"
+#include "gui/ui_sbxnav.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -82,6 +83,10 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_off_where),
     TR(gui_sweatbox_off_count),
     TR(gui_sweatbox_off_empty),
+    TR(gui_sweatbox_off_source),
+    TR(gui_sweatbox_off_busy),
+    TR(gui_sweatbox_off_old_server),
+    TR(gui_sweatbox_off_other_airport),
 };
 
 int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }
@@ -107,6 +112,46 @@ void ctl_grey(ctl *t, struct nk_rect r, int look)
     t->why_at_next = r;
     if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && nk_input_has_mouse_click_in_rect(in, NK_BUTTON_LEFT, r))
         sbw_say(t->w, SBW_NOTE, text_get(text_lang_now, why_off[why]));
+}
+
+/* What a button is: its command, else its words, else its place. */
+static uint32_t button_is(struct nk_rect r, const char *label, const char *cmd, int look)
+{
+    const char *z = cmd[0] != '\0' ? cmd : label;
+    uint32_t h = 2166136261u;
+    if (z[0] == '\0' || (look & LOOK_STAYS))
+        return 1u + (uint32_t)(r.x * 4.0f) * 65536u + (uint32_t)(r.y * 4.0f);
+    for (; *z != '\0'; z++)
+        h = (h ^ (unsigned char)*z) * 16777619u;
+    return h != 0 ? h : 1u;
+}
+
+/* Once for each frame, before the buttons. */
+static void buttons_begin(ctl *t)
+{
+    const struct nk_input *in = &t->f->ctx->input;
+    if (t->under_next != t->under) /* it came to the mouse, or the mouse to it */
+        t->under_at = t->under_still ? t->f->now : -10.0;
+    t->under_still = fabsf(in->mouse.pos.x - t->under_x) + fabsf(in->mouse.pos.y - t->under_y) < 4.0f;
+    if (!t->under_still)
+        t->under_at = -10.0;
+    t->under = t->under_next;
+    t->under_next = 0;
+    t->under_x = in->mouse.pos.x;
+    t->under_y = in->mouse.pos.y;
+}
+
+/* A press on it is meant for it: not when it has only just come to where the mouse is, as with the second press of a double
+ * click, or when the aircraft did something at that moment. */
+static int meant(ctl *t, uint32_t is)
+{
+    double before = t->hit_at;
+    t->hit_at = t->f->now;
+    if (!t->under_still || (is == t->under && t->f->now - t->under_at >= PRESS_S))
+        return 1;
+    if (t->f->now - before >= 2.0 * PRESS_S) /* else it was a double click, and the first one did it */
+        sbw_say(t->w, SBW_WARN, T(gui_sweatbox_aircraft_changed));
+    return 0;
 }
 
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look)
@@ -163,7 +208,9 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
     b.border_color = edge;
     b.border = 1.0f;
     b.rounding = 5.0f;
-    hit = nk_button_label_styled(ctx, &b, "");
+    if (gw_in_rect(r, ctx->input.mouse.pos.x, ctx->input.mouse.pos.y))
+        t->under_next = button_is(r, label, cmd, look);
+    hit = nk_button_label_styled(ctx, &b, "") && meant(t, button_is(r, label, cmd, look));
     if (r.h >= 36.0f && cmd[0] != '\0') { /* two lines: there is room for all of the command */
         ctl_text(t, r.x + 10.0f, r.y + 4.0f, room, z, ui, text);
         ctl_text(t, r.x + 10.0f, r.y + 21.0f, room, cmd, mono, dim);
@@ -358,21 +405,23 @@ void ctl_write(ctl *t, const char *line)
     gw_copy(t->line, sizeof t->line, line);
     t->hist_at = t->nhist;
     t->offer = 0;
-    t->offer_shut = ctl_taxiing(t) || ctl_pushing(t); /* the way is clicked on the map, and the list would hang over that */
+    t->offer_shut = ctl_taxiing(t) || ctl_pushing(t) || (t->sel != 0 && sbn_begins(line)); /* it is clicked on the map, and the list would hang over that */
     t->put = 1;
     sbw_focus(t->w, EDIT_CMD, 0);
 }
 
-static int line_is(const ctl *t, const char *cmd)
+static int line_is(const ctl *t, const char *cmd, int air)
 {
     const v2_sbx_aircraft *a = ctl_sel(t);
     size_t n = strlen(cmd);
-    return a != NULL && a->on_ground && strncmp(t->line, cmd, n) == 0 && (t->line[n] == ' ' || t->line[n] == '\0') &&
+    return a != NULL && (air || a->on_ground) && strncmp(t->line, cmd, n) == 0 && (t->line[n] == ' ' || t->line[n] == '\0') &&
            strchr(t->line, ';') == NULL;
 }
 
-int ctl_taxiing(const ctl *t) { return line_is(t, "taxi"); }
-int ctl_pushing(const ctl *t) { return line_is(t, "push"); }
+/* On final it can be told already where to taxi after the landing. */
+int ctl_taxiing(const ctl *t) { return line_is(t, "taxi", ctl_sel(t) != NULL && ctl_sel(t)->st == SBX_ST_FINAL); }
+int ctl_pushing(const ctl *t) { return line_is(t, "push", 0); }
+int ctl_exiting(const ctl *t) { return line_is(t, "exit", 1); }
 
 static void remember(ctl *t, const char *line)
 {
@@ -393,7 +442,7 @@ static void remember(ctl *t, const char *line)
     t->hist_at = t->nhist;
 }
 
-static void send_line(ctl *t)
+static void send_now(ctl *t)
 {
     char line[V2_SBX_LINE_MAX + 1];
     if (t->line[strspn(t->line, " ")] == '\0')
@@ -402,6 +451,16 @@ static void send_line(ctl *t)
     remember(t, line);
     ctl_write(t, "");
     ctl_say(t, t->sel, line);
+}
+
+void ctl_send_line(ctl *t)
+{
+    if (sbw_can_send(t->w) || t->line[0] == '\0')
+        send_now(t);
+    else {
+        sbw_say(t->w, SBW_ERROR, T(gui_sweatbox_not_connected));
+        sbw_focus(t->w, EDIT_CMD, 0);
+    }
 }
 
 static void history(ctl *t, int by)
@@ -446,6 +505,8 @@ static void hints(ctl *t)
         x.apt = t->apt;
         x.v = t->v;
         x.mine = t->sel_cs;
+        x.nav = t->nav->set;
+        x.fms = t->sel != 0 ? sbxc_fms(sbw_box(t->w), t->sel) : NULL;
         sct_complete(t->line, at, &x, &t->hint);
     }
     gw_copy(t->hint_line, sizeof t->hint_line, t->line);
@@ -550,11 +611,12 @@ static void hint_line(ctl *t, struct nk_rect r)
             return;
         }
         if (ctl_pushing(t) || t->plan.note[0] != '\0') {
-            char big[600];
-            gm_str s;
-            gm_str_init(&s, big, sizeof big);
-            gm_str_fmt(&s, T(gui_sweatbox_control_push_keys), t->plan.note[0] != '\0' ? t->plan.note : t->plan.todo);
-            ctl_text(t, x, y, right - x, big, thin, GW_DIM);
+            const char *what = t->plan.note[0] != '\0' ? t->plan.note : t->plan.todo;
+            float keys = gw_text_w(thin, T(gui_sweatbox_control_push_keys)), room = right - x - keys - 14.0f,
+                  wide = gw_text_w(thin, what);
+            wide = wide < room ? wide : NK_MAX(room, 0.0f);
+            ctl_text(t, x, y, wide + 1.0f, what, thin, GW_DIM); /* with a full stop at its end or without: another text beside it */
+            ctl_text(t, x + wide + 14.0f, y, keys + 2.0f, T(gui_sweatbox_control_push_keys), thin, GW_FAINT);
             return;
         }
         {
@@ -652,6 +714,9 @@ static void command_line(ctl *t, struct nk_rect r)
             else
                 history(t, 1);
         }
+        if (ctl_taxiing(t) && strcmp(t->line, t->route.line) == 0 && t->route.n > 0 && ctx->current->edit.sel_start == ctx->current->edit.sel_end &&
+            ctx->current->edit.cursor == (int)strlen(t->line) && key_taken(ctx, NK_KEY_BACKSPACE))
+            (void)ctl_way_back(t); /* what was clicked goes as it came: a place at a time */
         if (key_taken(ctx, NK_KEY_TAB)) {
             if (here && t->hint.n > 0 && t->line[0] != '\0') {
                 if (t->offer_shut) /* to see them first */
@@ -681,12 +746,7 @@ static void command_line(ctl *t, struct nk_rect r)
         t->hist_at = t->nhist; /* changed: it is a line of its own now */
     if (ctl_button(t, nk_rect(r.x + r.w - 88.0f, y, 78.0f, 28.0f), T(gui_sweatbox_control_send), "",
                    ctl_off_net(t) ? ctl_off_net(t) : t->line[0] == '\0' ? LOOK_WHY(OFF_LINE) : SCT_FIRST) || (fl & NK_EDIT_COMMITED)) {
-        if (sbw_can_send(t->w) || t->line[0] == '\0')
-            send_line(t);
-        else {
-            sbw_say(t->w, SBW_ERROR, T(gui_sweatbox_not_connected));
-            sbw_focus(t->w, EDIT_CMD, 0);
-        }
+        ctl_send_line(t);
     }
 }
 
@@ -704,7 +764,7 @@ static void session_bar(ctl *t, struct nk_rect r)
     nk_fill_rect(cv, r, 0.0f, s->paused ? nk_rgb(50, 40, 20) : GW_PANEL);
     nk_stroke_line(cv, r.x, r.y + r.h - 0.5f, r.x + r.w, r.y + r.h - 0.5f, 1.0f, s->paused ? nk_rgb(120, 92, 36) : GW_LINE);
     if (ctl_button(t, nk_rect(x, y, 128.0f, 30.0f), s->paused ? T(gui_sweatbox_control_go_on) : T(gui_sweatbox_control_pause), s->paused ? "un" : "p",
-                   (s->paused ? SCT_FIRST : SCT_PLAIN) | off))
+                   (s->paused ? SCT_FIRST : SCT_PLAIN) | LOOK_STAYS | off))
         ctl_say(t, 0, s->paused ? "un" : "p");
     x += 140.0f;
     ctl_time(z, sizeof z, s->elapsed_s);
@@ -759,7 +819,8 @@ static void *ctl_open(sbw *w)
         return NULL;
     t->w = w;
     t->c = sbc_new();
-    if (t->c == NULL) {
+    if (t->c == NULL || ctl_nav_open(t) != 0) {
+        sbc_free(t->c);
         free(t);
         return NULL;
     }
@@ -784,9 +845,10 @@ static void ctl_close(void *p)
 {
     ctl *t = p;
     int i;
+    ctl_nav_close(t);
     sbc_free(t->c);
     sct_list_free(&t->list);
-    sbr_free(t->ways);
+    ctl_way_free(t);
     sbx_route_free(&t->plan);
     for (i = 0; i < t->nhist; i++)
         free(t->hist[i]);
@@ -818,7 +880,8 @@ static void shortcuts(ctl *t)
     int cmd = t->f->mods & GK_MOD_CMD;
     switch (t->f->chord) {
     case GK_ESC:
-        if (offers_open(t))
+        if (ctl_nav_esc(t)) {
+        } else if (offers_open(t))
             t->offer_shut = 1;
         else if (sbw_focused(t->w) > EDIT_CMD)
             sbw_focus(t->w, EDIT_CMD, 0);
@@ -962,6 +1025,7 @@ static void ctl_poll(void *p)
     t->v = sbxc_get(sbw_box(t->w));
     t->s = sbxc_current(sbw_box(t->w));
     news(t);
+    ctl_nav_poll(t);
 }
 
 static void parts(ctl *t, const sbw_frame *f)
@@ -981,12 +1045,12 @@ static void parts(ctl *t, const sbw_frame *f)
     if (gen != t->apt_gen) {
         t->apt_gen = gen;
         (void)sbc_airport(t->c, t->apt);
-        sbr_free(t->ways);
-        t->ways = NULL;
+        ctl_way_free(t);
         t->plan_line[0] = '\0';
         t->planned = 0;
         t->marks_gen = 0;
     }
+    ctl_nav_frame(t);
     if (f->live)
         ctl_edit(t);
     lost = t->s != NULL && (sbw_net(t->w, NULL) != SBW_ONLINE || t->v->state == SBXC_UNKNOWN);
@@ -1001,6 +1065,7 @@ static void parts(ctl *t, const sbw_frame *f)
     }
     gw_copy(t->tip, sizeof t->tip, t->tip_next);
     t->tip_next[0] = '\0';
+    buttons_begin(t);
     t->why_next = t->unsaid = 0;
     t->moving = 0;
     if (ctl_nothing(t, a)) {
@@ -1097,10 +1162,19 @@ static void ctl_frame(void *p, const sbw_frame *f)
 static double ctl_next(void *p, double now)
 {
     const ctl *t = p;
-    double at = t->moving ? now + 1.0 / 60.0 : t->s != NULL ? now + 0.5 : -1.0;
+    double at = t->moving ? now + 1.0 / 60.0 : ctl_nav_busy(t) ? now + 0.1 : t->s != NULL ? now + 0.5 : -1.0;
     if (t->why != OFF_NOTHING && now - t->why_since < EDK_TIP_S && (at < 0.0 || t->why_since + EDK_TIP_S < at))
         at = t->why_since + EDK_TIP_S;
     return at;
+}
+
+static int ctl_named(void *p, char *name, size_t cap)
+{
+    const v2_sbx_session *s = sbxc_current(sbw_box(((ctl *)p)->w));
+    if (s == NULL)
+        return 0;
+    sct_session_title(name, cap, s->name, s->icao);
+    return 1;
 }
 
 static const text_ref help[] = {
@@ -1112,6 +1186,7 @@ static const text_ref help[] = {
     TR(gui_sweatbox_key_f2), TR(gui_sweatbox_help_control_waits),
     TR(gui_sweatbox_key_ctrl_p), TR(gui_sweatbox_help_control_pause),
     TR(gui_sweatbox_key_ctrl_t), TR(gui_sweatbox_help_control_taxi),
+    TR(gui_sweatbox_key_backspace), TR(gui_sweatbox_help_control_back),
     TR(gui_sweatbox_key_shift_click), TR(gui_sweatbox_help_control_point),
     TR(gui_sweatbox_key_ctrl_n_insert), TR(gui_sweatbox_help_control_add),
     TR(gui_sweatbox_key_ctrl_f), TR(gui_sweatbox_help_control_find),
@@ -1120,4 +1195,4 @@ static const text_ref help[] = {
     TR(gui_sweatbox_key_ctrl_0_9), TR(gui_sweatbox_help_control_fit),
     NULL};
 
-const sbw_tab sbx_tab_control = {TR(gui_sweatbox_tab_control), ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll, NULL};
+const sbw_tab sbx_tab_control = {TR(gui_sweatbox_tab_control), ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll, NULL, ctl_named, ctl_nav_drop};

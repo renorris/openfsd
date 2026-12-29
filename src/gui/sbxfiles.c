@@ -39,8 +39,8 @@ int sbf_read(const char *path, buf *out, char *err, size_t cap)
     size_t n;
     int bad;
     uint64_t size = 0;
-    if (plat_exists(path, &size) && size > SBX_FILE_MAX)
-        return no(err, cap, T(gui_sweatbox_file_too_large), path);
+    if (plat_exists(path, &size) && size > SBX_FILE_MAX && size > out->limit)
+        return no(err, cap, out->limit > SBX_FILE_MAX ? T(gui_sweatbox_file_too_large_any) : T(gui_sweatbox_file_too_large), path);
     f = plat_fopen(path, "rb");
     if (f == NULL)
         return no(err, cap, T(gui_sweatbox_file_unreadable), path);

@@ -29,8 +29,8 @@ static void test_words(void)
         T_ASSERT(k == NULL || (k->flags & SBX_C_HIDDEN));
         for (k2 = w->also; *k2 != '\0'; k2 += n + (k2[n] == ' ')) {
             n = strcspn(k2, " ");
-            k = sbx_cmd_find(k2, n);
-            T_ASSERT(k == NULL || (k->flags & SBX_C_HIDDEN));
+            k = sbx_cmd_find(k2, n); /* "exit" alone means nothing to an aircraft: the taxiway is missing */
+            T_ASSERT(k == NULL || (k->flags & SBX_C_HIDDEN) || (i == ST_QUIT && k->params[0] != '['));
             T_EQ_INT(st_word_find(k2, n), i);
             T_EQ_INT(st_word_find(k2, n - 1u), -1);
         }
@@ -40,6 +40,11 @@ static void test_words(void)
         T_EQ_INT(st_word_find(one, strlen(one)), i);
     }
     T_EQ_INT(st_word_find("exit", 4), ST_QUIT);
+    T_EQ_INT(st_line_word(" exit "), ST_QUIT);
+    T_EQ_INT(st_line_word("quit now"), ST_QUIT);
+    T_EQ_INT(st_line_word("exit e6"), -1); /* for an aircraft */
+    T_EQ_INT(st_line_word("Upload a.json"), ST_PUT);
+    T_EQ_INT(st_line_word(""), -1);
     T_EQ_INT(st_word_find("Upload", 6), ST_PUT);
     T_EQ_INT(st_word_find("send", 4), ST_PUT);
     T_EQ_INT(st_word_find("load", 4), ST_USE);
@@ -64,8 +69,11 @@ static void test_words(void)
     T_EQ_INT(d.kind, V2_SBX_F_SCENARIO);
     T_EQ_STR(d.a, "early birds");
     T_EQ_STR(d.b, "/tmp/a b.air");
+    T_EQ_INT(st_parse("get navdata EIDW 2601", &d, err, sizeof err), 0);
+    T_EQ_INT(d.kind, V2_SBX_F_NAVDATA);
+    T_EQ_STR(d.a, "EIDW 2601");
     T_EQ_INT(st_parse("get x", &d, err, sizeof err), -1);
-    (void)text_snprintf(want, sizeof want, T(gui_terminal_write_so), "get airport|scenario|saved NAME [as FILE]");
+    (void)text_snprintf(want, sizeof want, T(gui_terminal_write_so), "get airport|scenario|saved|navdata NAME [as FILE]");
     T_EQ_STR(err, want);
     T_EQ_INT(st_parse("get airport", &d, err, sizeof err), -1);
     T_EQ_INT(st_parse("put", &d, err, sizeof err), -1);
@@ -127,12 +135,13 @@ static void views(void)
 static const char *tab(const char *line, long *file)
 {
     static char z[256];
-    sct_names x;
+    sct_names x = {0};
     sct_hint h;
     size_t n = strlen(line);
     memset(&x, 0, sizeof x);
     x.v = &view_;
     x.mine = "";
+    x.nav = NULL;
     memcpy(z, line, n + 1u);
     st_complete(z, n, &x, &h, file);
     if (*file < 0)
@@ -147,9 +156,10 @@ static void test_complete(void)
     T_CASE("completion");
     T_EQ_STR(tab("pu", &f), "pu"); /* put, push */
     T_EQ_STR(tab("put", &f), "put ");
-    T_EQ_STR(tab("ta", &f), "taxi ");
+    T_EQ_STR(tab("cro", &f), "cross ");
+    T_EQ_STR(tab("ta", &f), "taxi"); /* taxi, taxispeed */
     T_EQ_STR(tab("ei", &f), "EIN123, ");
-    T_EQ_STR(tab("EIN123, tax", &f), "EIN123, taxi ");
+    T_EQ_STR(tab("EIN123, cro", &f), "EIN123, cross ");
     T_EQ_STR(tab("get sc", &f), "get scenario ");
     T_EQ_STR(tab("get airport ", &f), "get airport EIDW");
     T_EQ_STR(tab("get scenario ea", &f), "get scenario early "); /* two begin so */

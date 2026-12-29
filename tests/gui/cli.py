@@ -350,6 +350,26 @@ def scripts():
     ok("what was just saved can be fetched, and removed", p.returncode == 0 and os.path.getsize(os.path.join(T, "s11.json")) > 50, p.stdout + p.stderr)
     p = run("-c", f"put {FIX}/EIDW.airport.json as fresh; get airport fresh; airport fresh; airport EIDW; rm airport fresh; put {FIX}/EIDW.airport.json as fresh; rm airport fresh")
     ok("and what was just sent", p.returncode == 0 and os.path.exists(os.path.join(T, "fresh.airport.json")), p.stdout + p.stderr)
+    # navigation data of the invented airport, as other programs have it: read, cut for the session's airport, and sent
+    nav = os.path.join(FIX, "nav")
+    here = json.load(open(f"{FIX}/EIDW.airport.json", encoding="utf-8"))
+    here["icao"] = "XXDB"
+    with open(os.path.join(T, "XXDB.airport.json"), "w", encoding="utf-8") as f:
+        json.dump(here, f)
+    p = run("-c", "use XXDB.airport.json", "-c", f"use {nav}/xplane; navdata")
+    ok("use: X-Plane's folder becomes navigation data for the session's airport",
+       p.returncode == 0 and re.search(pattern("gui.terminal.file.navdata_cycle", airport="XXDB", cycle="2601"), p.stdout + p.stderr) is not None
+       and text("gui.terminal.file.navdata_private") in p.stdout + p.stderr and "XXDB 2601" in p.stdout, p.stdout + p.stderr)
+    p = run("-c", "add i l j NOLDA 8000 A320", "-c", "navdata")
+    ok("and aircraft can be put at its fixes", p.returncode == 0, p.stdout + p.stderr)
+    p = run("-c", f"put {nav}/arinc424.txt as mine; files navdata; rm navdata mine")
+    ok("put: an ARINC 424 file, under another name", p.returncode == 0 and "mine" in p.stdout, p.stdout + p.stderr)
+    p = run("-c", f"put {nav}/gen.py")
+    ok("put: what is none", p.returncode == 1 and p.stderr != "", p.stdout + p.stderr)
+    p = run("-c", "airport EIDW", "-c", f"put {nav}/xplane as other")
+    ok("put: data that does not have the session's airport", p.returncode == 1 and p.stderr != "", p.stdout + p.stderr)
+    p = run("-c", "rm navdata XXDB 2601; rm airport XXDB; delall")
+    ok("and all of it goes again", p.returncode == 0, p.stdout + p.stderr)
     p = run("-c", "get airport fresh as z.json")
     ok("what was removed is not there", p.returncode == 1 and text("server.sweatbox.file.no_airport", name="fresh") in p.stderr, p.stderr)
     p = run("-c", f"upload {FIX}/EIDW.airport.json as x; send {FIX}/EIDW.airport.json as x; Load {FIX}/EIDW.airport.json as x; download airport x as x.json; airport EIDW; rm airport x")
@@ -416,7 +436,7 @@ def person():
     ok("Tab: a command", p.until(lambda: p.s.here() == "EIDW EIN77> taxi"), p.s.here())
     p.type("\t")
     ok("Tab: what comes next, and what it does", p.until(" ".join(text("sweatbox.cmd.taxi").split()[:4])), p.s.text())
-    p.type("f b4 28l\r")
+    p.type(" f b4 28l\r")  # taxispeed begins so too: the blank is typed
     ok("the line stays above its answer", p.until("EIDW EIN77> taxi f b4 28l"), p.s.text())
     p.type("\x1b[A")
     ok("Up: the last line again", p.until(lambda: p.s.here() == "EIDW EIN77> taxi f b4 28l"), p.s.here())

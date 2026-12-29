@@ -34,6 +34,11 @@ src/sweatbox/save\.c	openfsd sweatbox session	the head of a saved session
 src/sweatbox/save\.c	airport bytes=	a record of a saved session
 src/gui/xpdata\.c	Earth nav data	where an X-Plane has its file
 src/gui/xpdata\.c	X-Plane 12	folders where an X-Plane may be installed
+src/gui/navimport\.c	Custom Data	where an X-Plane has navigation data
+src/gui/navimport\.c	Resources/default data	where an X-Plane has navigation data
+src/gui/navimport\.c	SQLite format 3	how a SQLite file begins
+src/sweatbox/navcode\.c	ufthansa	the name of a provider, as the header of a file has it
+src/sweatbox/navxp\.c	data cycle 	in the second line of X-Plane's navigation data files
 src/client/(direct|peer)\.c	*	why a direct connection between two clients closes: on the wire only, neither end shows or logs it
 src/gui/platform\.c	URL:openfsd join link	a registry value of the openfsd:// link, which the installer writes too
 src/gui/settings\.c	New network	what older clients wrote for a network without a name: compared with, never shown
@@ -87,7 +92,14 @@ adapters/clients/xpilot/native/product\.c	Software	a name to look up
 src/gui/ui_sbxdesk\.c	morning.scenario.json, morning.air	names of files, as an example
 src/gui/ui_sbxdesk\.c	sweatbox rating	a command that goes to the server
 src/gui/ui_sbxdesk\.c	sweatbox on	a command that goes to the server
+src/gui/ui_sbxnavdata\.c	navdata off	a command that goes to the server
+src/gui/ui_sbxnavdata\.c	rm navdata 	a command that goes to the server
+src/gui/ui_sbxnavdata\.c	share navdata 	a command that goes to the server, and unshare
 src/gui/sbxterm\.c	upload send	names of a command
+src/client/sweatbox\.c	watch navdata	a command that goes to the server
+src/v2srv/sweatbox_cmd\.c	navdata off	a command, as the other instructors of the session see it
+src/sweatbox/obeynav\.c	*	words that people type in a command, with blanks between them; what is answered is in the locale
+adapters/native/sweatbox_view\.c	own nav navigation	words that people type behind "resume", with blanks between them
 src/v2srv/sweatbox_hint\.c	*	words that people type, with blanks between them; what is said about them is in the locale
 src/sweatbox/nwrite\.c	pattern climb callsigns	members of a JSON object, with blanks between them
 src/sweatbox/nwrite\.c	at plan	members of a JSON object, with blanks between them

@@ -570,6 +570,14 @@ int edd_unsaved(edd *d, char *name, size_t cap)
     return 1;
 }
 
+int edd_named(const edd *d, char *name, size_t cap)
+{
+    if (!d->open)
+        return 0;
+    gw_copy(name, cap, d->name[0] ? d->name : is_airport(d) ? T(gui_edit_bar_new_airport) : T(gui_edit_bar_new_scenario));
+    return 1;
+}
+
 /* ---- saving -------------------------------------------------------------------------------- */
 
 /* It cannot be written as it is. */

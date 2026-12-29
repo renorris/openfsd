@@ -56,6 +56,17 @@
  * on disk, with its checksum put right). What is read has to be written and read
  * again as the same, and an airport that was converted has no errors. Seeds are
  * the files in tests/fixtures/sweatbox/.
+ * "nav" reads bytes as a file of navigation data, with its length and checksum
+ * put right (seeds: the invented world of tests/unit/nav_world.h, whole and cut
+ * small). What is read has only numbers that are finite and only points that are
+ * there, answers every question, and is the same file when it is written again.
+ * "navxp" reads bytes as the files of an X-Plane navigation data folder, one behind
+ * the other with a line "=== NAME" before each, "nav424" as ARINC 424 records (seeds:
+ * tests/fixtures/sweatbox/nav/): read in pieces of any size they are the same as
+ * read at once, and what is cut out of them can be written and read again.
+ * "zip" reads bytes as a zip with such files, "inflate" as what is compressed in
+ * one: nothing is ever written beyond the room there is, and less room gives the
+ * beginning of the same.
  *
  * The v2 transport targets: "v2packet" parses headers and frames (decoded
  * fields must re-encode and decode the same) and feeds the bytes as a
@@ -86,12 +97,18 @@
 #include "crypto/noise.h"
 #include "ctl/vwire.h"
 #include "ctl/wire.h"
+#include "gui/inflate.h"
+#include "gui/unzip.h"
+#include "nav_world.h"
 #include "net/portmap_wire.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
 #include "sweatbox/aptdat.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
+#include "sweatbox/nav424.h"
+#include "sweatbox/navdata.h"
+#include "sweatbox/navxp.h"
 #include "sweatbox/sim.h"
 #include "v2/acconfig.h"
 #include "v2/fsdmap.h"
@@ -120,12 +137,13 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
     T_V2DEMAND, T_RAFT, T_ACCONFIG, T_OPUS, T_V2VOICE, T_CTLVOICE, T_STUN, T_ROUTER, T_SWEATBOX, T_SESSION, T_APT, T_AIR,
-    T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_COUNT
+    T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_NAV, T_NAVXP, T_NAV424, T_ZIP, T_INFLATE, T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
                                                   "v2demand", "raft", "acconfig", "opus", "v2voice", "ctlvoice", "stun", "router", "sweatbox", "session",
-                                                  "apt",   "air",   "airport",  "scenario", "aptdat",  "aptindex"};
+                                                  "apt",   "air",   "airport",  "scenario", "aptdat",  "aptindex", "nav",
+                                                  "navxp", "nav424", "zip", "inflate"};
 
 typedef struct {
     char *p;
@@ -1458,6 +1476,16 @@ static void sweatbox_said(void *ud, int kind, uint32_t id, uint32_t khz, const c
     sweatbox_text(text);
 }
 
+/* With the navigation data of the invented world, which is around that airport too. */
+static const sbx_nav *sweatbox_nav(void)
+{
+    static const sbx_nav *n;
+    if (n == NULL)
+        n = nav_world();
+    CHECK(n != NULL);
+    return n;
+}
+
 static sbx_sim *sweatbox_new(void)
 {
     sbx_sim_config cfg;
@@ -1470,6 +1498,7 @@ static sbx_sim *sweatbox_new(void)
     s = sbx_sim_new(&cfg);
     /* As the server does it: with the file, which a saved session then has as it is. */
     CHECK(s != NULL && sbx_sim_set_airport_file(s, slice_cstr(SWEATBOX_APT), err, sizeof err) == 0);
+    sbx_sim_set_nav(s, sweatbox_nav(), "world");
     return s;
 }
 
@@ -1996,10 +2025,488 @@ static void fuzz_aptindex(const char *data, size_t n)
     aptdat_index_free(x);
 }
 
+/* ---- target: navigation data -------------------------------------------------- */
+
+#define NAV_HEAD 16u /* the magic, the version, the length; the checksum is the last 4 bytes */
+
+static void nav_u32(char *p, uint32_t v)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        p[i] = (char)(unsigned char)(v >> (8 * i));
+}
+
+static uint32_t nav_len(const char *p)
+{
+    const unsigned char *u = (const unsigned char *)p;
+    return u[0] | (uint32_t)u[1] << 8 | (uint32_t)u[2] << 16 | (uint32_t)u[3] << 24;
+}
+
+/* The length and the checksum that go with the bytes. */
+static void nav_seal(char *p, size_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    size_t i;
+    int k;
+    if (n < NAV_HEAD + 4u)
+        return;
+    nav_u32(p + 12, (uint32_t)n);
+    for (i = 0; i < n - 4u; i++) {
+        c ^= (unsigned char)p[i];
+        for (k = 0; k < 8; k++)
+            c = c >> 1 ^ (c & 1u ? 0xEDB88320u : 0u);
+    }
+    nav_u32(p + n - 4u, ~c);
+}
+
+/* Bytes of one section changed, and its length put right, so that what comes behind it is still read. */
+static size_t mutate_nav(char *p, size_t n)
+{
+    size_t at[16], count = 0, x = NAV_HEAD, from, len, pos, k;
+    int rounds = 1 + (int)rnd(rnd(3) ? 3 : 12);
+    static const unsigned char odd[] = {0, 1, 2, 0x3F, 0x40, 0x7E, 0x7F, 0x80, 0x81, 0xFE, 0xFF};
+    while (rounds-- > 0) {
+        for (count = 0, x = NAV_HEAD; count < 16 && x + 12u <= n && nav_len(p + x + 4) <= n - 12u - x; x += 8u + nav_len(p + x + 4))
+            at[count++] = x;
+        if (count == 0)
+            break;
+        x = at[rnd(count)];
+        from = x + 8u;
+        len = nav_len(p + x + 4);
+        pos = from + (len ? rnd(len) : 0);
+        switch (rnd(12)) {
+        case 0: /* bytes gone */
+            k = 1u + rnd(4);
+            if (len < k + (pos - from))
+                break;
+            memmove(p + pos, p + pos + k, n - pos - k);
+            n -= k;
+            nav_u32(p + x + 4, (uint32_t)(len - k));
+            break;
+        case 1: /* bytes more */
+            k = 1u + rnd(4);
+            if (n + k > MAX_INPUT)
+                break;
+            memmove(p + pos + k, p + pos, n - pos);
+            while (k-- > 0) {
+                p[pos + k] = (char)odd[rnd(sizeof odd)];
+                n++;
+                len++;
+            }
+            nav_u32(p + x + 4, (uint32_t)len);
+            break;
+        case 2: /* the section's end, or all of it, gone */
+            k = rnd(4) ? len - (pos - from) : len;
+            memmove(p + from + len - k, p + from + len, n - from - len);
+            n -= k;
+            nav_u32(p + x + 4, (uint32_t)(len - k));
+            break;
+        case 3: /* a name nobody knows, or one that is there already */
+            if (rnd(4) == 0)
+                memcpy(p + x, rnd(2) ? "NEW1" : p + at[rnd(count)], 4);
+            break;
+        case 4:
+        case 5:
+        case 6: /* a number a little different */
+            if (len > 0)
+                p[pos] = (char)(unsigned char)((unsigned char)p[pos] + 1u + rnd(5) - 3u);
+            break;
+        case 7:
+            if (len > 0)
+                p[pos] = (char)odd[rnd(sizeof odd)];
+            break;
+        default:
+            if (len > 0)
+                p[pos] = (char)((unsigned char)p[pos] ^ 1u << rnd(8));
+            break;
+        }
+    }
+    return n;
+}
+
+static int nav_seen(void *ud, uint32_t i)
+{
+    const sbx_nav *const *n = ud;
+    CHECK(sbx_nav_point(*n, i) != NULL);
+    return 0;
+}
+
+static void nav_there(const sbx_nav *n, uint32_t i) { CHECK(i == SBX_NAV_NONE || sbx_nav_point(n, i) != NULL); }
+
+/* Everything of a set, and every question that can be asked of it. */
+static void nav_sane(const sbx_nav *n)
+{
+    sbx_nav_about a;
+    const sbx_nav_route *r;
+    const sbx_nav_hold *h;
+    sbx_nav_pt q;
+    sbx_pt mid = {53.42, -6.27};
+    uint32_t v[8], i;
+    size_t k, j;
+    sbx_nav_get_about(n, &a);
+    CHECK(a.points == sbx_nav_points(n) && a.airways == sbx_nav_airways(n) && a.holds == sbx_nav_holds(n, &h));
+    for (i = 0; i < a.points; i++) {
+        const sbx_nav_pt *p = sbx_nav_point(n, i);
+        CHECK(isfinite(p->pos.lat) && isfinite(p->pos.lon) && fabs(p->pos.lat) <= 90 && fabs(p->pos.lon) <= 180 && !isinf(p->var));
+        CHECK(isfinite(p->elev_ft) && isfinite(p->course) && isfinite(p->gs) && isfinite(p->length_ft));
+        CHECK(p->id[0] != '\0' && p->kind > 0 && p->kind < SBX_NV_KINDS);
+        CHECK(memchr(p->id, 0, sizeof p->id) != NULL && memchr(p->region, 0, sizeof p->region) != NULL);
+        CHECK(memchr(p->apt, 0, sizeof p->apt) != NULL && memchr(p->name, 0, sizeof p->name) != NULL);
+        if (i % 7u == 0) {
+            nav_there(n, sbx_nav_find(n, p->id, mid, a.icao, 0));
+            if (sbx_nav_place(n, p->id, p->pos, p->apt, &q, &v[0]) == 0)
+                nav_there(n, v[0]);
+        }
+    }
+    for (k = 0; k < a.airways; k++) {
+        const sbx_nav_airway *w = sbx_nav_airway_at(n, k);
+        CHECK(w != NULL && w->n > 1 && sbx_nav_airway_find(n, w->id) == w && w->p[w->n - 1u].end);
+        for (j = 0; j < w->n; j++)
+            CHECK(sbx_nav_point(n, w->p[j].pt) != NULL && w->p[j].dir <= 2);
+    }
+    for (i = 0; i < a.points; i++) {
+        if (sbx_nav_point(n, i)->kind != SBX_NV_AIRPORT)
+            continue;
+        k = sbx_nav_routes(n, sbx_nav_point(n, i)->id, &r);
+        for (; k > 0; k--, r++) {
+            CHECK(sbx_nav_route_find(n, sbx_nav_point(n, i)->id, r->kind, r->id, r->part, r->trans) != NULL && r->nleg > 0);
+            for (j = 0; j < r->nleg; j++) {
+                const sbx_nav_leg *l = &r->leg[j];
+                CHECK(l->term > 0 && l->term < SBX_PT_COUNT);
+                nav_there(n, l->fix);
+                nav_there(n, l->rec);
+                nav_there(n, l->center);
+                CHECK(isfinite(l->theta) && isfinite(l->rho) && isfinite(l->course) && isfinite(l->dist));
+                CHECK(isfinite(l->radius) && isfinite(l->rnp) && isfinite(l->vangle));
+            }
+        }
+    }
+    for (k = 0; k < a.holds; k++)
+        CHECK(sbx_nav_point(n, h[k].fix) != NULL && sbx_nav_hold_at(n, h[k].fix) != NULL && isfinite(h[k].inbound));
+    k = sbx_nav_complete(n, "D", mid, 0, v, 8);
+    CHECK(k <= 8);
+    while (k-- > 0)
+        CHECK(sbx_nav_point(n, v[k]) != NULL);
+    sbx_nav_around(n, mid, 100, 0, nav_seen, &n);
+    CHECK(sbx_nav_mora_ft(n, mid) >= 0);
+}
+
+static void fuzz_nav(const char *data, size_t n)
+{
+    static char p[MAX_INPUT];
+    const sbx_nav *set = NULL, *again = NULL;
+    sbx_nav_about head;
+    char err[300] = "";
+    buf a, b;
+    if (sbx_nav_read(slice_make(data, n), &set, TEXT_ENGLISH, err, sizeof err) == 0)
+        sbx_nav_drop(set);
+    else
+        CHECK(set == NULL && err[0] != '\0');
+    memcpy(p, data, n);
+    nav_seal(p, n);
+    (void)sbx_nav_peek(slice_make(p, n), &head);
+    if (sbx_nav_read(slice_make(p, n), &set, TEXT_ENGLISH, err, sizeof err) != 0)
+        return;
+    g_accept[T_NAV]++;
+    nav_sane(set);
+    buf_init(&a, SBX_NAV_FILE_MAX);
+    buf_init(&b, SBX_NAV_FILE_MAX);
+    CHECK(sbx_nav_write(set, &a) == 0);
+    CHECK(sbx_nav_read(buf_slice(&a), &again, TEXT_ENGLISH, err, sizeof err) == 0);
+    CHECK(sbx_nav_write(again, &b) == 0 && a.len == b.len && memcmp(a.p, b.p, a.len) == 0);
+    sbx_nav_drop(set);
+    sbx_nav_drop(again);
+    buf_free(&a);
+    buf_free(&b);
+}
+
+/* The invented world, whole and in smaller pieces. */
+static void nav_seeds(void)
+{
+    static const struct {
+        const char *icao;
+        unsigned radius, apt;
+    } cuts[] = {{"XXDB", 600, 100}, {"XXDB", 30, 1}, {"XXFA", 60, 10}, {"XXDK", 40, 5}};
+    sbx_navb *b = sbx_navb_new();
+    size_t i;
+    CHECK(b != NULL && nav_world_fill(b) == 0);
+    for (i = 0; i < sizeof cuts / sizeof cuts[0]; i++) {
+        sbx_navb_cut c;
+        const sbx_nav *n = NULL;
+        char err[300];
+        buf f;
+        memset(&c, 0, sizeof c);
+        c.icao = cuts[i].icao;
+        c.radius_nm = cuts[i].radius;
+        c.apt_nm = cuts[i].apt;
+        buf_init(&f, MAX_INPUT);
+        CHECK(sbx_navb_make(b, &c, &n, NULL, TEXT_ENGLISH, err, sizeof err) == 0 && sbx_nav_write(n, &f) == 0);
+        add_seed(T_NAV, f.p, f.len);
+        buf_free(&f);
+        sbx_nav_drop(n);
+    }
+    sbx_navb_free(b);
+}
+
+/* ---- targets: the sources of navigation data ------------------------------------ */
+
+/* The same out of both builders, and a file that can be read. */
+static void nav_cuts(sbx_navb *one, sbx_navb *two, int target)
+{
+    sbx_navb *const from[2] = {one, two};
+    buf f[2];
+    int i, r[2];
+    for (i = 0; i < 2; i++) {
+        const sbx_nav *n = NULL, *again = NULL;
+        sbx_navb_cut c;
+        char err[400] = "";
+        memset(&c, 0, sizeof c);
+        c.icao = "XXDB";
+        buf_init(&f[i], SBX_NAV_FILE_MAX);
+        r[i] = sbx_navb_make(from[i], &c, &n, NULL, TEXT_ENGLISH, err, sizeof err);
+        CHECK(r[i] == 0 || err[0] != '\0');
+        if (r[i] != 0)
+            continue;
+        g_accept[target]++;
+        nav_sane(n);
+        CHECK(sbx_nav_write(n, &f[i]) == 0 && sbx_nav_read(buf_slice(&f[i]), &again, TEXT_ENGLISH, err, sizeof err) == 0);
+        sbx_nav_drop(n);
+        sbx_nav_drop(again);
+    }
+    CHECK(r[0] == r[1] && f[0].len == f[1].len && (f[0].len == 0 || memcmp(f[0].p, f[1].p, f[0].len) == 0));
+    buf_free(&f[0]);
+    buf_free(&f[1]);
+}
+
+static const char *const navxp_info[] = {"cycle_info.txt", "XXDB.dat", "XXNB.dat"};
+
+static void navxp_all(sbx_navxp *x, const char *data, size_t n, size_t piece)
+{
+    slice rest = slice_make(data, n), line, body;
+    int file = -1;
+    size_t i;
+    while (rest.n > 0 || file >= 0) {
+        const char *start = rest.p;
+        slice whole;
+        int next = -1;
+        line = slice_make(rest.p, 0);
+        body = slice_make(start, 0);
+        while (slice_next_line(&rest, &line)) {
+            if (slice_has_prefix(line, "=== ")) {
+                whole = slice_drop(line, 4);
+                for (i = 0; i < SBX_NAVXP_FILES + 3u; i++)
+                    if (slice_eq_cstr(whole, i < SBX_NAVXP_FILES ? sbx_navxp_name[i] : navxp_info[i - SBX_NAVXP_FILES]))
+                        next = (int)i;
+                break;
+            }
+            body.n = (size_t)(rest.p - start);
+        }
+        if (file >= 0 && file < SBX_NAVXP_FILES) {
+            int r = 0;
+            for (i = 0; i < body.n && r == 0; i += piece)
+                r = sbx_navxp_feed(x, file, body.p + i, body.n - i < piece ? body.n - i : piece);
+            CHECK((r != 0 ? r : sbx_navxp_end(x, file)) != SBX_NAVXP_MEMORY);
+        } else if (file == SBX_NAVXP_FILES) {
+            sbx_navxp_info(x, body);
+        } else if (file > SBX_NAVXP_FILES) {
+            CHECK(sbx_navxp_airport(x, file == SBX_NAVXP_FILES + 1 ? "XXDB" : "XXNB", body) >= 0);
+        }
+        file = next;
+    }
+}
+
+static void fuzz_navxp(const char *data, size_t n)
+{
+    sbx_navb *a = sbx_navb_new(), *b = sbx_navb_new();
+    sbx_navxp *x = sbx_navxp_new(a), *y = sbx_navxp_new(b);
+    char names[4][5];
+    CHECK(x != NULL && y != NULL);
+    navxp_all(x, data, n, MAX_INPUT);
+    navxp_all(y, data, n, 1u + rnd(rnd(2) ? 8 : 600));
+    CHECK(sbx_navxp_near(x, "XXDB", 100, names, 4) <= 4 && sbx_navxp_done(x) == 0 && sbx_navxp_done(y) == 0);
+    CHECK(memcmp(sbx_navxp_got(x)->left, sbx_navxp_got(y)->left, sizeof sbx_navxp_got(x)->left) == 0);
+    nav_cuts(a, b, T_NAVXP);
+    sbx_navxp_free(x);
+    sbx_navxp_free(y);
+    sbx_navb_free(a);
+    sbx_navb_free(b);
+}
+
+static void fuzz_nav424(const char *data, size_t n)
+{
+    sbx_navb *a = sbx_navb_new(), *b = sbx_navb_new();
+    sbx_nav424 *x = sbx_nav424_new(a), *y = sbx_nav424_new(b);
+    const size_t piece = 1u + rnd(rnd(2) ? 8 : 600);
+    size_t i;
+    CHECK(x != NULL && y != NULL);
+    (void)sbx_nav424_is(slice_make(data, n));
+    CHECK(sbx_nav424_feed(x, data, n) == 0);
+    for (i = 0; i < n; i += piece)
+        CHECK(sbx_nav424_feed(y, data + i, n - i < piece ? n - i : piece) == 0);
+    i = (size_t)sbx_nav424_end(x);
+    CHECK((int)i >= 0 && sbx_nav424_end(y) == (int)i);
+    CHECK(memcmp(sbx_nav424_got(x)->left, sbx_nav424_got(y)->left, sizeof sbx_nav424_got(x)->left) == 0);
+    nav_cuts(a, b, T_NAV424);
+    sbx_nav424_free(x);
+    sbx_nav424_free(y);
+    sbx_navb_free(a);
+    sbx_navb_free(b);
+}
+
+static void fuzz_inflate(const char *data, size_t n)
+{
+    enum { ROOM = 60000 };
+    uint8_t *in = malloc(n ? n : 1u), *out = malloc(ROOM), *less;
+    size_t len = 0, len2 = 0, cap;
+    int r, r2;
+    CHECK(in != NULL && out != NULL);
+    memcpy(in, data, n);
+    r = inf_raw(in, n, out, ROOM, &len);
+    CHECK(len <= ROOM && (r == 0 || r == INF_DAMAGED || (r == INF_MORE && len == ROOM)));
+    CHECK(len <= n * INF_MOST);
+    cap = rnd((unsigned)len + 2u);
+    less = malloc(cap ? cap : 1u); /* no larger: the sanitizers look on */
+    CHECK(less != NULL);
+    r2 = inf_raw(in, n, less, cap, &len2);
+    CHECK(len2 <= cap && len2 <= len && memcmp(less, out, len2) == 0);
+    CHECK(cap > len ? r2 == r : r2 != 0 || len == cap);
+    g_accept[T_INFLATE] += r == 0;
+    free(in);
+    free(out);
+    free(less);
+}
+
+static void fuzz_zip(const char *data, size_t n)
+{
+    uint8_t *z = malloc(n ? n : 1u), some[64];
+    uint32_t off, len, at;
+    size_t i = 0;
+    guz_file f;
+    int files = 0;
+    CHECK(z != NULL);
+    memcpy(z, data, n);
+    if (guz_end(z, n, n, &off, &len) == 0) {
+        CHECK(off <= n && len <= n - off);
+        while (files++ < 50 && guz_list(z + off, len, &i, &f) == 1) {
+            CHECK((const uint8_t *)f.name >= z + off && (const uint8_t *)f.name + f.nname <= z + off + len);
+            if ((size_t)f.off + GUZ_HEAD > n || guz_data(z + f.off, &f, n, &at) != 0)
+                continue;
+            CHECK(at <= n && f.csize <= n - at);
+            CHECK(guz_peek(&f, z + at, f.csize, some, sizeof some) <= sizeof some);
+            if (guz_possible(&f) && f.usize <= 1u << 20) {
+                uint8_t *out = malloc(f.usize ? f.usize : 1u);
+                CHECK(out != NULL);
+                g_accept[T_ZIP] += guz_take(&f, z + at, out) == 0;
+                free(out);
+            }
+        }
+    }
+    free(z);
+}
+
+/* "abcabc..." compressed, in a zip with a file that is not. */
+static void zip_seeds(void)
+{
+    static const char fixed[] = "\x4b\x4c\x4a\x4e\x44\x41\x0a\x89\x79\x29\x0a\x89\xe9\x89\x99\x79\x56\x50\x51\x00";
+    static const char stored[] = "\x00\x03\x00\xfc\xff" "abc\x01\x02\x00\xfd\xff" "de";
+    static const char name[] = "earth_fix.dat";
+    buf b, list;
+    uint32_t start[2];
+    int i, k;
+    add_seed(T_INFLATE, fixed, sizeof fixed - 1u);
+    add_seed(T_INFLATE, stored, sizeof stored - 1u);
+    add_seed(T_INFLATE, "\x03\x00", 2);
+    buf_init(&b, MAX_INPUT);
+    buf_init(&list, MAX_INPUT);
+    for (i = 0; i < 2; i++) {
+        const char *data = i ? stored : "Hello";
+        size_t n = i ? sizeof stored - 1u : 5u, whole = 5u;
+        uint32_t crc = guz_crc32((const uint8_t *)(i ? "abcde" : "Hello"), whole);
+        char h[30] = "PK\3\4\24\0\10\0", c[46] = "PK\1\2\24\0\24\0\10\0";
+        start[i] = (uint32_t)b.len;
+        h[8] = c[10] = i ? 8 : 0;
+        h[26] = c[28] = (char)(sizeof name - 1u);
+        for (k = 0; k < 4; k++)
+            c[16 + k] = (char)(unsigned char)(crc >> (8 * k));
+        c[20] = (char)n;
+        c[24] = (char)whole;
+        c[42] = (char)start[i];
+        buf_put(&b, h, sizeof h);
+        buf_puts(&b, name);
+        buf_put(&b, data, n);
+        buf_put(&list, c, sizeof c);
+        buf_puts(&list, name);
+    }
+    {
+        char e[22] = "PK\5\6\0\0\0\0\2\0\2\0";
+        e[12] = (char)list.len;
+        e[16] = (char)b.len;
+        buf_put(&b, list.p, list.len);
+        buf_put(&b, e, sizeof e);
+    }
+    add_seed(T_ZIP, b.p, b.len);
+    buf_free(&b);
+    buf_free(&list);
+}
+
+/* The lines of a file that are of one kind of procedure or of none: all of them are too long for one input.
+ * What says the kind is at `at`, and behind it comes `kinds`: "SID", "STAR", "APPCH" or "D", "E", "F". */
+static size_t lines_of(char *out, size_t cap, const char *b, size_t n, size_t at, const char *const kinds[3], int kind)
+{
+    size_t k, len, have = 0;
+    int i;
+    for (; n > 0; b += len, n -= len) {
+        for (len = 0; len < n && b[len] != '\n'; len++)
+            ;
+        len += len < n;
+        for (i = 0; i < 3; i++) {
+            k = strlen(kinds[i]);
+            if (i != kind && len > at + k && memcmp(b + at, kinds[i], k) == 0 && (at == 0 || b[4] == 'P'))
+                break;
+        }
+        if (i < 3 || have + len > cap)
+            continue;
+        memcpy(out + have, b, len);
+        have += len;
+    }
+    return have;
+}
+
+/* X-Plane's files are all in one input, a line before each says which it is. */
+static void navxp_seed(const char *path, const char *b, size_t n)
+{
+    static const char *const kinds[] = {"SID", "STAR", "APPCH"};
+    static char all[MAX_INPUT];
+    static size_t have;
+    size_t k = strlen(path), head;
+    int m, i, cifp = strstr(path, "/CIFP/") != NULL;
+    while (k > 0 && path[k - 1u] != '/')
+        k--;
+    m = snprintf(all + have, sizeof all - have, "=== %s\n", path + k);
+    head = have + (size_t)m;
+    if (m < 0 || head > sizeof all)
+        return;
+    for (i = 0; i < (cifp ? 3 : 1); i++) { /* with those that came before it, but an airport alone */
+        size_t len = lines_of(all + head, sizeof all - head, b, n, 0, kinds, i);
+        add_seed(T_NAVXP, all, head + len);
+        if (!cifp)
+            have = head + len;
+    }
+}
+
+static void nav424_seed(const char *b, size_t n)
+{
+    static const char *const kinds[] = {"D", "E", "F"};
+    static char some[MAX_INPUT];
+    int i;
+    for (i = 0; i < 3; i++)
+        add_seed(T_NAV424, some, lines_of(some, sizeof some, b, n, 12, kinds, i));
+}
+
 /* A seed for a file format by what the file is called. */
 static void load_sweatbox(const char *path)
 {
-    static char b[MAX_INPUT + 1u];
+    static char b[4u * MAX_INPUT];
     static const struct {
         const char *end;
         int target;
@@ -2015,6 +2522,10 @@ static void load_sweatbox(const char *path)
     for (k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
         if (len > strlen(kinds[k].end) && strcmp(path + len - strlen(kinds[k].end), kinds[k].end) == 0)
             add_seed(kinds[k].target, b, n);
+    if (strstr(path, "/xplane/") != NULL)
+        navxp_seed(path, b, n);
+    if (strstr(path, "/arinc424.txt") != NULL)
+        nav424_seed(b, n);
 }
 
 static void file_seeds(void)
@@ -2026,6 +2537,8 @@ static void file_seeds(void)
     aptdat_index *x;
     size_t i;
     buf b;
+    nav_seeds();
+    zip_seeds();
     add_seed_cstr(T_APT, SWEATBOX_APT);
     add_seed_cstr(T_AIR, "; one\nEIN1:A320:J:I:EIDW:EGLL:24000:X:/V/:2000:S:53.4155:-6.28:100:0:90\n");
     add_seed_cstr(T_AIRPORT, "{\"format\": \"openfsd airport\", \"version\": 1, \"icao\": \"ZZZA\"}");
@@ -2604,6 +3117,12 @@ static void sweatbox_seeds(void)
         "amend 9999900|A320|EIDW|EGLL|I|DCT \xc3\xa9|caf\xc3\xa9 \xff\nwait 5\namend -7||||V||\nun",
         "scenario EIN9|2|A320|\xe2\x82\xac \xff|DCT|9999900|9999|0|JIS|taxi c a b 09|in 3 remarks \xc3|p\nun\nwait 9\ncto",
         "scenario EIN8|3|B738|x|y|100|1200|5|JIS|in 1 un|p|del\nscenario EIN7|1|C172|x|y|100|1200|2147483647|PVN|taxi b\nun\nwait 9",
+        "p\nadd i l j LUMIX 9000\nun\ncfix kugan above 8000 250\nrte kugan x7 xdb\nat xdb fh 120\ndvia\nwait 200\nhhere\nefc 5\nwait 60\natx\nxhold",
+        "p\nadd i l j KUGAN 9000\nfp b738 90 eidw kugan cav xdb brv velbo xxxx\nfh 200\nun\nwait 60\non course\nproceed dct lumix, proceed on course",
+        "p\nadd i l j KUGAN 9000 B738\nun\ndct lumix then banor\ndct lumix banor xdb onc\ndct lumix only\ncleared as filed\nat lumix resume own navigation\nwait 200",
+        "dct xdb\nthen kugan banor\nthen after kugan velbo\nskipfix velbo\nhfix xdb 280 l 1\noffset r 5\nvia x7 banor\narc xdb 12 l until 190\nwait 300",
+        "add i h j -90 20 6000\nint xdb 280\nradial xdb 100 out\nat 5nm from xdb at 3000 dct kugan\nreport 5000\ncm 9000 by xdb\nspd 210 until xdb\nwait 200",
+        "expect 27\napp 27 straight\nptac 250 3000 27\nloc 27\nvisual 27\ncircle 19\nsidestep 09\ncapp\nmissed\nwait 100\nga 120 3000\nrejoin",
         "add v s h @3\nadd i h j 09 10\nwait 5\nrename EINAB\norbit l\ndct @2\nctopp 90\nwait 60\nland @2\nwait 100",
     };
     size_t i;
@@ -2833,6 +3352,11 @@ static void run_target(int target, const char *p, size_t n)
     case T_SCENARIO: fuzz_scenario(p, n, 0); break;
     case T_APTDAT: fuzz_aptdat(p, n); break;
     case T_APTINDEX: fuzz_aptindex(p, n); break;
+    case T_NAV: fuzz_nav(p, n); break;
+    case T_NAVXP: fuzz_navxp(p, n); break;
+    case T_NAV424: fuzz_nav424(p, n); break;
+    case T_ZIP: fuzz_zip(p, n); break;
+    case T_INFLATE: fuzz_inflate(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -2856,7 +3380,7 @@ static int replay(const char *target, const char *path)
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
                         "v2state|v2demand|raft|acconfig|opus|v2voice|ctlvoice|stun|router|sweatbox|session|"
-                        "apt|air|airport|scenario|aptdat|aptindex <file>\n");
+                        "apt|air|airport|scenario|aptdat|aptindex|nav|navxp|nav424|zip|inflate <file>\n");
         if (fp)
             fclose(fp);
         return 2;
@@ -2909,10 +3433,10 @@ int main(int argc, char **argv)
         }
         {
             size_t len = strlen(argv[i]);
-            if (len > 4 && strcmp(argv[i] + len - 4, ".txt") == 0)
-                load_v2(argv[i]);
-            else if (strstr(argv[i], "/sweatbox/") != NULL)
+            if (strstr(argv[i], "/sweatbox/") != NULL)
                 load_sweatbox(argv[i]);
+            else if (len > 4 && strcmp(argv[i] + len - 4, ".txt") == 0)
+                load_v2(argv[i]);
             else if (strstr(argv[i], "v2/state/") != NULL || strstr(argv[i], "v2/voice/") != NULL ||
                      strstr(argv[i], "fixtures/ctl/") != NULL)
                 load_v2_bodies(argv[i]);
@@ -2948,8 +3472,10 @@ int main(int argc, char **argv)
                 g_input_n += o->n;
             }
         }
-        if (t >= T_APT && t <= T_APTDAT && rnd(4) != 0)
+        if (((t >= T_APT && t <= T_APTDAT) || t == T_NAVXP || t == T_NAV424) && rnd(4) != 0)
             g_input_n = mutate_rows(g_input, g_input_n, t);
+        else if (t == T_NAV && rnd(8) != 0)
+            g_input_n = mutate_nav(g_input, g_input_n);
         else if (t == T_SESSION && rnd(4) != 0)
             g_input_n = mutate_session(g_input, g_input_n);
         else if (t == T_SWEATBOX && rnd(4) != 0)

@@ -4,6 +4,7 @@
 /* The sweatbox window's frame: tab bar, status line, dialogs, files, settings
  * and the operator's session (sbxwin.h). No window or OpenGL code. */
 #include "gui/sbxeds.h"
+#include "gui/sbxctl.h"
 #include "gui/sbxwin.h"
 
 #include <limits.h>
@@ -53,6 +54,8 @@ struct sbw {
     double say_at;
     int say_new;
     double now;
+    uint32_t net_ms;      /* the network's time in the frame at net_at */
+    double net_at;
     /* settings */
     char conf_path[1100], dir[1100];
     conf c[CONF_MAX];
@@ -535,6 +538,10 @@ void sbw_drop(sbw *w, const char *path)
         return;
     }
     w->help = 0;
+    if (tabs[SBW_CONTROL]->drop != NULL && tabs[SBW_CONTROL]->drop(w->t[SBW_CONTROL], path)) {
+        sbw_go(w, SBW_CONTROL);
+        return;
+    }
     open_path(w, path, 1);
 }
 
@@ -750,6 +757,9 @@ uint32_t sbw_download(sbw *w, int kind, const char *name)
 
 int sbw_take(sbw *w, uint32_t cmd, char **data, size_t *n) { return sbxc_take(w->x, cmd, data, n); }
 
+long long sbw_utc(const sbw *w) { return w->h.utc_s(w->h.ud); }
+uint32_t sbw_cid(const sbw *w) { return w->h.cid; }
+
 void sbw_retry(sbw *w)
 {
     if (w->h.retry != NULL)
@@ -854,8 +864,10 @@ sbw *sbw_new(const sbw_host *h, const char *conf_path)
     w->fb = filebox_new();
     w->x = sbxc_new();
     ok = w->fb != NULL && w->x != NULL;
-    if (ok)
+    if (ok) {
         conf_load(w);
+        sbxc_want(w->x, NULL, SBXC_NAV_ALL, 0); /* the map shows it */
+    }
     for (i = 0; i < SBW_TABS && ok; i++) {
         w->t[i] = tabs[i]->open(w);
         ok = w->t[i] != NULL;
@@ -895,21 +907,12 @@ int sbw_tab_shown(const sbw *w) { return w->tab; }
 
 void sbw_title(const sbw *w, char *out, size_t cap)
 {
-    gm_str s;
-    char name[160];
-    name[0] = '\0';
-    gm_str_init(&s, out, cap);
-    if (w->tab != SBW_CONTROL && tabs[w->tab]->unsaved != NULL && tabs[w->tab]->unsaved(w->t[w->tab], name, sizeof name))
-        gm_str_puts(&s, "* ");
-    if (name[0]) {
-        gm_str_puts(&s, name);
-        gm_str_puts(&s, " \xe2\x80\x94 ");
-    }
-    gm_str_puts(&s, T(gui_sweatbox_title));
-    if (sbw_net_name(w)[0]) {
-        gm_str_puts(&s, " \xe2\x80\x94 ");
-        gm_str_puts(&s, sbw_net_name(w));
-    }
+    const sbw_tab *t = tabs[w->tab];
+    char what[160], z[160];
+    what[0] = '\0';
+    if (t->named == NULL || !t->named(w->t[w->tab], what, sizeof what))
+        what[0] = '\0';
+    sct_title(out, cap, what, t->unsaved != NULL && t->unsaved(w->t[w->tab], z, sizeof z), sbw_net_name(w));
 }
 
 double sbw_next(sbw *w, double now)
@@ -1138,6 +1141,8 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
     gw_mute m;
     m.used = 0;
     w->now = now;
+    w->net_ms = w->l.c != NULL ? w->l.net_ms : w->net_ms + (uint32_t)(uint64_t)((now - w->net_at) * 1000.0); /* it goes on */
+    w->net_at = now;
     if (w->seen_gen != sbxc_get(w->x)->gen)
         w->seen_gen = sbxc_get(w->x)->gen;
     if (!was) { /* the window's own shortcuts; the rest are the tab's */
@@ -1169,6 +1174,7 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
         fr.f = f;
         fr.scale = scale;
         fr.now = now;
+        fr.net_ms = w->net_ms;
         fr.chord = tab_chord;
         fr.mods = tab_chord ? mods : 0;
         fr.typing = w->focused;

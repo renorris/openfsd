@@ -3,6 +3,7 @@
 
 /* The sweatbox's map: see sbxcanvas.h. */
 #include "gui/sbxcanvas.h"
+#include "gui/sbxsign.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -19,6 +20,7 @@
 #define RUNWAY_FT 150.0   /* widths of an airport that does not say */
 #define TAXIWAY_FT 75.0
 #define RUNWAY_PRIO 40
+#define PLACE_PRIO 130    /* the airport seen from far away: before the names of fixes and navaids round it */
 #define SMALL_AIRPORT 200.0 /* units on the screen: only below it an airport shows its name for want of room */
 #define LOD_MARKS 0.045    /* edges and centre lines of runways, wide and narrow ones alike */
 #define GAP 5.0f          /* between a symbol and its name: more than sbv_place keeps free around a new one */
@@ -84,29 +86,35 @@ typedef struct {
     sbv_box box;
 } coast;
 
-typedef enum { I_LINE, I_LOOP, I_POLY, I_TRIS, I_RECT, I_TEXT } item_kind;
+typedef enum { I_LINE, I_LOOP, I_POLY, I_TRIS, I_RECT, I_TEXT, I_SIGN } item_kind;
 typedef struct {
     item_kind kind;
     struct nk_color col;
     float width;           /* a line's; a rectangle's rounding */
     size_t first, n;       /* points, or bytes of text */
     const struct nk_user_font *font;
+    struct nk_color halo;  /* of a text */
     int32_t next;
 } item;
 
 typedef struct {
     uint64_t key;
     int must, nline;
-    size_t text[SBC_TAG_LINES];
-    struct nk_color col[SBC_TAG_LINES], back, edge;
+    size_t text[SBC_TAG_LINES], tail[SBC_TAG_LINES]; /* tail: 0 none */
+    struct nk_color col[SBC_TAG_LINES], tail_col[SBC_TAG_LINES], back, edge, halo;
+    unsigned char bar[SBC_TAG_LINES];
     const struct nk_user_font *font;
+    int less;
     int leader;
     float x, y, gap;       /* the place it belongs to */
+    float far_out;
 } tag;
 
 typedef struct {
     uint64_t key;
     struct nk_rect r;
+    float x, y;            /* the place it belongs to */
+    int boxed;
 } shown;
 
 typedef struct {
@@ -175,6 +183,8 @@ struct sbc {
     vec tags;              /* tag */
     vec shown;             /* shown: tags as drawn last */
     vec keep;              /* sbv_rect: what labels do not cover */
+    vec sign;              /* sgn */
+    vec beside;            /* sbv_xy, two for each piece of a flight's line */
     vec strip;             /* strip: runways, no place for other names */
     sbv_placer placer, numbers; /* the runways' numbers have their own: nothing else counts for them */
     size_t num_at, num_n;  /* which of lab they are */
@@ -249,6 +259,8 @@ void sbc_free(sbc *c)
     drop(&c->shown);
     drop(&c->keep);
     drop(&c->strip);
+    drop(&c->sign);
+    drop(&c->beside);
     free(c->tri.v);
     gg_free(&c->geo);
     sbv_placer_free(&c->placer);
@@ -644,13 +656,30 @@ static int put_pt(sbc *c, float x, float y)
     return 0;
 }
 
+static void disc(sbc *c, int layer, struct nk_vec2 at, float r, float width, struct nk_color col)
+{
+    size_t first = c->dp.n;
+    int i, n = r < 3.0f ? 10 : r < 12.0f ? 20 : r < 60.0f ? 40 : 96;
+    for (i = 0; i < n; i++) {
+        double a = 2.0 * PI * i / n;
+        if (put_pt(c, at.x + r * (float)sin(a), at.y - r * (float)cos(a)) != 0)
+            return;
+    }
+    points_item(c, layer, width > 0.0f ? I_LOOP : I_POLY, first, width, col);
+}
+
+static int in_view(const sbc *c, sbv_xy p)
+{
+    return p.x >= c->seen.x0 && p.x <= c->seen.x1 && p.y >= c->seen.y0 && p.y <= c->seen.y1;
+}
+
 /* One straight run of a line that is all in view, in dashes if dash > 0:
  * `along` units of the line came before it, so dashes stay where they are
  * when the map moves. */
-static void dashes(sbc *c, int layer, struct nk_vec2 a, struct nk_vec2 b, double along, float dash, float width,
+static void dashes(sbc *c, int layer, struct nk_vec2 a, struct nk_vec2 b, double along, float dash, float gap, float width,
                    struct nk_color col)
 {
-    double dx = (double)(b.x - a.x), dy = (double)(b.y - a.y), len = hypot(dx, dy), step = 2.0 * (double)dash, t;
+    double dx = (double)(b.x - a.x), dy = (double)(b.y - a.y), len = hypot(dx, dy), step = (double)(dash + gap), t;
     if (len <= 0.0)
         return;
     for (t = -fmod(along, step); t < len; t += step) {
@@ -674,9 +703,31 @@ static int sharp(struct nk_vec2 a, struct nk_vec2 b, struct nk_vec2 d)
 
 void sbc_line(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float dash, struct nk_color col)
 {
-    size_t i, first = c->dp.n;
+    sbc_dashed(c, layer, p, n, width, dash, dash, col);
+}
+
+/* Round ends and corners: a dot at each. Only where nothing shows through, and where the line bends enough to have a corner. */
+static void rounds(sbc *c, int layer, const sbv_xy *p, size_t n, float width, struct nk_color col)
+{
+    size_t i;
+    struct nk_vec2 was = {0, 0};
+    for (i = 0; i < n; i++) {
+        struct nk_vec2 at = at_screen(c, p[i]), to = at_screen(c, p[i + 1u < n ? i + 1u : i]);
+        float ax = at.x - was.x, ay = at.y - was.y, bx = to.x - at.x, by = to.y - at.y, a = hypotf(ax, ay), b = hypotf(bx, by);
+        if (in_view(c, p[i]) && (i == 0 || i + 1u == n || (a > 0.5f && b > 0.5f && ax * bx + ay * by < 0.9f * a * b)))
+            disc(c, layer, at, width / 2.0f + 0.2f, 0.0f, col);
+        was = at;
+    }
+}
+
+void sbc_dashed(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float dash, float gap, struct nk_color col)
+{
+    size_t i, first;
     double along = 0.0;
     int open = 0;
+    if (dash <= 0.0f && width >= 1.8f && col.a == 255 && n >= 2u)
+        rounds(c, layer, p, n, width, col);
+    first = c->dp.n;
     for (i = 0; i + 1u < n; i++) {
         sbv_xy a = p[i], b = p[i + 1u], a0 = a;
         double len = hypot(b.x - a.x, b.y - a.y) * c->v.ppf;
@@ -688,7 +739,7 @@ void sbc_line(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float d
             continue;
         }
         if (dash > 0.0f) {
-            dashes(c, layer, at_screen(c, a), at_screen(c, b), along + hypot(a.x - a0.x, a.y - a0.y) * c->v.ppf, dash,
+            dashes(c, layer, at_screen(c, a), at_screen(c, b), along + hypot(a.x - a0.x, a.y - a0.y) * c->v.ppf, dash, gap,
                    width, col);
             along += len;
             continue;
@@ -708,8 +759,11 @@ void sbc_line(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float d
             }
             last = DP(c)[c->dp.n - 1u];
             /* points closer than most of a pixel add nothing, but the last one counts */
-            if (i + 2u < n && fabsf(w.x - last.x) + fabsf(w.y - last.y) < 0.8f)
+            if (fabsf(w.x - last.x) + fabsf(w.y - last.y) < 0.8f && (i + 2u < n || c->dp.n - first >= 2u)) {
+                if (i + 2u == n) /* it takes the place of the one before: so short a piece has no direction, and the end would be a wedge */
+                    DP(c)[c->dp.n - 1u] = w;
                 continue;
+            }
             if (c->dp.n - first >= 2u && sharp(DP(c)[c->dp.n - 2u], last, w)) {
                 points_item(c, layer, I_LINE, first, width, col);
                 first = c->dp.n;
@@ -726,18 +780,6 @@ void sbc_line(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float d
     }
     if (open)
         points_item(c, layer, I_LINE, first, width, col);
-}
-
-static void disc(sbc *c, int layer, struct nk_vec2 at, float r, float width, struct nk_color col)
-{
-    size_t first = c->dp.n;
-    int i, n = r < 3.0f ? 10 : r < 12.0f ? 20 : r < 60.0f ? 40 : 96;
-    for (i = 0; i < n; i++) {
-        double a = 2.0 * PI * i / n;
-        if (put_pt(c, at.x + r * (float)sin(a), at.y - r * (float)cos(a)) != 0)
-            return;
-    }
-    points_item(c, layer, width > 0.0f ? I_LOOP : I_POLY, first, width, col);
 }
 
 /* A convex polygon on the plane, cut at the view. */
@@ -779,11 +821,6 @@ void sbc_band(sbc *c, int layer, const sbv_xy *p, size_t n, double feet, float l
     }
 }
 
-static int in_view(const sbc *c, sbv_xy p)
-{
-    return p.x >= c->seen.x0 && p.x <= c->seen.x1 && p.y >= c->seen.y0 && p.y <= c->seen.y1;
-}
-
 void sbc_symbol(sbc *c, int layer, sbv_xy at, int shape, float r, float width, struct nk_color col)
 {
     static const signed char sq[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}, di[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
@@ -806,6 +843,17 @@ void sbc_symbol(sbc *c, int layer, sbv_xy at, int shape, float r, float width, s
         }
         return;
     }
+    if (shape == SBC_TRIANGLE || shape == SBC_HEXAGON) {
+        static const float tri[3][2] = {{0.0f, -1.15f}, {1.0f, 0.6f}, {-1.0f, 0.6f}},
+                           hex[6][2] = {{-0.5f, -0.87f}, {0.5f, -0.87f}, {1.0f, 0.0f}, {0.5f, 0.87f}, {-0.5f, 0.87f}, {-1.0f, 0.0f}};
+        int n = shape == SBC_TRIANGLE ? 3 : 6;
+        first = c->dp.n;
+        for (i = 0; i < n; i++)
+            if (put_pt(c, s.x + r * (n == 3 ? tri[i][0] : hex[i][0]), s.y + r * (n == 3 ? tri[i][1] : hex[i][1])) != 0)
+                return;
+        points_item(c, layer, I_LOOP, first, width, col);
+        return;
+    }
     first = c->dp.n;
     for (i = 0; i < 4; i++) {
         const signed char *k = shape == SBC_DIAMOND ? di[i] : sq[i];
@@ -813,6 +861,50 @@ void sbc_symbol(sbc *c, int layer, sbv_xy at, int shape, float r, float width, s
             return;
     }
     points_item(c, layer, shape == SBC_BOX ? I_LOOP : I_POLY, first, width, col);
+}
+
+void sbc_sign(sbc *c, int layer, sbv_xy at, int sign, float r, double dir, float width, struct nk_color line, struct nk_color fill)
+{
+    sgn *s = in_view(c, at) ? room(&c->sign, 1, sizeof *s) : NULL;
+    struct nk_vec2 p = at_screen(c, at);
+    item *it = s != NULL ? add_item(c, layer, I_SIGN, line) : NULL;
+    if (it == NULL)
+        return;
+    s->sign = sign;
+    s->x = p.x;
+    s->y = p.y;
+    s->r = r;
+    s->dir = (float)dir;
+    s->width = width;
+    s->line = line;
+    s->fill = fill;
+    it->first = c->sign.n++;
+}
+
+void sbc_beside(sbc *c, const sbv_xy *p, size_t n, float half, int flight)
+{
+    size_t i;
+    for (i = 0; i + 1u < n; i++) {
+        sbv_xy a = p[i], b = p[i + 1u], *k;
+        double x0, y0, x1, y1;
+        if (!sbv_clip(&c->seen, &a, &b))
+            continue;
+        sbv_screen(&c->v, a, &x0, &y0);
+        sbv_screen(&c->v, b, &x1, &y1);
+        sbv_lines_add(&c->placer, x0, y0, x1, y1, (double)half, flight);
+        if (flight && (k = room(&c->beside, 2, sizeof *k)) != NULL) {
+            k[0].x = x0, k[0].y = y0;
+            k[1].x = x1, k[1].y = y1;
+            c->beside.n += 2u;
+        }
+    }
+}
+
+int sbc_line_in(const sbc *c, struct nk_rect r)
+{
+    sbv_rect k;
+    k.x = r.x, k.y = r.y, k.w = r.w, k.h = r.h;
+    return sbv_lines_in(&c->placer, k, 0);
 }
 
 void sbc_circle(sbc *c, int layer, sbv_xy at, double feet, float width, float dash, struct nk_color col)
@@ -933,8 +1025,13 @@ static void replay(void *canvas, short x, short y, unsigned short w, unsigned sh
                 nk_draw_list_fill_rect(l, nk_rect(dp[it->first].x, dp[it->first].y, dp[it->first + 1u].x, dp[it->first + 1u].y),
                                        it->col, it->width);
                 break;
+            case I_SIGN: sgn_draw(l, (const sgn *)c->sign.v + it->first); break;
             case I_TEXT: {
                 const char *z = (const char *)c->text.v + it->first;
+                static const float side[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.8f, 0.8f}, {-0.8f, 0.8f}, {0.8f, -0.8f}, {-0.8f, -0.8f}};
+                for (k = 0; it->halo.a > 0 && k < 8u; k++) /* the letters in the colour of the map, a little to every side */
+                    nk_draw_list_add_text(l, it->font, nk_rect(dp[it->n].x + 1.5f * side[k][0], dp[it->n].y + 1.5f * side[k][1],
+                                                               dp[it->n + 1u].x + 4.0f, dp[it->n + 1u].y), z, (int)strlen(z), it->font->height, it->halo);
                 nk_draw_list_add_text(l, it->font, nk_rect(dp[it->n].x, dp[it->n].y, dp[it->n + 1u].x, dp[it->n + 1u].y),
                                       z, (int)strlen(z), it->font->height, it->col);
                 break;
@@ -1520,6 +1617,13 @@ static size_t fix_labels(sbc *c, sbv_placer *p, size_t at, size_t n)
         if (none == 0)
             break;
     }
+    for (i = 0; i < n; i++) { /* one that is behind a button cannot be read or clicked */
+        sbv_label *l = (sbv_label *)c->lab.v + at + i;
+        if (l->slot >= 0 && sbc_blocked(c, nk_rect(l->place[0].x + l->w * 0.25f, l->place[0].y + l->h * 0.25f, l->w * 0.5f, l->h * 0.5f))) {
+            l->slot = -1;
+            l->nplace = l->fixed = 0;
+        }
+    }
     c->keep.n = first;
     return none;
 }
@@ -1565,13 +1669,19 @@ static void draw_airport(sbc *c)
     size = hypot(c->all.x1 - c->all.x0, c->all.y1 - c->all.y0) * ppf;
     if (size < 22.0) { /* one symbol for all of it */
         sbv_xy m;
-        spot by[4];
+        spot by[8]; /* the corners too: there may be a lot around it */
         around(by, 7.0f, 7.0f);
+        for (i = 4; i < 8u; i++) {
+            by[i].x = i & 1u ? -1.0f : 1.0f;
+            by[i].y = i & 2u ? -1.0f : 1.0f;
+            by[i].dx = by[i].x * 6.0f;
+            by[i].dy = by[i].y * 6.0f;
+        }
         m.x = (c->all.x0 + c->all.x1) / 2.0;
         m.y = (c->all.y0 + c->all.y1) / 2.0;
         sbc_symbol(c, SBC_LINES, m, SBC_RING, 6.0f, 2.0f, C_STAND_NAME);
         if (in_view(c, m) && (c->show & SBC_SHOW_NAMES))
-            (void)own_label(c, 5ull << 40, RUNWAY_PRIO, m, c->icao, c->f->bold, C_RUNWAY_NAME, C_NAME_BACK, by, 4);
+            (void)own_label(c, 5ull << 40, PLACE_PRIO, m, c->icao, c->f->bold, C_RUNWAY_NAME, C_NAME_BACK, by, 8);
         return;
     }
     runways_for_names(c);
@@ -1644,50 +1754,62 @@ static int pick_number(const sbc *c, float x, float y, sbc_hit *out)
     return 0;
 }
 
+/* So near to its place or line the mouse is on what is drawn of it, in units. */
+static double drawn_size(const surf *s, double ppf)
+{
+    switch (s->kind) {
+    case SBX_PARKING:
+        return fmax(6.0, s->have_dir ? span_ft(s->size) / 2.0 * 0.8 * ppf : 0.0);
+    case SBX_HOLD:
+        return fmax(6.0, fmin(14.0, s->width / 2.0 * 0.6 * ppf));
+    case SBX_TAXIWAY:
+        return fmax(4.0, fmin(20.0, s->width / 2.0 * 0.6 * ppf));
+    case SBX_RUNWAY:
+        break;
+    }
+    return s->width / 2.0 * ppf; /* anywhere on it */
+}
+
 int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_hit *out)
 {
     sbv_xy at = sbv_world(&c->v, (double)x, (double)y);
     double ppf = c->v.ppf, reach = within / ppf, best = HUGE_VAL;
     size_t i, k;
-    int pass;
     memset(out, 0, sizeof *out);
     out->surface = out->point = out->seg = -1;
     if (what & SBC_ON_RUNWAY && pick_number(c, x, y, out))
         return 1;
-    for (pass = 0; pass < 2 && best == HUGE_VAL; pass++) /* stands and holds; if none, lines */
-        for (i = 0; i < c->s.n; i++) {
-            const surf *s = &SURF(c)[i];
-            const sbv_xy *p = PT(c) + s->first;
-            int on = s->kind == SBX_PARKING ? SBC_ON_STAND : s->kind == SBX_HOLD ? SBC_ON_HOLD :
-                     s->kind == SBX_TAXIWAY ? SBC_ON_TAXIWAY : SBC_ON_RUNWAY;
-            int point = on == SBC_ON_STAND || on == SBC_ON_HOLD;
-            double r = reach, d, t;
-            if (!(what & (unsigned)on) || point != (pass == 0) || s->n == 0)
+    for (i = 0; i < c->s.n; i++) {
+        const surf *s = &SURF(c)[i];
+        const sbv_xy *p = PT(c) + s->first;
+        int on = s->kind == SBX_PARKING ? SBC_ON_STAND : s->kind == SBX_HOLD ? SBC_ON_HOLD :
+                 s->kind == SBX_TAXIWAY ? SBC_ON_TAXIWAY : SBC_ON_RUNWAY;
+        int point = on == SBC_ON_STAND || on == SBC_ON_HOLD;
+        double size = drawn_size(s, ppf), r = on == SBC_ON_TAXIWAY ? reach : fmax(reach, size / ppf), d, t;
+        if (!(what & (unsigned)on) || s->n == 0)
+            continue;
+        if (at.x < s->box.x0 - r || at.x > s->box.x1 + r || at.y < s->box.y0 - r || at.y > s->box.y1 + r)
+            continue;
+        for (k = 0; k + (point ? 0u : 1u) < s->n; k++) {
+            double score;
+            d = sbv_dist(at, p[k], point ? p[k] : p[k + 1u], &t);
+            if (d > r)
                 continue;
-            if (on == SBC_ON_RUNWAY && s->width / 2.0 > r)
-                r = s->width / 2.0; /* anywhere on it */
-            if (at.x < s->box.x0 - r || at.x > s->box.x1 + r || at.y < s->box.y0 - r || at.y > s->box.y1 + r)
+            /* on what is drawn: the nearer to its middle, the better; a runway is only the ground below. Beside it: how far */
+            score = d * ppf > size ? d * ppf - size : on == SBC_ON_RUNWAY ? 0.0 : d * ppf / size - 1.0;
+            if (score >= best)
                 continue;
-            for (k = 0; k + (point ? 0u : 1u) < s->n; k++) {
-                double score;
-                d = sbv_dist(at, p[k], point ? p[k] : p[k + 1u], &t);
-                if (d > r)
-                    continue;
-                /* a taxiway across a runway wins if it is under the cursor */
-                score = on == SBC_ON_RUNWAY ? reach + d : d;
-                if (score >= best)
-                    continue;
-                best = score;
-                out->on = on;
-                out->surface = (int)i;
-                out->seg = point ? -1 : (int)k;
-                out->t = t;
-                out->at.x = point ? p[k].x : p[k].x + t * (p[k + 1u].x - p[k].x);
-                out->at.y = point ? p[k].y : p[k].y + t * (p[k + 1u].y - p[k].y);
-                out->units = on == SBC_ON_RUNWAY && d <= s->width / 2.0 ? 0.0 : d * ppf;
-                out->point = point ? 0 : -1;
-            }
+            best = score;
+            out->on = on;
+            out->surface = (int)i;
+            out->seg = point ? -1 : (int)k;
+            out->t = t;
+            out->at.x = point ? p[k].x : p[k].x + t * (p[k + 1u].x - p[k].x);
+            out->at.y = point ? p[k].y : p[k].y + t * (p[k + 1u].y - p[k].y);
+            out->units = on == SBC_ON_RUNWAY && d <= s->width / 2.0 ? 0.0 : d * ppf;
+            out->point = point ? 0 : -1;
         }
+    }
     if (out->surface >= 0 && out->seg >= 0) { /* and one of its points, if there is one as near */
         const surf *s = &SURF(c)[out->surface];
         double d = reach;
@@ -1705,18 +1827,64 @@ int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_h
 
 /* ---- tags ----------------------------------------------------------------------------- */
 
+/* How high a line of a tag is, with the lines over and under its text. */
+static float row_h(const struct nk_user_font *f, unsigned bar)
+{
+    return f->height + 1.0f + (bar & SBC_BAR_OVER ? 2.0f : 0.0f) + (bar & SBC_BAR_UNDER ? 2.0f : 0.0f);
+}
+
+static size_t keep_text(sbc *c, const char *z)
+{
+    size_t n = strlen(z), at = c->text.n;
+    char *s = room(&c->text, n + 1u, 1);
+    if (s == NULL)
+        return 0;
+    memcpy(s, z, n + 1u);
+    c->text.n += n + 1u;
+    return at;
+}
+
+#define TAIL 5.0f /* between a line's text and what is small behind it */
+
+/* The places of a label so large, around its thing. */
+static void places(const sbc_tag_def *d, struct nk_vec2 p, float w, float h, float (*out)[2])
+{
+    static const float side[8][2] = {{1, -1}, {1, 1}, {-1, -1}, {-1, 1}, {1, 0}, {-1, 0}, {0, -1}, {0, 1}};
+    static const float under[8][2] = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+    int i;
+    for (i = 0; i < 8; i++) {
+        const float *q = d->below ? under[i] : side[i];
+        out[i][0] = q[0] > 0.0f ? p.x + d->gap : q[0] < 0.0f ? p.x - d->gap - w : p.x - w / 2.0f;
+        out[i][1] = q[1] > 0.0f ? p.y + d->gap * (q[0] == 0.0f ? 1.0f : 0.3f)
+                    : q[1] < 0.0f ? p.y - d->gap * (q[0] == 0.0f ? 1.0f : 0.3f) - h : p.y - h / 2.0f;
+    }
+}
+
+/* The side that it goes to first is this one: the places in that order. */
+static void towards(sbv_label *l, const sbc_tag_def *d, struct nk_vec2 p)
+{
+    float score[8], n = hypotf(d->to_x, d->to_y);
+    int i, k;
+    for (i = 0; i < 8; i++) {
+        float x = l->place[i].x + l->w / 2.0f - p.x, y = l->place[i].y + l->h / 2.0f - p.y, m = hypotf(x, y);
+        score[i] = m > 0.0f ? (x * d->to_x + y * d->to_y) / (m * n) + (x > 1.0f ? 0.12f : 0.0f) : 0.0f; /* to the right is easier to read */
+        for (k = i; k > 0 && score[l->order[k - 1]] < score[i]; k--)
+            l->order[k] = l->order[k - 1];
+        l->order[k] = (uint8_t)i;
+    }
+    l->ordered = 1;
+}
+
 void sbc_tag(sbc *c, const sbc_tag_def *d)
 {
     /* beside it first, a little up: where one looks for the name of something that moves */
-    static const float side[8][2] = {{1, -1}, {1, 1}, {-1, -1}, {-1, 1}, {1, 0}, {-1, 0}, {0, -1}, {0, 1}};
-    static const float under[8][2] = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
     sbv_label *l;
     tag *t;
     struct nk_vec2 p;
-    const struct nk_user_font *f = c->f->mono;
-    float w = 0.0f;
-    int i;
-    if (!in_view(c, d->at) && !d->must)
+    const struct nk_user_font *f = d->small ? c->f->small : c->f->mono;
+    float w[2] = {0.0f, 0.0f}, h[2] = {0.0f, 0.0f}, pad = d->back.a ? 8.0f : 2.0f, at[8][2];
+    int i, k;
+    if (!in_view(c, d->at))
         return;
     l = room(&c->lab, 1, sizeof *l);
     t = room(&c->tags, 1, sizeof *t);
@@ -1725,40 +1893,62 @@ void sbc_tag(sbc *c, const sbc_tag_def *d)
     memset(l, 0, sizeof *l);
     memset(t, 0, sizeof *t);
     p = at_screen(c, d->at);
-    if (!in_view(c, d->at))
-        return;
     t->key = l->key = d->key;
     t->must = d->must;
     t->font = f;
     t->back = d->back;
     t->edge = d->edge;
+    t->halo = d->halo;
     t->leader = d->leader;
+    t->far_out = d->far_out;
     t->x = p.x;
     t->y = p.y;
     t->gap = d->gap;
+    t->less = d->less;
+    if (c->text.n == 0) /* a text at 0 is none */
+        (void)keep_text(c, "");
     for (i = 0; i < SBC_TAG_LINES && d->line[i] != NULL; i++) {
-        size_t n = strlen(d->line[i]);
-        char *s = room(&c->text, n + 1u, 1);
-        float tw;
-        if (s == NULL)
-            return;
-        memcpy(s, d->line[i], n + 1u);
-        t->text[i] = c->text.n;
+        float tw = gw_text_w(f, d->line[i]);
+        t->text[i] = keep_text(c, d->line[i]);
         t->col[i] = d->col[i];
-        c->text.n += n + 1u;
+        t->bar[i] = d->bar[i];
+        if (d->tail[i] != NULL && d->tail[i][0] != '\0') {
+            t->tail[i] = keep_text(c, d->tail[i]);
+            t->tail_col[i] = d->tail_col[i];
+            tw += (tw > 0.0f ? TAIL : 0.0f) + gw_text_w(c->f->small, d->tail[i]);
+        }
         t->nline++;
-        tw = gw_text_w(f, d->line[i]);
-        w = tw > w ? tw : w;
+        for (k = 0; k < 2; k++)
+            if (k == 0 || i < d->less) {
+                w[k] = tw > w[k] ? tw : w[k];
+                h[k] += row_h(f, d->bar[i]);
+            }
     }
     l->prio = d->must ? 1000 : 100 + d->prio;
-    l->w = w + 8.0f;
-    l->h = (float)t->nline * (f->height + 1.0f) + 3.0f;
-    l->nplace = 8;
+    l->lines = d->lines;
+    l->w = w[0] + pad;
+    l->h = h[0] + (d->back.a ? 3.0f : 1.0f);
+    l->nplace = d->on_it ? 1 : 8;
+    places(d, p, l->w, l->h, at);
+    if (d->on_it) {
+        at[0][0] = p.x - l->w / 2.0f;
+        at[0][1] = p.y - l->h / 2.0f;
+    }
     for (i = 0; i < 8; i++) {
-        const float *q = d->below ? under[i] : side[i];
-        l->place[i].x = q[0] > 0.0f ? p.x + d->gap : q[0] < 0.0f ? p.x - d->gap - l->w : p.x - l->w / 2.0f;
-        l->place[i].y = q[1] > 0.0f ? p.y + d->gap * (q[0] == 0.0f ? 1.0f : 0.3f)
-                        : q[1] < 0.0f ? p.y - d->gap * (q[0] == 0.0f ? 1.0f : 0.3f) - l->h : p.y - l->h / 2.0f;
+        l->place[i].x = at[i][0];
+        l->place[i].y = at[i][1];
+    }
+    if ((d->to_x != 0.0f || d->to_y != 0.0f) && !d->on_it)
+        towards(l, d, p);
+    if (d->less > 0 && d->less < t->nline) {
+        l->nless = 1;
+        l->less[0].w = w[1] + pad;
+        l->less[0].h = h[1] + (d->back.a ? 3.0f : 1.0f);
+        places(d, p, l->less[0].w, l->less[0].h, at);
+        for (i = 0; i < 8; i++) {
+            l->less[0].place[i].x = at[i][0];
+            l->less[0].place[i].y = at[i][1];
+        }
     }
     c->lab.n++;
     c->tags.n++;
@@ -1786,6 +1976,21 @@ static struct nk_rect squeezed_in(const sbc *c, size_t at, const sbv_rect *view)
     struct nk_rect best = nk_rect(a->place[0].x, a->place[0].y, a->w, a->h);
     int far_out, k;
     size_t i;
+    for (far_out = 1; far_out < 10; far_out++) /* a little farther away there may be room */
+        for (k = 0; k < a->nplace; k++) {
+            int s = a->ordered ? a->order[k] : k;
+            float dx = a->place[s].x + a->w / 2.0f - t->x, dy = a->place[s].y + a->h / 2.0f - t->y, d = hypotf(dx, dy),
+                  by = d > 1.0f ? 9.0f * (float)far_out / d : 0.0f;
+            sbv_rect r;
+            r.x = a->place[s].x + dx * by;
+            r.y = a->place[s].y + dy * by;
+            r.w = a->w;
+            r.h = a->h;
+            r.x = held_in(r.x, view->x, view->x + view->w - r.w); /* at the edge of the map it slides along that */
+            r.y = held_in(r.y, view->y, view->y + view->h - r.h);
+            if ((t->x < r.x - 4.0f || t->x > r.x + r.w + 4.0f || t->y < r.y - 4.0f || t->y > r.y + r.h + 4.0f) && sbv_is_free(&c->placer, *view, r))
+                return nk_rect(r.x, r.y, r.w, r.h);
+        }
     for (far_out = 0; far_out < 8; far_out++)
         for (k = 0; k < a->nplace; k++) {
             float dx = a->place[k].x + a->w / 2.0f - t->x, dy = a->place[k].y + a->h / 2.0f - t->y, d = hypotf(dx, dy),
@@ -1803,6 +2008,66 @@ static struct nk_rect squeezed_in(const sbc *c, size_t at, const sbv_rect *view)
     return best;
 }
 
+/* Where a label was placed. */
+static struct nk_rect where_it_is(const sbv_label *l)
+{
+    return l->size == 0 ? nk_rect(l->place[l->slot].x, l->place[l->slot].y, l->w, l->h)
+                        : nk_rect(l->less[l->size - 1].place[l->slot].x, l->less[l->size - 1].place[l->slot].y, l->less[l->size - 1].w, l->less[l->size - 1].h);
+}
+
+/* Nothing of what is shown is there. */
+static int is_room(const sbc *c, const sbv_rect *view, struct nk_rect r)
+{
+    const sbv_label *l = c->lab.v;
+    size_t k;
+    sbv_rect q;
+    q.x = r.x;
+    q.y = r.y;
+    q.w = r.w;
+    q.h = r.h;
+    if (r.x < view->x || r.y < view->y || r.x + r.w > view->x + view->w || r.y + r.h > view->y + view->h || !sbv_is_free(&c->placer, *view, q))
+        return 0;
+    for (k = 0; k < c->lab.n; k++)
+        if (l[k].slot >= 0) {
+            struct nk_rect o = where_it_is(&l[k]);
+            if (r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y)
+                return 0;
+        }
+    return 1;
+}
+
+/* A tag with a line to its place, and no room beside it: a little farther away. Where it was in the last frame, if that is still free. */
+static void farther_out(sbc *c, size_t at, const sbv_rect *view)
+{
+    sbv_label *a = (sbv_label *)c->lab.v + at;
+    const tag *t = (const tag *)c->tags.v + at;
+    const shown *s = c->shown.v;
+    struct nk_rect r = nk_rect(0.0f, 0.0f, a->w, a->h);
+    float by;
+    size_t i;
+    int k, found = 0;
+    for (i = 0; i < c->shown.n && !found; i++)
+        if (s[i].key == t->key) {
+            r.x = t->x + s[i].r.x - s[i].x;
+            r.y = t->y + s[i].r.y - s[i].y;
+            found = is_room(c, view, r);
+            break;
+        }
+    for (by = 8.0f; by <= t->far_out && !found; by += 8.0f)
+        for (k = 0; k < a->nplace && !found; k++) {
+            float dx = a->place[k].x + a->w / 2.0f - t->x, dy = a->place[k].y + a->h / 2.0f - t->y, d = hypotf(dx, dy);
+            r.x = a->place[k].x + (d > 1.0f ? dx * by / d : 0.0f);
+            r.y = a->place[k].y + (d > 1.0f ? dy * by / d : 0.0f);
+            found = is_room(c, view, r);
+        }
+    if (!found)
+        return;
+    a->place[0].x = r.x;
+    a->place[0].y = r.y;
+    a->slot = 0;
+    a->size = 0;
+}
+
 /* Tags that must be seen and found no room are put in all the same; others in their way go, rather than show half. */
 static void squeeze_in(sbc *c, const sbv_rect *view)
 {
@@ -1817,10 +2082,63 @@ static void squeeze_in(sbc *c, const sbv_rect *view)
         l[i].place[0].x = r.x;
         l[i].place[0].y = r.y;
         l[i].slot = 0;
+        l[i].size = 0;
         for (k = 0; k < c->lab.n; k++)
-            if (l[k].slot >= 0 && !t[k].must && !l[k].fixed && r.x < l[k].place[l[k].slot].x + l[k].w &&
-                r.x + r.w > l[k].place[l[k].slot].x && r.y < l[k].place[l[k].slot].y + l[k].h && r.y + r.h > l[k].place[l[k].slot].y)
-                l[k].slot = -1;
+            if (l[k].slot >= 0 && !t[k].must && !l[k].fixed) {
+                struct nk_rect o = where_it_is(&l[k]);
+                if (r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y)
+                    l[k].slot = -1;
+            }
+    }
+    for (i = 0; i < c->lab.n; i++)
+        if (!t[i].must && t[i].far_out > 0.0f && l[i].slot < 0)
+            farther_out(c, i, view);
+}
+
+/* A text of the tags as an item. 0, or -1 (no memory). */
+static int put_text(sbc *c, int layer, float x, float y, size_t at, const struct nk_user_font *f, struct nk_color col, struct nk_color halo)
+{
+    size_t first = c->dp.n;
+    item *it;
+    if (put_pt(c, snap(c, x), snap(c, y)) != 0 || put_pt(c, gw_text_w(f, (const char *)c->text.v + at), f->height) != 0)
+        return -1;
+    it = add_item(c, layer, I_TEXT, col);
+    if (it == NULL)
+        return -1;
+    it->font = f;
+    it->first = at;
+    it->n = first;
+    it->halo = halo;
+    return 0;
+}
+
+/* One line of a tag, w wide, from x on, y its top: the text, what is small behind it, and lines over and under it. */
+static int put_row(sbc *c, int layer, const tag *t, int k, float x, float y, float w)
+{
+    const char *z = (const char *)c->text.v;
+    float lift = t->bar[k] & SBC_BAR_OVER ? 2.0f : 0.0f;
+    struct nk_color thin = t->col[k];
+    if (put_text(c, layer, x, y + lift, t->text[k], t->font, t->col[k], t->halo) != 0)
+        return -1;
+    if (t->bar[k] & SBC_BAR_OVER)
+        sbc_fill(c, layer, nk_rect(snap(c, x), snap(c, y + 1.0f), w, 1.0f), 0.0f, thin);
+    if (t->bar[k] & SBC_BAR_UNDER)
+        sbc_fill(c, layer, nk_rect(snap(c, x), snap(c, y + lift + t->font->height + 1.0f), w, 1.0f), 0.0f, thin);
+    if (t->tail[k] != 0)
+        return put_text(c, layer, x + (z[t->text[k]] ? w + TAIL : 0.0f), y + lift + (t->font->height - c->f->small->height) / 2.0f, t->tail[k], c->f->small,
+                        t->tail_col[k], t->halo);
+    return 0;
+}
+
+static void leader(sbc *c, const tag *t, struct nk_rect r)
+{
+    float ex = held_in(t->x, r.x, r.x + r.w), ey = held_in(t->y, r.y + 2.0f, r.y + r.h - 2.0f), dx = ex - t->x, dy = ey - t->y,
+          d = hypotf(dx, dy), in = t->gap * 0.75f;
+    size_t first = c->dp.n;
+    if (d > in + 1.0f && put_pt(c, t->x + dx * in / d, t->y + dy * in / d) == 0 && put_pt(c, ex, ey) == 0) {
+        struct nk_color thin = t->col[0];
+        thin.a = 120;
+        points_item(c, SBC_NAMES, I_LINE, first, 1.0f, thin);
     }
 }
 
@@ -1842,48 +2160,31 @@ static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
     for (pass = 0; pass < 2; pass++) /* those that must be seen are above the others */
         for (i = 0; i < c->lab.n; i++) {
             struct nk_rect r;
-            float y;
+            float y, pad = t[i].back.a ? 4.0f : 1.0f;
+            int left, boxed = t[i].back.a != 0;
             if ((t[i].must != 0) != pass || l[i].slot < 0)
                 continue;
-            r = nk_rect(l[i].place[l[i].slot].x, l[i].place[l[i].slot].y, l[i].w, l[i].h);
+            r = where_it_is(&l[i]);
             r.x = snap(c, held_in(r.x, view.x, view.x + view.w - r.w));
             r.y = snap(c, held_in(r.y, view.y, view.y + view.h - r.h));
             layer = l[i].fixed ? SBC_LINES : SBC_NAMES; /* aircraft pass over the runways' numbers */
-            if (t[i].leader) {
-                float ex = held_in(t[i].x, r.x, r.x + r.w), ey = held_in(t[i].y, r.y + 2.0f, r.y + r.h - 2.0f),
-                      dx = ex - t[i].x, dy = ey - t[i].y, d = hypotf(dx, dy), in = t[i].gap * 0.75f;
-                size_t first = c->dp.n;
-                if (d > in + 1.0f && put_pt(c, t[i].x + dx * in / d, t[i].y + dy * in / d) == 0 && put_pt(c, ex, ey) == 0) {
-                    struct nk_color thin = t[i].col[0];
-                    thin.a = 120;
-                    points_item(c, SBC_NAMES, I_LINE, first, 1.0f, thin);
-                }
-            }
-            if (t[i].edge.a) {
+            if (t[i].leader)
+                leader(c, &t[i], r);
+            if (t[i].edge.a)
                 sbc_fill(c, layer, nk_rect(r.x - 1.0f, r.y - 1.0f, r.w + 2.0f, r.h + 2.0f), 4.0f, t[i].edge);
-            }
-            if (t[i].back.a)
+            if (boxed)
                 sbc_fill(c, layer, r, 3.0f, t[i].back);
-            y = r.y + (t[i].nline > 1 || t[i].key < OWN ? 2.0f : 1.0f);
-            for (k = 0; k < t[i].nline; k++) {
-                size_t at = t[i].text[k], n = strlen((const char *)c->text.v + at), first = c->dp.n;
-                item *it;
-                float w;
-                if (n == 0) {
-                    y += t[i].font->height + 1.0f;
-                    continue;
-                }
-                w = gw_text_w(t[i].font, (const char *)c->text.v + at);
-                if (put_pt(c, snap(c, t[i].key < OWN ? r.x + 4.0f : r.x + (r.w - w) / 2.0f), snap(c, y)) != 0 ||
-                    put_pt(c, w, t[i].font->height) != 0)
+            y = r.y + (boxed && (t[i].nline > 1 || t[i].key < OWN) ? 2.0f : t[i].key >= OWN ? 1.0f : 0.0f);
+            left = !boxed && t[i].key < OWN ? (r.x + r.w <= t[i].x ? 1 : r.x >= t[i].x ? -1 : 0) : -1; /* 1: it ends at its symbol, 0: it is above or below */
+            for (k = 0; k < (l[i].size > 0 ? t[i].less : t[i].nline); k++) {
+                const char *z = (const char *)c->text.v;
+                float w = gw_text_w(t[i].font, z + t[i].text[k]), all = w, x;
+                if (t[i].tail[k] != 0)
+                    all += (w > 0.0f ? TAIL : 0.0f) + gw_text_w(c->f->small, z + t[i].tail[k]);
+                x = t[i].key >= OWN ? r.x + (r.w - w) / 2.0f : left < 0 ? r.x + pad : left > 0 ? r.x + r.w - pad - all : r.x + (r.w - all) / 2.0f;
+                if ((w > 0.0f || t[i].tail[k] != 0) && put_row(c, layer, &t[i], k, x, y, w) != 0)
                     return;
-                it = add_item(c, layer, I_TEXT, t[i].col[k]);
-                if (it == NULL)
-                    return;
-                it->font = t[i].font;
-                it->first = at;
-                it->n = first;
-                y += t[i].font->height + 1.0f;
+                y += row_h(t[i].font, t[i].bar[k]);
             }
             c->stat.shown++;
             if (t[i].key < OWN) {
@@ -1891,6 +2192,9 @@ static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
                 if (s != NULL) {
                     s->key = t[i].key;
                     s->r = r;
+                    s->x = t[i].x;
+                    s->y = t[i].y;
+                    s->boxed = boxed;
                     c->shown.n++;
                 }
             }
@@ -1903,6 +2207,15 @@ void sbc_block(sbc *c, struct nk_rect r)
 {
     if (c->nblock < BLOCKS)
         c->block[c->nblock++] = r;
+}
+
+int sbc_blocked(const sbc *c, struct nk_rect r)
+{
+    int i;
+    for (i = 0; i < c->nblock; i++)
+        if (r.x < c->block[i].x + c->block[i].w && r.x + r.w > c->block[i].x && r.y < c->block[i].y + c->block[i].h && r.y + r.h > c->block[i].y)
+            return 1;
+    return 0;
 }
 
 static void see(sbc *c)
@@ -2012,6 +2325,7 @@ void sbc_begin(sbc *c, struct nk_context *ctx, struct nk_rect area, const gui_fo
     }
     c->area = area;
     c->it.n = c->dp.n = c->text.n = c->lab.n = c->tags.n = c->keep.n = c->strip.n = c->num_at = c->num_n = 0;
+    c->sign.n = c->beside.n = 0;
     memset(&c->stat, 0, sizeof c->stat);
     for (i = 0; i < SBC_LAYERS; i++)
         c->head[i] = c->tail[i] = -1;
@@ -2020,6 +2334,14 @@ void sbc_begin(sbc *c, struct nk_context *ctx, struct nk_rect area, const gui_fo
         live = 0;
     mouse(c, &ctx->input, now, live);
     see(c);
+    {
+        static const sbv_xy middle = {0.0, 0.0};
+        sbv_rect view;
+        double x, y;
+        view.x = area.x, view.y = area.y, view.w = area.w, view.h = area.h;
+        sbv_screen(&c->v, middle, &x, &y);
+        (void)sbv_lines_begin(&c->placer, view, x, y); /* without memory names may lie on lines */
+    }
     draw_airport(c);
 }
 
@@ -2064,6 +2386,8 @@ void sbc_end(sbc *c)
 
 sbc_stats sbc_stat(const sbc *c) { return c->stat; }
 
+const sbc *sbc_of(const struct nk_command_custom *k) { return k->callback == replay ? k->callback_data.ptr : NULL; }
+
 void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col),
                    void *ud)
 {
@@ -2074,4 +2398,20 @@ void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w,
             fn(ud, DP(c)[it->n].x, DP(c)[it->n].y, DP(c)[it->n + 1u].x, DP(c)[it->n + 1u].y,
                (const char *)c->text.v + it->first, it->col);
     }
+}
+
+void sbc_each_beside(const sbc *c, void (*fn)(void *ud, float x0, float y0, float x1, float y1), void *ud)
+{
+    const sbv_xy *k = c->beside.v;
+    size_t i;
+    for (i = 0; i + 1u < c->beside.n; i += 2u)
+        fn(ud, (float)k[i].x, (float)k[i].y, (float)k[i + 1u].x, (float)k[i + 1u].y);
+}
+
+void sbc_each_tag(const sbc *c, void (*fn)(void *ud, uint64_t key, struct nk_rect r, int boxed), void *ud)
+{
+    const shown *s = c->shown.v;
+    size_t i;
+    for (i = 0; i < c->shown.n; i++)
+        fn(ud, s[i].key, s[i].r, s[i].boxed);
 }

@@ -68,6 +68,7 @@ void sbc_reveal(sbc *c, sbx_pt at, float margin);
 
 /* ---- a frame -------------------------------------------------------------------------- */
 
+int sbc_blocked(const sbc *c, struct nk_rect r); /* is a part that takes the mouse there? */
 void sbc_block(sbc *c, struct nk_rect r); /* before sbc_begin, every frame */
 /* now: seconds, for double clicks. live: 0 when a question or a dialog is over
  * the window: the mouse does nothing. */
@@ -106,9 +107,11 @@ typedef struct {
     sbv_xy at;        /* the nearest place on it */
     double units;     /* how far that is on the screen; 0 on a runway's pavement */
 } sbc_hit;
-/* The best thing of the airport within so many units of (x, y): stands and
- * holds before lines, taxiways before runways. A runway's number counts as
- * that end of the runway, before all else. 1, or 0. */
+/* The best thing of the airport within so many units of (x, y): what the mouse
+ * is on as it is drawn, a stand's symbol, a line; else what is nearest. So a
+ * line under the mouse comes before a stand that is only near, and a runway,
+ * which is the ground below, after both. A runway's number counts as that end
+ * of the runway, before all else. 1, or 0. */
 int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_hit *out);
 
 /* ---- drawing on it -------------------------------------------------------------------- */
@@ -116,13 +119,21 @@ int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_h
 /* From the bottom up. The airport is in the first two, names and tags are above SBC_OVER. */
 enum { SBC_GROUND = 0, SBC_LINES, SBC_UNDER, SBC_OVER, SBC_NAMES, SBC_TOP, SBC_LAYERS };
 
-/* Widths in units; dash: length of a dash and of the gap, 0 a full line. */
+/* Widths in units; dash: length of a dash and of the gap, 0 a full line. Ends and corners of a wide line that is not
+ * see-through are round. */
 void sbc_line(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float dash, struct nk_color col);
+void sbc_dashed(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float dash, float gap, struct nk_color col);
+/* Labels go beside this line (sbv_lines_add). flight: it is what an aircraft flies, no label may lie on it. */
+void sbc_beside(sbc *c, const sbv_xy *p, size_t n, float half, int flight);
+/* Did one of those lines go through this part of the window, in the last frame or in this one so far? */
+int sbc_line_in(const sbc *c, struct nk_rect r);
 /* A band `feet` wide, never thinner than least units. */
 void sbc_band(sbc *c, int layer, const sbv_xy *p, size_t n, double feet, float least, struct nk_color col);
 /* Dots, rings and squares of a size on the screen (r: half of it), at a place. */
-enum { SBC_DOT = 0, SBC_RING, SBC_SQUARE, SBC_BOX, SBC_DIAMOND, SBC_CROSS };
+enum { SBC_DOT = 0, SBC_RING, SBC_SQUARE, SBC_BOX, SBC_DIAMOND, SBC_CROSS, SBC_TRIANGLE, SBC_HEXAGON }; /* the last two: outlines, as charts have them */
 void sbc_symbol(sbc *c, int layer, sbv_xy at, int shape, float r, float width, struct nk_color col);
+/* A chart's symbol (sbxsign.h: SBN_SIGN_*): dir on the plane (sbc_dir), 0 where it does not matter. */
+void sbc_sign(sbc *c, int layer, sbv_xy at, int sign, float r, double dir, float width, struct nk_color line, struct nk_color fill);
 void sbc_circle(sbc *c, int layer, sbv_xy at, double feet, float width, float dash, struct nk_color col);
 /* An aircraft from above: as large as it is, but at least `least` units long.
  * dir on the plane (sbc_dir). engine: 'p', 't', 'j', 'h'; edge: an outline
@@ -137,7 +148,8 @@ void sbc_fill(sbc *c, int layer, struct nk_rect r, float rounding, struct nk_col
  * units from it. key: the same thing in every frame, not 0, below 1 << 48.
  * prio: 0..99 before those with less; the airport's own names are 10..40.
  * must: always shown, over others if there is no room (the selection). */
-#define SBC_TAG_LINES 3
+#define SBC_TAG_LINES 4
+enum { SBC_BAR_OVER = 1, SBC_BAR_UNDER = 2 };
 typedef struct {
     uint64_t key;
     int prio, must;
@@ -147,7 +159,18 @@ typedef struct {
     struct nk_color col[SBC_TAG_LINES];
     struct nk_color back, edge;      /* a == 0: none */
     int leader;                      /* a thin line from the place to it */
+    float far_out;                   /* with no room beside it, it may go so much farther away, where nothing else is */
     int below;                       /* a name of something fixed: below it first */
+    /* labels without a box, as on a chart: */
+    struct nk_color halo;            /* around the letters; a == 0: none */
+    unsigned char bar[SBC_TAG_LINES];/* SBC_BAR_*: a line over and under the text, "at or below" and "at or above" */
+    const char *tail[SBC_TAG_LINES]; /* small, behind the text of that line; copied */
+    struct nk_color tail_col[SBC_TAG_LINES];
+    int less;                        /* so many lines are enough when there is no room for all; 0: all or nothing */
+    float to_x, to_y;                /* the side where it goes first, as a direction in the window; 0 0: any */
+    int small;                       /* in the small letters */
+    int on_it;                       /* its middle on the place: a name that belongs on a line */
+    int lines;                       /* SBV_LINES_* */
 } sbc_tag_def;
 void sbc_tag(sbc *c, const sbc_tag_def *t);
 /* A part of the window no name or tag may cover: symbols of yours. Leave a tag's
@@ -161,6 +184,11 @@ typedef struct {
     size_t items, points, labels, shown;
 } sbc_stats;
 sbc_stats sbc_stat(const sbc *c);
+/* Which map a command of a window's drawing list is, NULL: something else that is drawn by hand (sbxsign.h). */
+const sbc *sbc_of(const struct nk_command_custom *k);
+/* The lines of flights (sbc_beside) of the last frame, piece by piece in the window; and the tags without a box. */
+void sbc_each_beside(const sbc *c, void (*fn)(void *ud, float x0, float y0, float x1, float y1), void *ud);
+void sbc_each_tag(const sbc *c, void (*fn)(void *ud, uint64_t key, struct nk_rect r, int boxed), void *ud);
 void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col),
                    void *ud);
 

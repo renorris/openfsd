@@ -1021,7 +1021,7 @@ static void place(airtab *t)
     int i, now = 0, many = air_chosen(t) > 1u, id;
     aed_update(e);
     d = shown(t);
-    for (i = 0; i < 4; i++)
+    for (i = 0, now = -1; i < 4; i++) /* -1: at a fix */
         now = d->at == KIND[i] ? i : now;
     r = edk_line(k, 28.0f);
     i = edk_choices(k, r, AT, 4, now);
@@ -1104,6 +1104,10 @@ static void place(airtab *t)
             miles(z, sizeof z, d->at_nm);
             (void)edk_field(k, AF_NM, nk_rect(r.x + 66.0f, r.y, 50.0f, r.h), z, "8", 0);
             unit(t, nk_rect(r.x + 122.0f, r.y, r.w - 122.0f, r.h), T(gui_scenario_place_miles_out));
+        } else if (now < 0) {
+            r = edk_row(k, T(gui_scenario_place_position));
+            aed_put_place(d, z, sizeof z);
+            unit(t, r, z);
         } else {
             r = edk_row(k, T(gui_scenario_place_position));
             gm_str_init(&s, z, sizeof z);
@@ -1115,10 +1119,12 @@ static void place(airtab *t)
         }
         r = edk_row(k, T(gui_scenario_place_height));
         number(z, sizeof z, d->alt_ft, 0); /* what nobody gave is only worked out, or not known yet */
-        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) ? "" : z, T(gui_scenario_place_ground), 0);
+        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) || (now < 0 && !d->have_alt) ? "" : z,
+                        now < 0 ? "" : T(gui_scenario_place_ground), 0);
         unit(t, nk_rect(r.x + 66.0f, r.y, 20.0f, r.h), T(gui_scenario_place_feet));
         number(z, sizeof z, d->speed_kt, 0);
-        (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) ? "" : z, z, 0);
+        (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) || (now < 0 && !d->have_speed) ? "" : z,
+                        now < 0 ? "" : z, 0);
         unit(t, nk_rect(r.x + 142.0f, r.y, r.w - 142.0f, r.h), T(gui_scenario_place_knots));
         r = edk_row(k, T(gui_scenario_place_heading));
         number(z, sizeof z, d->heading, 0);
@@ -1918,6 +1924,7 @@ static int save(void *p)
     return rc;
 }
 static int waits(void *p) { return edd_waits(&((airtab *)p)->d); }
+static int named(void *p, char *name, size_t cap) { return edd_named(&((airtab *)p)->d, name, cap); }
 static void poll(void *p) { edd_transfers(&((airtab *)p)->d); }
 
 static const text_ref HELP[] = {
@@ -1930,4 +1937,4 @@ static const text_ref HELP[] = {
     TR(gui_sweatbox_key_double_click), TR(gui_sweatbox_help_scenario_double_click), TR(gui_sweatbox_key_ctrl_drag), TR(gui_sweatbox_help_scenario_drag),
     NULL};
 
-const sbw_tab sbx_tab_scenario = {TR(gui_sweatbox_tab_scenario), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};
+const sbw_tab sbx_tab_scenario = {TR(gui_sweatbox_tab_scenario), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits, named, NULL};

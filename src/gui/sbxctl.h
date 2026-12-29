@@ -12,8 +12,17 @@
 #define OPENFSD_GUI_SBXCTL_H
 
 #include "client/sweatbox.h"
+#include "gui/sbxroute.h"
 #include "sweatbox/apt.h"
 #include "sweatbox/cmd.h"
+#include "sweatbox/navdata.h"
+
+/* ---- the window's title ------------------------------------------------------------------ */
+
+/* what: what is shown in it (a session, a file), changed: with changes that are not saved; network: its name. "": none. */
+void sct_title(char *out, size_t cap, const char *what, int changed, const char *network);
+/* A session, for that: its name and its airport ("": none is loaded yet). */
+void sct_session_title(char *out, size_t cap, const char *name, const char *icao);
 
 /* ---- the list ------------------------------------------------------------------------- */
 
@@ -65,10 +74,34 @@ typedef struct {
 #define SCT_ACTIONS 16
 /* rw: the runway chosen for joining a pattern, "" none. Never more than cap. */
 size_t sct_actions(const v2_sbx_aircraft *a, const char *rw, sct_action *out, size_t cap);
+/* How it flies by navigation data, of what the server says about the aircraft. All 0 and "": it does not. */
+typedef struct {
+    int data;            /* the session has navigation data */
+    int plan;            /* it has a flight plan to fly by */
+    int along;           /* it follows that now: 0 it flies a heading */
+    int holding;         /* it is in a hold */
+    int via;             /* it climbs or descends with the altitudes of its procedure */
+    int cleared;         /* for its approach */
+    char next[12];       /* the fix it flies to */
+    char sid[8], star[8], app[8]; /* parts of its plan that are still ahead: "LUMI2R", "I28L" */
+} sct_flight;
+/* What there is to tell it about that, the likeliest first; beside sct_actions. rw: the runway chosen, "" none. */
+size_t sct_nav_actions(const v2_sbx_aircraft *a, const sct_flight *f, const char *rw, sct_action *out, size_t cap);
 /* The four ways to end an approach, while it makes sense to say (0: it does not). */
 size_t sct_landings(const v2_sbx_aircraft *a, sct_action out[4]);
 /* Is it flying, with headings, altitudes and speeds to be told? */
 int sct_flies(const v2_sbx_aircraft *a);
+
+/* Does this surface of the airport meet the runway of that name (either end; "" any runway)? For the taxiways that `exit`
+ * can name. Which of them an aircraft can take is for the server to say. */
+int sct_meets(const sbx_apt *apt, size_t surface, const char *rw);
+
+/* Who taxies, and where a way for it begins that is told now, as the simulation takes a `taxi`: where it is; where it will be
+ * once it has been pushed back; and after a landing where it will be clear of the runway, once it has chosen its way off that or
+ * was told one. Before that the way is drawn from the place on the runway where it is slow enough to turn off (ahead), and
+ * planned from where it is or will touch down. r: the way it taxies along, NULL: none is known; push: for `push`; line: the
+ * command as it is so far ("taxi n4 "), which can say another way off the runway. */
+void sct_who_taxies(const sbx_apt *apt, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line, sbr_who *out);
 
 /* ---- a command line ------------------------------------------------------------------------ */
 
@@ -77,6 +110,8 @@ typedef struct {
     const sbx_apt *apt;
     const sbxc_view *v;
     const char *mine;    /* callsign of the aircraft it is for, "" none */
+    const sbx_nav *nav;  /* navigation data of the session, for fixes, airways and procedures */
+    const v2_sbx_fms *fms; /* the flight plan of the aircraft that it is for: its fixes come first */
 } sct_names;
 
 typedef struct {

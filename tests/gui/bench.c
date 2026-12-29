@@ -59,7 +59,7 @@ void bn_check(int ok, const char *file, int line, const char *what)
 /* ---- fonts, as backend_glfw.c bakes them ---- */
 
 static const nk_rune GLYPHS[] = {0x0020, 0x017F, 0x0386, 0x03CE, 0x0400, 0x045F, 0x2010, 0x2027, 0x2190, 0x2193,
-                                 0x2212, 0x2212, 0x25B2, 0x25B2, 0x25BC, 0x25BC, 0x25CF, 0x25CF, 0x2713, 0x2713, 0};
+                                 0x2212, 0x2212, 0x2264, 0x2265, 0x25B2, 0x25B2, 0x25BC, 0x25BC, 0x25CF, 0x25CF, 0x2713, 0x2713, 0};
 
 static void bake(float scale)
 {
@@ -100,6 +100,13 @@ static long long clock_ms(void *ud)
     return (long long)(bn_now * 1000.0);
 }
 
+/* 2027-01-05: the invented navigation data of nav_world.h is current, that of the fixtures is not. */
+static long long utc_s(void *ud)
+{
+    (void)ud;
+    return 1799107200;
+}
+
 static void retry(void *ud)
 {
     (void)ud;
@@ -132,8 +139,10 @@ const char *bn_clip(void) { return board != NULL ? board : ""; }
 static void at_home(sbw_host *host)
 {
     host->clock_ms = clock_ms;
+    host->utc_s = utc_s;
     host->retry = retry;
     host->ud = NULL;
+    host->cid = DESK_CID;
 }
 
 sbw *bn_second(const char *conf)
@@ -237,6 +246,7 @@ static void one(void)
     l.reason = reason;
     l.name = net == SBW_NO_NET ? "" : "Test network";
     l.c = net == SBW_ONLINE ? desk_client() : NULL;
+    l.net_ms = net == SBW_ONLINE ? desk_net_ms() : 0;
     sbw_link_set(bn_w, &l);
     if (net == SBW_ONLINE)
         desk_step(bn_w, !was_online);
@@ -250,7 +260,9 @@ static void one(void)
     gather();
 }
 
-void bn_canvas(struct sbc *c)
+void bn_canvas(struct sbc *c) { bn_canvas_with(c, NULL); }
+
+void bn_canvas_with(struct sbc *c, void (*draw)(struct sbc *c))
 {
     gui_fonts f;
     begin();
@@ -258,6 +270,8 @@ void bn_canvas(struct sbc *c)
     nk_input_end(&bn_ctx);
     if (nk_begin(&bn_ctx, "canvas", nk_rect(0, 0, W, H), NK_WINDOW_NO_SCROLLBAR)) {
         sbc_begin(c, &bn_ctx, nk_rect(0, 0, W, H), &f, S, bn_now, 1);
+        if (draw != NULL)
+            draw(c);
         sbc_end(c);
     }
     nk_end(&bn_ctx);
@@ -444,8 +458,9 @@ static void gather(void)
             struct nk_rect r = nk_rect(t->x, t->y, t->font->width(t->font->userdata, t->height, t->string, t->length), t->height);
             add_text(r, clip, t->string, (size_t)t->length, t->foreground);
         } else if (c->type == NK_COMMAND_CUSTOM) {
-            const struct nk_command_custom *t = (const struct nk_command_custom *)c;
-            sbc_each_text(t->callback_data.ptr, canvas_text, &clip);
+            const sbc *map = sbc_of((const struct nk_command_custom *)c);
+            if (map != NULL)
+                sbc_each_text(map, canvas_text, &clip);
         }
     }
 }
@@ -808,17 +823,16 @@ static void triangle(uint8_t *px, int pw, int ph, const struct vtx *t[3], const 
         }
 }
 
-int bn_shot(const char *path)
+/* The last frame as pw x ph pixels, for free(); or NULL. */
+static uint8_t *picture(int pw, int ph)
 {
-    int pw = (int)(W * S), ph = (int)(H * S), i, rc;
     uint8_t *px = malloc((size_t)pw * (size_t)ph * 4u);
     const struct nk_draw_command *cmd;
     const struct vtx *v;
     const nk_draw_index *off;
-    buf b;
-    FILE *f;
+    int i;
     if (px == NULL)
-        return -1;
+        return NULL;
     for (i = 0; i < pw * ph; i++) {
         px[4 * i] = 13;
         px[4 * i + 1] = 17;
@@ -845,6 +859,29 @@ int bn_shot(const char *path)
         }
         off += cmd->elem_count;
     }
+    return px;
+}
+
+double bn_ink(float x, float y0, float y1)
+{
+    int pw = (int)(W * S), ph = (int)(H * S), y, col = (int)(x * S);
+    uint8_t *px = picture(pw, ph);
+    double sum = 0.0;
+    CHECK(px != NULL && col >= 0 && col < pw);
+    for (y = (int)(y0 * S); px != NULL && y < (int)(y1 * S) && y < ph; y++)
+        sum += (double)(px[4 * (y * pw + col) + 1] - 17) / (255.0 - 17.0);
+    free(px);
+    return sum / (double)S;
+}
+
+int bn_shot(const char *path)
+{
+    int pw = (int)(W * S), ph = (int)(H * S), rc;
+    uint8_t *px = picture(pw, ph);
+    buf b;
+    FILE *f;
+    if (px == NULL)
+        return -1;
     buf_init(&b, 256u * 1024u * 1024u);
     rc = gpng_encode(&b, px, (uint32_t)pw, (uint32_t)ph, 0);
     free(px);

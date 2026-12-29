@@ -1221,6 +1221,15 @@ void aed_put_place(const sbx_acdef *d, char *out, size_t cap)
         put_num(&s, d->at_nm, 2);
         gm_str_puts(&s, " NM");
         break;
+    case SBX_AT_FIX:
+        gm_str_puts(&s, "fix ");
+        gm_str_puts(&s, d->at_name);
+        if (d->at_nm > 0.0) {
+            gm_str_putc(&s, ' ');
+            put_num(&s, d->at_nm, 2);
+            gm_str_puts(&s, " NM");
+        }
+        break;
     default:
         gm_str_fixed(&s, d->pos.lat, 5);
         gm_str_putc(&s, ' ');
@@ -1434,6 +1443,25 @@ int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, siz
         first[k] = '\0';
         rest += k;
         goto final;
+    } else if (same(first, "fix")) { /* of the navigation data: whether there is one is only known in a session */
+        k = 0;
+        while (rest[k] && rest[k] != ' ')
+            k++;
+        n = amounts(rest + k, v, 8);
+        if (k == 0 || k >= sizeof first || n < 0)
+            return refuse(why, cap, T(gui_scenario_why_place));
+        if (take(v, &n, 'n', &b) && !(b > 0.0 && b <= 250.0))
+            return refuse(why, cap, T(gui_scenario_why_distance));
+        if (given(e, d, v, &n, why, cap) != 0)
+            return -1;
+        d->at = SBX_AT_FIX;
+        for (n = 0; (size_t)n < k; n++)
+            d->at_name[n] = up(rest[n]);
+        d->at_name[k] = '\0';
+        d->at_nm = b;
+        d->at_bearing = 0.0;
+        d->resolved = 0;
+        return 0;
     } else if (same(first, "radial")) {
         n = amounts(rest, v, 8);
         if (n < 2 || !take(v, &n, 'd', &a) || !take(v, &n, 'n', &b))
@@ -3090,7 +3118,7 @@ static int set_number(aed *e, const char *label, unsigned key, int what, double 
         } else if (d->at == SBX_AT_PARKING) {
             continue; /* it stands there */
         } else if (what == 0) {
-            d->have_alt = d->at == SBX_AT_RADIAL || (d->at == SBX_AT_FINAL && !worked_out);
+            d->have_alt = d->at == SBX_AT_RADIAL || ((d->at == SBX_AT_FINAL || d->at == SBX_AT_FIX) && !worked_out);
             if (!worked_out)
                 d->alt_ft = x;
             else if (d->at != SBX_AT_FINAL)

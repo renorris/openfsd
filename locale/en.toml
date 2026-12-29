@@ -6608,7 +6608,8 @@ your networks and your clients:
                       2:TEXT clicks on the second one.
   --url LINK          Opens a join link that was clicked. Has to come last.
 the map (--map or --connect):
-  --title TEXT        The name of the network in the window's title.
+  --title TEXT        The name of the network, in the window's title and in the
+                      top bar.
   --center LAT,LON    The middle of the map, in degrees.
   --range NM          From the middle to the nearer edge, 0.5 to 25000 NM.
   --select CALLSIGN   Selects this aircraft once it is in view.
@@ -7110,8 +7111,14 @@ server_error_unknown_said = "the server reported an error: {message}"
 # it stays as it is.
 [gui.sweatbox]
 
-# The window's title. Behind it, with a dash, the name of the network.
+# The window's title. {what}: the session ("Morning at Dublin (EIDW)"), or the file that is open in an editor
+# ("EIDW.airport.json"), with "* " before it while it has changes that are not saved. {network}: the network's name.
 title = "Sweatbox"
+title_network = "Sweatbox — {network}"
+title_of = "{what} — Sweatbox"
+title_of_network = "{what} — Sweatbox — {network}"
+# {session}: the name its instructor gave it; {airport}: the ICAO code of its airport.
+title_session = "{session} ({airport})"
 
 # Lines at the bottom of the window: why nothing was sent.
 no_network = "Not sent: this window was opened without a network."
@@ -7149,6 +7156,7 @@ filter = "Sweatbox files"
 
 saved = "{file} was saved."
 too_large = "{file} is too large: an airport or a scenario may have at most 1 MB."
+too_large_any = "{file} is too large: an airport or a scenario may have at most 1 MB, and navigation data 4 MB."
 unreadable = "Could not read {file}."
 read_only = "{file} is read-only, so nothing was saved. Save it as another file."
 # {file} could not be written, and it is not known why.
@@ -7183,6 +7191,7 @@ enter = "Enter"
 tab = "Tab"
 insert = "Insert"
 del = "Del"
+backspace = "Backspace"
 arrows = "Arrows"
 shift_down = "Shift+Down"
 ctrl_enter = "Ctrl+Enter"
@@ -7237,7 +7246,8 @@ esc = "Close what is open, clear the line, select no aircraft"
 next = "Select the aircraft before or after it in the list"
 waits = "Select the next aircraft that waits for you"
 pause = "Pause or continue"
-taxi = "Taxi: click the route on the map; right-click: hold short"
+taxi = "Taxi: click or draw the route; right-click: hold short"
+back = "Taxi: take back the last point"
 point = "Taxi: exactly to this point, not to the taxiway there"
 add = "Add aircraft"
 find = "Search the list"
@@ -7304,6 +7314,10 @@ miles = "Enter the distance first."
 where = "Enter the bearing, the distance and the altitude first."
 count = "Enter how many aircraft first."
 empty = "The session has no aircraft."
+source = "Choose the files with the navigation data first."
+busy = "The files are being read."
+old_server = "This server cannot keep navigation data. It needs an update."
+other_airport = "This data is for another airport than the session's."
 
 # The tab Control: the bar at the top and the command line at the bottom.
 [gui.sweatbox.control]
@@ -7350,12 +7364,12 @@ unknown = "There is no command with this name. Tab completes a word, F1 shows he
 # {names}: holding points, taxiways or runways, "A, 28L". Behind it, `way_keys`.
 way = "Route: {feet:d} ft."
 way_holds = "Route: {feet:d} ft, holds short of {names}."
-way_keys = "Enter sends it. Click to continue it, right-click to hold short there. Esc clears it."
+way_keys = "Enter sends it. Click or drag to continue it, right-click to hold short there. Backspace takes the last point back."
 # In its place while a click means exactly that point (the button [gui.sweatbox.map] click_points)
-way_keys_points = "Enter sends it. Click to add a point, right-click to take back the last one. Esc clears it."
-# {what}: how an aircraft will be pushed back, as in [sweatbox.todo], or that two taxiways do not meet, as in
-# [sweatbox.route] gap. No full stop at its end.
-push_keys = "{what}. Enter sends it. Esc clears it."
+way_keys_points = "Enter sends it. Click to add a point. Backspace takes the last one back. Esc clears it."
+# Beside another text: how an aircraft will be pushed back, as in [sweatbox.todo], or something to know about its route, as in
+# [sweatbox.route] gap.
+push_keys = "Enter sends it. Esc clears it."
 
 # A command the server refused, over the line: a title when the command is not known any more, and a button that puts
 # it back in the line.
@@ -7382,6 +7396,19 @@ stand_free = "stand, free"
 stand = "a stand"
 # For "hs", which begins a list of points to stop before.
 hold_short = "hold short of these"
+# Names from the navigation data. Radio navigation aids: VOR, DME and NDB. {miles}: from the airport
+fix = "fix, {miles:.0f} NM from the airport"
+vor = "VOR, {miles:.0f} NM from the airport"
+dme = "DME, {miles:.0f} NM from the airport"
+ndb = "NDB, {miles:.0f} NM from the airport"
+airway = "airway"
+# A point that is in the aircraft's flight plan.
+plan_fix = "in its flight plan"
+sid = "departure"
+star = "arrival"
+approach = "approach"
+# Behind the name of a departure or arrival: the way between it and an airway.
+transition = "with this transition"
 # In front of a command's help: it is another name of {command}, "cto".
 alias = "Same as {command}."
 # Under the list: how many are not shown.
@@ -7424,6 +7451,35 @@ right_360 = "Right 360"
 s_turns_left = "S-turns, left first"
 s_turns_right = "S-turns, right first"
 
+# Flying by navigation data. {approach}: ILS 28L, {runway}: 28L, {fix}: DUB
+leave_hold = "Leave the hold"
+# Back to its flight plan.
+rejoin = "On course"
+# Everything to the pilot: the route it has filed, with its altitudes and speeds.
+as_filed = "As filed"
+cleared = "Cleared {approach}"
+cancel_approach = "Cancel approach"
+missed = "Missed approach"
+# After the approach to one runway: land on another one, or on the one beside it.
+circle_to_land = "Circle to land"
+sidestep = "Sidestep"
+expect = "Expect {runway}"
+approach = "Cleared approach"
+# With the altitudes that are published for its departure or arrival.
+climb_via = "Climb via"
+descend_via = "Descend via"
+# When it can leave the hold: the time is typed next.
+expect_further = "Leave the hold at"
+cross_fix = "Cross {fix} at"
+hold_fix = "Hold at {fix}"
+hold_at = "Hold at a fix"
+hold_here = "Hold here"
+# A course towards a fix.
+intercept = "Join a course"
+# Beside its route.
+offset = "Offset route"
+normal_speed = "Normal speed"
+
 # The traffic circuit (pattern): its parts are upwind, crosswind, downwind, base and final.
 left_traffic = "Left circuit"
 right_traffic = "Right circuit"
@@ -7461,8 +7517,8 @@ land_hold_short = "Land, hold short"
 # After landing.
 exit_left = "Exit left"
 exit_right = "Exit right"
-# Taxi on without stopping once it is off the runway.
-no_stop = "Exit without stop"
+# A click puts "exit" into the command line, and the name of a taxiway goes behind it.
+exit_at = "Exit at"
 # After the landing.
 then_taxi = "Then taxi"
 
@@ -7499,6 +7555,12 @@ tag_clear = "off the runway"
 
 # While a taxi route is clicked. {point}: a taxiway, runway or stand, "A".
 no_way = "There is no taxi route to {point} from there."
+# The same for a place without a name, which the mouse is on.
+no_way_there = "There is no taxi route there."
+# Beside the mouse: an aircraft would leave out one of the points of the route on its way there.
+left_out = "There is no taxi route there past every point that you clicked."
+# The same after a click there, which changed nothing.
+left_out_back = "There is no taxi route there past every point that you clicked. Backspace takes the last point back."
 holds_full = "A taxi instruction cannot have more points to hold short of."
 points_full = "A taxi instruction cannot be longer. Send it, then continue from where the aircraft stops."
 # On the map, where the aircraft will stop.
@@ -7506,9 +7568,22 @@ hold_short = "hold short of {point}"
 # Beside the mouse: what a click does.
 click_cross = "cross {runway}"
 click_hold = "hold short of {runway}"
-click_stand = "to stand {stand}"
-click_runway = "to runway {runway}"
-click_point = "to this point"
+click_point = "to this point, {feet:d} ft"
+# Beside the mouse: what a click adds to the route. {taxiways}: their names in order, "F1 E1"; {feet}: how long that is.
+add_way = "{taxiways}, {feet:d} ft"
+add_way_runway = "{taxiways} to runway {runway}, {feet:d} ft"
+add_way_stand = "{taxiways} to stand {stand}, {feet:d} ft"
+# The same without a taxiway that has a name.
+add_way_bare = "{feet:d} ft"
+add_way_only_runway = "to runway {runway}, {feet:d} ft"
+add_way_only_stand = "to stand {stand}, {feet:d} ft"
+# The mouse is on the route: it will end there, {feet} earlier.
+add_way_less = "ends here, {feet:d} ft less"
+# On a place of the route that was clicked; `mark_last`: on the last one.
+mark = "drag to move this point"
+mark_last = "drag to continue, double-click to send"
+# While such a point is dragged, and no taxiway, runway or stand is under the mouse.
+drag_nowhere = "drag it to a taxiway, runway or stand"
 # {taxiway}: "F"; {heading}: where the nose will point, "280".
 click_push = "push back onto {taxiway}"
 click_push_facing = "push back onto {taxiway}, facing {heading:03d}"
@@ -7528,12 +7603,14 @@ add_in = "{miles} NM from the airport, bearing {bearing:03d}, at {feet:d} ft"
 add_no_altitude = "enter an altitude first"
 
 # In the corner: what the map is for just now, and the same in few words for a small map (`_short`).
-banner_taxi = "Taxi: click taxiways, a runway, a stand or any point"
-banner_taxi_short = "Click the route"
+banner_taxi = "Taxi: click the route or draw it along the taxiways, double-click sends it"
+banner_taxi_short = "Click or draw the route"
 banner_points = "Taxi: click any points, right-click takes the last one back"
 banner_points_short = "Click any points"
 banner_push = "Push back: click the taxiway on the side where the nose will point"
 banner_push_short = "Click the taxiway"
+banner_exit = "Exit: click the taxiway where it leaves the runway"
+banner_exit_short = "Click the exit"
 banner_stand = "Add: click a stand"
 banner_stand_short = "Click a stand"
 banner_final = "Add: click a final"
@@ -7729,6 +7806,8 @@ no_memory = "There is not enough memory."
 [gui.sweatbox.desk.nav]
 sessions = "Sessions"
 airports = "Airports"
+# About 18 characters fit.
+navdata = "Navigation data"
 scenarios = "Scenarios"
 saved = "Saved"
 settings = "Settings"
@@ -7832,6 +7911,10 @@ forced = "The server's setting OPENFSD_SWEATBOX decides this. It cannot be chang
 # has the callsign of a person.
 set_frequency = "Set frequency"
 frequency = "The session also takes commands as text messages on {frequency}."
+# How fast aircraft taxi. "normal" is a word to type into the field.
+set_taxi_speed = "Set taxi speed"
+taxi_speed = "Aircraft taxi at {speed:d} kt at most. Type \"normal\" for their usual speeds."
+taxi_speed_normal = "Aircraft taxi at their usual speeds. You can set {least:d} to {most:d} kt."
 allow = "Allow"
 allow_about = "This person may join the session and give commands."
 set_rating = "Set rating"
@@ -7847,6 +7930,202 @@ limits = { one = "At most {count:d} session at a time, with at most {aircraft:d}
 [gui.sweatbox.desk.commands]
 title = "Commands"
 text = "Click a command to put it in the command line. It is for the selected aircraft. For another one, type its callsign and a comma in front."
+
+# The page "Navigation data" of the tab Control. Navigation data has the points, airways, departures, arrivals and
+# approaches that aircraft fly by. People have it for their flight simulator, or buy it (Navigraph sells it); openfsd has
+# none of its own. The file is made for one airport. It is private: only the account that sent it can get it back.
+[gui.sweatbox.navdata]
+title = "Navigation data"
+text = "With navigation data, aircraft can fly routes, departures, arrivals and approaches. openfsd has none of its own. It takes what you have for your flight simulator."
+
+# About the session. {airport}: "EIDW"; {name}: of the data, "EIDW 2601".
+no_session = "Join a session first. Navigation data is made for the session's airport."
+no_airport = "Load an airport into the session first. Navigation data is made for that airport."
+session_none = "The session has no navigation data for {airport}"
+session_none_text = "Aircraft can only fly headings and patterns."
+session = "The session at {airport} uses {name}"
+# The data is another account's.
+session_private = "The session at {airport} uses private data"
+server_old = "This server cannot keep navigation data. It needs an update."
+off = "Turn off"
+# The data is another account's.
+private_other = "This navigation data belongs to another account and is private. You see the flight plans of the aircraft, but not the other points. If you have data of your own, import it here."
+map_other = "Your map shows your own data, cycle {cycle}. The aircraft use the session's data."
+
+# A cycle is an edition of the data, four digits; a new one comes every 28 days. {day}: "2026-02-18".
+cycle = "cycle {cycle}"
+valid = "valid until {day}"
+expired = "expired on {day}"
+expired_text = "This data has expired. You can still use it for training."
+
+# Files to take it from. {airport}: "EIDW". The tags stand at the right of a path: what was used the last time, data that
+# the user added to X-Plane, data that came with X-Plane.
+import_head = "Import from your computer"
+no_source = "No X-Plane was found on this computer. Choose a file, or drop a folder on this window. In a folder of X-Plane data, choose earth_fix.dat."
+source_last = "used last"
+source_own = "added to X-Plane"
+source_came = "came with X-Plane"
+import = "Import for {airport}"
+import_any = "Import"
+choose = "Choose file"
+drop = "or drop a file or folder here"
+
+# The dialog for a file: its title, and the kinds of files.
+open = "Choose navigation data"
+files = "Navigation data (zip, X-Plane, ARINC 424)"
+
+# What is being done. {percent:d}%.
+reading = "Reading the files… {percent:d}%"
+stop = "Stop"
+read = "{points:d} points, {airways:d} airways"
+making = "Taking out what is around {airport}…"
+# {name}: "EIDW 2601"
+done = "Imported: {name}"
+private = "Only you can get this data from the server. Others in the session see the flight plans of the aircraft."
+# Instead of that, when it was not sent: for another airport, or by somebody who only watches the session.
+not_sent = "This data is on this computer only. The session does not use it."
+notes = { one = "{count:d} part was left out:", other = "{count:d} parts were left out:" }
+not_kept = "The navigation data could not be saved on this computer."
+too_large = "The navigation data is larger than this server allows."
+kept_broken = "The saved navigation data could not be read. Import it again."
+
+# Lists: what was imported and is kept on this computer, and the files on the server.
+kept_head = "On this computer"
+server_head = "On the server"
+remove = "Remove"
+remove_title = "Remove from this computer?"
+remove_text = "{name} is removed from this computer. The file on the server stays."
+not_removed = "The navigation data could not be removed."
+
+# Only for data that may be passed on, such as the free data of the FAA.
+# An administrator deletes the file of another account. {owner}: a callsign or a number.
+delete_other = "{name}, stored by {owner}, is deleted from the server."
+share = "Share"
+unshare = "Make private"
+share_title = "Share this navigation data?"
+share_text = "Everyone who may use the sweatbox can then get this file. Share it only if its licence allows that."
+is_shared = "shared"
+is_private = "private"
+
+# In the panel at the right, when the session has none. {name}: "EIDW 2601", which was imported before.
+offer = "The session has no navigation data for {airport}. Aircraft need it for routes and approaches."
+offer_kept = "Use {name}"
+offer_page = "Navigation data"
+
+# Navigation on the map of the tab Control. A fix is a point with a name, "LUMIX".
+[gui.sweatbox.navigation]
+
+# The button that opens the switches for what the map shows; about 18 characters fit, also in the next four.
+layers = "Navigation"
+layer_fixes = "Fixes"
+layer_navaids = "Navaids"
+layer_airways = "Airways"
+layer_procedures = "Procedures"
+no_data = "There is no navigation data for this airport."
+
+# Over the map while a command needs a fix, and a short form for a small map.
+banner_fix = "Click a fix. A double click also sends the command."
+banner_route = "Click the fixes of the route. Enter sends it."
+banner_short = "Click a fix"
+# The same when the map has no fixes but those of the aircraft's flight plan, which can be clicked; then when it has none at all,
+# because the data is another account's, and because there is no data. "Session" and "Navigation data": the buttons with these names.
+banner_planned = "Click a fix of the flight plan, or type a name."
+banner_type = "Type the name of a fix. The map cannot show the fixes, because the navigation data is private."
+banner_type_short = "Type the name of a fix"
+banner_none = "This session has no navigation data, so there are no fixes. To import some: Session, Navigation data."
+banner_none_short = "No navigation data"
+
+# Beside the mouse, while the aircraft selected is dragged to a fix.
+drag = "Drop on a fix: direct to it"
+# On a fix. {fix}: "LUMIX". The first one is for an aircraft with a flight plan.
+drag_on = "Direct to {fix}, then on course"
+drag_to = "Direct to {fix}"
+
+# At a point where the aircraft will fly a holding pattern.
+hold = "hold"
+
+# Buttons for one fix. About 14 characters fit. The program puts "…" behind those that need more typed: "cross": at an
+# altitude; "intercept": a course to or from the fix; "then heading": the heading to fly after the fix.
+# "Skip": leave this fix out of the flight plan.
+do_direct = "Direct to"
+# For an aircraft with a flight plan, over the full width: afterwards it goes on along the plan, or not.
+do_direct_on = "Direct, then on course"
+do_direct_only = "Direct only"
+do_hold = "Hold there"
+do_cross = "Cross at"
+do_report = "Report there"
+do_intercept = "Intercept"
+do_depart = "Then heading"
+do_skip = "Skip"
+do_delete_after = "End route there"
+
+# A speed limit at a fix as charts write it, very short. {speed:d}: knots, at most, at least, exactly.
+[gui.sweatbox.navigation.limit]
+most = "{speed:d}K"
+least = "≥{speed:d}K"
+speed = "={speed:d}K"
+
+# The flight plan of the aircraft selected, in the panel at the right.
+[gui.sweatbox.plan]
+
+# The two views of the panel. About 16 characters fit.
+view_instructions = "Instructions"
+view_plan = "Flight plan"
+
+# What it does now.
+none = "No flight plan to follow"
+on_ground = "On the ground"
+on_plan = "Follows the flight plan"
+joining = "On a heading, joins the flight plan"
+holding = "Holds"
+on_heading = "On a heading, not on the flight plan"
+
+# Its procedures, as in a clearance: "ROSD2A to ROSDI", "LUMI2R from LUMIX", "ILS 28L via NOLDA". Each is a button that opens
+# the list. {sid}, {star} and {approach} have names of 4 to 8 characters, {fix} up to 5. Then what the button says without one.
+sid_to = "{sid} to {fix}"
+star_from = "{star} from {fix}"
+approach_via = "{approach} via {fix}"
+no_departure = "No departure"
+no_arrival = "No arrival"
+no_approach = "No approach"
+
+# In the list of approaches: what a click does. "expect": the pilot is told which one will come. "clear": the aircraft is
+# cleared to fly it. Then ways into a procedure: by radar vectors, or without one of the ways that have names.
+expect = "Expect"
+clear = "Clear for it"
+vectors = "Vectors"
+no_transition = "Direct"
+no_procedures = "There is none for this runway."
+
+# Two buttons while the aircraft does not follow its flight plan. "On course": back to the plan, at a point ahead.
+# "As filed": the same, and the pilot also chooses altitude and speed by the plan. About 14 characters fit.
+on_course = "On course"
+as_filed = "As filed"
+
+# Buttons for the whole flight plan, beside those of [gui.sweatbox.action]. About 17 characters fit. "Route" lets the
+# instructor write one. The program puts "…" behind both.
+do_heading = "Heading"
+do_route = "Route"
+# Shows the instructions that are seldom needed, and hides them.
+do_more = "More"
+do_fewer = "Fewer"
+
+# Headings in the list of its points, and a gap: nothing leads from one point to the next, so the aircraft needs vectors.
+en_route = "En route"
+missed = "Missed approach"
+gap = "Gap: needs a heading or direct to"
+# After the last point that the aircraft was told to fly to. Below are the points that it leaves out, until somebody clicks
+# "On course" (on_course).
+over = "Then straight on, or: On course"
+# Above two columns, very short: nautical miles and minutes until it is there. About 4 characters fit.
+miles = "NM"
+minutes = "min"
+# Under a point that was clicked: how the aircraft flies to it from the point before. {course}: "254"; {miles}: "12.4".
+leg = "Course {course}°, {miles} NM"
+# Points flown before the last three. A click shows them.
+flown = { one = "{count:d} more flown", other = "{count:d} more flown" }
+# {names}: points and airways of the filed route, "LUMIX, X21".
+missing = "Not in the navigation data: {names}"
 
 # A card in the middle of the tab Control when there is no session to steer: title and text. {network}: its name.
 [gui.sweatbox.nothing]
@@ -7983,7 +8262,7 @@ forbidden = "The sweatbox of this network needs rating {rating} or higher."
 
 # Over the list.
 title = "Commands of this terminal:"
-put = "Send an airport or scenario file to the server."
+put = "Send a file to the server: an airport, a scenario or navigation data."
 use = "Send a file to the server, and load it into the session."
 get = "Get a file from the server. FILE may end in .apt or .air, for TWRTrainer."
 watch = "Show a live list of all aircraft, or of those with this word."
@@ -8034,7 +8313,16 @@ leave = "Any key: back to the commands"
 [gui.terminal.file]
 
 # put, use and get: files that go to the server or come from it. "as FILE" is what one can write behind the command.
-put_neither = "The file is neither an airport nor a scenario."
+put_neither = "The file is not an airport, a scenario or navigation data."
+# An older server.
+no_navdata_there = "This server cannot keep navigation data. It needs an update."
+# put or use with a folder or zip that has the navigation data of another program. The part around the session's airport
+# is taken out of it.
+navdata_no_airport = "Navigation data is taken for the session's airport. Load an airport into the session first."
+navdata_reading = "Reading the navigation data…"
+# {airport}: "EIDW"; {cycle}: four digits, the edition of the data, "2601".
+navdata_cycle = "Navigation data for {airport}, cycle {cycle}."
+navdata_private = "Only you can get this data from the server."
 written_to = "Saved: {file}"
 did_not_come = "The server did not send the file."
 # "get", when the file could not be asked for at all: nearly always because of its name.
@@ -9505,6 +9793,40 @@ not_read = "The file could not be read."
 airport_not_read = "The data of this airport could not be read."
 airport_empty = "The data of this airport has no runway and no taxiway that can be used."
 
+# Navigation data (AIRAC data) from files of the user's own, for the sweatbox: waypoints, airways, departures, arrivals and
+# approaches. It is read from a folder of X-Plane 11 or 12, from a zip file, or from a file with ARINC 424 records.
+[gui.navimport]
+
+# Notes in the list of what was left out. {airport}: EIDW. A neighbour of the airport, or the airport itself.
+airport_not_read = "The procedures of {airport} were left out, because their file could not be read."
+no_procedures = "The data has no departures, arrivals or approaches for {airport}."
+
+# Why a folder or file that the user chose cannot be used. {file}: the name of a file, such as earth_fix.dat.
+[gui.navimport.why]
+gone = "The file or folder no longer exists."
+no_memory = "There is not enough memory for the navigation data."
+not_opened = "The file could not be opened."
+not_read = "The file could not be read."
+
+# earth_fix.dat and FAACIFP18 are names of files.
+nothing_here = "There is no navigation data in this folder. Choose the folder with the file earth_fix.dat, or the zip file it came in."
+nothing_in_zip = "There is no navigation data in this zip file. It needs X-Plane's earth_fix.dat, or a file with ARINC 424 records such as FAACIFP18."
+other_file = "This file has no navigation data. Choose a zip file with X-Plane's navigation data, or a file with ARINC 424 records."
+
+# The user chose the data made for another program. Little Navmap is a name.
+navmap = "This is a database for Little Navmap, which openfsd does not read. Choose the data for X-Plane 11 or 12."
+old = "This data is for X-Plane 10 or older. Choose the data for X-Plane 11 or 12."
+zip_damaged = "The zip file is damaged or not complete. Download it again."
+zip_large = "The zip file is larger than 2 GB. Unpack it, and choose the folder."
+file_missing = "The file {file} is missing."
+file_not_read = "The file {file} could not be read."
+file_large = "The file {file} is larger than {most:u} MB, the most that is read."
+file_other = "The file {file} is not one of X-Plane's navigation data files."
+
+# While the window was open. After it they are read again without asking.
+changed = "The files have changed. They are being read again."
+
+
 
 # ======================================================================================================================
 # The openfsd client: the scenario editor
@@ -9687,8 +10009,8 @@ commands_too_long = "The commands are too long for one aircraft."
 # {max}: always 16.
 commands = "An aircraft can have at most {max:d} first commands."
 
-# Where an aircraft is. The words final and radial are typed as they are, in every language.
-place = "Enter a stand (101), \"final 28R 8\", \"radial 200 6 1500\" or coordinates."
+# Where an aircraft is. The words final, radial and fix are typed as they are, in every language.
+place = "Enter a stand (101), \"final 28R 8\", \"radial 200 6 1500\", \"fix DUB 5 6000\" or coordinates."
 # "With decimal points": 53.42, not 53,42.
 coordinates = "Enter latitude and longitude with decimal points: 53.42 -6.27. Numbers after them need a unit: 3000 ft 180 kt."
 # "3.000" was typed: three to some, three thousand to others. {small}: as in 3, {large}: as in 3000.

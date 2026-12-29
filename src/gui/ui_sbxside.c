@@ -4,6 +4,7 @@
 /* The Control tab's sides: the list of aircraft, what can be done with the
  * one selected, adding aircraft, and the conversation. See ui_sbxctl.h. */
 #include "gui/ui_sbxctl.h"
+#include "gui/ui_sbxnav.h"
 
 #include <limits.h>
 #include <string.h>
@@ -14,7 +15,6 @@
 #define ROW1_H 24.0f       /* a table */
 #define TABLE_W 540.0f     /* the list is a table from this width on */
 #define ACT_H 41.0f        /* an action: what it says, and the command */
-#define PRESS_S 0.35       /* a button that changed this short a time ago is not what was meant */
 
 static const struct nk_color C_NONE = {0, 0, 0, 0};
 
@@ -306,13 +306,13 @@ static int pick_one(ctl *t, float x, float y, float w, const char *const *name, 
     return hit;
 }
 
-static int choices(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel)
+int ctl_choices(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel)
 {
     return pick_one(t, x, y, w, name, n, sel, 0);
 }
 
 /* All runway ends, six in a row: the height it takes. */
-static float runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MAX + 1], int n, int *sel)
+float ctl_runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MAX + 1], int n, int *sel)
 {
     int row;
     for (row = 0; row * 6 < n; row++) {
@@ -321,7 +321,7 @@ static float runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MA
         for (i = 0; i < k; i++)
             z[i] = names[row * 6 + i];
         on = on < 0 || on >= k ? -1 : on;
-        if (choices(t, x, y + 28.0f * (float)row, w * (float)k / 6.0f - (k < 6 ? 1.5f : 0.0f), z, k, &on))
+        if (ctl_choices(t, x, y + 28.0f * (float)row, w * (float)k / 6.0f - (k < 6 ? 1.5f : 0.0f), z, k, &on))
             *sel = row * 6 + on;
     }
     return 28.0f * (float)row;
@@ -410,8 +410,9 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
     if (number(t, EDIT_ALT, nk_rect(x + 134.0f, y, 74.0f, 0), z, t->alt, (int)sizeof t->alt, T(gui_sweatbox_aircraft_altitude), ground) & NK_EDIT_COMMITED)
         tell(t, a->session, "cm", t->alt);
     now_want(z, sizeof z, a->gs_kt, a->want_kt, 0);
-    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, T(gui_sweatbox_aircraft_speed), ground) & NK_EDIT_COMMITED)
-        tell(t, a->session, "spd", t->spd);
+    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, T(gui_sweatbox_aircraft_speed),
+               a->st == SBX_ST_TAKEOFF ? ground : 0) & NK_EDIT_COMMITED) /* on the ground: how fast it taxies */
+        tell(t, a->session, ground ? "tspd" : "spd", t->spd);
     y += 53.0f;
     if (a->st == SBX_ST_FLYING) {
         ctl_runway_ends(t->apt, names, 24, &n);
@@ -421,7 +422,7 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
         if (rw < 0 && n > 0)
             rw = 0;
         if (n > 0) {
-            y += runways(t, x, y, w, names, n, &rw) + 4.0f;
+            y += ctl_runways(t, x, y, w, names, n, &rw) + 4.0f;
             gw_copy(t->runway, sizeof t->runway, names[rw]);
         }
     }
@@ -598,16 +599,16 @@ static float side_add(ctl *t, float x, float y, float w)
     t->add_runway = t->add_runway < n ? t->add_runway : 0;
     if (n == 0)
         none = LOOK_WHY(t->apt == NULL ? OFF_AIRPORT : OFF_RUNWAY);
-    (void)choices(t, x, y, w, how, 3, &t->add_how);
+    (void)ctl_choices(t, x, y, w, how, 3, &t->add_how);
     y += 33.0f;
-    (void)choices(t, x, y, w * 0.4f, rules, 2, &t->add_rules);
+    (void)ctl_choices(t, x, y, w * 0.4f, rules, 2, &t->add_rules);
     gw_at(t->f->ctx, nk_rect(x + w * 0.4f + 8.0f, y, w * 0.6f - 8.0f, 25.0f));
     (void)sbw_edit(t->f, EDIT_ADD_TYPE, t->add_type, (int)sizeof t->add_type, gw_filter_label, T(gui_sweatbox_add_type), NK_EDIT_FIELD);
     gw_upper(t->add_type);
     y += 29.0f;
-    (void)choices(t, x, y, w, weight, 4, &t->add_weight);
+    (void)ctl_choices(t, x, y, w, weight, 4, &t->add_weight);
     y += 28.0f;
-    (void)choices(t, x, y, w, engine, 4, &t->add_engine);
+    (void)ctl_choices(t, x, y, w, engine, 4, &t->add_engine);
     y += 33.0f;
     /* where: these fields are for the button; on the map a click says it */
     gm_str_init(&s, where, sizeof where);
@@ -649,7 +650,7 @@ static float side_add(ctl *t, float x, float y, float w)
         int why = off ? off : t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : where[0] != '\0' ? 0
                   : t->add_how == ADD_STAND ? LOOK_WHY(OFF_STAND) : t->add_how != ADD_FINAL ? LOOK_WHY(OFF_WHERE)
                   : none ? none : LOOK_WHY(OFF_MILES);
-        if (ctl_button(t, nk_rect(x, y, w, 30.0f), T(gui_sweatbox_add_add), where[0] ? line : "", why ? why : SCT_FIRST))
+        if (ctl_button(t, nk_rect(x, y, w, 30.0f), T(gui_sweatbox_add_add), where[0] ? line : "", (why ? why : SCT_FIRST) | LOOK_STAYS))
             ctl_say(t, 0, line);
     } else
         ctl_text(t, x, y + 8.0f, w, T(gui_sweatbox_add_no_type), f->small, GW_WARN);
@@ -657,7 +658,7 @@ static float side_add(ctl *t, float x, float y, float w)
     if (n > 0) {
         gw_text(cv, x, y, T(gui_sweatbox_add_runway), f->small, GW_FAINT);
         y += 17.0f;
-        y += runways(t, x, y, w, names, n, &t->add_runway) + 8.0f;
+        y += ctl_runways(t, x, y, w, names, n, &t->add_runway) + 8.0f;
     }
     nk_stroke_line(cv, x, y, x + w, y, 1.0f, GW_LINE);
     y += 10.0f;
@@ -710,6 +711,7 @@ void ctl_side(ctl *t, struct nk_rect r)
     const gui_fonts *f = t->f->f;
     const v2_sbx_aircraft *a = ctl_sel(t);
     float x = r.x + 13.0f, w = r.w - 26.0f, y = r.y + 10.0f, foot = 72.0f, width;
+    int plan = 0;
     static float tall = 600.0f; /* what the part in the middle needed last */
     struct nk_rect body;
     struct nk_vec2 o;
@@ -767,16 +769,36 @@ void ctl_side(ctl *t, struct nk_rect r)
             ctl_text(t, x + 96.0f, y + 6.0f, w - 104.0f, q->status, f->small, GW_WARN);
             y += 29.0f;
         }
+        if (y + 130.0f < r.y + r.h)
+            (void)ctl_nav_offer(t, x, y + 14.0f, w);
         if (t->brief != NULL && ctl_button(t, nk_rect(x, r.y + r.h - 36.0f, w, 27.0f), T(gui_sweatbox_aircraft_briefing), "", SCT_PLAIN))
             t->brief_open = !t->brief_open;
         return;
     }
     side_head(t, a, x, y, w);
     y += 115.0f;
+    y += ctl_plan_back(t, a, x, y, w);
+    if (ctl_plan_has(t, a)) { /* two views of it: what it is told now, and where it goes */
+        const char *view[2];
+        int was = t->nav->plan;
+        view[0] = T(gui_sweatbox_plan_view_instructions);
+        view[1] = T(gui_sweatbox_plan_view_plan);
+        if (ctl_choices(t, x, y, w, view, 2, &t->nav->plan) && was != t->nav->plan)
+            t->side_y = 0;
+        y += 32.0f;
+        plan = t->nav->plan;
+    }
     body = nk_rect(r.x + 2.0f, y, r.w - 2.0f, r.y + r.h - y - foot);
     if (ctl_scroll_begin(t, "sbx-side", body, &t->side_x, &t->side_y, tall, GW_PANEL, &o, &width)) {
-        tall = side_aircraft(t, a, x, o.y, width - 24.0f);
+        tall = plan ? ctl_plan_panel(t, a, x, o.y, width - 24.0f) : side_aircraft(t, a, x, o.y, width - 24.0f);
         ctl_scroll_end(t);
+        if (plan && t->nav->leg_new && t->nav->leg_open > 0 && t->nav->leg_end > 0.0f) { /* what the click opened, as far down as it goes */
+            float under = t->nav->leg_end - (body.y + body.h);
+            if (under > 0.0f)
+                t->side_y += (nk_uint)(under + 6.0f);
+            t->nav->leg_new = 0;
+        }
+        t->nav->leg_end = 0.0f;
     }
     y = r.y + r.h - foot;
     nk_stroke_line(cv, r.x + 1.0f, y, r.x + r.w, y, 1.0f, GW_LINE);

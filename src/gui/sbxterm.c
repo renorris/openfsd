@@ -16,7 +16,7 @@
 static const st_word words[ST_WORDS] = {
     {"put", "upload send", "FILE [as NAME]", TR(gui_terminal_words_put)},
     {"use", "load", "FILE [as NAME]", TR(gui_terminal_words_use)},
-    {"get", "download", "airport|scenario|saved NAME [as FILE]", TR(gui_terminal_words_get)},
+    {"get", "download", "airport|scenario|saved|navdata NAME [as FILE]", TR(gui_terminal_words_get)},
     {"watch", "", "[WORD|off]", TR(gui_terminal_words_watch)},
     {"wait", "", "SECONDS [for WORD]", TR(gui_terminal_words_wait)},
     {"run", "", "FILE", TR(gui_terminal_words_run)},
@@ -61,6 +61,23 @@ int st_word_find(const char *s, size_t n)
         }
     }
     return -1;
+}
+
+int st_line_word(const char *line)
+{
+    size_t n;
+    int w;
+    while (blank(*line))
+        line++;
+    for (n = 0; line[n] != '\0' && !blank(line[n]);)
+        n++;
+    w = st_word_find(line, n);
+    if (w == ST_QUIT && !same(words[w].name, line, n)) {
+        while (blank(line[n]))
+            n++;
+        return line[n] == '\0' ? w : -1;
+    }
+    return w;
 }
 
 static int no(char *err, size_t cap, const char *why)
@@ -138,7 +155,7 @@ static const char *next_word(const char **p, size_t *n)
 static const struct {
     const char *word;
     int kind;
-} kinds[] = {{"airport", V2_SBX_F_AIRPORT}, {"scenario", V2_SBX_F_SCENARIO}, {"saved", V2_SBX_F_SAVED}};
+} kinds[] = {{"airport", V2_SBX_F_AIRPORT}, {"scenario", V2_SBX_F_SCENARIO}, {"saved", V2_SBX_F_SAVED}, {"navdata", V2_SBX_F_NAVDATA}};
 
 int st_parse(const char *cmd, st_do *o, char *err, size_t cap)
 {
@@ -238,7 +255,7 @@ void st_complete(const char *line, size_t cursor, const sct_names *x, sct_hint *
         return;
     }
     word = st_word_find(p, n);
-    if (word < 0)
+    if (word < 0 || (word == ST_QUIT && !same(words[word].name, p, n))) /* "exit " goes on with a taxiway */
         return;
     memset(h, 0, sizeof *h);
     w = p + n;
@@ -723,6 +740,9 @@ static void session(buf *b, const v2_sbx_session *s, int still)
         gm_fmt_freq(&o, s->freq_khz);
     str(b, "frequency", f);
     str(b, "operators", s->operators);
+    str(b, "navdata", s->navdata);
+    str(b, "cycle", s->nav_cycle);
+    yes(b, "navdata_private", s->nav_private);
     if (!still)
         num_of(b, "elapsed_s", s->elapsed_s);
 }
@@ -763,7 +783,8 @@ void st_json_files(buf *b, const sbxc_view *v)
     for (i = 0; i < v->nfiles; i++) {
         const v2_sbx_file *f = &v->files[i];
         buf_puts(b, i > 0 ? ",{\"kind\":" : "{\"kind\":");
-        json_put_string(b, f->kind == V2_SBX_F_AIRPORT ? "airport" : f->kind == V2_SBX_F_SCENARIO ? "scenario" : "saved");
+        json_put_string(b, f->kind == V2_SBX_F_AIRPORT ? "airport" : f->kind == V2_SBX_F_SCENARIO ? "scenario"
+                           : f->kind == V2_SBX_F_NAVDATA ? "navdata" : "saved");
         str(b, "name", f->name);
         str(b, "icao", f->icao);
         str(b, "owner", f->owner);
@@ -771,6 +792,14 @@ void st_json_files(buf *b, const sbxc_view *v)
         num_of(b, "size", f->size);
         num_of(b, "aircraft", f->aircraft);
         num_of(b, "changed", (long long)f->changed);
+        if (f->kind == V2_SBX_F_NAVDATA) {
+            str(b, "cycle", f->cycle);
+            str(b, "from", f->from);
+            str(b, "to", f->to);
+            str(b, "source", f->source);
+            yes(b, "shared", f->shared);
+            yes(b, "closed", f->closed);
+        }
         buf_putc(b, '}');
     }
     buf_puts(b, "]}");

@@ -517,6 +517,7 @@ void sbv_placer_free(sbv_placer *p)
     free(p->seen);
     free(p->order);
     free(p->cell);
+    free(p->line);
     memset(p, 0, sizeof *p);
 }
 
@@ -526,16 +527,16 @@ static int seen_cmp(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-static int slot_before(const sbv_placer *p, uint64_t key)
+/* What it was in the last frame, NULL: not there. */
+static const struct sbv_seen *seen_before(const sbv_placer *p, uint64_t key)
 {
     struct sbv_seen k;
-    const struct sbv_seen *s;
     if (p->nseen == 0)
-        return -1;
+        return NULL;
     k.key = key;
     k.slot = -1;
-    s = bsearch(&k, p->seen, p->nseen, sizeof *p->seen, seen_cmp);
-    return s != NULL ? s->slot : -1;
+    k.size = 0;
+    return bsearch(&k, p->seen, p->nseen, sizeof *p->seen, seen_cmp);
 }
 
 /* Label i of those being placed comes before j: slot holds what it had before. */
@@ -629,6 +630,133 @@ static int is_free(const sbv_placer *p, const sbv_rect *view, float x, float y, 
     return 1;
 }
 
+int sbv_lines_begin(sbv_placer *p, sbv_rect view, double at_x, double at_y)
+{
+    int w = (int)(view.w / SBV_CELL) + 2, h = (int)(view.h / SBV_CELL) + 2;
+    void *v = p->line;
+    p->line_w = p->line_h = 0;
+    if (!(view.w > 0.0f) || !(view.h > 0.0f) || w > 8192 || h > 8192 || grow(&v, &p->line_cap, (size_t)w * (size_t)h, 1u) != 0)
+        return -1;
+    p->line = v;
+    memset(p->line, 0, (size_t)w * (size_t)h);
+    p->line_w = w;
+    p->line_h = h;
+    at_x = ((double)view.x - at_x) / (double)SBV_CELL;
+    at_y = ((double)view.y - at_y) / (double)SBV_CELL;
+    if (!(fabs(at_x) < 1e12 && fabs(at_y) < 1e12))
+        at_x = at_y = 0.0;
+    p->line_x = view.x - (float)(at_x - floor(at_x)) * SBV_CELL; /* the cells move with the map: the same ones are taken wherever it is */
+    p->line_y = view.y - (float)(at_y - floor(at_y)) * SBV_CELL;
+    return 0;
+}
+
+void sbv_lines_add(sbv_placer *p, double x0, double y0, double x1, double y1, double half, int flight)
+{
+    double lo_x = (double)p->line_x, lo_y = (double)p->line_y, hi_x = lo_x + (double)((float)p->line_w * SBV_CELL),
+           hi_y = lo_y + (double)((float)p->line_h * SBV_CELL), len, k, t0 = 0.0, t1 = 1.0, d[2], o[2], lo[2], hi[2];
+    int i, n;
+    if (p->line_w == 0 || !(fabs(x0) < 1e9 && fabs(y0) < 1e9 && fabs(x1) < 1e9 && fabs(y1) < 1e9))
+        return;
+    /* only the part in the view */
+    d[0] = x1 - x0, d[1] = y1 - y0, o[0] = x0, o[1] = y0;
+    lo[0] = lo_x - half, lo[1] = lo_y - half, hi[0] = hi_x + half, hi[1] = hi_y + half;
+    for (i = 0; i < 2; i++) {
+        double a, b;
+        if (fabs(d[i]) < 1e-9) {
+            if (o[i] < lo[i] || o[i] > hi[i])
+                return;
+            continue;
+        }
+        a = (lo[i] - o[i]) / d[i];
+        b = (hi[i] - o[i]) / d[i];
+        t0 = fmax(t0, fmin(a, b));
+        t1 = fmin(t1, fmax(a, b));
+    }
+    if (t0 > t1)
+        return;
+    len = hypot(d[0], d[1]) * (t1 - t0);
+    n = 1 + (int)(len / ((double)SBV_CELL * 0.7));
+    for (i = 0; i <= n; i++) {
+        double x, y;
+        int c[4], j, m;
+        k = t0 + (t1 - t0) * i / n;
+        x = x0 + d[0] * k - lo_x;
+        y = y0 + d[1] * k - lo_y;
+        c[0] = (int)floor((x - half) / (double)SBV_CELL);
+        c[1] = (int)floor((y - half) / (double)SBV_CELL);
+        c[2] = (int)floor((x + half) / (double)SBV_CELL);
+        c[3] = (int)floor((y + half) / (double)SBV_CELL);
+        for (m = c[1] < 0 ? 0 : c[1]; m <= c[3] && m < p->line_h; m++)
+            for (j = c[0] < 0 ? 0 : c[0]; j <= c[2] && j < p->line_w; j++)
+                p->line[(size_t)m * (size_t)p->line_w + (size_t)j] |= flight ? 1u : 2u;
+    }
+}
+
+int sbv_lines_in(const sbv_placer *p, sbv_rect r, int any)
+{
+    int x0, y0, x1, y1, x, y;
+    unsigned what = any ? 3u : 1u;
+    if (p->line_w == 0)
+        return 0;
+    x0 = (int)floorf((r.x - p->line_x) / SBV_CELL);
+    y0 = (int)floorf((r.y - p->line_y) / SBV_CELL);
+    x1 = (int)floorf((r.x + r.w - p->line_x) / SBV_CELL);
+    y1 = (int)floorf((r.y + r.h - p->line_y) / SBV_CELL);
+    x0 = x0 < 0 ? 0 : x0;
+    y0 = y0 < 0 ? 0 : y0;
+    x1 = x1 >= p->line_w ? p->line_w - 1 : x1;
+    y1 = y1 >= p->line_h ? p->line_h - 1 : y1;
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++)
+            if (p->line[(size_t)y * (size_t)p->line_w + (size_t)x] & what)
+                return 1;
+    return 0;
+}
+
+int sbv_is_free(const sbv_placer *p, sbv_rect view, sbv_rect r)
+{
+    return r.x >= view.x && r.y >= view.y && r.x + r.w <= view.x + view.w && r.y + r.h <= view.y + view.h &&
+           is_free(p, &view, r.x, r.y, r.w, r.h) && !sbv_lines_in(p, r, 0);
+}
+
+/* Label a in one of its sizes and places. */
+static sbv_rect rect_of(const sbv_label *a, int size, int slot)
+{
+    sbv_rect r;
+    r.x = size == 0 ? a->place[slot].x : a->less[size - 1].place[slot].x;
+    r.y = size == 0 ? a->place[slot].y : a->less[size - 1].place[slot].y;
+    r.w = size == 0 ? a->w : a->less[size - 1].w;
+    r.h = size == 0 ? a->h : a->less[size - 1].h;
+    return r;
+}
+
+/* May it be there? spare: with so much room around it. any: beside all lines. */
+static int fits(const sbv_placer *p, const sbv_rect *view, const sbv_label *a, int size, int slot, float spare, int any)
+{
+    sbv_rect r = rect_of(a, size, slot);
+    if (r.x < view->x || r.y < view->y || r.x + r.w > view->x + view->w || r.y + r.h > view->y + view->h)
+        return 0;
+    if (a->lines != SBV_LINES_ANY && sbv_lines_in(p, r, any))
+        return 0;
+    return is_free(p, view, r.x - spare, r.y - spare, r.w + 2.0f * spare, r.h + 2.0f * spare);
+}
+
+/* The first of its places that will do in one size: 1, or 0. */
+static int find_place(const sbv_placer *p, const sbv_rect *view, sbv_label *a, int size, float spare)
+{
+    int any, k;
+    for (any = a->lines == SBV_LINES_AVOID; any >= 0; any--)
+        for (k = 0; k < a->nplace; k++) {
+            int s = a->ordered ? a->order[k] : k;
+            if (s < a->nplace && fits(p, view, a, size, s, spare, any)) {
+                a->slot = s;
+                a->size = size;
+                return 1;
+            }
+        }
+    return 0;
+}
+
 /* All labels in their order. 0, or -1 (no memory). */
 static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view, const sbv_rect *keep, size_t nkeep)
 {
@@ -640,29 +768,31 @@ static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view
             return -1;
     for (i = 0; i < n; i++) {
         sbv_label *a = &l[p->order[i]];
-        int was = slot_before(p, a->key), k, got = a->fixed ? 0 : -1;
-        for (k = -1; k < a->nplace && got < 0; k++) {
-            int s = k < 0 ? was : k;
-            float m = k < 0 ? 0.0f : ROOM, x, y;
-            if (s < 0 || s >= a->nplace)
-                continue;
-            x = a->place[s].x;
-            y = a->place[s].y;
-            if (x < view->x || y < view->y || x + a->w > view->x + view->w || y + a->h > view->y + view->h)
-                continue;
-            if (is_free(p, view, x - m, y - m, a->w + 2.0f * m, a->h + 2.0f * m))
-                got = s;
+        const struct sbv_seen *was = seen_before(p, a->key);
+        int had = was != NULL && was->slot < a->nplace && was->size <= a->nless, k, got = a->fixed != 0;
+        a->slot = got ? 0 : -1;
+        a->size = 0;
+        /* more in it than before only with room to spare, else it would come and go; in the place that it has, if that will do */
+        for (k = 0; had && !got && k < was->size; k++) {
+            if (fits(p, view, a, k, was->slot, 3.0f * ROOM, 0)) {
+                a->slot = was->slot;
+                a->size = k;
+                got = 1;
+            } else
+                got = find_place(p, view, a, k, 3.0f * ROOM);
         }
-        if (got >= 0) {
-            sbv_rect r;
-            r.x = a->place[got].x;
-            r.y = a->place[got].y;
-            r.w = a->w;
-            r.h = a->h;
+        if (had && !got && fits(p, view, a, was->size, was->slot, 0.0f, 0)) {
+            a->slot = was->slot;
+            a->size = was->size;
+            got = 1;
+        }
+        for (k = 0; k <= a->nless && !got; k++)
+            got = find_place(p, view, a, k, ROOM);
+        if (got) {
+            sbv_rect r = rect_of(a, a->size, a->slot);
             if (take(p, view, &r) != 0)
                 return -1;
         }
-        a->slot = got;
     }
     return 0;
 }
@@ -676,7 +806,7 @@ void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_r
     bad = grow(&v, &p->order_cap, n, sizeof *p->order);
     p->order = v;
     for (i = 0; i < n && !bad; i++) {
-        l[i].slot = slot_before(p, l[i].key);
+        l[i].slot = seen_before(p, l[i].key) != NULL ? 0 : -1;
         p->order[i] = (uint32_t)i;
     }
     if (!bad) {
@@ -703,6 +833,7 @@ void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_r
     for (i = 0; i < n; i++)
         if (l[i].slot >= 0) {
             p->seen[p->nseen].key = l[i].key;
+            p->seen[p->nseen].size = (int8_t)l[i].size;
             p->seen[p->nseen++].slot = (int8_t)l[i].slot;
         }
     if (p->nseen > 1u)

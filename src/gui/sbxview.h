@@ -106,9 +106,13 @@ int sbv_triangulate(const sbv_xy *pt, size_t n, const size_t *ring, size_t nring
 /* Labels that never cover each other and do not flicker: the most important
  * first, each in the first of its places that is free. One that showed in the
  * last frame keeps its place as long as that is free; one that did not needs
- * a little more room than it covers, so nothing blinks at the edge of fitting. */
+ * a little more room than it covers, so nothing blinks at the edge of fitting.
+ * A label can say how it is with less in it (less): that comes when there is no
+ * room for all of it, and all of it again only when there is room to spare. */
 #define SBV_PLACES 9
 #define SBV_GRID 40
+#define SBV_LESS 2
+#define SBV_CELL 3.0f /* units: how exactly lines are known (sbv_lines_add) */
 typedef struct {
     uint64_t key; /* the same thing from one frame to the next */
     int prio;     /* higher first */
@@ -118,12 +122,28 @@ typedef struct {
         float x, y; /* the top left corner */
     } place[SBV_PLACES];
     int fixed;    /* not 0: at its first place whatever is there; the others go around it (give it the highest prio) */
+    int ordered;  /* the places are tried in this order, not as they are numbered: another order does not move a label that shows */
+    uint8_t order[SBV_PLACES];
+    int nless;    /* how many smaller ones there are, in the same places */
+    struct {
+        float w, h;
+        struct {
+            float x, y;
+        } place[SBV_PLACES];
+    } less[SBV_LESS];
+    int lines;    /* SBV_LINES_*: what it does about lines */
     int slot;     /* out: which one, or -1: no room */
+    int size;     /* out: 0 all of it, 1.. less[size - 1] */
 } sbv_label;
+enum {
+    SBV_LINES_NEVER = 0, /* never on a line of a flight; other lines do not matter */
+    SBV_LINES_AVOID,     /* that, and beside other lines if there is such a place */
+    SBV_LINES_ANY        /* it does not mind */
+};
 typedef struct {
     struct sbv_seen {
         uint64_t key;
-        int8_t slot;
+        int8_t slot, size;
     } *seen;      /* by key */
     size_t nseen, cap;
     uint32_t *order;
@@ -135,11 +155,26 @@ typedef struct {
     } *cell;
     size_t ncell, cell_cap;
     int32_t head[SBV_GRID][SBV_GRID];
+    /* where lines are: a cell of SBV_CELL units each */
+    uint8_t *line;
+    size_t line_cap;
+    int line_w, line_h; /* 0: none were given */
+    float line_x, line_y;
 } sbv_placer;
 void sbv_placer_init(sbv_placer *p);
 void sbv_placer_free(sbv_placer *p);
 /* view: labels stay whole inside it. keep: what they must not cover either. A
  * place that cannot be used now is one outside the view, so that the others keep their numbers. */
 void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_rect *keep, size_t nkeep);
+
+/* Lines that labels go beside, for the next sbv_place: first begin (they are all forgotten), then each piece, in the
+ * window. at_x, at_y: where some place of the map is in the window, always the same one; so labels stay while the map
+ * is moved. flight: of what an aircraft flies, no label is on it; else SBV_LINES_AVOID. */
+int sbv_lines_begin(sbv_placer *p, sbv_rect view, double at_x, double at_y); /* 0, or -1: no memory, then there are none */
+void sbv_lines_add(sbv_placer *p, double x0, double y0, double x1, double y1, double half, int flight);
+/* Is there one in this rectangle? any: also of the others. */
+int sbv_lines_in(const sbv_placer *p, sbv_rect r, int any);
+/* Is this free after sbv_place: of labels, what they keep off, and lines of flights? */
+int sbv_is_free(const sbv_placer *p, sbv_rect view, sbv_rect r);
 
 #endif

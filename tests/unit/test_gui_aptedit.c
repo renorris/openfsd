@@ -690,6 +690,8 @@ static void problems(void)
 static void route(void)
 {
     ape e;
+    ape_hit h;
+    double was;
     field(&e);
     T_ASSERT(ape_connect(&e, -1) >= 1);
     T_CASE("a way from a stand");
@@ -725,6 +727,27 @@ static void route(void)
     ape_route_update(&e);
     if (!e.route.ok)
         t_fail(__FILE__, __LINE__, "\"%s\": %s", e.route.path, e.route.err);
+    T_CASE("it ends where it is clicked, until it goes on");
+    ape_route_path(&e, "");
+    click(&e, ft(-800, -200), 0); /* A, half way */
+    ape_route_update(&e);
+    T_ASSERT(e.route.ok && strncmp(e.route.path, "A ", 2) == 0 && strchr(e.route.path, '/') != NULL);
+    T_ASSERT(e.route.r.npt > 0 && sbx_dist_ft(e.route.r.pt[e.route.r.npt - 1u], ft(-800, -200)) < 10.0);
+    was = e.route.r.length_ft;
+    T_CASE("what a click would make of it is seen before");
+    h = ape_hit_test(&e, ft(-400, 0), 20.0);
+    T_ASSERT(h.kind != APE_H_NONE && ape_route_try(&e, h.s, h.at) == 1);
+    T_ASSERT(e.route.next_r.length_ft > was && sbx_dist_ft(e.route.next_r.pt[e.route.next_r.npt - 1u], ft(-400, 0)) < 10.0);
+    T_ASSERT(strncmp(e.route.next, "A B ", 4) == 0 && strncmp(e.route.path, "A B", 3) != 0);
+    click(&e, ft(-400, 0), 0);
+    T_EQ_STR(e.route.path, e.route.next);
+    click(&e, ft(0, 1000), 0); /* the runway: names alone */
+    ape_route_update(&e);
+    T_ASSERT(e.route.ok && strchr(e.route.path, '/') == NULL && strncmp(e.route.path, "A B ", 4) == 0);
+    T_CASE("a point that was typed stays");
+    ape_route_path(&e, "a 53.42000/-6.27000");
+    ape_route_add(&e, find(&e, SBX_TAXIWAY, "B"), ft(-400, 0));
+    T_ASSERT(strncmp(e.route.path, "a 53.42000/-6.27000 B ", 22) == 0);
     ape_free(&e);
 }
 

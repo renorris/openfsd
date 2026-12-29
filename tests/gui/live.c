@@ -39,6 +39,7 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
 
 void desk_reset(void) { desk_retries = 0; }
 v2c *desk_client(void) { return session != NULL ? gs_client(session) : NULL; }
+uint32_t desk_net_ms(void) { return session != NULL ? gs_net_ms(session) : 0; }
 
 /* As sbxwin.c does before a frame. */
 void desk_step(sbw *w, int first)

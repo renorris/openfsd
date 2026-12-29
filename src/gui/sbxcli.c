@@ -26,6 +26,8 @@
 #include "gui/filelist.h"
 #include "gui/lineedit.h"
 #include "gui/model.h"
+#include "gui/navimport.h"
+#include "gui/navkeep.h"
 #include "gui/platform.h"
 #include "gui/sbxctl.h"
 #include "gui/sbxfiles.h"
@@ -34,6 +36,7 @@
 #include "gui/settings.h"
 #include "net/loop.h"
 #include "sweatbox/native.h"
+#include "sweatbox/navdata.h"
 #include "text/gui.h"
 
 enum { RC_OK = 0, RC_REFUSED = 1, RC_USAGE = 2, RC_NOT_IN = 3, RC_NO_NET = 4, RC_STOPPED = 130 };
@@ -99,6 +102,8 @@ typedef struct {
     int help;
     char line[V2_SBX_LINE_MAX + 1];
     st_do d;
+    nvi *imp;                /* put, use: navigation data that is read (importing) */
+    int importing;           /* IMP_* */
     long long until;         /* wait */
     long long news;          /* until then something just done may still have to become known */
     uint64_t sel;            /* the aircraft chosen */
@@ -123,6 +128,8 @@ typedef struct {
 } cli;
 
 #define D_COMMAND 100
+
+enum { IMP_NONE = 0, IMP_READ /* the files */, IMP_CUT /* what is around the airport */ };
 
 /* ---- saying ----------------------------------------------------------------------------- */
 
@@ -490,8 +497,7 @@ static void look(cli *c)
 
 static int word_is(const char *line, const char *word)
 {
-    size_t n = strcspn(line, " \t");
-    const sbx_cmd *k = sbx_cmd_find(line, n);
+    const sbx_cmd *k = sbx_cmd_read(line, 0, NULL);
     return k != NULL && strcmp(k->name, word) == 0;
 }
 
@@ -528,7 +534,8 @@ static void done(cli *c)
     char err[800], z[800];
     if (c->doing == ST_USE) {
         c->doing = D_COMMAND;
-        (void)join(c->line, sizeof c->line, c->d.kind == V2_SBX_F_AIRPORT ? "airport " : "scenario ", c->d.b, "");
+        (void)join(c->line, sizeof c->line, c->d.kind == V2_SBX_F_AIRPORT ? "airport "
+                                                  : c->d.kind == V2_SBX_F_NAVDATA ? "navdata " : "scenario ", c->d.b, "");
         c->cmd = sbxc_command(c->x, gs_client(c->s), 0, c->line, loop_now_ms());
         if (c->cmd == 0)
             failed(c, T(gui_terminal_connection_lost));
@@ -544,10 +551,10 @@ static void done(cli *c)
             failed(c, T(gui_terminal_file_did_not_come));
             return;
         }
-        buf_init(&b, SBX_FILE_MAX * 4u);
+        buf_init(&b, V2_SBX_NAVDATA_MAX);
         sbx_issues_init(&lost);
         read_airport(c);
-        if (c->d.kind != V2_SBX_F_SAVED && fl_ext(c->d.b, ".apt .air") > 0)
+        if (c->d.kind != V2_SBX_F_SAVED && c->d.kind != V2_SBX_F_NAVDATA && fl_ext(c->d.b, ".apt .air") > 0)
             rc = sbf_as(slice_make(data, n), c->d.b, c->have_apt ? &c->apt : NULL, &b, &lost, err, sizeof err);
         else
             buf_put(&b, data, n);
@@ -686,24 +693,154 @@ static int matching(const cli *c)
     return 0;
 }
 
+/* What goes to the server for a file's bytes: its kind, or 0 with a reason. */
+static int kind_of(slice text, const char *path, char *err, size_t cap)
+{
+    sbx_format f = sbx_format_of(text);
+    if (sbx_nav_is_file(text))
+        return V2_SBX_F_NAVDATA;
+    if (f != SBX_FMT_UNKNOWN && text.n > SBX_FILE_MAX)
+        (void)text_snprintf(err, cap, T(gui_sweatbox_file_too_large), path);
+    else if (f == SBX_FMT_AIRPORT || f == SBX_FMT_APT)
+        return V2_SBX_F_AIRPORT;
+    else if (f != SBX_FMT_UNKNOWN)
+        return V2_SBX_F_SCENARIO;
+    else
+        app_copy(err, cap, T(gui_terminal_file_put_neither));
+    return 0;
+}
+
+static void no_entry(void *ud, const char *name, int is_dir, uint64_t size, int64_t mtime)
+{
+    (void)ud;
+    (void)name;
+    (void)is_dir;
+    (void)size;
+    (void)mtime;
+}
+
+/* Is it something that navigation data can only be made of: a folder, a zip, or a file too large to be sent as it is? */
+static int foreign(const char *path)
+{
+    uint64_t size = 0;
+    return fl_ext(path, ".zip") > 0 || (plat_exists(path, &size) && size > V2_SBX_NAVDATA_MAX) || plat_list(path, no_entry, NULL) == 0;
+}
+
+/* put and use with the data of another program: step() goes on with it. */
+static void begin_import(cli *c)
+{
+    const v2_sbx_session *s = sbxc_current(c->x);
+    if (c->v->server.max_navdata == 0)
+        failed(c, T(gui_terminal_file_no_navdata_there));
+    else if ((s == NULL || s->icao[0] == '\0') && loop_now_ms() >= c->news)
+        failed(c, T(gui_terminal_file_navdata_no_airport));
+    else if (c->imp == NULL && (c->imp = nvi_new()) == NULL)
+        failed(c, T(gui_terminal_no_memory));
+    else {
+        nvi_open(c->imp, c->d.a);
+        c->importing = IMP_READ;
+        tell(c, T(gui_terminal_file_navdata_reading));
+    }
+}
+
+/* A line beside the answer: people see it, --json has it as an event. */
+static void note(cli *c, const char *z)
+{
+    if (c->json) {
+        buf b;
+        buf_init(&b, 4096);
+        st_json_note(&b, "note", z);
+        put(c, PLAT_TERM_OUT, &b);
+    } else
+        put_text(c, PLAT_TERM_OUT, z);
+}
+
+/* The files are read, or the airport's part is cut out. 1: something is different now. */
+static int go_on_importing(cli *c)
+{
+    const v2_sbx_session *s = sbxc_current(c->x);
+    const nvi_result *r;
+    char z[400];
+    size_t i;
+    (void)nvi_poll(c->imp);
+    if (c->importing == IMP_READ) {
+        if (nvi_state(c->imp) == NVI_READING)
+            return 0;
+        if (nvi_state(c->imp) != NVI_READY) {
+            app_copy(z, sizeof z, nvi_why(c->imp));
+            c->importing = IMP_NONE;
+            failed(c, z);
+            return 1;
+        }
+        if (loop_now_ms() < c->news) /* the command before may have loaded another airport: that comes after its answer */
+            return 0;
+        if (s == NULL || s->icao[0] == '\0') { /* gone meanwhile */
+            c->importing = IMP_NONE;
+            failed(c, T(gui_terminal_file_navdata_no_airport));
+            return 1;
+        }
+        read_airport(c);
+        nvi_make(c->imp, s->icao, c->have_apt ? &c->apt : NULL);
+        c->importing = IMP_CUT;
+        return 1;
+    }
+    if (nvi_busy(c->imp))
+        return 0;
+    c->importing = IMP_NONE;
+    r = nvi_made(c->imp);
+    if (r == NULL || r->nav == NULL) {
+        failed(c, r != NULL ? r->why : T(gui_terminal_no_memory));
+        return 1;
+    }
+    for (i = 0; i < r->notes.n; i++)
+        note(c, r->notes.v[i].text);
+    if (r->about.cycle[0] != '\0') {
+        (void)text_snprintf(z, sizeof z, T(gui_terminal_file_navdata_cycle), r->about.icao, r->about.cycle);
+        note(c, z);
+    }
+    note(c, T(gui_terminal_file_navdata_private));
+    if (c->d.b[0] == '\0') {
+        char name[24];
+        nvk_name(&r->about, name);
+        app_copy(c->d.b, sizeof c->d.b, name);
+    }
+    c->d.kind = V2_SBX_F_NAVDATA;
+    if (r->file.len > c->v->server.max_navdata)
+        failed(c, T(gui_sweatbox_navdata_too_large));
+    else if ((c->cmd = sbxc_upload(c->x, gs_client(c->s), c->d.kind, c->d.b, (const char *)r->file.p, r->file.len, loop_now_ms())) == 0)
+        failed(c, T(gui_terminal_not_sent));
+    return 1;
+}
+
 /* Whether a file is on the server only the server says: the list here is as old as its last news, and the answer to
  * the command before may be younger. */
 static void begin_put(cli *c)
 {
     char err[1000];
-    sbx_format f;
     buf b;
-    buf_init(&b, SBX_FILE_MAX);
+    if (foreign(c->d.a)) {
+        begin_import(c);
+        return;
+    }
+    buf_init(&b, V2_SBX_NAVDATA_MAX);
     if (sbf_read(c->d.a, &b, err, sizeof err) != 0) {
         buf_free(&b);
         failed(c, err);
         return;
     }
-    f = sbx_format_of(buf_slice(&b));
-    c->d.kind = f == SBX_FMT_AIRPORT || f == SBX_FMT_APT ? V2_SBX_F_AIRPORT : f != SBX_FMT_UNKNOWN ? V2_SBX_F_SCENARIO : 0;
+    if (!sbx_nav_is_file(buf_slice(&b)) && sbx_format_of(buf_slice(&b)) == SBX_FMT_UNKNOWN && fl_ext(c->d.a, ".dat .txt .pc") > 0) {
+        buf_free(&b);
+        begin_import(c); /* a small file with ARINC 424 records, or one of X-Plane's */
+        return;
+    }
+    c->d.kind = kind_of(buf_slice(&b), c->d.a, err, sizeof err);
+    if (c->d.kind == V2_SBX_F_NAVDATA && c->v->server.max_navdata == 0) {
+        c->d.kind = 0;
+        app_copy(err, sizeof err, T(gui_terminal_file_no_navdata_there));
+    }
     if (c->d.kind == 0) {
         buf_free(&b);
-        failed(c, T(gui_terminal_file_put_neither));
+        failed(c, err);
         return;
     }
     if (c->d.b[0] == '\0')
@@ -717,9 +854,14 @@ static void begin_put(cli *c)
 static void begin_get(cli *c)
 {
     char err[1000];
+    if (c->d.kind == V2_SBX_F_NAVDATA && c->v->server.max_navdata == 0) {
+        failed(c, T(gui_terminal_file_no_navdata_there));
+        return;
+    }
     if (c->d.b[0] == '\0') { /* a name that was not chosen by hand never takes a file's place */
         (void)join(c->d.b, sizeof c->d.b, c->d.a, c->d.kind == V2_SBX_F_AIRPORT ? SBX_AIRPORT_EXT
-                                          : c->d.kind == V2_SBX_F_SCENARIO ? SBX_SCENARIO_EXT : ".saved.json", "");
+                                          : c->d.kind == V2_SBX_F_SCENARIO ? SBX_SCENARIO_EXT
+                                          : c->d.kind == V2_SBX_F_NAVDATA ? SBX_NAV_EXT : ".saved.json", "");
         if (plat_exists(c->d.b, NULL)) {
             (void)text_snprintf(err, sizeof err, T(gui_terminal_file_exists), c->d.b);
             failed(c, err);
@@ -833,6 +975,8 @@ static int step(cli *c)
     int r, word;
     if (c->over || c->cmd != 0)
         return 0; /* hear() goes on with it */
+    if (c->importing != IMP_NONE)
+        return go_on_importing(c);
     if (c->doing == ST_WAIT) {
         if (c->d.a[0] != '\0' && c->v->state == SBXC_READY && matching(c) != c->d.none)
             c->doing = -1;
@@ -861,7 +1005,7 @@ static int step(cli *c)
         failed(c, err);
         return 1;
     }
-    word = r == 1 ? st_word_find(c->line, strcspn(c->line, " \t")) : -1;
+    word = r == 1 ? st_line_word(c->line) : -1;
     if (word >= 0 && word != ST_PUT && word != ST_USE && word != ST_GET && strcmp(to, c->sel_cs) == 0) {
         own(c);
         return 1;
@@ -909,7 +1053,7 @@ static int step(cli *c)
         const char *w = c->line + strcspn(c->line, " \t");
         w += strspn(w, " \t");
         r = st_word_find(w, strlen(w));
-        if (r >= 0) {
+        if (r >= 0 && !word_is(w, "exit")) { /* that is a command for an aircraft too */
             const st_word *o = st_word_at(r);
             char how[200];
             c->doing = -1;
@@ -1013,6 +1157,8 @@ static void complete(cli *c)
     x.apt = c->have_apt ? &c->apt : NULL;
     x.v = c->v;
     x.mine = c->sel_cs;
+    x.nav = NULL;
+    x.fms = c->sel != 0 ? sbxc_fms(c->x, c->sel) : NULL;
     st_complete(c->e.line, c->e.cur, &x, &h, &file);
     c->dirty = 1;
     if (file >= 0) {
@@ -1115,6 +1261,9 @@ static void stop_it(cli *c)
     c->doing = -1;
     c->cmd = 0;
     c->help = 0;
+    if (c->importing != IMP_NONE)
+        nvi_stop(c->imp);
+    c->importing = IMP_NONE;
     if (was)
         tell(c, T(gui_terminal_stopped));
 }
@@ -1717,6 +1866,7 @@ static int all(cli *c, int n, char **a)
     c->x = sbxc_new();
     if (c->m == NULL || c->x == NULL)
         return wrong(c, "%s", T(gui_sweatbox_start_no_memory));
+    sbxc_want(c->x, NULL, SBXC_NAV_FILES, 0);
     c->v = sbxc_get(c->x);
     return session(c);
 }
@@ -1749,6 +1899,7 @@ int sbxcli_run(int n, char **a)
     }
     plat_term_close();
     drop(&c, 1);
+    nvi_free(c.imp);
     if (c.have_apt)
         sbx_apt_free(&c.apt);
     if (c.x != NULL)

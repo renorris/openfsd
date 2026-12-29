@@ -38,6 +38,9 @@ void bn_frame_s(double s);        /* the time between frames, 1/60 at first: a s
 /* One frame of nothing but this canvas, over all of the window. */
 struct sbc;
 void bn_canvas(struct sbc *c);
+void bn_canvas_with(struct sbc *c, void (*draw)(struct sbc *c)); /* and what this puts on it */
+/* How wide a white line is that crosses this column between y0 and y1, of the last frame, nothing else being there. */
+double bn_ink(float x, float y0, float y1);
 /* A picture of the last frame. 0 or -1. */
 int bn_shot(const char *path);
 

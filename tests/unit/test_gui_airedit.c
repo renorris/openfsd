@@ -544,10 +544,12 @@ static void places(void)
     REFUSED(&e, 0, AED_C_PLACE, "final 27");
     REFUSED(&e, 0, AED_C_PLACE, "final 27 500");
     REFUSED(&e, 0, AED_C_PLACE, "radial 400 5");
+    REFUSED(&e, 0, AED_C_PLACE, "fix");
     REFUSED(&e, 0, AED_C_PLACE, "over there");
     T_CASE("what it says is what it reads");
     {
         static const char *const words[] = {"final 9 12.5 NM", "final 27 8 NM 3000 ft 180 kt", "radial 45 10 NM 4000 ft 120 kt",
+                                            "fix LUMIX", "fix LUMIX 5 NM 9000 ft 250 kt",
                                             "53.40000 -6.20000 2000 ft 110 kt 45\xc2\xb0", "G1"};
         size_t i;
         for (i = 0; i < sizeof words / sizeof words[0]; i++) {

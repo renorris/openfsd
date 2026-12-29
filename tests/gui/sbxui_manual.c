@@ -232,7 +232,7 @@ static void stuck(const sbx_apt *a, const sbx_air *air)
     click_beside("EIDEF", 150.0, 150.0);
     click_beside("EIDEF", 190.0, 420.0);
     click_beside("EIDEF", 215.0, 800.0);
-    CHECK(tab()->route.nclick == 3 && tab()->planned == 1);
+    CHECK(tab()->route.n == 3 && tab()->planned == 1);
     CHECK(bn_sees(T(gui_sweatbox_control_way_keys_points)));
     printf("the lesson: %s\n", tab()->line);
     aside();

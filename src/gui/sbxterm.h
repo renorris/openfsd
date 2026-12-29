@@ -24,6 +24,8 @@ typedef struct {
 } st_word;
 const st_word *st_word_at(int i);         /* 0..ST_WORDS-1 */
 int st_word_find(const char *s, size_t n); /* ST_*, or -1. ASCII case ignored */
+/* The one a line begins with, or -1. "exit" ends the terminal, but "exit E6" is for an aircraft. */
+int st_line_word(const char *line);
 
 typedef struct {
     int word;                /* ST_* */

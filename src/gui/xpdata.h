@@ -24,6 +24,10 @@
  * version first: from the lists X-Plane's installer keeps, and in the usual
  * places. fn gets each file once. */
 void xpd_find(void (*fn)(void *ud, const char *path), void *ud);
+/* The directories where that looks for an X-Plane, 12 first. One can come twice, and there may be nothing there. */
+void xpd_places(void (*fn)(void *ud, const char *root), void *ud);
+/* A file's size and when it was last changed. 0, or -1: it is not there. */
+int xpd_look_at(const char *path, uint64_t *size, int64_t *time);
 
 typedef struct xpd xpd;
 xpd *xpd_new(const char *dir); /* where the list is kept, "": nowhere. NULL: no memory */

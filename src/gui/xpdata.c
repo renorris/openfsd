@@ -80,8 +80,9 @@ typedef struct {
 } finder;
 
 /* The apt.dat of an X-Plane in this directory, if it is one. */
-static void look_in(finder *f, const char *root)
+static void look_in(void *ud, const char *root)
 {
+    finder *f = ud;
     size_t i;
     int k, win = plat_is_windows();
     for (i = 0; i < sizeof IN_XPLANE / sizeof IN_XPLANE[0]; i++) {
@@ -101,7 +102,7 @@ static void look_in(finder *f, const char *root)
 
 /* Where the installer writes down what it installed: a directory on each line,
  * also of those that are gone by now. */
-static void look_in_list(finder *f, const char *file)
+static void look_in_list(const char *file, void (*fn)(void *ud, const char *root), void *ud)
 {
     buf b;
     size_t i = 0;
@@ -116,12 +117,23 @@ static void look_in_list(finder *f, const char *file)
             root[n] = '\0';
             i++;
             if (n > 0)
-                look_in(f, root);
+                fn(ud, root);
         }
     buf_free(&b);
 }
 
 void xpd_find(void (*fn)(void *ud, const char *path), void *ud)
+{
+    finder *f = calloc(1, sizeof *f);
+    if (f == NULL)
+        return;
+    f->fn = fn;
+    f->ud = ud;
+    xpd_places(look_in, f);
+    free(f);
+}
+
+void xpd_places(void (*fn)(void *ud, const char *root), void *ud)
 {
     static const struct {
         const char *env, *in;
@@ -137,26 +149,20 @@ void xpd_find(void (*fn)(void *ud, const char *path), void *ud)
         {"HOME", "Library/Preferences/x-plane_install_11.txt", 1}, {"HOME", ".x-plane/x-plane_install_11.txt", 1},
         {"LOCALAPPDATA", "x-plane_install_11.txt", 1},
     };
-    finder *f = calloc(1, sizeof *f);
     char base[FL_PATH], path[FL_PATH];
     size_t i;
     int win = plat_is_windows();
-    if (f == NULL)
-        return;
-    f->fn = fn;
-    f->ud = ud;
     for (i = 0; i < sizeof AT / sizeof AT[0]; i++) {
         if (plat_env(AT[i].env, base, sizeof base) != 0 || !fl_absolute(base, win) || fl_join(base, AT[i].in, win, path, sizeof path) != 0)
             continue;
         if (AT[i].list)
-            look_in_list(f, path);
+            look_in_list(path, fn, ud);
         else
-            look_in(f, path);
+            fn(ud, path);
     }
     if (plat_reg_string("Software\\Valve\\Steam", "SteamPath", base, sizeof base) == 0 &&
         fl_join(base, "steamapps/common/X-Plane 12", win, path, sizeof path) == 0)
-        look_in(f, path);
-    free(f);
+        fn(ud, path);
 }
 
 /* ---- the thread ----------------------------------------------------------------------------- */
@@ -178,8 +184,7 @@ static void stat_one(void *ud, const char *name, int is_dir, uint64_t size, int6
     s->found = 1;
 }
 
-/* Its size and when it was last changed. 0, or -1: it is not there. */
-static int look_at(const char *path, uint64_t *size, int64_t *time)
+int xpd_look_at(const char *path, uint64_t *size, int64_t *time)
 {
     char dir[FL_PATH];
     stat_of s;
@@ -239,7 +244,7 @@ static aptdat_index *list_file(xpd *x, const open_order *o, uint64_t *size, int6
     size_t n;
     int bad = 0, stop = 0;
     why[0] = name[0] = '\0';
-    if (look_at(o->path, size, time) != 0) {
+    if (xpd_look_at(o->path, size, time) != 0) {
         gw_copy(why, XPD_WHY, T(gui_xplane_why_gone));
         return NULL;
     }
@@ -305,7 +310,7 @@ static xpd_result *read_airport(const pick_order *o, int *stale)
     sbx_apt_init(&r->apt);
     sbx_issues_init(&r->notes);
     r->how = o->how;
-    if (look_at(o->path, &size, &time) != 0)
+    if (xpd_look_at(o->path, &size, &time) != 0)
         gw_copy(r->why, sizeof r->why, T(gui_xplane_why_gone));
     else if (size != o->file_size || time != o->file_time) {
         *stale = 1;

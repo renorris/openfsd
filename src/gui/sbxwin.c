@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "app/keys.h"
 #include "core/log.h"
@@ -63,6 +64,12 @@ static long long clock_ms(void *ud)
 {
     (void)ud;
     return (long long)(gb_time() * 1000.0);
+}
+
+static long long utc_s(void *ud)
+{
+    (void)ud;
+    return (long long)time(NULL);
 }
 
 static void on_device(void *ud, int registered)
@@ -146,6 +153,7 @@ static void tell(sbxwin *w)
         l.name = w->title[0] ? w->title : w->m->st.network;
         l.label = w->label;
         l.c = w->s != NULL ? gs_client(w->s) : NULL;
+        l.net_ms = w->s != NULL ? gs_net_ms(w->s) : 0;
     }
     sbw_link_set(w->w, &l);
 }
@@ -308,8 +316,10 @@ int sbxwin_run(const gopts *o)
     if (rc != 0)
         goto out;
     h.clock_ms = clock_ms;
+    h.utc_s = utc_s;
     h.retry = on_retry;
     h.ud = &w;
+    h.cid = w.cid;
     conf[0] = '\0';
     if (o->have_dir) {
         (void)plat_mkdir(o->dir);

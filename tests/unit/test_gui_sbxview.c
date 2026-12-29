@@ -326,6 +326,93 @@ static void test_fixed(void)
     sbv_placer_free(&p);
 }
 
+/* A chart: a flight goes through the view and turns, other lines cross it, a name with limits belongs to each of its fixes.
+ * They are spread over so many units: with room for everything, and so close that something has to go. */
+static void beside_lines(double wide, int tight)
+{
+    enum { FIXES = 24, FRAMES = 300 };
+    sbv_placer p;
+    sbv_label l[FIXES];
+    sbv_rect view = {0, 0, 900, 700};
+    double x[FIXES], y[FIXES];
+    int frame, i, k, on_flight = 0, over = 0, shown = 0, whole = 0, moved = 0, was[FIXES], size[FIXES];
+    sbv_placer_init(&p);
+    rnd = 5;
+    for (i = 0; i < FIXES; i++) {
+        x[i] = 60 + wide * i / (FIXES - 1);
+        y[i] = 350 + 200 * sin(i * 0.9) + 40 * r01();
+        was[i] = -2;
+        size[i] = 0;
+    }
+    for (frame = 0; frame < FRAMES; frame++) {
+        double dx = frame * 0.13, dy = 0.05 * frame; /* the map is moved slowly */
+        T_EQ_INT(sbv_lines_begin(&p, view, dx, dy), 0);
+        for (i = 0; i + 1 < FIXES; i++)
+            sbv_lines_add(&p, x[i] + dx, y[i] + dy, x[i + 1] + dx, y[i + 1] + dy, 2.0, 1);
+        for (i = 0; i < 6; i++)
+            sbv_lines_add(&p, 150.0 * i + dx, 0, 150.0 * i + 90 + dx, 700, 1.0, 0);
+        for (i = 0; i < FIXES; i++) {
+            label(&l[i], (uint64_t)i + 1, 100 - i, (float)(x[i] + dx), (float)(y[i] + dy));
+            l[i].h = 36;
+            for (k = 0; k < 4; k++)
+                l[i].place[k].y = (float)(y[i] + dy) + (k & 2 ? 4.0f : -40.0f);
+            l[i].nless = 1;
+            l[i].less[0].w = 40;
+            l[i].less[0].h = 12;
+            for (k = 0; k < 4; k++) {
+                l[i].less[0].place[k].x = l[i].place[k].x;
+                l[i].less[0].place[k].y = (float)(y[i] + dy) + (k & 2 ? 4.0f : -16.0f);
+            }
+            l[i].ordered = 1;
+            for (k = 0; k < 4; k++)
+                l[i].order[k] = (uint8_t)((k + i) % 4);
+            l[i].lines = i % 3 == 0 ? SBV_LINES_AVOID : SBV_LINES_NEVER;
+        }
+        sbv_place(&p, l, FIXES, view, NULL, 0);
+        for (i = 0; i < FIXES; i++) {
+            sbv_rect r;
+            if (l[i].slot < 0) {
+                was[i] = -1;
+                continue;
+            }
+            r.x = l[i].size ? l[i].less[0].place[l[i].slot].x : l[i].place[l[i].slot].x;
+            r.y = l[i].size ? l[i].less[0].place[l[i].slot].y : l[i].place[l[i].slot].y;
+            r.w = 40;
+            r.h = l[i].size ? 12.0f : 36.0f;
+            shown++;
+            whole += l[i].size == 0;
+            for (k = 0; k + 1 < FIXES; k++)
+                on_flight += sbv_band_meets(x[k] + dx, y[k] + dy, x[k + 1] + dx, y[k + 1] + dy, 0.5, r);
+            for (k = 0; k < i; k++)
+                if (l[k].slot >= 0) {
+                    float ox = l[k].size ? l[k].less[0].place[l[k].slot].x : l[k].place[l[k].slot].x, oy = l[k].size ? l[k].less[0].place[l[k].slot].y : l[k].place[l[k].slot].y,
+                          oh = l[k].size ? 12.0f : 36.0f;
+                    over += r.x < ox + 40 && r.x + 40 > ox && r.y < oy + oh && r.y + r.h > oy;
+                }
+            if (was[i] != -2 && (was[i] != l[i].slot || size[i] != l[i].size))
+                moved++;
+            was[i] = l[i].slot;
+            size[i] = l[i].size;
+        }
+    }
+    T_EQ_INT(on_flight, 0);
+    T_EQ_INT(over, 0);
+    if (getenv("OPENFSD_TEST_TIMES") != NULL)
+        printf("sbxview: %d of %d names, %d whole, %d moves\n", shown, FRAMES * FIXES, whole, moved);
+    if (tight)
+        T_ASSERT(whole > 0 && whole < shown && shown < FRAMES * FIXES); /* limits go first, then names */
+    else
+        T_ASSERT(shown > FRAMES * FIXES * 9 / 10 && whole == shown);
+    T_ASSERT(moved < FRAMES / 6); /* and they stay where they are */
+    sbv_placer_free(&p);
+}
+
+static void test_beside_lines(void)
+{
+    beside_lines(780.0, 0);
+    beside_lines(240.0, 1);
+}
+
 static void test_bands(void)
 {
     sbv_rect r = {100, 100, 40, 12};
@@ -352,6 +439,8 @@ void suite_gui_sbxview(void)
     test_labels();
     T_CASE("sbxview: a label that stays");
     test_fixed();
+    T_CASE("sbxview: names beside lines");
+    test_beside_lines();
     T_CASE("sbxview: bands");
     test_bands();
 }

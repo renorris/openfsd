@@ -644,7 +644,7 @@ static void forget(ape *e) /* what belongs to the document, not the tools */
     e->ncross = 0;
     e->crossed = 0;
     e->checked = 0;
-    e->route.rev = 0;
+    e->route.rev = e->route.next_rev = 0;
 }
 
 void ape_init(ape *e)
@@ -674,6 +674,7 @@ void ape_free(ape *e)
     state_free(&e->now);
     sbx_issues_free(&e->issues);
     sbx_route_free(&e->route.r);
+    sbx_route_free(&e->route.next_r);
     free(e->past);
     free(e->future);
     free(e->held);
@@ -3011,6 +3012,7 @@ int ape_connect(ape *e, int s)
 void ape_route_clear(ape *e)
 {
     sbx_route_free(&e->route.r);
+    sbx_route_free(&e->route.next_r);
     memset(&e->route, 0, sizeof e->route);
 }
 
@@ -3022,7 +3024,7 @@ int ape_route_from(ape *e, const char *parking)
     e->route.have_start = 1;
     e->route.start = e->now.d.s[s].pt[0];
     put(e->route.from, sizeof e->route.from, e->now.d.s[s].name, NULL, NULL);
-    e->route.rev = 0;
+    e->route.rev = e->route.next_rev = 0;
     return 0;
 }
 
@@ -3031,7 +3033,7 @@ void ape_route_at(ape *e, sbx_pt at)
     e->route.have_start = 1;
     e->route.start = at;
     e->route.from[0] = '\0';
-    e->route.rev = 0;
+    e->route.rev = e->route.next_rev = 0;
 }
 
 void ape_route_path(ape *e, const char *path)
@@ -3040,38 +3042,78 @@ void ape_route_path(ape *e, const char *path)
         return;
     put(e->route.path, sizeof e->route.path, path, NULL, NULL);
     e->route.rev = 0;
+    e->route.end = 0;
+}
+
+/* The path with that surface at its end, into z: where its last place begins, 0: it has none; -1: nothing to add. */
+static int longer_path(const ape *e, int s, sbx_pt at, char *z, size_t cap)
+{
+    const ape_route *r = &e->route;
+    const sbx_surface *f;
+    const char *name, *last;
+    size_t n = r->end > 0 ? r->end : strlen(r->path);
+    char point[48];
+    gm_str o;
+    if (s < 0 || (size_t)s >= e->now.d.ns)
+        return -1;
+    f = &e->now.d.s[s];
+    name = f->name;
+    if (f->kind == SBX_HOLD)
+        return -1;
+    if (f->kind == SBX_RUNWAY && sbx_dist_ft(at, f->pt[f->npt - 1u]) < sbx_dist_ft(at, f->pt[0]))
+        name = f->name2; /* the end that was clicked */
+    while (n > 0 && r->path[n - 1u] == ' ')
+        n--;
+    point[0] = '\0';
+    if (f->kind == SBX_TAXIWAY) {
+        gm_str_init(&o, point, sizeof point);
+        gm_str_putc(&o, ' ');
+        gm_str_fixed(&o, at.lat, 5);
+        gm_str_putc(&o, '/');
+        gm_str_fixed(&o, at.lon, 5);
+    }
+    if (n + strlen(name) + strlen(point) + 2u > sizeof r->path)
+        return -1;
+    gm_str_init(&o, z, cap);
+    gm_str_putn(&o, r->path, n);
+    last = strrchr(z, ' ');
+    last = last != NULL ? last + 1 : z;
+    if (!same_name(last, name)) {
+        if (n > 0)
+            gm_str_putc(&o, ' ');
+        gm_str_puts(&o, name);
+    } else if (point[0] == '\0')
+        return -1;
+    n = strlen(z);
+    gm_str_puts(&o, point);
+    return point[0] != '\0' ? (int)n : 0;
 }
 
 void ape_route_add(ape *e, int s, sbx_pt at)
 {
-    const sbx_surface *f;
-    const char *name, *last;
-    size_t n = strlen(e->route.path);
-    if (s < 0 || (size_t)s >= e->now.d.ns)
+    char all[sizeof e->route.path];
+    int end = longer_path(e, s, at, all, sizeof all);
+    if (end < 0)
         return;
-    f = &e->now.d.s[s];
-    name = f->name;
-    if (f->kind == SBX_HOLD)
-        return;
-    if (f->kind == SBX_RUNWAY && sbx_dist_ft(at, f->pt[f->npt - 1u]) < sbx_dist_ft(at, f->pt[0]))
-        name = f->name2; /* the end that was clicked */
-    while (n > 0 && e->route.path[n - 1u] == ' ')
-        e->route.path[--n] = '\0';
-    last = strrchr(e->route.path, ' ');
-    last = last != NULL ? last + 1 : e->route.path;
-    if (same_name(last, name) || n + strlen(name) + 2u > sizeof e->route.path)
-        return;
-    {
-        gm_str z;
-        char all[sizeof e->route.path];
-        gm_str_init(&z, all, sizeof all);
-        gm_str_puts(&z, e->route.path);
-        if (n > 0)
-            gm_str_putc(&z, ' ');
-        gm_str_puts(&z, name);
-        memcpy(e->route.path, all, sizeof all);
-    }
+    memcpy(e->route.path, all, sizeof all);
+    e->route.end = (size_t)end;
     e->route.rev = 0;
+}
+
+int ape_route_try(ape *e, int s, sbx_pt at)
+{
+    ape_route *r = &e->route;
+    char all[sizeof r->path], err[APE_WHY];
+    if (!r->have_start || longer_path(e, s, at, all, sizeof all) < 0)
+        return 0;
+    if (r->next_rev == e->now.rev && strcmp(all, r->next) == 0)
+        return r->next_ok;
+    memcpy(r->next, all, sizeof all);
+    r->next_rev = e->now.rev;
+    sbx_route_free(&r->next_r);
+    memset(&r->next_r, 0, sizeof r->next_r);
+    r->next_ok = sbx_route_plan(&e->now.d, r->start, NULL, 0, all, &r->next_r, text_lang_now, err, sizeof err) == 0;
+    return r->next_ok;
 }
 
 void ape_route_update(ape *e)

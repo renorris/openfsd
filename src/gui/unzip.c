@@ -1,11 +1,12 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Stored zip entries, in memory (unzip.h). */
+/* Zip files (unzip.h). */
 #include "gui/unzip.h"
 
 #include <string.h>
 
+#include "gui/inflate.h"
 #include "text/gui.h"
 
 #define SIG_LOCAL 0x04034b50u
@@ -20,13 +21,15 @@ static uint32_t le32(const uint8_t *p)
 
 uint32_t guz_crc32(const uint8_t *p, size_t n)
 {
+    static const uint32_t half[16] = { /* four bits at a time */
+        0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu, 0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+        0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu, 0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu};
     uint32_t c = 0xffffffffu;
     size_t i;
-    int k;
     for (i = 0; i < n; i++) {
         c ^= p[i];
-        for (k = 0; k < 8; k++)
-            c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        c = half[c & 15u] ^ (c >> 4);
+        c = half[c & 15u] ^ (c >> 4);
     }
     return c ^ 0xffffffffu;
 }
@@ -108,4 +111,99 @@ int guz_next(const uint8_t *zip, size_t n, size_t *off, guz_entry *e, text_ref *
     }
     *off = data + usize;
     return 1;
+}
+
+/* ---- a zip by its list ------------------------------------------------------------------- */
+
+int guz_end(const uint8_t *tail, size_t n, uint64_t size, uint32_t *off, uint32_t *len)
+{
+    size_t i;
+    if (n < 22u || size < n || size > 0xffffffffu)
+        return -1;
+    for (i = n - 22u + 1u; i-- > 0;) { /* behind it is only a comment, whose length it has */
+        const uint8_t *e = tail + i;
+        if (le32(e) != SIG_END || le16(e + 20) != n - i - 22u)
+            continue;
+        *len = le32(e + 12);
+        *off = le32(e + 16);
+        if (le16(e + 4) != 0 || le16(e + 6) != 0 || *off > size || *len > size - *off)
+            return -1;
+        return 0;
+    }
+    return -1;
+}
+
+int guz_list(const uint8_t *list, size_t n, size_t *at, guz_file *f)
+{
+    const uint8_t *h = list + *at;
+    size_t left = n - *at, whole;
+    memset(f, 0, sizeof *f);
+    if (left == 0)
+        return 0;
+    if (left < 46u || le32(h) != SIG_CENTRAL)
+        return left >= 4u && le32(h) == SIG_END ? 0 : -1;
+    f->nname = le16(h + 28);
+    whole = 46u + f->nname + le16(h + 30) + le16(h + 32);
+    if (whole > left)
+        return -1;
+    f->name = (const char *)h + 46;
+    f->encrypted = (le16(h + 8) & 1u) != 0;
+    f->method = le16(h + 10);
+    f->crc = le32(h + 16);
+    f->csize = le32(h + 20);
+    f->usize = le32(h + 24);
+    f->off = le32(h + 42);
+    *at += whole;
+    return 1;
+}
+
+int guz_data(const uint8_t *head, const guz_file *f, uint64_t size, uint32_t *off)
+{
+    uint64_t at = (uint64_t)f->off + GUZ_HEAD;
+    if (le32(head) != SIG_LOCAL)
+        return -1;
+    at += le16(head + 26);
+    at += le16(head + 28);
+    if (at > size || f->csize > size - at || at > 0xffffffffu)
+        return -1;
+    *off = (uint32_t)at;
+    return 0;
+}
+
+int guz_possible(const guz_file *f)
+{
+    if (f->encrypted)
+        return 0;
+    return f->method == 0u ? f->usize == f->csize : f->method == 8u && f->usize <= (uint64_t)f->csize * INF_MOST;
+}
+
+int guz_take(const guz_file *f, const uint8_t *data, uint8_t *out)
+{
+    size_t len = 0;
+    if (!guz_possible(f))
+        return -1;
+    if (f->method == 0u) {
+        len = f->usize;
+        if (len > 0)
+            memcpy(out, data, len);
+    } else if (inf_raw(data, f->csize, out, f->usize, &len) != 0) {
+        return -1;
+    }
+    return len == f->usize && guz_crc32(out, len) == f->crc ? 0 : -1;
+}
+
+size_t guz_peek(const guz_file *f, const uint8_t *data, size_t n, uint8_t *out, size_t cap)
+{
+    size_t len = 0;
+    if (f->encrypted)
+        return 0;
+    n = n < f->csize ? n : f->csize;
+    if (f->method == 0u) {
+        len = n < cap ? n : cap;
+        if (len > 0)
+            memcpy(out, data, len);
+    } else if (f->method == 8u) {
+        (void)inf_raw(data, n, out, cap, &len);
+    }
+    return len;
 }

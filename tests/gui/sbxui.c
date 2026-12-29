@@ -170,6 +170,43 @@ static void test_canvas(void)
     }
 }
 
+/* A long line whose last points are one place, or nearly: it is as wide at its end as everywhere. */
+static double apart;
+static void long_line(sbc *c)
+{
+    sbv_xy p[3];
+    int i;
+    for (i = 0; i < 3; i++) {
+        p[i] = sbv_world(sbc_view(c), 100, 300);
+        p[i].x += i == 0 ? 0.0 : 800.0 / sbc_view(c)->ppf;
+        p[i].y += i == 2 ? apart / sbc_view(c)->ppf : 0.0;
+    }
+    sbc_line(c, SBC_UNDER, p, 3, 3.0f, 0.0f, nk_rgb(255, 255, 255));
+}
+
+static void test_ends(void)
+{
+    static const float scale[] = {1.0f, 1.5f, 2.0f};
+    size_t i;
+    for (i = 0; i < 2u * (sizeof scale / sizeof scale[0]); i++) {
+        sbc *c = sbc_new();
+        double middle, end;
+        apart = i & 1u ? 0.3 : 0.0;
+        bn_open(1000, 600, scale[i / 2u], "");
+        sbc_look(c, desk_at(0, 0), 2.0);
+        bn_canvas(c);
+        bn_canvas_with(c, long_line);
+        middle = bn_ink(300, 280, 320);
+        end = bn_ink(895, 280, 320);
+        CHECK(middle > 2.0 && middle < 5.0);
+        CHECK(fabs(end - middle) < 0.4);
+        if (fabs(end - middle) >= 0.4)
+            printf("a line %.2f wide is %.2f at its end\n", middle, end);
+        bn_close();
+        sbc_free(c);
+    }
+}
+
 /* ---- the window's own files ------------------------------------------------------------ */
 
 static void test_dir(void)
@@ -268,6 +305,7 @@ static void test_flight(void)
 {
     const v2_sbx_aircraft *a;
     char cs[11];
+    bn_text fld;
     control(1360, 860, 1.0f, 0);
     desk_fly(20.0);
     bn_wait(0.5);
@@ -331,8 +369,29 @@ static void test_flight(void)
     until(cs, SBX_ST_FINAL, 60.0);
     bn_wait(0.5);
     CHECK(bn_click_on(T(gui_sweatbox_action_full_stop)));
-    until(cs, SBX_ST_CLEAR, 60.0);
+    /* where it leaves the runway: the button, and a click on a taxiway that meets it; A does not */
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_exit_at))));
+    CHECK(strcmp(cmd_line(), "exit ") == 0 && bn_sees(T(gui_sweatbox_map_banner_exit)));
+    bn_chord(GK_ESC, 0); /* the list of its exits */
+    CHECK(strcmp(cmd_line(), "exit ") == 0);
+    click_map(1500, 1700, 0);
+    CHECK(strcmp(cmd_line(), "exit ") == 0);
+    click_map(-1000, 2200, 0);
+    CHECK(strcmp(cmd_line(), "exit f") == 0);
+    shot("exit");
+    bn_key(NK_KEY_ENTER);
+    CHECK(strstr(desk_last(), ": exit f") != NULL);
+    a = until(cs, SBX_ST_CLEAR, 60.0);
+    CHECK(a != NULL && strcmp(a->on, "F") == 0);
     bn_wait(0.5);
+    /* on the ground the field is how fast it taxies */
+    CHECK(bn_find(T(gui_sweatbox_aircraft_speed), 1, 0, &fld));
+    bn_click(fld.r.x + 12.0f, fld.r.y + 6.0f);
+    bn_type("12");
+    bn_key(NK_KEY_ENTER);
+    CHECK(strstr(desk_last(), ": tspd 12") != NULL);
+    bn_wait(0.5);
+    CHECK(desk_find(cs) != NULL && desk_find(cs)->want_kt == 12);
     shot("landed");
     /* and to a stand, with a right click on it from the map */
     click_map(-2000, 600, 1);
@@ -411,15 +470,15 @@ static void test_ways(void)
     bn_hold(NK_KEY_SHIFT, 1);
     click_map(200, 1700, 0);
     bn_hold(NK_KEY_SHIFT, 0);
-    CHECK(tab()->planned == 1 && tab()->route.nclick == 2);
+    CHECK(tab()->planned == 1 && tab()->route.n == 2);
     CHECK(bn_click_on(T(gui_sweatbox_map_click_points)));
     CHECK(bn_sees(T(gui_sweatbox_map_banner_points)));
     click_map(900, 1300, 0);
-    CHECK(tab()->route.nclick == 3);
+    CHECK(tab()->route.n == 3);
     click_map(1000, 1500, 0);
-    CHECK(tab()->route.nclick == 4);
+    CHECK(tab()->route.n == 4);
     click_map(1000, 1500, 1); /* the right button takes the last one back */
-    CHECK(tab()->route.nclick == 3);
+    CHECK(tab()->route.n == 3);
     CHECK(bn_click_on(T(gui_sweatbox_map_click_names)));
     click_map(4500, 2600, 0);
     printf("by points: %s\n", cmd_line());
@@ -671,7 +730,7 @@ static void test_signs(void)
             ctl_select(tab(), desk_find("RYR4CX")->session, 1);
             bn_wait(0.5);
         }
-        CHECK(seen >= 5);
+        CHECK(seen >= (k < 2u ? 5 : 4)); /* in the smallest, the buttons are over one end */
         bn_close();
     }
 }
@@ -1584,10 +1643,89 @@ static void test_glide(void)
     bn_close();
 }
 
+/* A server that says how it moves: a turn at three degrees a second is drawn as one, frame by frame, though each word of it
+ * is a second after the last and comes late; and nothing is drawn anew for one that stands. */
+static void test_turn(void)
+{
+    const double DPS = 3.0, R = 210.0 * 6076.12 / 3600.0 / (DPS * 3.14159265358979 / 180.0); /* 210 knots, ft */
+    static const double late[] = {0.0, 0.25, 0.1, 0.3, 0.0, 0.05, 0.2, 0.1};
+    v2_sbx_aircraft *a, say;
+    const ctl_pose *p;
+    double t0, next = 0.0, sent = -1.0, was = 0.0, least = 1e9, most = 0.0, off = 0.0;
+    int k, n = 0;
+    control(1360, 860, 1.0f, 16);
+    a = desk_find("EIXYZ");
+    CHECK(a != NULL);
+    if (a == NULL)
+        return;
+    t0 = bn_now;
+    memset(&say, 0, sizeof say);
+    for (k = 0; k < 60 * 12; k++) {
+        double t = bn_now - t0, h;
+        if (t >= next) { /* the server's word: how it is now */
+            v2_motion m;
+            double x = R * (1.0 - cos(DPS * t * 3.14159265358979 / 180.0)), y = R * sin(DPS * t * 3.14159265358979 / 180.0);
+            sbx_pt q = desk_at(x, y);
+            memset(&m, 0, sizeof m);
+            h = DPS * t;
+            m.t0 = desk_net_ms();
+            m.hdg = (uint16_t)(h * 65536.0 / 360.0);
+            m.alt = 91440;
+            m.vn = (int32_t)(210.0 * 51.4444 * cos(h * 3.14159265358979 / 180.0));
+            m.ve = (int32_t)(210.0 * 51.4444 * sin(h * 3.14159265358979 / 180.0));
+            m.yaw_rate = (int32_t)(DPS * 524288.0 / 360.0);
+            say = *a;
+            say.on_ground = 0;
+            say.lat_e7 = (int32_t)lround(q.lat * 1e7);
+            say.lon_e7 = (int32_t)lround(q.lon * 1e7);
+            say.gs_kt = 210;
+            say.track = (uint32_t)(h + 0.5);
+            say.hdg = (uint32_t)(h + 5.5);
+            v2_sbx_motion_put(&say, &m);
+            sent = t + late[n++ % 8];
+            next += 1.0;
+        }
+        if (sent >= 0.0 && t >= sent) { /* and there it is */
+            *a = say;
+            desk_tell();
+            sent = -1.0;
+        }
+        bn_frames(1);
+        p = ctl_pose_of(tab(), a->session);
+        if (p == NULL || !p->told)
+            continue;
+        t = bn_now - t0;
+        if (k > 90) {
+            sbx_pt q = desk_at(R * (1.0 - cos(DPS * t * 3.14159265358979 / 180.0)), R * sin(DPS * t * 3.14159265358979 / 180.0));
+            double d = sbx_angle(was, p->dir);
+            least = fmin(least, d);
+            most = fmax(most, d);
+            off = fmax(off, sbx_dist_ft(p->at, q));
+        }
+        was = p->dir;
+    }
+    printf("turning at %.3f degrees a frame: %.3f to %.3f, at most %.1f ft off\n", DPS / 60.0, least, most, off);
+    CHECK(n >= 11);
+    CHECK(least > 0.8 * DPS / 60.0 && most < 1.25 * DPS / 60.0);
+    CHECK(off < 12.0); /* a frame of it is 6 ft */
+    { /* the connection is gone for good: it flies on for two seconds and stands, and is not back where it was */
+        sbx_pt at = ctl_pose_of(tab(), a->session)->at;
+        bn_net(SBW_FAILED, "");
+        bn_frames(1);
+        p = ctl_pose_of(tab(), a->session);
+        CHECK(p == NULL || sbx_dist_ft(p->at, at) < 24.0);
+        bn_wait(10.0);
+        p = ctl_pose_of(tab(), a->session);
+        CHECK(p == NULL || sbx_dist_ft(p->at, at) < 2.2 * 210.0 * 6076.12 / 3600.0);
+    }
+    bn_close();
+}
+
 /* What the settings page changes, each with the command it shows. */
 static void test_settings(void)
 {
     bn_text x;
+    char set[160];
     control(1360, 860, 1.0f, 6);
     open_desk();
     bn_click_on(T(gui_sweatbox_desk_nav_settings));
@@ -1597,6 +1735,14 @@ static void test_settings(void)
     bn_wait(0.3);
     bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
     CHECK(strcmp(desk_last(), "spacing on") == 0);
+    (void)text_snprintf(set, sizeof set, T(gui_sweatbox_desk_settings_taxi_speed_normal), SBX_TAXI_KT_MIN, SBX_TAXI_KT_MAX);
+    CHECK(bn_sees(set));
+    write_in("15", 6.0f, "20");
+    CHECK(bn_click_on(T(gui_sweatbox_desk_settings_set_taxi_speed)));
+    CHECK(strcmp(desk_last(), "taxispeed 20") == 0);
+    bn_wait(0.3);
+    (void)text_snprintf(set, sizeof set, T(gui_sweatbox_desk_settings_taxi_speed), 20);
+    CHECK(bn_sees(set));
     write_in("136.975", 6.0f, "123.450");
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "freq 123.450") == 0);
@@ -2006,9 +2152,17 @@ int main(int argc, char **argv)
             anything();
         else if (strcmp(getenv("SBXUI_ONLY"), "xp") == 0)
             xplane_page(shots);
-        else if (strcmp(getenv("SBXUI_ONLY"), "manual") == 0)
+        else if (strcmp(getenv("SBXUI_ONLY"), "nav") == 0)
+            navigation_data();
+        else if (strcmp(getenv("SBXUI_ONLY"), "fms") == 0)
+            navigation_plans(shots);
+        else if (strcmp(getenv("SBXUI_ONLY"), "manual") == 0) {
             manual_lesson(shots);
+            navigation_pictures(shots);
+        } else if (strcmp(getenv("SBXUI_ONLY"), "draw") == 0)
+            draw_routes(shots);
         else if (strcmp(getenv("SBXUI_ONLY"), "ways") == 0) {
+            test_ends();
             test_flight();
             test_ways();
             test_signs();
@@ -2021,6 +2175,7 @@ int main(int argc, char **argv)
     test_two_windows();
     test_store();
     test_canvas();
+    test_ends();
     test_control();
     test_flight();
     test_ways();
@@ -2036,6 +2191,7 @@ int main(int argc, char **argv)
     test_grey();
     test_away();
     test_glide();
+    test_turn();
     test_settings();
     test_long();
     test_many();
@@ -2046,7 +2202,10 @@ int main(int argc, char **argv)
     scenario_tab(shots);
     nothing_lost(shots);
     xplane_page(shots);
+    navigation_data();
+    navigation_plans(shots);
     manual_lesson(shots);
+    draw_routes(shots);
     anything();
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;

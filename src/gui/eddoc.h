@@ -109,6 +109,7 @@ float edd_offer(edd *d, struct nk_rect r);
 /* The window's side (sbw_tab). */
 int edd_file(edd *d, const char *path, const char *name, slice text);
 int edd_unsaved(edd *d, char *name, size_t cap);
+int edd_named(const edd *d, char *name, size_t cap);
 int edd_save(edd *d);        /* 0 saved, -1 not, 1 a dialog is open, or the server has yet to answer */
 int edd_save_to_close(edd *d); /* the same, but text that no file has, as it was refused, is not left behind: -1 */
 int edd_waits(const edd *d); /* unsaved work of the last time is offered in the tab */

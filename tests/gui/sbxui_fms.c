@@ -1,0 +1,1140 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Navigation in the Control tab, at the invented airport XXDB (tests/unit/nav_world.h) with the real simulation: the page
+ * "Navigation data" from the first import to removing it, the points on the map, the flight plan of an aircraft and the
+ * line that it flies, choosing departures, arrivals and approaches with a look at them first, and fixes by clicking,
+ * dragging and typing. SBXUI_ONLY=fms runs this alone. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "bench.h"
+#include "desk.h"
+#include "gui/input.h"
+#include "gui/platform.h"
+#include "gui/ui_sbxctl.h"
+#include "gui/ui_sbxnav.h"
+#include "sbxui.h"
+#include "sweatbox/native.h"
+#include "text/gui.h"
+#include "text/sweatbox.h"
+#include "../unit/nav_world.h"
+
+#define XPLANE "tests/fixtures/sweatbox/nav/xplane"
+#define ARINC "tests/fixtures/sweatbox/nav/arinc424.txt"
+
+static const char *shots;
+static sbx_apt apt;
+
+static void shot(const char *name)
+{
+    char z[600];
+    CHECK(bn_cut_text() == 0);
+    if (shots == NULL)
+        return;
+    snprintf(z, sizeof z, "%s/fms-%s.png", shots, name);
+    (void)bn_shot(z);
+}
+
+/* A picture, and nothing on it is cut off or written over something else. */
+/* The names on the map: none on a line that is flown, and none on another one or on an aircraft's label. */
+typedef struct {
+    const char *shot;
+    struct nk_rect r[400];
+    int boxed[400];
+    size_t n;
+    int on_line, over;
+} names;
+
+static void a_name(void *ud, uint64_t key, struct nk_rect r, int boxed)
+{
+    names *k = ud;
+    (void)key;
+    if (k->n < sizeof k->r / sizeof k->r[0]) {
+        k->r[k->n] = r;
+        k->boxed[k->n++] = boxed;
+    }
+}
+
+static void a_line(void *ud, float x0, float y0, float x1, float y1)
+{
+    names *k = ud;
+    size_t i;
+    for (i = 0; i < k->n; i++) {
+        sbv_rect r;
+        r.x = k->r[i].x + 1.0f;
+        r.y = k->r[i].y + 1.0f;
+        r.w = k->r[i].w - 2.0f;
+        r.h = k->r[i].h - 2.0f;
+        if (!k->boxed[i] && sbv_band_meets((double)x0, (double)y0, (double)x1, (double)y1, 0.5, r)) {
+            printf("%s: a name at %.0f,%.0f is on a line\n", k->shot, (double)r.x, (double)r.y);
+            k->on_line++;
+        }
+    }
+}
+
+static void tidy(const char *shot_name)
+{
+    static names k;
+    size_t i, j;
+    const ctl *t = sbw_tab_state(bn_w, SBW_CONTROL);
+    memset(&k, 0, sizeof k);
+    k.shot = shot_name;
+    sbc_each_tag(t->c, a_name, &k);
+    sbc_each_beside(t->c, a_line, &k);
+    for (i = 0; i < k.n; i++)
+        for (j = 0; j < i; j++)
+            if (k.r[i].x + 1.0f < k.r[j].x + k.r[j].w && k.r[j].x + 1.0f < k.r[i].x + k.r[i].w && k.r[i].y + 1.0f < k.r[j].y + k.r[j].h &&
+                k.r[j].y + 1.0f < k.r[i].y + k.r[i].h) {
+                printf("%s: two names at %.0f,%.0f\n", shot_name, (double)k.r[i].x, (double)k.r[i].y);
+                k.over++;
+            }
+    CHECK(k.on_line == 0 && k.over == 0);
+}
+
+static void clean(const char *name)
+{
+    int cut = bn_cut_text(), crossed = bn_crossed();
+    if (cut || crossed)
+        printf("%s: %d cut, %d crossed\n", name, cut, crossed);
+    CHECK(cut == 0 && crossed == 0);
+    tidy(name);
+    shot(name);
+}
+
+static int owner_only(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && (st.st_mode & 077) == 0;
+}
+
+static ctl *tab(void) { return sbw_tab_state(bn_w, SBW_CONTROL); }
+
+typedef struct { float x, y; } px;
+
+static px on_screen(sbx_pt p)
+{
+    double x, y;
+    px o;
+    sbv_screen(sbc_view(tab()->c), sbc_xy(tab()->c, p), &x, &y);
+    o.x = (float)x;
+    o.y = (float)y;
+    return o;
+}
+
+static sbx_pt fix(const char *id)
+{
+    const sbx_nav *n = nav_world();
+    sbx_pt at = {NAV_WORLD_LAT, NAV_WORLD_LON};
+    uint32_t i = sbx_nav_find(n, id, at, "XXDB", 0);
+    CHECK(i != SBX_NAV_NONE);
+    if (i != SBX_NAV_NONE)
+        at = sbx_nav_point(n, i)->pos;
+    sbx_nav_drop(n);
+    return at;
+}
+
+/* The session at XXDB, flown by the real simulation. */
+static void session(double speed)
+{
+    char err[200] = "";
+    v2_sbx_session *s;
+    desk_scene(0);
+    desk_fly(speed);
+    CHECK(sbx_sim_set_airport(desk_sim(), &apt, err, sizeof err) == 0);
+    s = &desk_session[0];
+    gw_copy(s->icao, sizeof s->icao, apt.icao);
+    gw_copy(s->airport, sizeof s->airport, apt.icao);
+    gw_copy(s->name, sizeof s->name, "Lesson");
+    desk_airport(&apt);
+}
+
+static void nap(void)
+{
+    struct timespec t = {0, 2000000};
+    (void)nanosleep(&t, NULL);
+}
+
+static void import_done(void)
+{
+    int i;
+    for (i = 0; i < 3000 && ctl_nav_busy(tab()); i++) {
+        nap();
+        bn_frames(1);
+    }
+    CHECK(!ctl_nav_busy(tab()));
+    bn_wait(0.5);
+}
+
+static void hear(void *ctx, const char *line) { gw_copy(ctx, 400, line); }
+
+static void add(const char *line)
+{
+    char last[400] = "";
+    int ok = sbx_sim_command(desk_sim(), 0, line, hear, last) == 0;
+    CHECK(ok);
+    if (last[0] || !ok)
+        printf("%s: %s\n", line, last);
+    bn_wait(1.5);
+}
+
+static void say(const char *line)
+{
+    ctl_write(tab(), "");
+    bn_frames(2);
+    bn_type(line);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.5);
+}
+
+/* From no data to a session that flies by it, with the window's own import; then all of it is taken away again. */
+static void pages(void)
+{
+    const v2_sbx_session *s = &desk_session[0];
+    char file[600];
+    int i, sent;
+    size_t n;
+    snprintf(file, sizeof file, "%s/sweatbox.conf", getenv("HOME"));
+    bn_open(1360, 800, 1.0f, file);
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    /* the panel says what is missing, and leads to the page */
+    CHECK(bn_says(bn_fill(T(gui_sweatbox_navdata_offer), "XXDB")));
+    clean("offer");
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_navdata_offer_page))));
+    bn_frames(3);
+    CHECK(tab()->desk == DESK_NAVDATA && bn_says(bn_fill(T(gui_sweatbox_navdata_session_none), "XXDB")));
+    /* something that is no navigation data: the reason, and nothing is sent */
+    sbw_drop(bn_w, "tests/fixtures/sweatbox/nav/gen.py");
+    import_done();
+    CHECK(tab()->desk == DESK_NAVDATA && desk_sent() == 0);
+    sbw_drop(bn_w, XPLANE);
+    import_done();
+    CHECK(bn_sees("2601") && bn_says(bn_fill(T(gui_sweatbox_navdata_expired), "2026-02-18")) && bn_says(T(gui_sweatbox_navdata_expired_text)));
+    CHECK(desk_sent() == 0);
+    clean("read");
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
+    import_done();
+    bn_wait(1.0);
+    CHECK(strcmp(desk_last(), "navdata XXDB 2601") == 0 && strcmp(s->navdata, "XXDB 2601") == 0);
+    CHECK(desk_shelf(V2_SBX_F_NAVDATA, "XXDB 2601", &n) != NULL && n > 1000u);
+    CHECK(bn_says(T(gui_sweatbox_navdata_private)) && bn_says(bn_fill(T(gui_sweatbox_navdata_done), "XXDB 2601")));
+    CHECK(tab()->nav->from == NAV_OWN && tab()->nav->set != NULL);
+    CHECK(strcmp(sbw_conf(bn_w, "navdata.source"), XPLANE) == 0);
+    CHECK(!bn_sees(T(gui_sweatbox_navdata_share))); /* X-Plane's: not to be passed on */
+    clean("imported");
+    /* off, and on again with one click, without another upload: from the list and from the panel */
+    CHECK(bn_click_on(T(gui_sweatbox_navdata_off)));
+    bn_wait(0.5);
+    CHECK(strcmp(desk_last(), "navdata off") == 0 && s->navdata[0] == '\0');
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.5);
+    CHECK(tab()->desk == DESK_SHUT);
+    clean("offer-kept");
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_offer_kept), "XXDB 2601")));
+    bn_wait(0.5);
+    CHECK(strcmp(desk_last(), "navdata XXDB 2601") == 0 && strcmp(s->navdata, "XXDB 2601") == 0 && strcmp(desk_line(-2), "navdata off") == 0);
+    CHECK(!bn_says(bn_fill(T(gui_sweatbox_navdata_offer), "XXDB")));
+    /* it is kept in the settings folder, for its owner alone; and can be removed */
+    snprintf(file, sizeof file, "%s/navdata", sbw_dir(bn_w));
+    CHECK(owner_only(file) && nvk_count(tab()->nav->keep) == 1);
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    CHECK(bn_click_on(T(gui_sweatbox_navdata_remove)));
+    bn_wait(0.5);
+    clean("remove");
+    CHECK(bn_click_on(T(gui_sweatbox_navdata_remove)));
+    bn_wait(0.5);
+    CHECK(nvk_count(tab()->nav->keep) == 0 && tab()->nav->from == NAV_SERVER);
+    CHECK(bn_click_on(T(gui_sweatbox_desk_delete)));
+    bn_wait(0.5);
+    CHECK(bn_click_on(T(gui_sweatbox_desk_remove_yes)));
+    bn_wait(0.5);
+    CHECK(strcmp(desk_last(), "rm navdata XXDB 2601") == 0);
+    /* data that says it may be passed on can be shared, with a question before */
+    sbw_drop(bn_w, ARINC);
+    import_done();
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
+    import_done();
+    bn_wait(1.0);
+    clean("arinc");
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_navdata_share))));
+    bn_frames(3);
+    CHECK(strstr(desk_last(), "share") == NULL && bn_says(T(gui_sweatbox_navdata_share_text)));
+    clean("share");
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.3);
+    CHECK(strstr(desk_last(), "share") == NULL);
+    /* another day: where the data is was not forgotten, so one click does it */
+    snprintf(file, sizeof file, "%s/sweatbox.conf", getenv("HOME"));
+    bn_close();
+    bn_open(1360, 800, 1.0f, file);
+    session(1.0);
+    CHECK(desk_navdata("", 0) == 0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    import_done();
+    CHECK(strcmp(tab()->nav->path, ARINC) == 0);
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
+    import_done();
+    bn_wait(1.0);
+    CHECK(desk_session[0].navdata[0] != '\0');
+    /* one that is kept, sent again over a slow line: its row says how far that is */
+    bn_wait(0.5);
+    say("rm navdata XXDB 2601");
+    CHECK(desk_navdata("", 0) == 0);
+    bn_wait(0.5);
+    desk_full = 1;
+    CHECK(bn_click_on(T(gui_sweatbox_desk_use)));
+    bn_wait(0.5);
+    CHECK(bn_says(bn_fill(T(gui_sweatbox_desk_sending), "XXDB 2601", 0)) && s->navdata[0] == '\0');
+    clean("sending");
+    desk_full = 0;
+    bn_wait(1.5);
+    CHECK(!bn_says(bn_fill(T(gui_sweatbox_desk_sending), "XXDB 2601", 0)) && strcmp(s->navdata, "XXDB 2601") == 0);
+    /* an administrator sees and may delete those of others too, also of the same name: never their own by mistake */
+    for (i = 0; i < 2; i++) {
+        v2_sbx_file *o = &desk_file[desk_files++];
+        memset(o, 0, sizeof *o);
+        o->kind = V2_SBX_F_NAVDATA;
+        o->mine = 1;
+        o->owner_cid = 1000002u;
+        o->size = 900000;
+        gw_copy(o->owner, sizeof o->owner, "SBX2");
+        gw_copy(o->name, sizeof o->name, i == 0 ? "XXDB 2601" : "XXNB 2601");
+        if (i == 0) {
+            o->shared = 1;
+            gw_copy(o->icao, sizeof o->icao, "XXDB");
+            gw_copy(o->source, sizeof o->source, "ARINC 424");
+        } else
+            o->closed = 1;
+    }
+    desk_tell();
+    bn_wait(1.0);
+    bn_move(600.0f, 500.0f);
+    bn_wheel(-20.0f); /* to the page's end */
+    bn_wait(0.3);
+    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 3 && bn_count(bn_ask(T(gui_sweatbox_navdata_share))) == 1 && !bn_says(T(gui_sweatbox_navdata_unshare)) &&
+          bn_count(T(gui_sweatbox_desk_use)) == 0);
+    clean("administrator");
+    for (i = 0; i < 2; i++) {
+        bn_text x;
+        CHECK(bn_find(T(gui_sweatbox_desk_delete), 1, i + 1, &x));
+        bn_click(x.r.x + 3.0f, x.r.y + 3.0f);
+        bn_wait(0.5);
+        CHECK(bn_says(bn_fill(T(gui_sweatbox_navdata_delete_other), i == 0 ? "XXDB 2601" : "XXNB 2601", "SBX2")));
+        if (i == 0)
+            clean("delete-other");
+        CHECK(bn_click_on(T(gui_sweatbox_desk_remove_yes)));
+        bn_wait(0.5);
+        CHECK(strcmp(desk_last(), i == 0 ? "rm navdata XXDB 2601 @1000002" : "rm navdata XXNB 2601 @1000002") == 0);
+    }
+    /* an operator who is no administrator: neither helps, so neither is there */
+    desk_file[desk_files - 1].mine = desk_file[desk_files - 2].mine = 0;
+    desk_tell();
+    bn_wait(1.0);
+    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1);
+    /* somebody who only watches: it is made for this computer, and that is what the page says */
+    desk_session[0].mine = 0;
+    desk_tell();
+    bn_wait(1.0);
+    sent = desk_sent();
+    sbw_drop(bn_w, XPLANE);
+    import_done();
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
+    import_done();
+    bn_wait(1.0);
+    CHECK(desk_sent() == sent && bn_says(T(gui_sweatbox_navdata_not_sent)) && !bn_says(T(gui_sweatbox_navdata_private)));
+    clean("watching");
+    desk_session[0].mine = 1;
+    desk_tell();
+    /* an earlier server */
+    desk_server.max_navdata = 0;
+    CHECK(desk_navdata("", 0) == 0);
+    bn_wait(0.5);
+    CHECK(bn_says(T(gui_sweatbox_navdata_server_old)));
+    clean("old-server");
+    bn_close();
+}
+
+/* The invented world as the session's data, which the server sends (closed: does not). */
+static void world(int closed)
+{
+    const sbx_nav *n = nav_world();
+    buf b;
+    CHECK(n != NULL);
+    buf_init(&b, SBX_NAV_FILE_MAX);
+    CHECK(sbx_nav_write(n, &b) == 0);
+    desk_shelve(V2_SBX_F_NAVDATA, "XXDB 2601", (const char *)b.p, b.len);
+    CHECK(desk_navdata("XXDB 2601", closed) == 0);
+    buf_free(&b);
+    sbx_nav_drop(n);
+    bn_wait(0.5);
+}
+
+static void pick(const char *callsign)
+{
+    const v2_sbx_aircraft *a = sbxc_by_callsign(sbw_box(bn_w), callsign);
+    CHECK(a != NULL);
+    if (a != NULL)
+        ctl_select(tab(), a->session, 0);
+    bn_frames(3);
+}
+
+/* The map's "All": the text is also a filter of the messages. */
+static void fit_all(void)
+{
+    bn_text x;
+    CHECK(bn_find(T(gui_sweatbox_map_fit_all), 1, 0, &x));
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    bn_wait(1.0);
+}
+
+static void look(const char *id, double nm)
+{
+    sbc_look(tab()->c, fix(id), nm);
+    bn_wait(0.6);
+}
+
+static int sent_like(const char *pattern) { return bn_like(desk_last(), pattern); }
+
+static void hover_text(const char *z)
+{
+    bn_text x;
+    CHECK(bn_find(z, 1, 0, &x));
+    bn_move(x.r.x + 5.0f, x.r.y + 5.0f);
+    bn_frames(4);
+}
+
+/* A name in the panel at the right: it can be on the map too. */
+static void press_leg(const char *z)
+{
+    bn_text x;
+    int i;
+    for (i = 0; bn_find(z, 1, i, &x) && x.r.x < 1060.0f; i++)
+        ;
+    CHECK(bn_find(z, 1, i, &x));
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    bn_frames(3);
+}
+
+/* A procedure in the panel; the list of legs has the same words farther down. */
+static void press_part(const char *z)
+{
+    bn_text x;
+    CHECK(bn_find(z, 1, 0, &x));
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    bn_frames(3);
+}
+
+static void away(void) /* the mouse, to where nothing is */
+{
+    bn_move(500.0f, 500.0f);
+    bn_frames(3);
+}
+
+/* An arrival: from the list of arrivals to the approach, each looked at before it is given. */
+static void arrival(void)
+{
+    ctl_nav *n;
+    const v2_sbx_fms *f;
+    char cs[12];
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    n = tab()->nav;
+    CHECK(n->from == NAV_SERVER && n->layers == 0);
+    add("add i l j LUMIX 8000 A320");
+    gw_copy(cs, sizeof cs, desk_ac[0].callsign);
+    pick(cs);
+    CHECK(bn_click_on(T(gui_sweatbox_plan_view_plan)));
+    fit_all();
+    away();
+    CHECK(bn_says(T(gui_sweatbox_plan_none)) && !bn_sees("DB501")); /* nothing that was not asked for */
+    clean("no-plan");
+    CHECK(bn_click_on(T(gui_sweatbox_plan_no_arrival)));
+    bn_frames(3);
+    CHECK(bn_click_on("28L"));
+    bn_frames(3);
+    CHECK(bn_sees("LUMI2R") && bn_sees("ROSD1N"));
+    hover_text("LUMI2R");
+    CHECK(n->try_is == 1 && strcmp(n->try_line, "star lumi2r 28l") == 0 && bn_sees("DB501") && desk_sent() == 0);
+    clean("look");
+    CHECK(bn_click_on("LUMI2R"));
+    bn_frames(3);
+    CHECK(bn_click_on("LUMIX"));
+    bn_wait(1.5);
+    CHECK(sent_like("*: star lumi2r.lumix 28l"));
+    away();
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+    CHECK(f != NULL && strcmp(f->star, "LUMI2R") == 0 && n->pick == PICK_NONE);
+    CHECK(bn_says(T(gui_sweatbox_plan_on_plan)) && bn_sees(bn_fill(T(gui_sweatbox_plan_star_from), "LUMI2R", "LUMIX")) && bn_sees("FL070"));
+    clean("star");
+    /* the approach that comes: it is only told; then it is cleared for it */
+    CHECK(bn_click_on(T(gui_sweatbox_plan_no_approach)));
+    bn_frames(3);
+    CHECK(bn_sees("RNAV Z 28L") && bn_click_on("ILS 28L"));
+    bn_frames(3);
+    CHECK(bn_sees("GERPA") && bn_sees(T(gui_sweatbox_plan_vectors)));
+    clean("approaches");
+    CHECK(bn_click_on("NOLDA"));
+    bn_wait(1.5);
+    CHECK(sent_like("*: expect i28l nolda") && desk_ac[0].app_cleared == 0);
+    away();
+    look("XDB", 62.0);
+    clean("gap");
+    bn_move(1200.0f, 500.0f);
+    bn_wheel(-30.0f);
+    bn_frames(3);
+    CHECK(bn_says(T(gui_sweatbox_plan_gap))); /* GERPA to NOLDA: nobody said how */
+    CHECK(bn_says(T(gui_sweatbox_plan_missed)));
+    clean("legs");
+    say("skip 600");
+    bn_wait(1.0);
+    away();
+    tab()->side_y = 0;
+    bn_frames(2);
+    shot("later");
+    /* a point of the plan in the list: what can be done there */
+    press_leg("DB503");
+    CHECK(bn_sees(T(gui_sweatbox_navigation_do_skip)) && n->leg_open > 0);
+    clean("leg");
+    bn_chord(GK_ESC, 0);
+    bn_frames(3);
+    CHECK(n->leg_open == 0);
+    tab()->side_y = 0;
+    /* off its plan: the way back is offered above both views, and seen before it is given */
+    CHECK(!bn_sees(T(gui_sweatbox_plan_on_course)));
+    say("fh 150");
+    away();
+    CHECK(desk_ac[0].lnav == 0 && bn_says(T(gui_sweatbox_plan_on_heading)) && bn_sees(T(gui_sweatbox_plan_on_course)));
+    clean("off");
+    CHECK(bn_click_on(T(gui_sweatbox_plan_view_instructions)));
+    bn_frames(3);
+    CHECK(bn_sees(T(gui_sweatbox_plan_on_course)));
+    hover_text(T(gui_sweatbox_plan_on_course));
+    CHECK(strcmp(n->try_line, "rejoin") == 0 && n->try_is == 1);
+    clean("back");
+    CHECK(bn_click_on(T(gui_sweatbox_plan_on_course)));
+    bn_wait(1.5);
+    CHECK(sent_like("*: rejoin") && desk_ac[0].lnav == 1 && !bn_sees(T(gui_sweatbox_plan_on_course)));
+    CHECK(bn_click_on(T(gui_sweatbox_plan_view_plan)));
+    away();
+}
+
+/* Fixes on the map: the right button, a command that wants one, a drag; and nothing without one. */
+/* It goes around: what it flies then is a flight like any other, once on the map and open in the list. */
+static void around(void)
+{
+    const v2_sbx_fms *f;
+    ctl_nav *n;
+    size_t i, on = 0, later = 0;
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    n = tab()->nav;
+    add("add i l j NOLDA 3000 A320");
+    pick(desk_ac[0].callsign);
+    tab()->nav->plan = 1;
+    say("app i28l nolda");
+    bn_wait(1.0);
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+    CHECK(f != NULL && !n->now.around);
+    for (i = 0; f != NULL && i < f->nleg; i++)
+        later += f->leg[i].sec == 4 && n->now.end[i] >= 0.0;
+    CHECK(later == 0); /* its line ends at the runway */
+    clean("before-missed");
+    say("missed");
+    bn_wait(1.0);
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+    CHECK(f != NULL && n->now.around);
+    for (i = later = 0; f != NULL && i < f->nleg; i++)
+        if (f->leg[i].sec == 4 && sbn_named(&f->leg[i])) {
+            later++;
+            on += n->now.end[i] >= 0.0;
+            CHECK(bn_count(f->leg[i].name) >= 1); /* in the list */
+        }
+    CHECK(later > 0 && on > 0);
+    clean("missed");
+    /* closed by hand it stays closed */
+    CHECK(bn_click_on(T(gui_sweatbox_plan_missed)));
+    bn_wait(0.5);
+    CHECK((n->folded & (1ull << 63)) == 0 && n->folded != 0);
+    clean("missed-closed");
+    bn_close();
+}
+
+/* On final it lands by itself: that is its plan too, and nothing asks to bring it back. Others near it keep their names. A hold is
+ * a line of its own, round once, to the side that was said; and the first leg says how far it is. */
+static void finals(void)
+{
+    static const char *const NAME[] = {"add i l j LUMIX 11000 A320", "add i l j LUMIX 11000 B738", "add i l j LUMIX 11000 A320"};
+    const v2_sbx_fms *f;
+    ctl_nav *n;
+    size_t i;
+    int k;
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    n = tab()->nav;
+    add("add i l j NOLDA 3000 A320");
+    pick(desk_ac[0].callsign);
+    n->plan = 1;
+    say("app i28l nolda");
+    for (k = 0; k < 40 && desk_ac[0].st != SBX_ST_FINAL; k++)
+        say("skip 15");
+    away();
+    CHECK(desk_ac[0].st == SBX_ST_FINAL && desk_ac[0].lnav == 0 && !desk_ac[0].on_ground);
+    CHECK(bn_says(T(gui_sweatbox_plan_on_plan)) && !bn_says(T(gui_sweatbox_plan_on_heading)) && !bn_sees(T(gui_sweatbox_plan_on_course)));
+    clean("final");
+    say("fh 180"); /* and taken off it again */
+    away();
+    CHECK(bn_says(T(gui_sweatbox_plan_on_heading)) && bn_sees(T(gui_sweatbox_plan_on_course)));
+    say("del");
+    bn_wait(1.0);
+    for (k = 0; k < 3; k++) {
+        add(NAME[k]);
+        say("skip 30");
+    }
+    pick(desk_ac[1].callsign);
+    say("star lumi2r.lumix 28l");
+    say("hfix db502 l");
+    sbc_look(tab()->c, ctl_pose_of(tab(), tab()->sel)->at, 90.0);
+    bn_wait(1.0);
+    away();
+    for (k = 0; k < 3; k++)
+        CHECK(bn_count(desk_ac[k].callsign) >= (k == 1 ? 3 : 2)); /* in the list and on the map */
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+    for (i = 1; f != NULL && i < f->nleg && !(f->leg[i].flags & V2_SBX_L_HOLD); i++) {}
+    CHECK(f != NULL && i < f->nleg && f->leg[i].turn == 'L' && sbn_hold_sign(n->set, &f->leg[i]) == SBN_SIGN_HOLD_LEFT);
+    CHECK(f != NULL && i < f->nleg && n->now.end[i] > n->now.end[i - 1u] + 4.0);
+    clean("trail");
+    bn_close();
+}
+
+static void clicks(void)
+{
+    ctl_nav *n = tab()->nav;
+    px a, b;
+    int sent;
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+    bn_frames(3);
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layer_fixes)));
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layer_navaids)));
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layer_airways)));
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layer_procedures)));
+    bn_frames(3);
+    CHECK(n->layers == 15u && strcmp(sbw_conf(bn_w, "navdata.layers"), "15") == 0 && n->npt > 20u && bn_sees("CAV") + bn_sees("BRV") + bn_sees("XDB") > 0);
+    clean("layers");
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layer_procedures)));
+    bn_chord(GK_ESC, 0);
+    bn_frames(3);
+    CHECK(!n->layers_open);
+    /* the menu of a fix */
+    b = on_screen(fix("DB702"));
+    bn_move(b.x, b.y);
+    bn_frames(2);
+    bn_press(1, 1);
+    bn_frames(1);
+    bn_press(1, 0);
+    bn_frames(3);
+    CHECK(n->menu && strcmp(n->menu_fix, "DB702") == 0);
+    clean("menu");
+    sent = desk_sent();
+    bn_click(b.x + 5.0f, b.y - 60.0f); /* beside it: only shut */
+    bn_frames(3);
+    CHECK(!n->menu && desk_sent() == sent && tab()->sel != 0);
+    bn_move(b.x, b.y);
+    bn_frames(2);
+    bn_press(1, 1);
+    bn_frames(1);
+    bn_press(1, 0);
+    bn_frames(3);
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_do_hold)));
+    bn_wait(1.5);
+    CHECK(sent_like("*: hfix db702") && !n->menu);
+    away();
+    tab()->side_y = 0;
+    bn_frames(2);
+    CHECK(bn_sees(T(gui_sweatbox_navigation_hold)));
+    clean("hold");
+    /* a button that wants a fix: a click puts it into the line, a second one sends it; the map alone does nothing */
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_direct))));
+    bn_frames(3);
+    CHECK(strcmp(tab()->line, "dct ") == 0 && ctl_nav_mode(tab()) == NAV_MODE_FIX && bn_says(T(gui_sweatbox_navigation_banner_fix)));
+    sent = desk_sent();
+    bn_click(500.0f, 500.0f);
+    bn_frames(3);
+    CHECK(desk_sent() == sent && strcmp(tab()->line, "dct ") == 0 && tab()->sel != 0);
+    b = on_screen(fix("DB442"));
+    bn_move(b.x, b.y);
+    bn_frames(3);
+    CHECK(strcmp(n->on, "DB442") == 0 && n->try_is == 1 && strcmp(n->try_line, "dct db442 ") == 0);
+    shot("direct"); /* the note is over the names there */
+    bn_click(b.x, b.y);
+    bn_wait(1.0);
+    CHECK(desk_sent() == sent && strcmp(tab()->line, "dct db442 ") == 0);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.5);
+    CHECK(sent_like("*: dct db442") && desk_sent() == sent + 1);
+    /* the aircraft is dragged: to nothing, and to a fix */
+    a = on_screen(ctl_pose_of(tab(), tab()->sel)->at);
+    b = on_screen(fix("DB402"));
+    bn_drag(a.x, a.y, b.x + 30.0f, b.y - 40.0f);
+    bn_wait(0.5);
+    CHECK(desk_sent() == sent + 1 && !n->drag);
+    a = on_screen(ctl_pose_of(tab(), tab()->sel)->at);
+    bn_move(a.x, a.y);
+    bn_press(0, 1);
+    bn_frames(2);
+    bn_move((a.x + b.x) / 2.0f, (a.y + b.y) / 2.0f + 30.0f);
+    bn_frames(2);
+    CHECK(n->drag && bn_says(T(gui_sweatbox_navigation_drag)));
+    bn_move(b.x + 2.0f, b.y);
+    bn_frames(2);
+    CHECK(n->try_is == 1 && strcmp(n->try_line, "dct db402") == 0);
+    CHECK(bn_says(bn_fill(T(gui_sweatbox_navigation_drag_on), "DB402")) && bn_cut_text() == 0);
+    shot("drag");
+    bn_press(0, 0);
+    bn_wait(1.5);
+    CHECK(sent_like("*: dct db402") && desk_sent() == sent + 2);
+    /* names complete the line: first those of its plan */
+    ctl_write(tab(), "dct ");
+    bn_type("db7"); /* one of them is ahead, others are not in it */
+    bn_frames(3);
+    CHECK(tab()->hint.n >= 2u && strncmp(tab()->hint.v[0].text, "db702", 5) == 0);
+    clean("complete");
+    ctl_write(tab(), "");
+    bn_frames(2);
+    /* only there: nothing of the plan comes after it, and it is not lost */
+    b = on_screen(fix("DB442"));
+    bn_move(b.x, b.y);
+    bn_frames(2);
+    bn_press(1, 1);
+    bn_frames(1);
+    bn_press(1, 0);
+    bn_frames(3);
+    clean("menu-plan");
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_do_direct_only)));
+    bn_wait(1.5);
+    CHECK(sent_like("*: dct db442 only"));
+    away();
+    clean("only");
+    {
+        const v2_sbx_fms *f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+        size_t i, end = f != NULL ? sbn_over(f) : 0;
+        CHECK(f != NULL && end > 0 && end < f->nleg && strcmp(f->leg[end - 1u].name, "DB442") == 0 && (f->leg[end - 1u].flags & V2_SBX_L_ACTIVE));
+        CHECK(n->now.over == end && bn_says(T(gui_sweatbox_plan_over)) && !bn_says(T(gui_sweatbox_plan_gap)));
+        for (i = 0; f != NULL && i < f->nleg; i++) /* the map has only what it will do */
+            CHECK(i < end || n->now.end[i] < 0.0);
+        CHECK(bn_says(T(gui_sweatbox_plan_on_course))); /* and that is the way back to the rest */
+    }
+}
+
+/* What a name did while the aircraft glided: where it is beside its place, and when it was last somewhere else. */
+typedef struct {
+    uint64_t key;
+    float x, y, h, old_x, old_y, old_h;
+    int seen, changed, old_seen;
+} glided;
+static glided glide_tag[400];
+static size_t nglide;
+static int glide_frame, glide_moves, glide_flips;
+static float glide_dx, glide_dy; /* how far the map went since the first frame */
+
+static void a_glide(void *ud, uint64_t key, struct nk_rect r, int boxed)
+{
+    glided *g = NULL;
+    size_t i;
+    (void)ud;
+    if (boxed)
+        return; /* the aircraft's own */
+    for (i = 0; i < nglide && g == NULL; i++)
+        if (glide_tag[i].key == key)
+            g = &glide_tag[i];
+    if (g == NULL) {
+        if (nglide == sizeof glide_tag / sizeof glide_tag[0])
+            return;
+        g = &glide_tag[nglide++];
+        memset(g, 0, sizeof *g);
+        g->key = key;
+        g->changed = -1000;
+        g->old_seen = -1;
+        g->seen = glide_frame;
+        g->x = r.x - glide_dx, g->y = r.y - glide_dy, g->h = r.h;
+        return;
+    }
+    r.x -= glide_dx;
+    r.y -= glide_dy;
+    if (g->seen < glide_frame - 1) { /* it was gone */
+        glide_moves++;
+        glide_flips += glide_frame - g->seen < 120;
+        g->changed = glide_frame;
+    } else if (fabsf(r.x - g->x) > 3.0f || fabsf(r.y - g->y) > 3.0f || fabsf(r.h - g->h) > 1.0f) {
+        glide_moves++;
+        glide_flips += glide_frame - g->changed < 120;
+        g->changed = glide_frame;
+    }
+    g->x = r.x, g->y = r.y, g->h = r.h;
+    g->seen = glide_frame;
+}
+
+/* So many seconds of flight at 60 frames a second: names stay where they are, or give way once. */
+static void glide(const char *what, double nm, int follow, double seconds)
+{
+    const ctl *t = tab();
+    static const sbv_xy zero;
+    double x0, y0, x, y;
+    sbx_pt from = ctl_pose_of(t, t->sel)->at, to;
+    if (follow)
+        sbc_look(t->c, from, nm);
+    bn_frames(1);
+    sbv_screen(sbc_view(t->c), zero, &x0, &y0);
+    nglide = 0;
+    glide_moves = glide_flips = 0;
+    for (glide_frame = 0; glide_frame < (int)(seconds * 60.0); glide_frame++) {
+        if (follow) /* the map moves with it */
+            sbc_look(t->c, ctl_pose_of(t, t->sel)->at, nm);
+        bn_frames(1);
+        sbv_screen(sbc_view(t->c), zero, &x, &y);
+        glide_dx = (float)(x - x0);
+        glide_dy = (float)(y - y0);
+        sbc_each_tag(t->c, a_glide, NULL);
+    }
+    printf("glide, %s: %d names, %d changes, %d of them back and forth\n", what, (int)nglide, glide_moves, glide_flips);
+    CHECK(nglide > 1u && glide_flips == 0);
+    to = ctl_pose_of(t, t->sel)->at;
+    CHECK(gm_dist_nm(from.lat, from.lon, to.lat, to.lon) > 1.5); /* it did fly, */
+    CHECK((hypot((double)glide_dx, (double)glide_dy) > 20.0) == (follow != 0)); /* and the map with it */
+}
+
+static void gliding(void)
+{
+    static const struct {
+        const char *what;
+        double nm;
+        unsigned layers;
+        int follow;
+    } G[] = {{"still", 70.0, 0, 0}, {"still, with layers", 70.0, 15u, 0}, {"followed", 40.0, 0, 1}, {"followed, with layers", 40.0, 15u, 1}};
+    size_t i;
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    add("add i l j LUMIX 8000 A320");
+    pick(desk_ac[0].callsign);
+    tab()->nav->plan = 1;
+    say("star lumi2r 28l");
+    say("expect i28l nolda");
+    bn_wait(1.0);
+    for (i = 0; i < sizeof G / sizeof G[0]; i++) {
+        tab()->nav->layers = G[i].layers;
+        sbc_look(tab()->c, G[i].follow ? ctl_pose_of(tab(), tab()->sel)->at : fix("DB501"), G[i].nm);
+        bn_wait(1.0);
+        glide(G[i].what, G[i].nm, G[i].follow, 45.0);
+    }
+    bn_close();
+}
+
+/* On the ground: a departure and its line, before it moves; and in a session whose data is somebody else's. */
+static void departure(void)
+{
+    ctl_nav *n = tab()->nav;
+    const v2_sbx_fms *f;
+    add("add i l j @S1 A320");
+    pick(desk_ac[1].callsign);
+    CHECK(!bn_sees(T(gui_sweatbox_plan_no_approach))); /* it leaves */
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel); /* it filed one */
+    CHECK(f != NULL);
+    press_part(f != NULL && f->sid[0] != '\0' ? bn_fill(T(gui_sweatbox_plan_sid_to), f->sid, f->sid_trans) : T(gui_sweatbox_plan_no_departure));
+    bn_frames(3);
+    CHECK(bn_click_on("28R"));
+    bn_frames(2);
+    CHECK(bn_click_on("LUMI1A"));
+    bn_frames(3);
+    CHECK(bn_click_on("LUMIX"));
+    bn_wait(1.5);
+    CHECK(sent_like("*: sid lumi1a.lumix 28r"));
+    away();
+    clean("sid");
+    CHECK(desk_navdata("XXDB 2601", 1) == 0);
+    bn_wait(1.0);
+    CHECK(n->from == NAV_NOWHERE && n->set == NULL && sbxc_nav(sbw_box(bn_w)) == SBXC_NAVDATA_PRIVATE);
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_plan_sid_to), "LUMI1A", "LUMIX")) && bn_sees("DB402")); /* its plan is there all the same */
+    press_part(bn_fill(T(gui_sweatbox_plan_sid_to), "LUMI1A", "LUMIX"));
+    bn_frames(3);
+    CHECK(strcmp(tab()->line, "sid ") == 0 && n->pick == PICK_NONE); /* names to choose from are not */
+    clean("closed");
+    ctl_write(tab(), "");
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    CHECK(bn_says(T(gui_sweatbox_navdata_private_other)) && bn_says(bn_fill(T(gui_sweatbox_navdata_session_private), "XXDB")));
+    clean("closed-page");
+    bn_close();
+}
+
+static void twice_at(px p)
+{
+    bn_move(p.x, p.y);
+    bn_frames(3);
+    bn_click(p.x, p.y);
+    bn_frames(4);
+    bn_click(p.x, p.y);
+    bn_wait(1.5);
+}
+
+/* Clicks that are not meant: the second one of a double click, on what the first one put there; and one on the map, for a line that
+ * the map did not write. And what is said when there are no fixes to be clicked. */
+static void unmeant(void)
+{
+    ctl_nav *n;
+    bn_text x;
+    px at;
+    int sent, i;
+    char miles[16];
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    add("add i l j LUMIX 11000 A320");
+    pick(desk_ac[0].callsign);
+    n = tab()->nav;
+    n->plan = 1;
+    say("star lumi2r.lumix 28l");
+    for (i = 0; i < 12; i++) { /* wherever the button is: with more or fewer above it */
+        n->more = i & 1;
+        n->folded = 0;
+        n->pick = PICK_APPROACH;
+        n->pick_clear = 1;
+        n->pick_open = 1; /* the first in the list */
+        gw_copy(n->pick_apt, sizeof n->pick_apt, "XXDB");
+        gw_copy(n->pick_rwy, sizeof n->pick_rwy, i & 2 ? "28R" : "28L");
+        away();
+        CHECK(bn_find(T(gui_sweatbox_plan_vectors), 1, 0, &x));
+        at.x = x.r.x + 3.0f + 10.0f * (float)(i / 4);
+        at.y = x.r.y + 4.0f;
+        sent = desk_sent();
+        twice_at(at);
+        CHECK(desk_sent() == sent + 1 && sent_like(i & 2 ? "*: app i28r vectors" : "*: app i28l vectors"));
+    }
+    /* a double click on a fix sends the line that the first click made; not one that was typed afterwards */
+    away();
+    fit_all();
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_direct))));
+    bn_frames(3);
+    sent = desk_sent();
+    twice_at(on_screen(fix("DB503")));
+    CHECK(desk_sent() == sent + 1 && sent_like("*: dct db503*"));
+    ctl_write(tab(), "");
+    bn_type("fh 120");
+    bn_wait(1.0);
+    twice_at(on_screen(fix("DB442")));
+    CHECK(desk_sent() == sent + 1 && strcmp(tab()->line, "fh 120") == 0);
+    ctl_write(tab(), "dct ");
+    bn_frames(3);
+    at = on_screen(fix("DB503"));
+    bn_click(at.x, at.y);
+    bn_wait(1.0);
+    ctl_write(tab(), "fh 120");
+    bn_wait(0.5);
+    twice_at(at);
+    CHECK(desk_sent() == sent + 1 && strcmp(tab()->line, "fh 120") == 0);
+    ctl_write(tab(), "");
+    /* on its way to the first point of its plan: so far it is from there, not from nowhere */
+    add("add i l j -300 60 11000 A320");
+    pick(desk_ac[1].callsign);
+    say("star lumi2r.lumix 28l");
+    bn_wait(1.5);
+    CHECK(ctl_sel(tab()) != NULL && ctl_sel(tab())->next_nm10 > 100);
+    snprintf(miles, sizeof miles, "%.0f", ctl_sel(tab()) != NULL ? ctl_sel(tab())->next_nm10 / 10.0 : 0.0);
+    CHECK(bn_count(miles) >= 1 && bn_count("0.0") == 0);
+    clean("miles");
+    pick(desk_ac[0].callsign);
+    /* somebody else's data: the names of its plan can be clicked, others typed; the switches say why they are not there, and lead on */
+    CHECK(desk_navdata("XXDB 2601", 1) == 0);
+    bn_wait(1.0);
+    CHECK(n->set == NULL);
+    ctl_write(tab(), "dct ");
+    away();
+    CHECK(bn_says(T(gui_sweatbox_navigation_banner_planned)));
+    clean("banner-planned");
+    ctl_write(tab(), "");
+    n->layers_open = 1;
+    bn_frames(3);
+    CHECK(bn_says(T(gui_sweatbox_navdata_private_other)));
+    clean("layers-private");
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_navdata_offer_page))));
+    bn_frames(3);
+    CHECK(tab()->desk == DESK_NAVDATA && !n->layers_open);
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.5);
+    add("add i l j -90 20 8000 A320"); /* without a plan */
+    pick(desk_ac[2].callsign);
+    ctl_write(tab(), "dct ");
+    away();
+    CHECK(bn_says(T(gui_sweatbox_navigation_banner_type)));
+    clean("banner-type");
+    CHECK(desk_navdata("", 0) == 0);
+    bn_wait(1.0);
+    CHECK(bn_says(T(gui_sweatbox_navigation_banner_none)));
+    clean("banner-none");
+    bn_close();
+}
+
+/* Small windows, and large letters. */
+static void sizes(void)
+{
+    static const struct { int w, h; float scale; } S[] = {{1024, 640, 1.0f}, {900, 600, 1.25f}, {1700, 1000, 2.0f}, {900, 560, 1.0f}};
+    size_t i;
+    for (i = 0; i < sizeof S / sizeof S[0]; i++) {
+        char name[40];
+        bn_text x;
+        bn_open(S[i].w, S[i].h, S[i].scale, "");
+        session(1.0);
+        bn_net(SBW_ONLINE, NULL);
+        bn_wait(1.0);
+        world(0);
+        add("add i l j TEVKA 9000 A320");
+        pick(desk_ac[0].callsign);
+        tab()->nav->plan = 1;
+        tab()->nav->layers = 15u;
+        say("star lumi2r.tevka 10l");
+        say("app i10l");
+        look("XDB", 80.0);
+        away();
+        snprintf(name, sizeof name, "size-%d", S[i].w);
+        clean(name);
+        tab()->side_y = 0;
+        bn_frames(3);
+        CHECK(bn_find(bn_fill(T(gui_sweatbox_plan_approach_via), "ILS 10L", "DORUN"), 1, 0, &x));
+        bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+        bn_frames(3);
+        CHECK(tab()->nav->pick == PICK_APPROACH); /* with the button that people press */
+        CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+        away();
+        CHECK(tab()->nav->layers_open && bn_sees(bn_fill(T(gui_sweatbox_navdata_cycle), tab()->nav->about.cycle)));
+        snprintf(name, sizeof name, "size-%d-open", S[i].w);
+        clean(name);
+        tab()->desk = DESK_NAVDATA;
+        bn_frames(3);
+        snprintf(name, sizeof name, "size-%d-page", S[i].w);
+        clean(name);
+        bn_close();
+    }
+}
+
+/* The manual's pictures of navigation, all of the invented airport: what is written there is what is done here. */
+static void picture_of(const char *name)
+{
+    char z[600];
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    tidy(name);
+    snprintf(z, sizeof z, "%s/%s.png", shots, name);
+    CHECK(bn_shot(z) == 0);
+}
+
+static void for_the_manual(void)
+{
+    px a, b;
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    /* an arrival on its way: LUMI2R, with the ILS to come */
+    add("add i l j LUMIX 11000 A320");
+    pick(desk_ac[0].callsign);
+    tab()->nav->plan = 1;
+    bn_frames(3);
+    say("star lumi2r.lumix 28l");
+    say("skip 420");
+    sbc_look(tab()->c, fix("DB503"), 62.0);
+    bn_wait(1.0);
+    /* the approach is chosen: only what it adds is blue */
+    press_part(T(gui_sweatbox_plan_no_approach));
+    hover_text("ILS 28L");
+    bn_wait(0.5);
+    picture_of("approach");
+    away();
+    bn_chord(GK_ESC, 0);
+    say("expect i28l nolda");
+    bn_wait(1.0);
+    away();
+    picture_of("flightplan");
+    /* direct to a fix, by dragging */
+    tab()->nav->layers = 1u;
+    bn_wait(0.5);
+    {
+        double x, y;
+        sbv_screen(sbc_view(tab()->c), sbc_xy(tab()->c, ctl_pose_of(tab(), tab()->sel)->at), &x, &y);
+        a.x = (float)x, a.y = (float)y;
+    }
+    b = on_screen(fix("DB503"));
+    bn_move(a.x, a.y);
+    bn_press(0, 1);
+    bn_frames(2);
+    bn_move((a.x + b.x) / 2.0f, (a.y + b.y) / 2.0f + 30.0f);
+    bn_frames(2);
+    bn_move(b.x + 2.0f, b.y);
+    bn_frames(3);
+    picture_of("direct");
+    bn_press(0, 0);
+    bn_close();
+}
+
+/* A folder of its own for the settings and what is kept: gone afterwards. */
+static void at_home(void (*what)(void))
+{
+    const char *tmp = getenv("TMPDIR");
+    char was[600], dir[600];
+    snprintf(was, sizeof was, "%s", getenv("HOME"));
+    snprintf(dir, sizeof dir, "%s/sbxui-fms-%ld", tmp != NULL && tmp[0] ? tmp : "/tmp", (long)getpid());
+    (void)plat_remove_tree(dir);
+    CHECK(plat_mkdir(dir) == 0 && setenv("HOME", dir, 1) == 0);
+    CHECK(nav_world_apt(&apt) == 0);
+    what();
+    sbx_apt_free(&apt);
+    (void)plat_remove_tree(dir);
+    CHECK(setenv("HOME", was, 1) == 0);
+}
+
+void navigation_pictures(const char *to)
+{
+    shots = to;
+    at_home(for_the_manual);
+}
+
+static void all_of_it(void)
+{
+    pages();
+    arrival(); /* these three in one window */
+    clicks();
+    departure();
+    around();
+    finals();
+    unmeant();
+    gliding();
+    sizes();
+}
+
+void navigation_plans(const char *to)
+{
+    shots = to;
+    at_home(all_of_it);
+}

@@ -50,6 +50,7 @@ typedef struct {
     const gui_fonts *f;
     float scale;         /* pixels per unit */
     double now;          /* seconds, only goes forward */
+    uint32_t net_ms;     /* the network's time, by which aircraft are drawn */
     int chord, mods;     /* the shortcut of this frame (gui/input.h), 0: none */
     int typing;          /* a text field had the keyboard in the last frame */
     int live;            /* 0: a dialog is open (there is no input then) */
@@ -85,6 +86,11 @@ typedef struct {
     /* Something is waiting for the user in it: work that a crash left. A red
      * mark on the tab, and a line at the start. May be NULL. */
     int (*waits)(void *t);
+    /* What is shown in it, for the window's title: a session, a file. 1, or 0: nothing. */
+    int (*named)(void *t, char *name, size_t cap);
+    /* A file or folder was dropped on the window, whatever is in front: 1: it is for this tab, which goes to the front.
+     * 0: it is opened by what is in it. May be NULL. */
+    int (*drop)(void *t, const char *path);
 } sbw_tab;
 
 extern const sbw_tab sbx_tab_control, sbx_tab_scenario, sbx_tab_airport;
@@ -170,6 +176,8 @@ uint32_t sbw_send(sbw *w, uint64_t aircraft, const char *line);
 uint32_t sbw_upload(sbw *w, int kind, const char *name, const char *data, size_t n);
 uint32_t sbw_download(sbw *w, int kind, const char *name);
 int sbw_take(sbw *w, uint32_t cmd, char **data, size_t *n);
+long long sbw_utc(const sbw *w);                /* seconds since 1970: is something expired? */
+uint32_t sbw_cid(const sbw *w);                 /* the account that is signed in, 0 not known */
 /* Try to connect again now (SBW_LOST, SBW_FAILED). */
 void sbw_retry(sbw *w);
 
@@ -177,8 +185,10 @@ void sbw_retry(sbw *w);
 
 typedef struct {
     long long (*clock_ms)(void *ud);           /* for the conversation's times */
+    long long (*utc_s)(void *ud);              /* the time of day and date, seconds since 1970 */
     void (*retry)(void *ud);
     void *ud;
+    uint32_t cid;                              /* the account, 0 not known */
 } sbw_host;
 
 /* What the network does, set by the owner before each frame. */
@@ -186,6 +196,7 @@ typedef struct {
     int net;                 /* SBW_NO_NET.. */
     const char *reason, *name, *label;
     v2c *c;                  /* NULL while there is none */
+    uint32_t net_ms;         /* the network's time now (v2c_network_ms); without a client the window's own clock goes on */
 } sbw_link;
 
 sbw *sbw_new(const sbw_host *h, const char *conf_path); /* conf_path "": nothing is kept */
@@ -203,7 +214,8 @@ void sbw_drop(sbw *w, const char *path);                /* a file was dropped on
 void sbw_close(sbw *w);
 int sbw_closed(const sbw *w);
 int sbw_tab_shown(const sbw *w);
-void sbw_title(const sbw *w, char *out, size_t cap);    /* the window's title */
+/* The window's title: what the tab shows, "Sweatbox", the network. */
+void sbw_title(const sbw *w, char *out, size_t cap);
 void *sbw_tab_state(const sbw *w, int tab);
 
 #endif

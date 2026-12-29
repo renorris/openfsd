@@ -230,6 +230,21 @@ static void from_nothing(void)
     bn_type("w");
     click_at(-200, -100);
     CHECK(strcmp(model()->route.from, "P1") == 0);
+    at(0, 0, &x, &y); /* what a click would make of it, up to the mouse */
+    bn_move(x, y);
+    bn_frames(3);
+    CHECK(model()->route.next_ok && model()->route.path[0] == '\0' && strncmp(model()->route.next, "B ", 2) == 0);
+    bn_click(x, y);
+    bn_frames(3);
+    CHECK(model()->route.ok && strcmp(model()->route.path, model()->route.next) == 0);
+    at(-1500, 200, &x, &y);
+    bn_move(x, y);
+    bn_frames(3);
+    CHECK(model()->route.next_ok && strncmp(model()->route.next, "B A ", 4) == 0 && strncmp(model()->route.path, "B A", 3) != 0);
+    CHECK(model()->route.next_r.length_ft > model()->route.r.length_ft + 1000.0);
+    shot("new-5-next");
+    CHECK(bn_click_on(T(gui_airport_card_clear)));
+    click_at(-200, -100);
     CHECK(bn_click_on("A B 27"));
     bn_type("b a 9");
     bn_wait(0.2);
