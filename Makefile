@@ -120,7 +120,7 @@ GUI_CORE_SRC += src/gui/sbxterm.c src/gui/lineedit.c
 # its editors without their screens
 GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
 # its navigation, without a window
-GUI_CORE_SRC += src/gui/sbxnav.c src/gui/sbxtry.c
+GUI_CORE_SRC += src/gui/sbxnav.c src/gui/sbxtry.c src/gui/sbxfiled.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o) $(call text_obj,gui)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
@@ -538,7 +538,7 @@ SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxbar.c src/gui/u
               src/gui/ui_sbxadd.c src/gui/ui_sbxlog.c src/gui/ui_sbxdesk.c \
               src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/sbxsign.c src/gui/filebox.c \
               src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c src/gui/ui_sbxaptxp.c src/gui/xpdata.c src/gui/navimport.c \
-              src/gui/navkeep.c src/gui/ui_sbxnavdata.c src/gui/ui_sbxnavmap.c src/gui/ui_sbxplan.c
+              src/gui/navkeep.c src/gui/ui_sbxnavdata.c src/gui/ui_sbxnavmap.c src/gui/ui_sbxplan.c src/gui/ui_sbxfiled.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 # the sweatbox terminal
 GUI_UI_SRC += src/gui/sbxcli.c src/gui/sbxfiles.c
@@ -639,7 +639,7 @@ SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxact sbxadd sbxroute sbxpose \
-                                                  aptedit airedit airgen fetch unzip inflate sbxnav sbxtry) $(BUILD)/src/app/keys.o \
+                                                  aptedit airedit airgen fetch unzip inflate sbxnav sbxtry sbxfiled) $(BUILD)/src/app/keys.o \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH) $(call text_obj,gui)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)

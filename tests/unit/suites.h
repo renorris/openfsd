@@ -81,6 +81,7 @@
     X(gui_sbxroute) \
     X(gui_sbxgo)    \
     X(gui_sbxnav)   \
+    X(gui_sbxfiled) \
     X(gui_filelist) \
     X(gui_zip)      \
     X(gui_sbxterm) \

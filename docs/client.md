@@ -563,12 +563,21 @@ The right side has, from the top:
 - **Go around**, always at the same place, while it is coming in to land.
 - **More...** has every other instruction for the aircraft, in groups, with its command. Type a word or a command to find one, for example `slow` or
   `hfix`. Up, Down and Enter choose, Esc closes.
-- **Flight plan**, when the session has [navigation data](#navigation-data). A click on its title closes and opens it.
+- **Flight plan**: the route as text, for every aircraft. Click it to change it. Below are its procedures and points, when the session has
+  [navigation data](#navigation-data). A click on its title closes and opens it.
 
 **To say several things together**, click a number and type the new one. Tab goes to the next number, Up, Down and the wheel change it in steps, and Esc
 empties all three. The buttons then say what they would send: with 250 and 3000 filled in, *Cleared ILS 28L* becomes *Heading 250, 3000 ft, cleared
 ILS 28L*. Enter sends the numbers alone. An aircraft at its runway has one field, *Heading after take-off*. It goes along with the take-off, and Enter there
 clears it for take-off on that heading.
+
+**To change the flight plan**, click its text, or press Ctrl+E, and write in it as in any other text: `EIDW NEVRI UL975 LIFFF EGLL`. The first
+airport is the departure and the last one the destination. Without them the aircraft keeps those it has. The cruising level, the
+type and IFR or VFR are below the text while you write. The map shows the new route in blue. A line in amber names the words that the
+navigation data does not have: the aircraft leaves them out. Enter or *File plan* files it. An aircraft that follows its flight plan then flies the new one,
+and goes on to the same fix if that is still in it. One that has a heading from you keeps that until *On course*. Esc drops your
+changes. If you select another aircraft before you file it, your changes are still there when you come back. After you gave an aircraft another
+route with a command, such as `star` or `rte`, the text is that route, from where the aircraft is.
 
 **The runway** in a button is the one in the aircraft's flight plan, the one it is on its way to, or the one that most others land on.
 
@@ -661,6 +670,7 @@ or with *x*. Selecting an aircraft hides it until you let go of the aircraft. *S
 | F2 | the next aircraft that waits for you, beginning with the one that waits longest |
 | Ctrl+P or Pause | pause, go on |
 | Ctrl+T | taxi |
+| Ctrl+E | change the flight plan as text |
 | Shift+click | while you choose the way to taxi: exactly this point |
 | Backspace | while you choose the way to taxi or to push back: take back what you did last |
 | Ctrl+N or Insert | add aircraft |
@@ -770,6 +780,7 @@ a speed of 250 knots. The next fixes have all of it, those farther on only their
 
 *Flight plan*, at the right below the buttons, has everything about the route:
 
+- **The route as text**, which you can change at any time.
 - **Departure, arrival and approach** are buttons that read like the clearance, such as *LUMI2R from LUMIX*. Press one to choose
   another. Resting the pointer on a choice draws it on the map. For an approach choose the runway, the kind, and where it begins, or *Vectors*.
 - **The legs**, with limits, miles and minutes. Point at one to find it on the map. Click it for *Direct to*, *Hold there*, *Cross at* and the

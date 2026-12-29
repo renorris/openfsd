@@ -86,6 +86,11 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_off_busy),
     TR(gui_sweatbox_off_old_server),
     TR(gui_sweatbox_off_other_airport),
+    TR(gui_sweatbox_off_plan_route),
+    TR(gui_sweatbox_off_plan_level),
+    TR(gui_sweatbox_off_plan_type),
+    TR(gui_sweatbox_off_plan_long),
+    TR(gui_sweatbox_off_plan_same),
 };
 
 int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }
@@ -111,6 +116,12 @@ void ctl_grey(ctl *t, struct nk_rect r, int look)
     t->why_at_next = r;
     if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && nk_input_has_mouse_click_in_rect(in, NK_BUTTON_LEFT, r))
         sbw_say(t->w, SBW_NOTE, text_get(text_lang_now, why_off[why]));
+}
+
+const char *ctl_reason(int look)
+{
+    int why = look >> 8 & 255;
+    return why <= OFF_NOTHING || why >= OFF_REASONS ? "" : text_get(text_lang_now, why_off[why]);
 }
 
 /* What a button is: its command, else its words, else its place. */
@@ -369,7 +380,8 @@ static void refused(ctl *t, uint64_t ac, uint64_t from, const char *who, const c
     gw_copy(e.who, sizeof e.who, who);
     gw_copy(e.text, sizeof e.text, text);
     gw_copy(e.line, sizeof e.line, line);
-    give_back(t, ac, ac != 0 ? ac : from, line);
+    if (!ctl_filed_refused(t, ac != 0 ? ac : from, line))
+        give_back(t, ac, ac != 0 ? ac : from, line);
     if (first) {
         t->toast = e;
         t->toast_on = 1;
@@ -514,7 +526,7 @@ void ctl_select(ctl *t, uint64_t ac, int show)
         const char *line = t->hist_at == t->nhist ? t->line : t->draft; /* one of the last commands was not begun for it */
         t->hdg[0] = t->alt[0] = t->spd[0] = '\0';
         t->act->cell = 0; /* nor is one of its numbers being changed */
-        if (sbw_focused(t->w) >= EDIT_HDG && sbw_focused(t->w) <= EDIT_SPD)
+        if (sbw_focused(t->w) >= EDIT_HDG && sbw_focused(t->w) <= EDIT_KIND)
             sbw_focus(t->w, 0, 0);
         t->side_y = 0;
         if (t->sel != 0) { /* what was begun for one is never sent to another */
@@ -1086,7 +1098,7 @@ static void shortcuts(ctl *t)
     case GK_ESC:
         if (t->menu)
             t->menu = MENU_SHUT;
-        else if (ctl_desk_esc(t) || ctl_act_esc(t) || ctl_nav_esc(t)) {
+        else if (ctl_desk_esc(t) || ctl_filed_esc(t) || ctl_act_esc(t) || ctl_nav_esc(t)) {
         } else if (offers_open(t))
             t->offer_shut = 1;
         else if (sbw_focused(t->w) > EDIT_CMD)
@@ -1111,6 +1123,10 @@ static void shortcuts(ctl *t)
     case 'T':
         if (cmd && ctl_sel(t) != NULL)
             ctl_write(t, "taxi ");
+        break;
+    case 'E':
+        if (cmd && ctl_sel(t) != NULL && !t->desk)
+            ctl_filed_begin(t, t->sel);
         break;
     case 'G':
         if (cmd)
@@ -1482,6 +1498,7 @@ static const text_ref help[] = {
     TR(gui_sweatbox_key_f2), TR(gui_sweatbox_help_control_waits),
     TR(gui_sweatbox_key_ctrl_p), TR(gui_sweatbox_help_control_pause),
     TR(gui_sweatbox_key_ctrl_t), TR(gui_sweatbox_help_control_taxi),
+    TR(gui_sweatbox_key_ctrl_e), TR(gui_sweatbox_help_control_plan),
     TR(gui_sweatbox_key_backspace), TR(gui_sweatbox_help_control_back),
     TR(gui_sweatbox_key_shift_click), TR(gui_sweatbox_help_control_point),
     TR(gui_sweatbox_key_ctrl_n_insert), TR(gui_sweatbox_help_control_add),

@@ -9,6 +9,7 @@
 #include "core/json.h"
 #include "core/slice.h"
 #include "gui/model.h"
+#include "gui/sbxfiled.h"
 #include "text/gui.h"
 
 /* ---- words -------------------------------------------------------------------------- */
@@ -679,6 +680,7 @@ void st_json_note(buf *b, const char *name, const char *text)
 
 void st_json_aircraft(buf *b, const v2_sbx_aircraft *a)
 {
+    char filed[SBF_ROUTE];
     char sq[16];
     event(b, "aircraft");
     str(b, "aircraft", a->callsign);
@@ -690,7 +692,8 @@ void st_json_aircraft(buf *b, const v2_sbx_aircraft *a)
     str(b, "departure", a->dep);
     str(b, "arrival", a->arr);
     num_of(b, "cruise_ft", a->cruise_ft);
-    str(b, "route", a->route);
+    sbf_route(a, filed, sizeof filed);
+    str(b, "route", filed);
     str(b, "remarks", a->remarks);
     str(b, "squawk", num(sq, a->squawk, 4));
     buf_puts(b, ",\"lat\":");

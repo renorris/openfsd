@@ -931,6 +931,8 @@ int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, co
         n++;
         filed++;
     }
+    if (filed > 0)
+        c->pub.rerouted = 0;
     if (filed > 0 && c->pub.on_ground) { /* in the air it flies on as it was told */
         fms_forget(s, c);
         plan_on_ground(s, c);

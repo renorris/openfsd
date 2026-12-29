@@ -301,7 +301,7 @@ static void offered(const char *name, const char *cs, const sca_action *a)
 {
     const sbx_cmd *c = sbx_cmd_find(a->line, strcspn(a->line, " ;"));
     char why[400] = "";
-    int ok = a->what == SCA_ENTERS || strcmp(a->line, "info") == 0 || obeyed(cs, a->line, 0, why); /* `info` is the desk's */
+    int ok = a->what == SCA_ENTERS || a->what == SCA_PLAN || strcmp(a->line, "info") == 0 || obeyed(cs, a->line, 0, why); /* `info` is the desk's */
     CHECK(ok || cannot_know(cs, a->line));
     if (!ok && !cannot_know(cs, a->line))
         printf("%s: \"%s\" (%s) is offered, and refused: %s\n", name, a->label, a->line, why);
@@ -501,7 +501,7 @@ static void by_chance(int data, uint32_t seed, int steps)
         ctl_seen(tab(), rec(cs[k]), &s);
         n = sca_all(&s, all, SCA_ALL);
         j = throw_(n);
-        if (n > 0 && strcmp(all[j].line, "del") != 0 && all[j].what != SCA_ENTERS && strncmp(all[j].line, "rename", 6) != 0 && says_all(all[j].line)) {
+        if (n > 0 && strcmp(all[j].line, "del") != 0 && all[j].what != SCA_ENTERS && all[j].what != SCA_PLAN && strncmp(all[j].line, "rename", 6) != 0 && says_all(all[j].line)) {
             size_t open = asks_more(all[j].line) ? completions(cs[k], all[j].line, w) : 0;
             snprintf(line, sizeof line, "%s%s", all[j].line, open > 0 ? w[throw_(open)] : "");
             if (obeyed(cs[k], line, 0, why))
@@ -658,7 +658,7 @@ static int on_panel(const sca_action *a, bn_text *x)
 
 /* The most buttons and fields that there may be, the head and the foot with them; a row that one chooses from is one, and so are a
  * number and its cross. Texts that can be clicked are two: the squawk, and the last instruction. */
-#define MOST 12
+#define MOST 14 /* the heading of the flight plan and its text are two of them, with every aircraft */
 
 static void look(const char *name, const char *cs, int state)
 {
@@ -1341,6 +1341,198 @@ static void menu(void)
     end();
 }
 
+/* ---- the flight plan as a text -------------------------------------------------------------------------- */
+
+static int in_text(void) { return sbw_focused(bn_w) == EDIT_ROUTE; }
+
+/* What stands in the field, its lines as one. */
+static const char *text_of(const char *cs)
+{
+    static sbf_plan p;
+    const v2_sbx_aircraft *a = rec(cs);
+    int i;
+    for (i = 0; a != NULL && i < DRAFTS; i++)
+        if (tab()->act->draft[i].ac == a->session)
+            return tab()->act->draft[i].now.route;
+    if (a == NULL)
+        return "";
+    sbf_of(a, sbxc_fms(sbw_box(bn_w), a->session), &p);
+    return p.route;
+}
+
+static void write_all(const char *z)
+{
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_frames(2);
+    bn_type(z);
+    bn_frames(3);
+}
+
+static void filed(const char *name) /* `fp`, `vp`: the field says them */
+{
+    const sbx_cmd *c = sbx_cmd_find(name, strlen(name));
+    CHECK(c != NULL && strncmp(strstr(desk_last(), ": ") != NULL ? strstr(desk_last(), ": ") + 2 : "", name, strlen(name)) == 0);
+    if (c != NULL)
+        pressed[c - sbx_cmd_at(0)] = 1;
+}
+
+static void plan_as_text(int width, int height, float at_scale, int tag)
+{
+    char cs[12], o[12], v[12];
+    bn_text x;
+    int n0, i;
+    scale = at_scale;
+    begin(1);
+    scale = 1.0f;
+    bn_resize(width, height);
+    add("add i l j LUMIX 11000 a320", cs);
+    add("add i l j KUGAN 9000 b738", o);
+    say(cs, "fp a320 110 eidw lumix lumi2r xxdb");
+    pick(cs);
+    away();
+    CHECK(bn_find("EIDW LUMIX LUMI2R XXDB", 1, 0, &x) && !in_text() && !bn_says(T(gui_sweatbox_plan_file)));
+    shot("text", tag);
+    /* a click, and it can be written in */
+    n0 = desk_sent();
+    bn_click(x.r.x + 40.0f, x.r.y + 5.0f);
+    bn_wait(0.3);
+    CHECK(in_text() && bn_says(T(gui_sweatbox_plan_file)) && bn_says(T(gui_sweatbox_plan_cancel)));
+    away();
+    shot("text-open", tag);
+    write_all("lumix kugan banor nowhr xxdk");
+    CHECK(strcmp(text_of(cs), "LUMIX KUGAN BANOR NOWHR XXDK") == 0 && desk_sent() == n0);
+    CHECK(strcmp(tab()->nav->preview, "fp a320 110 eidw lumix kugan banor nowhr xxdk") == 0);
+    CHECK(bn_sees("NOWHR") && bn_sees_like(bn_fill(T(gui_sweatbox_plan_missing), "NOWHR")));
+    ctl_fit_all(tab());
+    bn_wait(1.0);
+    shot("text-changed", tag);
+    /* another aircraft, and what was begun for this one is still there */
+    pick(o);
+    away();
+    CHECK(!in_text() && !bn_says(T(gui_sweatbox_plan_file)) && strstr(text_of(o), "NOWHR") == NULL);
+    pick(cs);
+    away();
+    CHECK(strcmp(text_of(cs), "LUMIX KUGAN BANOR NOWHR XXDK") == 0 && bn_says(T(gui_sweatbox_plan_file)) && desk_sent() == n0);
+    /* Enter files it, and the aircraft flies it */
+    bn_chord('E', GK_MOD_CMD);
+    bn_wait(0.2);
+    CHECK(in_text());
+    write_all("lumix kugan banor xxdk");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.5);
+    CHECK(desk_sent() == n0 + 1);
+    filed("fp");
+    CHECK(sent(cs, "fp a320 110 eidw lumix kugan banor xxdk") && !in_text() && !bn_says(T(gui_sweatbox_plan_file)));
+    CHECK(bn_says("EIDW LUMIX KUGAN BANOR XXDK") && strcmp(rec(cs)->arr, "XXDK") == 0 && bn_sees("BANOR"));
+    shot("text-filed", tag);
+    /* Enter without a change, and Esc: nothing is sent, and the command line has what it had */
+    n0 = desk_sent();
+    bn_chord('E', GK_MOD_CMD);
+    bn_wait(0.2);
+    CHECK(in_text());
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(!in_text() && !ctl_filed_open(tab(), rec(cs)->session) && desk_sent() == n0);
+    ctl_write(tab(), "fh 0");
+    bn_chord('E', GK_MOD_CMD);
+    bn_wait(0.2);
+    write_all("xxdb");
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.3);
+    CHECK(!ctl_filed_open(tab(), rec(cs)->session) && strcmp(text_of(cs), "EIDW LUMIX KUGAN BANOR XXDK") == 0 && desk_sent() == n0);
+    CHECK(strcmp(tab()->line, "fh 0") == 0 && tab()->sel == rec(cs)->session);
+    ctl_write(tab(), "");
+    /* a level that is none */
+    bn_chord('E', GK_MOD_CMD);
+    bn_wait(0.2);
+    write_all("lumix xxdb");
+    bn_key(NK_KEY_TAB);
+    bn_wait(0.2);
+    CHECK(sbw_focused(bn_w) == EDIT_LEVEL);
+    bn_type("high");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(desk_sent() == n0 && ctl_filed_open(tab(), rec(cs)->session) && bn_sees(T(gui_sweatbox_off_plan_level)));
+    shot("text-level", tag);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_type("fl240");
+    bn_wait(0.2);
+    /* what the server refuses comes back into it, not into the command line */
+    desk_refuse("fp", "No, not that one.");
+    CHECK(bn_click_on(T(gui_sweatbox_plan_file)));
+    bn_wait(1.0);
+    CHECK(desk_sent() == n0 + 1 && sent(cs, "fp a320 240 eidw lumix xxdb"));
+    CHECK(ctl_filed_open(tab(), rec(cs)->session) && strcmp(text_of(cs), "LUMIX XXDB") == 0 && tab()->line[0] == '\0' && bn_sees("No, not that one."));
+    refused++;
+    bn_wait(0.5);
+    CHECK(bn_click_on(T(gui_sweatbox_plan_file)));
+    bn_wait(1.5);
+    CHECK(desk_sent() == n0 + 2 && !ctl_filed_open(tab(), rec(cs)->session) && rec(cs)->cruise_ft == 24000 && bn_says("EIDW LUMIX XXDB"));
+    /* a long one: three rows of it, all while it is written in; copied as it is */
+    say(cs, "fp a320 240 eidw lumix kugan banor velbo tevka lumix kugan banor velbo tevka lumix kugan banor velbo tevka lumix kugan banor velbo xxdk");
+    away();
+    shot("text-long", tag);
+    bn_chord('E', GK_MOD_CMD);
+    bn_wait(0.3);
+    shot("text-long-open", tag);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_key(NK_KEY_COPY);
+    CHECK(strcmp(bn_clip(), "EIDW LUMIX KUGAN BANOR VELBO TEVKA LUMIX KUGAN BANOR VELBO TEVKA LUMIX KUGAN BANOR VELBO TEVKA LUMIX KUGAN BANOR VELBO XXDK") == 0);
+    bn_clip_put("eidw\nlumix\r\nbanor xxdk\n");
+    bn_key(NK_KEY_PASTE);
+    bn_wait(0.2);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.0);
+    CHECK(sent(cs, "fp a320 240 eidw lumix banor xxdk"));
+    /* in the air by sight, and one that is parked: they have it too, from the menu and closed as well */
+    add("add v s p -190 6 1500 c172", v);
+    pick(v);
+    away();
+    shot("text-vfr", tag);
+    tab()->act->folded = 1;
+    ctl_menu_open(tab(), rec(v)->session, 300.0f, 100.0f);
+    bn_frames(3);
+    bn_type(T(gui_sweatbox_action_edit_plan));
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.4);
+    CHECK(in_text() && !tab()->act->folded && ctl_filed_open(tab(), rec(v)->session));
+    write_all("xxdb lumix xxdk");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.0);
+    filed("vp");
+    CHECK(strcmp(rec(v)->arr, "XXDK") == 0 && rec(v)->rules == 'V' && strcmp(rec(v)->route, "LUMIX") == 0);
+    add("add i l j @s1 a320", v);
+    pick(v);
+    away();
+    bn_chord('E', GK_MOD_CMD);
+    bn_wait(0.3);
+    CHECK(in_text());
+    write_all("lumix banor xxdk");
+    away();
+    shot("text-parked", tag);
+    bn_key(NK_KEY_TAB);
+    bn_wait(0.2);
+    bn_type("160");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.0);
+    CHECK(sent(v, "fp a320 160 xxdb lumix banor xxdk") && strcmp(rec(v)->arr, "XXDK") == 0);
+    /* somebody else has the session: to read only */
+    desk_session[0].mine = 0;
+    desk_tell();
+    bn_wait(0.5);
+    for (i = 0; i < 2; i++) {
+        CHECK(bn_find("XXDB LUMIX BANOR XXDK", 1, 0, &x));
+        bn_click(x.r.x + 10.0f, x.r.y + 5.0f);
+        bn_type("x");
+        bn_wait(0.3);
+        CHECK(!ctl_filed_open(tab(), rec(v)->session) && strcmp(text_of(v), "XXDB LUMIX BANOR XXDK") == 0);
+        bn_chord('E', GK_MOD_CMD);
+        bn_wait(0.2);
+        CHECK(!ctl_filed_open(tab(), rec(v)->session));
+    }
+    end();
+}
+
 /* The flight plan's part: what is behind the aircraft is one line, nothing has a heading that says what its buttons say, and the list of
  * approaches says the numbers that are typed above it. At a size and a scale of the screen; tag: of its pictures. */
 static void plan_and_numbers(int width, int height, float at_scale, int tag)
@@ -1687,6 +1879,14 @@ void panel_of_one(const char *dir)
         sbx_apt_free(&apt);
         return;
     }
+    if (getenv("SBXUI_CASE") != NULL && strcmp(getenv("SBXUI_CASE"), "text") == 0) { /* only the flight plan as a text */
+        plan_as_text(1360, 800, 1.0f, 1360);
+        plan_as_text(1024, 640, 1.0f, 1024);
+        plan_as_text(1024, 640, 1.5f, 150);
+        buf_free(&saved);
+        sbx_apt_free(&apt);
+        return;
+    }
     for (data = 0; data < 2; data++) {
         begin(data);
         departure();
@@ -1699,6 +1899,9 @@ void panel_of_one(const char *dir)
             plans();
         end();
     }
+    plan_as_text(1360, 800, 1.0f, 1360);
+    plan_as_text(1024, 640, 1.0f, 1024);
+    plan_as_text(1024, 640, 1.5f, 150);
     all_seen();
     for (data = 0; data < 2; data++) { /* these found the most when there was something to find; SBXUI_SEED=N for others */
         by_chance(data, 17, 30);

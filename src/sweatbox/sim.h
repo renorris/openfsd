@@ -70,6 +70,7 @@ typedef struct {
     char route[SBX_ROUTE_MAX + 1];
     char remarks[SBX_REMARKS_MAX + 1];
     uint32_t plan_rev;       /* +1 with every change of the plan's fields */
+    int rerouted;            /* 1: an operator has given it another route since `route` was filed */
     int squawk, xpdr;        /* 1200; SBX_XPDR_* */
     /* where and how, now */
     sbx_pt pos;

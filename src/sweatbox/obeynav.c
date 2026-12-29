@@ -434,6 +434,7 @@ void nav_filed(call *k)
     fms_answer a = nothing();
     char was[8];
     int rc;
+    c->pub.rerouted = 0;
     if (c->pub.on_ground) {
         fms_forget(k->s, c);
         plan_filed(k, 0, NULL);
@@ -3418,8 +3419,44 @@ static const struct {
     {"fastest", do_fastest, AIR}, {"fas", do_fas, AIR},
 };
 
+/* These say another route than the one it has filed; an approach does as well when it changes the arrival or the destination. */
+static int reroutes(const call *k)
+{
+    static const char *const name[] = {"rte", "then", "via", "skipfix", "sid", "star", "return"};
+    size_t i;
+    for (i = 0; i < sizeof name / sizeof *name; i++)
+        if (strcmp(k->cmd->name, name[i]) == 0)
+            return 1;
+    return 0;
+}
+
+typedef struct {
+    char sid[8], star[8], arr[8];
+    int planned;             /* it has a plan */
+    int asks;                /* only a question */
+} ways;
+
+static ways ways_of(const call *k)
+{
+    ways w;
+    const ac *c = k->c;
+    memset(&w, 0, sizeof w);
+    if (c == NULL)
+        return w;
+    w.asks = k->args[0] == '\0' && strcmp(k->cmd->name, "return") != 0;
+    w.planned = c->plan != NULL;
+    if (w.planned) {
+        copy_str(w.sid, sizeof w.sid, c->plan->sid);
+        copy_str(w.star, sizeof w.star, c->plan->star);
+    }
+    goes_to(c, w.arr);
+    return w;
+}
+
 int nav_obey(call *k, int *rc)
 {
+    const ways was = ways_of(k);
+    ways now_is;
     size_t i;
     for (i = 0; i < sizeof todo / sizeof *todo; i++) {
         if (strcmp(todo[i].name, k->cmd->name) != 0)
@@ -3430,8 +3467,17 @@ int nav_obey(call *k, int *rc)
             *rc = obey_no_now(k, TR(sweatbox_refused_not_airborne));
         else if (k->s->nav == NULL && ((todo[i].needs & DATA) || ((todo[i].needs & PLAN) && k->c->plan == NULL)))
             *rc = NO(k, sweatbox_fms_no_data);
-        else
+        else {
             *rc = todo[i].fn(k);
+            if (*rc == 0 && k->c != NULL && k->c->plan != NULL) {
+                now_is = ways_of(k);
+                if (strcmp(k->cmd->name, "asfiled") == 0)
+                    k->c->pub.rerouted = 0;
+                else if ((reroutes(k) && !was.asks) || strcmp(was.arr, now_is.arr) != 0 ||
+                         (was.planned && (strcmp(was.sid, now_is.sid) != 0 || strcmp(was.star, now_is.star) != 0)))
+                    k->c->pub.rerouted = 1;
+            }
+        }
         return 1;
     }
     return 0;

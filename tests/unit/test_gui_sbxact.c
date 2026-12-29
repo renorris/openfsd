@@ -797,6 +797,8 @@ static void sound(const sca_action *o, size_t n, int buttons)
         T_ASSERT(strchr(o[i].label, '%') == NULL); /* everything is filled in */
         if (o[i].what == SCA_ENTERS)
             T_ASSERT(buttons && o[i].line[0] == '\0');
+        else if (o[i].what == SCA_PLAN) /* that is a field of the window */
+            T_ASSERT(!buttons && o[i].line[0] == '\0');
         else
             T_ASSERT(c != NULL && (c->flags & SBX_C_AIRCRAFT) && sca_can(&w.s, o[i].line));
         T_ASSERT(o[i].kind != SCT_FIRST || (buttons && i == 0));
@@ -909,6 +911,8 @@ static void test_complete(void)
                 c = sbx_cmd_find(all[i].line, strcspn(all[i].line, " "));
                 if (c != NULL && (size_t)(c - sbx_cmd_at(0)) < sizeof have)
                     have[c - sbx_cmd_at(0)] = 1;
+                if (all[i].what == SCA_PLAN) /* the text that it opens is sent as one of these */
+                    have[sbx_cmd_find("fp", 2) - sbx_cmd_at(0)] = have[sbx_cmd_find("vp", 2) - sbx_cmd_at(0)] = 1;
             }
         }
     for (i = 0; i < sbx_cmd_count(); i++) {

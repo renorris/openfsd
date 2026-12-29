@@ -1114,7 +1114,9 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     v2s_strcpy(r->arr, sizeof r->arr, ac->arr);
     r->cruise_ft = ac->cruise_ft > 0 ? (uint32_t)ac->cruise_ft : 0;
     v2s_strcpy(r->route, sizeof r->route, ac->route);
+    v2s_strcpy(r->route_rest, sizeof r->route_rest, ac->route + strlen(r->route));
     v2s_strcpy(r->remarks, sizeof r->remarks, ac->remarks);
+    r->rerouted = ac->rerouted != 0;
     r->squawk = ac->squawk > 0 ? (uint32_t)ac->squawk : 0;
     r->xpdr = (uint8_t)ac->xpdr;
     r->lat_e7 = clamp(ac->pos.lat * 1e7, 900000000.0);

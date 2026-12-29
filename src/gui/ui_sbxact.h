@@ -10,6 +10,7 @@
 #define OPENFSD_GUI_UI_SBXACT_H
 
 #include "gui/sbxact.h"
+#include "gui/sbxfiled.h"
 #include "gui/ui_sbxctl.h"
 
 /* The last instruction that an aircraft took. */
@@ -29,6 +30,17 @@ typedef struct {
 } ctl_landing;
 #define LANDINGS 16
 
+/* A flight plan that is being written (ui_sbxfiled.c). */
+typedef struct {
+    uint64_t ac;             /* 0: none */
+    sbf_plan was, now;       /* when it was begun, and as it is */
+    char line[SBX_LINE_MAX + 1]; /* the command that was sent for it, */
+    double sent;             /* and when; 0: it is still being written */
+    double used;
+    int away;                /* frames without the keyboard; below 0 until its field is there */
+} ctl_filing;
+#define DRAFTS 8
+
 typedef struct ctl_act {
     ctl_told told[TOLD_MAX];
     uint32_t told_of, told_s; /* of this session, up to this time */
@@ -42,6 +54,8 @@ typedef struct ctl_act {
     int form_side, form_part;
     uint64_t form_ac;
     int folded;              /* the flight plan is closed */
+    ctl_filing draft[DRAFTS];
+    int choosing;            /* in a low window: a list of procedures, or the flight plan being changed, has the panel nearly for itself */
     int cell;                /* SCA_*: the number that is being changed */
     int cell_new;            /* so many frames until its field has the keyboard */
     struct {                 /* what can be pressed there, and since when: a press right after it came was meant for what was there before */
@@ -99,6 +113,14 @@ int ctl_act_esc(ctl *t);                       /* Esc: 1, something of this was 
 /* Shared by the panel's files. The flight plan's part (ui_sbxplan.c) takes all of r, pad at both sides of what it draws. */
 void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct nk_rect r, float pad);
 int ctl_say_button(ctl *t, struct nk_rect r, const sca_action *a, int look);
+/* The words of a route that it cannot fly to, in a line for the instructor: the height that takes. */
+float ctl_plan_unknown(ctl *t, const char *route, const char *dep, const char *arr, const v2_sbx_fms *f, float x, float y, float w);
+/* ui_sbxfiled.c: the flight plan as a text, in `room` at most: the height it takes. */
+float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, float y, float w, float room);
+int ctl_filed_open(const ctl *t, uint64_t ac); /* it is being changed */
+void ctl_filed_begin(ctl *t, uint64_t ac);     /* select it, and into the field */
+int ctl_filed_esc(ctl *t);                     /* Esc: 1, what was begun is dropped */
+int ctl_filed_refused(ctl *t, uint64_t ac, const char *line); /* 1: that came from here, and is in the field again */
 /* The numbers of the panel as they are typed; and these were said: their fields are empty again. */
 void ctl_numbers(const ctl *t, sca_numbers *n);
 void ctl_numbers_said(ctl *t, int which);

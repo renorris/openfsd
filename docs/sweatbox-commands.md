@@ -471,12 +471,14 @@ helps. Its status says *Right downwind 28L, follows EIN123*.
 ## Flight plan
 
 - **`fp TYPE ALTITUDE ROUTE`**: file an IFR flight plan. The route begins with the airport of departure and ends with
-  the destination. An altitude below 1000 is a flight level: `340` is FL340, `8500` is 8500 feet. There is no parameter for
-  the speed: controllers see the cruise speed of the type. With [navigation data](#navigation) an aircraft that follows its
-  flight plan goes on along the new one. A plan back to the airport, `fp b738 5000 eidw dct eidw`, brings it back, and it waits
-  over the airport until you clear it (`app 28l`). One that flies as you told it does so until `rejoin`. If it stands still
-  on the ground, it flies like the new type from then on. Otherwise only the type in the plan changes.
-  Example: `fp a320 340 eidw nevri ul975 lifff egll`.
+  the destination. An altitude below 1000 is a flight level: `340` is FL340, `8500` is 8500 feet. There is no parameter
+  for the speed: controllers see the cruise speed of the type. With [navigation data](#navigation) an aircraft that
+  follows its flight plan goes on along the new one, and to the same fix as before if nothing new comes in front of it.
+  An approach that it expects or is cleared for stays when the airport and the runway are the same. If the route before
+  an arrival ends at a fix on its way, the aircraft joins the arrival there. A plan back to the airport, `fp b738 5000
+  eidw dct eidw`, brings it back, and it waits over the airport until you clear it (`app 28l`). One that flies as you
+  told it does so until `rejoin`. If it stands still on the ground, it flies like the new type from then on. Otherwise
+  only the type in the plan changes. Example: `fp a320 340 eidw nevri ul975 lifff egll`.
 - **`vp TYPE ALTITUDE ROUTE`**: the same for a VFR flight plan. Example: `vp c172 2500 eidw dct eick`.
 - **`remarks TEXT`**: change the remarks of the flight plan. Example: `remarks request closed traffic`.
 - **`rename CALLSIGN`** (*new*): give the aircraft another callsign. Example: `rename EIN45P`.

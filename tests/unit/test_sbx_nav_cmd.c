@@ -574,6 +574,28 @@ static void test_filed(void)
     OK(id, "fp b738 90 eidw kugan lumix banor xxdk");
     T_ASSERT(strstr(play_answer, play_text(TE(sweatbox_navcmd_filed_flown), "LUMIX")) != NULL);
     T_EQ_STR(play_at(s, id)->next, "LUMIX");
+    T_CASE("fp: what is farther along changes, and it goes on to the same fix");
+    OK(id, "fp b738 90 eidw kugan lumix xdb velbo xxdk");
+    T_EQ_STR(play_at(s, id)->next, "LUMIX");
+    OK(id, "fp b738 90 eidw lumix velbo xxdk");
+    T_EQ_STR(play_at(s, id)->next, "LUMIX");
+    T_CASE("fp: something comes before that fix now");
+    OK(id, "fp b738 90 eidw kugan tevka lumix velbo xxdk");
+    T_ASSERT(strcmp(play_at(s, id)->next, "KUGAN") != 0);
+    T_CASE("fp: it is past all that is left of its route: to the airport, not back");
+    {
+        uint32_t in = play_add(s, "i l j LUMIX 9000 B738");
+        double nm;
+        OK(in, "fp b738 90 xxdk lumix brv xxdb");
+        passes(s, in, "LUMIX", 30);
+        play_run(s, 60.0);
+        OK(in, "fp b738 90 xxdk lumix xxdb");
+        nm = nm_from(s, in, "XDB");
+        play_run(s, 120.0);
+        T_ASSERT(nm_from(s, in, "XDB") < nm - 5.0);
+        T_ASSERT(nm_from(s, in, "LUMIX") > 10.0);
+        T_EQ_INT(sbx_sim_delete(s, in), 0);
+    }
     T_CASE("fp: one that flies as it was told goes on like that, and knows the new one");
     OK(id, "fh 200");
     OK(id, "fp b738 90 eidw banor xdb velbo xxdk");
@@ -582,6 +604,78 @@ static void test_filed(void)
     OK(id, "on course");
     OK(id, "rte");
     T_ASSERT(strstr(play_said, "VELBO") != NULL && strstr(play_said, "LUMIX") == NULL);
+    T_CASE("fp: the route ends at a fix on the arrival's way: it joins there, and does not go to where the arrival begins");
+    {
+        sbx_fms f;
+        size_t i, begins = 0, joins = 0;
+        uint32_t in = play_add(s, "i l j LUMIX 16000 B738");
+        OK(in, "fp b738 160 eidw kugan db502 lumi2r xxdb");
+        T_EQ_INT(sbx_sim_fms(s, in, &f), 1);
+        T_EQ_STR(f.star, "LUMI2R");
+        for (i = 0; i < f.nleg; i++) {
+            begins += strcmp(f.leg[i].name, "LUMIX") == 0 || strcmp(f.leg[i].name, "DB501") == 0;
+            joins += strcmp(f.leg[i].name, "DB502") == 0;
+        }
+        T_EQ_INT((int)begins, 0);
+        T_EQ_INT((int)joins, 1);
+        OK(in, "expect ils 28l"); /* now the arrival has a runway, and goes on from there */
+        T_EQ_INT(sbx_sim_fms(s, in, &f), 1);
+        T_EQ_STR(f.star, "LUMI2R");
+        for (i = begins = joins = 0; i < f.nleg; i++) {
+            begins += strcmp(f.leg[i].name, "LUMIX") == 0 || strcmp(f.leg[i].name, "DB501") == 0;
+            joins += strcmp(f.leg[i].name, "DB502") == 0 || strcmp(f.leg[i].name, "DB503") == 0 || strcmp(f.leg[i].name, "GERPA") == 0;
+        }
+        T_EQ_INT((int)begins, 0);
+        T_EQ_INT((int)joins, 3);
+        T_EQ_INT(sbx_sim_delete(s, in), 0);
+    }
+    T_CASE("fp: the approach that it expects stays, for the same airport and runway");
+    {
+        sbx_fms f;
+        uint32_t in = play_add(s, "i l j LUMIX 16000 B738");
+        OK(in, "star lumi2r.lumix 28l");
+        OK(in, "expect ils 28l");
+        OK(in, "fp b738 160 eidw lumix kugan lumi2r xxdb");
+        T_EQ_INT(sbx_sim_fms(s, in, &f), 1);
+        T_EQ_STR(f.app, "I28L");
+        T_EQ_STR(f.rwy_arr, "28L");
+        T_EQ_INT((int)play_at(s, in)->lnav, LNAV_ON);
+        T_EQ_INT((int)play_at(s, in)->app_cleared, 0);
+        OK(in, "app ils 28l");
+        OK(in, "fp b738 160 eidw lumix lumi2r xxdb");
+        T_EQ_INT((int)play_at(s, in)->app_cleared, 1);
+        T_EQ_INT(sbx_sim_fms(s, in, &f), 1);
+        T_EQ_STR(f.app, "I28L");
+        T_CASE("another route than the one it has filed");
+        T_EQ_INT(play_at(s, in)->rerouted, 0);
+        OK(in, "dct lumix");
+        OK(in, "rte");
+        T_EQ_INT(play_at(s, in)->rerouted, 0);
+        OK(in, "star tevka.lumi2r");
+        T_EQ_INT(play_at(s, in)->rerouted, 1);
+        OK(in, "asfiled");
+        T_EQ_INT(play_at(s, in)->rerouted, 0);
+        OK(in, "rte lumix banor xxdk");
+        T_EQ_INT(play_at(s, in)->rerouted, 1);
+        OK(in, "fp b738 160 eidw lumix lumi2r xxdb"); /* the same words again: that is what it flies now */
+        T_EQ_INT(play_at(s, in)->rerouted, 0);
+        T_CASE("fp: the approach that it expects stays, for the same airport and runway");
+        OK(in, "app ils 28l");
+        OK(in, "capp");
+        OK(in, "fh 200");
+        OK(in, "fp b738 160 eidw kugan lumix lumi2r xxdb");
+        T_EQ_INT((int)play_at(s, in)->lnav, LNAV_OFF);
+        T_EQ_INT((int)play_at(s, in)->want_hdg, 200);
+        T_EQ_INT(sbx_sim_fms(s, in, &f), 1);
+        T_EQ_STR(f.app, "I28L");
+        OK(in, "on course");
+        T_EQ_INT((int)play_at(s, in)->lnav, LNAV_ON);
+        T_ASSERT(strcmp(play_at(s, in)->next, "LUMIX") == 0 || strcmp(play_at(s, in)->next, "KUGAN") == 0 || strncmp(play_at(s, in)->next, "DB", 2) == 0);
+        OK(in, "fp b738 160 eidw lumix banor xxdk"); /* another airport */
+        T_EQ_INT(sbx_sim_fms(s, in, &f), 1);
+        T_ASSERT(strcmp(f.app, "I28L") != 0);
+        OK(in, "del");
+    }
     T_CASE("fp: a route that nobody can fly is filed all the same");
     OK(id, "fp b738 90 eidw nowhere xxdk");
     SAID(TE(sweatbox_navcmd_filed_but));
@@ -704,6 +798,15 @@ static void test_departures(void)
     play_run(s, 400.0);
     NEAR(play_at(s, id)->alt_ft, 10000.0, 60.0);
     sbx_sim_delete_all(s);
+    T_CASE("fp: in the air: the departure stays the one from the runway that it left");
+    id = departs(s, "i l j @S1 B738 rte LUMI1A LUMIX", "cto");
+    play_run(s, 60.0);
+    T_EQ_INT(play_at(s, id)->on_ground, 0);
+    OK(id, "fp b738 240 xxdb lumi1a lumix kugan xxdk");
+    T_EQ_INT(sbx_sim_fms(s, id, &f), 1);
+    T_EQ_STR(f.sid, "LUMI1A");
+    T_EQ_STR(f.rwy_dep, "28L");
+    T_EQ_INT(sbx_sim_delete(s, id), 0);
     T_CASE("cto: the one of the family that is for the runway, or none, and that is said");
     id = departs(s, "i l j @S1 B738 rte KUGA1D KUGAN", "cto");
     SAID(play_text(TE(sweatbox_navcmd_sid_none), "KUGA1D", "28L"));

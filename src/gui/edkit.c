@@ -673,64 +673,6 @@ static void field_keys(edk *k)
     }
 }
 
-/* Lines that are longer than the box go on in the next one: the blank there becomes a break, so that every
- * character keeps its place. The break is only for the eye: unwrap takes it back. */
-static void wrap(const struct nk_user_font *f, char *z, float most)
-{
-    size_t i = 0, blank = 0;
-    float w = 0.0f, after = 0.0f; /* of the line, and of what follows its last blank */
-    int have = 0;
-    while (z[i]) {
-        size_t n = 1;
-        float c;
-        while (((unsigned char)z[i + n] & 0xc0u) == 0x80u)
-            n++;
-        if (z[i] == '\n') {
-            w = after = 0.0f;
-            have = 0;
-            i++;
-            continue;
-        }
-        c = f->width(f->userdata, f->height, z + i, (int)n);
-        w += c;
-        after += c;
-        if (z[i] == ' ') {
-            blank = i;
-            have = 1;
-            after = 0.0f;
-        }
-        if (w > most && have) {
-            z[blank] = '\n';
-            w = after;
-            have = 0;
-        }
-        i += n;
-    }
-}
-
-static const char ELL[] = "\xe2\x80\xa6"; /* ... as one glyph */
-
-/* What has no room below is not left out without a word: the last line that is seen ends in dots. */
-static int over_full(const struct nk_user_font *f, char *z, float most, int rows)
-{
-    char *line = z, *next;
-    int i;
-    for (i = 1; i < rows && (next = strchr(line, '\n')) != NULL; i++)
-        line = next + 1;
-    if (i < rows || (next = strchr(line, '\n')) == NULL)
-        return 0;
-    *next = '\0';
-    while (next > line && (gw_text_w(f, line) + gw_text_w(f, ELL) > most || (size_t)(next - z) + sizeof ELL > EDK_TEXT)) {
-        do
-            next--;
-        while (next > line && ((unsigned char)*next & 0xc0u) == 0x80u);
-        *next = '\0';
-    }
-    if ((size_t)(next - z) + sizeof ELL <= EDK_TEXT)
-        memcpy(next, ELL, sizeof ELL);
-    return 1;
-}
-
 /* z was `was` before the field changed it, and that was `text` with breaks: what was not typed gets its blanks back. */
 static void unwrap(char *z, const char *was, const char *text)
 {
@@ -812,8 +754,8 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
     if (flags & EDK_MULTI) {
         float most = r.w - 2.0f * (ctx->style.edit.padding.x + ctx->style.edit.border) - ctx->style.edit.scrollbar_size.x - WRAP_LEFT;
         gw_copy(k->as_is, EDK_TEXT, text);
-        wrap(font, text, most);
-        if (!mine && k->to != id && over_full(font, text, most, (int)((r.h - 12.0f) / (font->height + ctx->style.edit.row_padding))))
+        gw_wrap(font, text, most);
+        if (!mine && k->to != id && gw_wrap_cut(font, text, EDK_TEXT, most, (int)((r.h - 12.0f) / (font->height + ctx->style.edit.row_padding))))
             edk_tip(k, r, value);
         gw_copy(k->wrapped, EDK_TEXT, text);
         bl.was = ctx->clip;

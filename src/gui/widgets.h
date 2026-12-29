@@ -96,6 +96,10 @@ nk_flags gw_edit(struct nk_context *ctx, char *text, int cap, nk_plugin_filter f
 /* The field drawn next gets the keyboard, the cursor at the end of its text,
  * or, with select > 0, after its first `select` bytes, which are selected. */
 void gw_edit_focus(struct nk_context *ctx, const char *text, size_t select);
+/* For a field of several lines: a blank becomes a break where a line is longer than `most`, so that every character keeps its place.
+ * And what is over in the first so many rows of that is cut there and ends in dots: 1. */
+void gw_wrap(const struct nk_user_font *f, char *z, float most);
+int gw_wrap_cut(const struct nk_user_font *f, char *z, size_t cap, float most, int rows);
 /* A password field (stars), hint as for gw_edit. */
 nk_flags gw_password(struct nk_context *ctx, char *pw, size_t cap, const char *hint);
 

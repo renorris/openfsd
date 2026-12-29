@@ -268,6 +268,30 @@ int froute_means(const fdraft *d, size_t i, const sbx_nav_pt *q)
            q->kind != SBX_NV_AIRPORT && q->kind != SBX_NV_RUNWAY;
 }
 
+/* The legs from `at` on are an arrival. When the route before it ends at a fix on the arrival's way, it joins there:
+ * nobody goes back to where the arrival begins. */
+static void star_from(fdraft *d, size_t at)
+{
+    size_t k;
+    if (d->err || at == 0 || at >= d->n || d->v[at - 1u].sec >= FSEC_STAR || !fleg_ends_at_fix(&d->v[at - 1u]) || fleg_is_hold(&d->v[at - 1u]))
+        return;
+    for (k = at; k < d->n; k++) {
+        fleg *z = &d->v[at - 1u];
+        const fleg *q = &d->v[k];
+        if (!fleg_ends_at_fix(q) || fleg_is_hold(q) || (!fms_same_place(&q->fix, &z->fix) && !froute_means(d, at - 1u, &q->fix)))
+            continue;
+        z->fix = q->fix;
+        z->gap = 0;
+        if (q->d.alt != SBX_ALT_NONE) {
+            z->d.alt = q->d.alt;
+            z->d.alt1 = q->d.alt1;
+            z->d.alt2 = q->d.alt2;
+        }
+        fdraft_cut(d, at, k + 1u);
+        return;
+    }
+}
+
 int froute_star(sbx_sim *s, fdraft *d, const char *id, const char *trans, const char *runway)
 {
     const char *tr = trans != NULL && trans[0] != '\0' ? trans : star_trans(s, d, id);
@@ -319,6 +343,8 @@ int froute_star(sbx_sim *s, fdraft *d, const char *id, const char *trans, const 
         froute_add(s, d, p.com, 0, FSEC_STAR, 0);
     if (p.rw != NULL && (runway[0] != '\0' || p.com == NULL))
         froute_add(s, d, p.rw, 0, FSEC_STAR, 0);
+    if (p.tr == NULL)
+        star_from(d, keep);
     if (rest < old.n && d->n > 0 && old.v[rest].sec == FSEC_APPROACH && !fleg_open(&d->v[d->n - 1u]) &&
         !fms_same_place(&d->v[d->n - 1u].fix, &old.v[rest].fix))
         d->v[d->n - 1u].gap = 1;
@@ -783,7 +809,7 @@ static fplan *plan_of(sbx_sim *s, const ac *c, const char *route, const char *de
         (void)fms_route_to(s, c->pub.pos, route, d.h.arr);
     if (c->pub.on_ground && c->pub.runway[0] != '\0')
         fms_rwy(d.h.rwy_dep, c->pub.runway);
-    else if (c->pub.on_ground && c->plan != NULL)
+    else if (c->plan != NULL && (c->pub.on_ground || strcmp(c->plan->dep, d.h.dep) == 0)) /* in the air: its departure stays the one from there */
         copy_str(d.h.rwy_dep, sizeof d.h.rwy_dep, c->plan->rwy_dep);
     if (c->plan != NULL && c->plan->arr[0] != '\0' && strcmp(c->plan->arr, d.h.arr) == 0 && !fms_elsewhere(s, c->plan))
         copy_str(d.h.rwy_arr, sizeof d.h.rwy_arr, c->plan->rwy_arr);
@@ -822,16 +848,77 @@ static fplan *plan_of(sbx_sim *s, const ac *c, const char *route, const char *de
     return p;
 }
 
-/* From where it is along a plan that it did not have: ahead of it. */
-static void onto_plan(sbx_sim *s, ac *c, fplan *p, fms_answer *a)
+/* The leg of p with which it goes on as now: the one to the fix that it flies to. -1: that is not in it, or is there behind something
+ * that was not in front of it before: then that comes first. */
+static int goes_on(const ac *c, const fplan *p)
+{
+    const fplan *old = c->plan;
+    const fleg *l;
+    size_t i, at = c->fms.leg > 0 ? (size_t)c->fms.leg : 0;
+    if (c->nav != NAV_FMS || c->fms.join || c->fms.around || old == NULL || at >= old->n)
+        return -1;
+    l = &old->v[at];
+    if (!fleg_ends_at_fix(l) || fleg_is_hold(l) || sbx_dist_nm(c->pub.pos, l->fix.pos) < 1.0) /* as good as there */
+        return -1;
+    for (i = 0; i < p->n && i < p->app_at; i++) {
+        const fleg *q = &p->v[i];
+        if (!fleg_ends_at_fix(q) || fleg_is_hold(q) || sbx_dist_nm(q->fix.pos, l->fix.pos) > 0.05)
+            continue;
+        if (i == 0 || (at > 0 && fleg_ends_at_fix(&p->v[i - 1u]) && fleg_ends_at_fix(&old->v[at - 1u]) &&
+                       sbx_dist_nm(p->v[i - 1u].fix.pos, old->v[at - 1u].fix.pos) < 0.05))
+            return (int)i;
+        return -1;
+    }
+    return -1;
+}
+
+/* Has it flown past the fix of that leg on the plan that it has? */
+static int is_past(const ac *c, const fleg *l)
+{
+    const fplan *old = c->plan;
+    size_t i;
+    for (i = 0; old != NULL && i < old->n && (int)i < c->fms.leg; i++)
+        if (fleg_ends_at_fix(&old->v[i]) && sbx_dist_nm(old->v[i].fix.pos, l->fix.pos) < 0.05)
+            return 1;
+    return 0;
+}
+
+/* When it is past every fix that is left on the way to the session's airport, and no arrival ends there, the airport itself is next:
+ * it does not turn back. Takes p. */
+static fplan *past_all(sbx_sim *s, const ac *c, fplan *p)
+{
+    fdraft d;
+    fplan *q;
+    fleg *z;
+    size_t i;
+    if (c->nav != NAV_FMS || fms_elsewhere(s, p) || p->arr[0] == '\0' || p->star[0] != '\0' || p->app_at < p->n || p->there.kind == 0)
+        return p;
+    for (i = 0; i < p->n; i++)
+        if (!fleg_ends_at_fix(&p->v[i]) || !is_past(c, &p->v[i]))
+            return p;
+    fdraft_init(&d, p);
+    z = fdraft_add(&d, d.n);
+    if (z != NULL)
+        *z = fleg_to(&d.h.there, SBX_PT_DF, FSEC_ENROUTE, "");
+    q = fdraft_plan(s, &d);
+    if (q == NULL) {
+        fdraft_free(&d);
+        return p;
+    }
+    fplan_drop(p);
+    return q;
+}
+
+/* From where it is along a plan that it did not have: ahead of it. amended: that is what it has filed now, no route that it was told. */
+static void onto_plan(sbx_sim *s, ac *c, fplan *p, int amended, fms_answer *a)
 {
     fjoin j;
-    int filed = c->fms.filed != FFILED_NO, stays;
+    int filed = c->fms.filed != FFILED_NO, stays, on = amended ? goes_on(c, p) : -1;
     if (c->nav == NAV_FMS && (c->fms.vnav == VNAV_GLIDE || (c->fms.vnav == VNAV_VIA && c->hold_alt < c->pub.alt_ft)))
         c->hold_alt = fms_settled(c); /* the procedure that led it down is gone */
     memset(&c->fms, 0, sizeof c->fms);
-    if (fms_choose(s, c, p, 0, 0, &j, &stays) != 0) {
-        j.leg = 0;
+    if (on >= 0 || fms_choose(s, c, p, 0, 0, &j, &stays) != 0) {
+        j.leg = on >= 0 ? on : 0;
         j.how = fleg_ends_at_fix(&p->v[j.leg]) ? FHOW_DIRECT : FHOW_PLAN;
         j.crs = 0.0;
     }
@@ -862,7 +949,7 @@ int fms_route(sbx_sim *s, ac *c, const char *route, const char *dep, const char 
         fms_take(s, c, p, 0, FHOW_PLAN, 0.0, 0);
         return 0;
     }
-    onto_plan(s, c, p, a);
+    onto_plan(s, c, p, 0, a);
     return 0;
 }
 
@@ -874,7 +961,22 @@ void fms_destination(ac *c)
     c->pub.plan_rev++;
 }
 
-int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *arr, fms_answer *a)
+/* It has another way to the same airport now. The approach that it was told to expect, or is cleared for, comes behind that one too,
+ * unless the new way is for another runway. */
+static void expects_still(sbx_sim *s, ac *c, const char *app, const char *arr, const char *runway, int cleared)
+{
+    const fmsstate was = c->fms;
+    const fplan *p = c->plan;
+    fms_answer b;
+    if (app[0] == '\0' || p == NULL || p->app[0] != '\0' || strcmp(p->arr, arr) != 0 || (p->rwy_arr[0] != '\0' && strcmp(p->rwy_arr, runway) != 0))
+        return;
+    b.err[0] = b.note[0] = b.joins[0] = '\0';
+    if (fapp_load(s, c, app, NULL, c->nav == NAV_FMS ? cleared : 0, arr, &b) == 0 && c->nav != NAV_FMS)
+        c->fms = was; /* it flies as it was told: only its plan is longer */
+}
+
+/* fms_file, but for the approach. */
+static int file_route(sbx_sim *s, ac *c, const char *route, const char *dep, const char *arr, fms_answer *a)
 {
     fplan *p;
     const fplan *old = c->plan;
@@ -892,7 +994,7 @@ int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *
         ((fms_told_leg(c) && !(fleg_open(&old->v[leg]) && old->v[leg].via[0] != '\0')) || c->fms.around || (c->fms.cleared == 1 && leg >= old->app_at && strcmp(p->arr, old->arr) == 0)))
         stays = 1;
     if (!stays) {
-        onto_plan(s, c, p, a);
+        onto_plan(s, c, past_all(s, c, p), 1, a);
         return 1;
     }
     if (old != NULL && old->n > 0 && leg < old->n && strcmp(p->arr, old->arr) == 0 && p->app[0] == '\0' &&
@@ -973,6 +1075,21 @@ int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *
         fms_abeam(c);
     }
     return 0;
+}
+
+int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *arr, fms_answer *a)
+{
+    char app[8] = "", to[5] = "", runway[4] = "";
+    int cleared = c->fms.cleared, rc;
+    if (c->plan != NULL && !c->pub.on_ground) {
+        copy_str(app, sizeof app, c->plan->app);
+        copy_str(to, sizeof to, c->plan->arr);
+        copy_str(runway, sizeof runway, c->plan->rwy_arr);
+    }
+    rc = file_route(s, c, route, dep, arr, a);
+    if (rc >= 0)
+        expects_still(s, c, app, to, runway, cleared);
+    return rc;
 }
 
 /* `then` with an airport at the end: that is its destination, and nothing of the old way behind leg `at` is flown. */

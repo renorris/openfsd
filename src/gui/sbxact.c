@@ -1283,7 +1283,7 @@ enum { /* in the order of the menu */
        I_PUSH, I_TAXI, I_HOLD, I_GO_ON, I_CROSS, I_CROSS_HS, I_HS, I_GIVE_WAY, I_FOLLOW_TAXI, I_PASS, I_TSPD, I_LINE_UP, I_CTO, I_CTO_HDG, I_CTO_L, I_CTO_R, I_LIFT,
        I_LIFT_HDG, I_CTOC, I_BACK, I_GO,
        I_CONTACT, I_SAY, I_IDENT, I_REPORT, I_WHERE, I_SQ, I_SQI, I_SN, I_SS,
-       I_FP, I_VP, I_REMARKS, I_RENAME, I_INFO, I_DEL,
+       I_PLAN, I_REMARKS, I_RENAME, I_INFO, I_DEL,
        ITEMS };
 
 typedef struct {
@@ -1429,8 +1429,7 @@ static const item ITEM[ITEMS] = {
     [I_SN] = {"sn", L(squawk_on), 0, 0, "", SCA_G_RADIO, 0, SCA_SAYS},
     [I_SS] = {"ss", L(squawk_standby), 0, 0, "", SCA_G_RADIO, 0, SCA_SAYS},
 
-    [I_FP] = {"fp ", L(file_ifr), 0, 0, "", SCA_G_SELF, 0, SCA_SAYS},
-    [I_VP] = {"vp ", L(file_vfr), 0, 0, "", SCA_G_SELF, 0, SCA_SAYS},
+    [I_PLAN] = {"", L(edit_plan), 0, 0, "", SCA_G_SELF, 0, SCA_PLAN},
     [I_REMARKS] = {"remarks ", L(remarks), 0, 0, "", SCA_G_SELF, 0, SCA_SAYS},
     [I_RENAME] = {"rename ", L(rename), 0, 0, "", SCA_G_SELF, 0, SCA_SAYS},
     [I_INFO] = {"info", L(info), 0, 0, "", SCA_G_SELF, 0, SCA_SAYS},
@@ -1511,7 +1510,7 @@ static int make(const facts *k, int i, text_ref label, sca_action *out)
         runway_for(k, rw);
         if (rw[0] == '\0' || !may_join(k, ""))
             return 0;
-    } else if (!can(k, out->line))
+    } else if (m->what != SCA_PLAN && !can(k, out->line))
         return 0;
     if (i == I_HS && !may_hold_short(k, "x"))
         return 0;
@@ -1548,7 +1547,7 @@ static int make(const facts *k, int i, text_ref label, sca_action *out)
     /* an altitude would not last: back on course is down to the runway; and what is still to be completed is said after the
      * numbers, when leaving the circuit or the final gives it an altitude of its own */
     if ((i == I_REJOIN && runway_next(k)) ||
-        (m->what != SCA_ENTERS && out->line[strlen(out->line) - 1u] == ' ' && k->air && (one_of(k->a->st, LEGS) || (k->a->st == SBX_ST_FLYING && k->a->runway[0] != '\0'))))
+        (out->line[0] != '\0' && out->line[strlen(out->line) - 1u] == ' ' && k->air && (one_of(k->a->st, LEGS) || (k->a->st == SBX_ST_FLYING && k->a->runway[0] != '\0'))))
         out->takes &= ~SCA_ALT;
     return 1;
 }

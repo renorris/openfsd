@@ -26,7 +26,7 @@
 #include "sweatbox/sim.h"
 
 /* Text fields (sbw_edit): the keyboard stays where it is by these. */
-enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD };
+enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD };
 
 /* What an answer is waited for, beyond showing it. */
 enum { FOR_NOTHING = 0, FOR_BRIEFING, FOR_EDIT, FOR_USE };
@@ -40,7 +40,7 @@ typedef struct {
     int why;                 /* FOR_* */
     int file;                /* V2_SBX_F_*, of a file */
     uint32_t say;            /* the same for all that one ctl_say sent */
-    char line[200];          /* as typed; or the file's name */
+    char line[SBX_LINE_MAX + 1]; /* as typed; or the file's name */
 } ctl_sent;
 #define SENT_MAX 64
 
@@ -48,7 +48,7 @@ typedef struct {
     uint64_t ac;             /* 0: about none */
     char who[11];
     char text[300];
-    char line[200];          /* what was refused, to be corrected */
+    char line[SBX_LINE_MAX + 1]; /* what was refused, to be corrected */
 } ctl_error;
 #define ERRORS_MAX 32
 
@@ -302,10 +302,11 @@ enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIE
  * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
 enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
        OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY,
-       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_REASONS };
+       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_REASONS };
 #define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
 int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
 int ctl_off_net(const ctl *t); /* 0, or why the server takes none */
+const char *ctl_reason(int look); /* the reason in it, as a sentence; "" none */
 void ctl_grey(ctl *t, struct nk_rect r, int look); /* something else that is grey, for the same reasons */
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look);
 void ctl_tip(ctl *t, struct nk_rect r, const char *cmd); /* the mouse is on r, and that stands for this command: said beside it after a moment */

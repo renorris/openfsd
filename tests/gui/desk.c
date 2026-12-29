@@ -471,6 +471,8 @@ static void from_sim(void)
         gw_copy(o->arr, sizeof o->arr, a->arr);
         o->cruise_ft = (uint32_t)a->cruise_ft;
         gw_copy(o->route, sizeof o->route, a->route);
+        gw_copy(o->route_rest, sizeof o->route_rest, a->route + strlen(o->route));
+        o->rerouted = a->rerouted != 0;
         gw_copy(o->remarks, sizeof o->remarks, a->remarks);
         o->squawk = (uint32_t)a->squawk;
         o->xpdr = (uint8_t)a->xpdr;

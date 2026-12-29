@@ -192,6 +192,10 @@ static int asks(const char *line) { return line[0] != '\0' && line[strlen(line) 
 
 void ctl_do(ctl *t, uint64_t ac, const sca_action *a)
 {
+    if (a->what == SCA_PLAN) {
+        ctl_filed_begin(t, ac);
+        return;
+    }
     if (a->what == SCA_ENTERS || asks(a->line)) {
         if (ac != t->sel)
             ctl_select(t, ac, 1);
@@ -249,7 +253,7 @@ int ctl_say_button(ctl *t, struct nk_rect r, const sca_action *a, int look)
     ctl_count(t, 1);
     if (!off)
         show_on_map(t, r, a->line);
-    return ctl_button(t, r, a->label, a->line, a->kind | look | LOOK_QUIET | (a->what == SCA_ENTERS ? LOOK_ASK : 0) | off);
+    return ctl_button(t, r, a->label, a->line, a->kind | look | LOOK_QUIET | (a->what == SCA_ENTERS || a->what == SCA_PLAN ? LOOK_ASK : 0) | off);
 }
 
 /* Before the panel is drawn: what was not there in the last frame is new when it comes back, and so is all of another aircraft. */
@@ -361,7 +365,8 @@ static float doing(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w, 
     const ctl_told *q = ctl_told_of(t, a->session);
     float y0 = y, h, tw, line = gw_lines(cv, f->small, "X", 0, 0, w, GW_DIM, 0),
           more = gw_lines(cv, f->bold, a->status, x, y, w, sct_waits(a) == V2_SBX_WAITS_YOU ? GW_WARN : GW_TEXT, 1) - gw_lines(cv, f->bold, "X", 0, 0, w, GW_DIM, 0);
-    char z[16];
+    char z[16], cut[sizeof q->line];
+    const char *said = q != NULL ? q->line : "";
     y += 21.0f + more;
     h = gw_lines(cv, f->small, a->todo, x, y, w, GW_DIM, 1);
     y += fmaxf(h, (float)lines * line - more) + 3.0f; /* what is below stays where it is when this gets longer */
@@ -369,12 +374,16 @@ static float doing(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w, 
         struct nk_rect r;
         ctl_time(z, sizeof z, q->s);
         tw = gw_text_w(f->small, z) + 8.0f;
-        h = gw_lines(cv, f->mono, q->line, 0, 0, w - tw, GW_DIM, 0);
+        if (strncmp(said, "fp ", 3) == 0 || strncmp(said, "vp ", 3) == 0) { /* all of it is in the field for the flight plan */
+            gw_fit(f->mono, said, w - tw, cut, sizeof cut);
+            said = cut;
+        }
+        h = gw_lines(cv, f->mono, said, 0, 0, w - tw, GW_DIM, 0);
         r = nk_rect(x, y - 2.0f, w, h + 4.0f);
         if (words(t, r, "", f->mono, GW_DIM, ""))
             ctl_begin(t, q->line);
         gw_text(cv, x, y + 0.5f, z, f->small, GW_FAINT);
-        (void)gw_lines(cv, f->mono, q->line, x + tw, y, w - tw, over(t, r) ? GW_TEXT : GW_DIM, 1);
+        (void)gw_lines(cv, f->mono, said, x + tw, y, w - tw, over(t, r) ? GW_TEXT : GW_DIM, 1);
         y += h;
     } else
         y += line;
@@ -877,9 +886,11 @@ void ctl_side(ctl *t, struct nk_rect r)
     y += head(t, a, x, y, w);
     y += doing(t, a, x, y, w, r.h < 460.0f ? 1 : 2);
     foot = bottom - (goes ? 2.0f * ACT_H + GAP : ACT_H);
-    /* in a low window the list of approaches has the place of the numbers and buttons until one is chosen: those with numbers in them need more */
+    /* in a low window the list of approaches, and the flight plan while it is being changed, has the place of the numbers and buttons until one is chosen: those with numbers in them need more */
     ctl_numbers(t, &num);
-    choosing = r.h < (sca_filled(&num) ? 680.0f : 560.0f) && t->nav->pick != PICK_NONE && t->nav->panel_ac == a->session && !p->folded;
+    choosing = !p->folded && ((r.h < (sca_filled(&num) ? 680.0f : 560.0f) && t->nav->pick != PICK_NONE && t->nav->panel_ac == a->session) ||
+                              (r.h < 640.0f && ctl_filed_open(t, a->session)));
+    p->choosing = choosing;
     if (!choosing)
         y += numbers(t, &s, x, y, w);
     if (p->form && (n == 0 || !sca_can(&s, "ef "))) /* it went where there is no circuit to enter */

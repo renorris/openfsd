@@ -336,13 +336,13 @@ static void test_lenient(void)
 
     T_CASE("sweatbox records: an aircraft of an older server, which says nothing of what is at the end");
     for (k = 0; k < 5; k++) {
-        /* From the end: "TOWER 118.6" and the clearance to land, 13 bytes; whether it waits, 3; "S6" and the side, 4. And of one that
-         * waits: 2 and 4. */
+        /* From the end: the rest of the route and whether it is another one, 2 bytes; "TOWER 118.6" and the clearance to land, 13;
+         * whether it waits, 3; "S6" and the side, 4. And of one that waits: 2, 2 and 4. */
         static const struct {
             const char *of;
             size_t less;
             int exit;
-        } old[5] = {{"aircraft-arrival", 13, 1}, {"aircraft-arrival", 16, 1}, {"aircraft-arrival", 20, 0}, {"aircraft-holding", 2, 0}, {"aircraft-holding", 6, 0}};
+        } old[5] = {{"aircraft-arrival", 15, 1}, {"aircraft-arrival", 18, 1}, {"aircraft-arrival", 22, 0}, {"aircraft-holding", 4, 0}, {"aircraft-holding", 8, 0}};
         size_t less = old[k].less;
         g = gold_of(old[k].of);
         T_ASSERT(g.n > 130 && ((unsigned char)g.p[1] & 0x7Fu) >= less && (unsigned char)g.p[1] > 0x80); /* two bytes of length */
@@ -352,7 +352,7 @@ static void test_lenient(void)
         buf_put(&b, g.p + 2, g.n - 2 - less);
         at = 0;
         T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
-        T_ASSERT(at == g.n - less && r.u.ac.cleared_land == 0 && r.u.ac.contact[0] == '\0' && r.u.ac.behind[0] == '\0');
+        T_ASSERT(at == g.n - less && r.u.ac.cleared_land == 0 && r.u.ac.contact[0] == '\0' && r.u.ac.behind[0] == '\0' && r.u.ac.rerouted == 0 && r.u.ac.route_rest[0] == '\0');
         T_EQ_STR(r.u.ac.approach, k < 3 ? "I28L" : "");
         T_EQ_STR(r.u.ac.hold_short, k < 3 ? "" : "28L");
         T_EQ_STR(r.u.ac.exit, old[k].exit ? "S6" : "");

@@ -70,11 +70,11 @@ enum { SCA_HDG = 1, SCA_ALT = 2, SCA_SPD = 4 };
 enum { SCA_G_TURN = 0 /* and route */, SCA_G_LEVEL /* altitude, speed */, SCA_G_LAND /* approach, landing */, SCA_G_PATTERN, SCA_G_GROUND, SCA_G_RADIO,
        SCA_G_SELF /* flight plan, callsign, delete */, SCA_GROUPS };
 /* Instructions that numbers change the words of, or that are no line. */
-enum { SCA_SAYS = 0, SCA_CLEARS /* for an approach */, SCA_TAKEOFF, SCA_AROUND, SCA_VIA, SCA_ENTERS /* the circuit: a small form asks how */ };
+enum { SCA_SAYS = 0, SCA_CLEARS /* for an approach */, SCA_TAKEOFF, SCA_AROUND, SCA_VIA, SCA_ENTERS /* the circuit: a small form asks how */, SCA_PLAN /* its flight plan is a text to change */ };
 
 typedef struct {
     char label[96];          /* what a controller says, "Cleared ILS 28L" */
-    char line[96];           /* what is sent, "app i28l"; with a blank at its end: something is still missing. "" for SCA_ENTERS */
+    char line[96];           /* what is sent, "app i28l"; with a blank at its end: something is still missing. "" for SCA_ENTERS, SCA_PLAN */
     int kind;                /* SCT_FIRST: the likeliest; SCT_ON: it is so already; else SCT_PLAIN */
     int group;               /* SCA_G_* */
     int takes;               /* numbers that go along with it, SCA_HDG | ... */

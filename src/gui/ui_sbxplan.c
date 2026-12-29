@@ -466,10 +466,10 @@ static float end_row(ctl *t, const char *apt, const char *rwy, float x, float y,
 }
 
 /* The words of the filed route that nothing is known of. */
-static float unknown(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, float y, float w)
+float ctl_plan_unknown(ctl *t, const char *route, const char *dep, const char *arr, const v2_sbx_fms *f, float x, float y, float w)
 {
     char name[12][12], list[160], z[300];
-    size_t i, k = sbn_unknown(t->nav->set, a->route, a->dep, a->arr, f, name, sizeof name / sizeof name[0]);
+    size_t i, k = sbn_unknown(t->nav->set, route, dep, arr, f, name, sizeof name / sizeof name[0]);
     gm_str s;
     if (k == 0)
         return 0.0f;
@@ -480,6 +480,15 @@ static float unknown(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, floa
     }
     (void)text_snprintf(z, sizeof z, T(gui_sweatbox_plan_missing), list);
     return gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, z, x + 2.0f, y + 4.0f, w - 4.0f, GW_WARN, 1) + 8.0f;
+}
+
+static float unknown(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, float y, float w)
+{
+    char filed[SBF_ROUTE];
+    if (ctl_filed_open(t, a->session)) /* it is said below the field, of what is written there */
+        return 0.0f;
+    sbf_route(a, filed, sizeof filed);
+    return ctl_plan_unknown(t, filed, a->dep, a->arr, f, x, y, w);
 }
 
 /* A quiet line of the list with more behind it: a click opens or closes that. */
@@ -693,16 +702,14 @@ void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct n
         n->missed_shut = !n->around;
     }
     n->nsign = 0;
-    if (!has_part(t, a, f)) {
-        n->pick = PICK_NONE;
-        return;
-    }
     if (r.h < HEAD_H + 10.0f)
         return;
     nk_stroke_line(nk_window_get_canvas(t->f->ctx), r.x + 1.0f, y + 0.5f, r.x + r.w, y + 0.5f, 1.0f, GW_LINE);
     y += 7.0f;
     y += title(t, a, f, x, y, w);
-    if (t->act->folded) {
+    if (!t->act->folded && !(t->act->choosing && n->pick != PICK_NONE && !ctl_filed_open(t, a->session)))
+        y += ctl_filed(t, a, f, x, y, w, r.y + r.h - y);
+    if (t->act->folded || !has_part(t, a, f)) {
         n->pick = PICK_NONE;
         return;
     }

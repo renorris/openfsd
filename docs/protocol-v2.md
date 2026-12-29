@@ -423,7 +423,7 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 7 | `dep` | str TEXT, 0..7 bytes | Departure aerodrome. |
 | 8 | `arr` | str TEXT, 0..7 bytes | Destination aerodrome. |
 | 9 | `cruise_ft` | vu | Cruise altitude, feet. |
-| 10 | `route` | str TEXT, 0..255 bytes | Route (cut to fit). |
+| 10 | `route` | str TEXT, 0..255 bytes | Route: its first 255 bytes; `route_rest` has the rest. |
 | 11 | `remarks` | str TEXT, 0..127 bytes | Remarks (cut to fit). |
 | 12 | `squawk` | vu | Transponder code, its four digits read as a decimal number. |
 | 13 | `xpdr` | u8 | 0 standby, 1 normal, 2 identing. |
@@ -483,11 +483,13 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 67 | `behind` | str TEXT, 0..10 bytes | Callsign of the aircraft that it stands behind, or in the circuit is to land behind, or empty. |
 | 68 | `cleared_land` | u8 | 1: an operator noted that it is cleared to land. 0 again when it has landed, goes around or gets another approach. It lands without it too. |
 | 69 | `contact` | str TEXT, 0..23 bytes | Who its pilot talks to, as an operator wrote it (`TOWER 118.6`), or empty. |
+| 70 | `route_rest` | str TEXT, 0..256 bytes | What follows `route` when the route is longer than that has room for, or empty. |
+| 71 | `rerouted` | u8 | 1: an operator has given it another route since the one in `route` was filed. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 
 ```text
-hex 05 c7 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
+hex 05 c9 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
 hex 32 2f 4c 4a 48 49 04 45 49 44 57 04 4b 4a 46 4b b8 91 02 11 53 55 52 4f
 hex 58 20 44 43 54 20 35 34 4e 30 31 35 57 03 2f 56 2f d9 10 01 1f d7 71 88
 hex fc 43 42 38 00 00 00 f2 00 00 00 00 00 67 65 01 04 14 48 6f 6c 64 69 6e
@@ -495,7 +497,7 @@ hex 67 20 73 68 6f 72 74 20 6f 66 20 32 38 4c 13 54 61 78 69 20 74 6f 20 32
 hex 38 4c 20 76 69 61 20 41 20 42 03 32 38 4c 03 32 38 4c 01 42 ff ff ff ff
 hex ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 07 86 12 02 00 01 00 00 00
 hex 01 01 00 00 00 01 01 80 b8 99 29 a0 73 d2 8f 01 00 00 00 00 00 00 00 00
-hex 00 00 00 00 02 94 0b 00 00 00
+hex 00 00 00 00 02 94 0b 00 00 00 00 00
 ```
 
 #### Record 6 GONE

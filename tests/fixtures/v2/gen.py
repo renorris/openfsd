@@ -691,7 +691,7 @@ SBX_RECORDS = [
         S("dep", T(0, 7), "Departure aerodrome."),
         S("arr", T(0, 7), "Destination aerodrome."),
         S("cruise_ft", "vu", "Cruise altitude, feet."),
-        S("route", T(0, 255), "Route (cut to fit)."),
+        S("route", T(0, 255), "Route: its first 255 bytes; `route_rest` has the rest."),
         S("remarks", T(0, 127), "Remarks (cut to fit)."),
         S("squawk", "vu", "Transponder code, its four digits read as a decimal number."),
         S("xpdr", "u8", "0 standby, 1 normal, 2 identing."),
@@ -751,6 +751,8 @@ SBX_RECORDS = [
         S("behind", T(0, 10), "Callsign of the aircraft that it stands behind, or in the circuit is to land behind, or empty."),
         S("cleared_land", FLAG, "1: an operator noted that it is cleared to land. 0 again when it has landed, goes around or gets another approach. It lands without it too."),
         S("contact", T(0, 23), "Who its pilot talks to, as an operator wrote it (`TOWER 118.6`), or empty."),
+        S("route_rest", T(0, 256), "What follows `route` when the route is longer than that has room for, or empty."),
+        S("rerouted", FLAG, "1: an operator has given it another route since the one in `route` was filed."),
     ]),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
@@ -1316,7 +1318,8 @@ def build_sweatbox_fixtures():
                      roll_rate=0, pitch_rate=0, acc_along=0, acc_vert=0)
     no_exit = dict(exit="", exit_side=0)
     no_wait = dict(waits=0, waits_s=-1, behind="")
-    no_note = dict(cleared_land=0, contact="")
+    no_rest = dict(route_rest="", rerouted=0)
+    no_note = dict(cleared_land=0, contact="", **no_rest)
     sbx_fx("aircraft-holding", "Holding short at Dublin.", "AIRCRAFT", dict(
            session="AAL123", callsign="AAL123", type="H/B772/L", engine=ord("J"), weight=ord("H"), rules=ord("I"),
            dep="EIDW", arr="KJFK", cruise_ft=35000, route="SUROX DCT 54N015W", remarks="/V/", squawk=2137, xpdr=1,
@@ -1333,7 +1336,7 @@ def build_sweatbox_fixtures():
            want_kt=70, landing=1, cleared_takeoff=0, traffic=-1, helo=0, way=0, way_ft=0, way_held=0,
            **no_fms, motion=1, mflags=0, t0=4294967295, alt_cm=-335, hdg16=65535, pitch16=-364, bank16=-3641, vn=465, ve=-3311,
            vu=-356, yaw_rate=-7646, roll_rate=-10923, pitch_rate=1456, acc_along=-51, acc_vert=20,
-           **no_exit, **no_wait, cleared_land=1, contact=""))
+           **no_exit, **no_wait, cleared_land=1, contact="", **no_rest))
     sbx_fx("aircraft-arrival", "On an arrival with made-up names, cleared for the approach.", "AIRCRAFT", dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
            dep="EGLL", arr="XXDB", cruise_ft=24000, route="DCT ALPHO ALPHO1X", remarks="", squawk=2141, xpdr=1,
@@ -1341,14 +1344,15 @@ def build_sweatbox_fixtures():
            status="Arrival ALPHO1X", todo="", runway="28L", hold_short="", on="", want_hdg=-1, want_alt=-1,
            want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=0, way_ft=0, way_held=0,
            fms=12, fms_leg=1, lnav=1, vnav=1, next="BRAVI", next_nm10=74, next_s=92, approach="I28L", app_cleared=1, missed=0,
-           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6"))
-    sbx_fx("aircraft-behind", "It stands behind another one.", "AIRCRAFT", dict(
+           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1))
+    LONG_ROUTE = " ".join(["DCT", "ALPHO"] + ["DCT", "BRAVI", "DCT", "ALPHO"] * 13)
+    sbx_fx("aircraft-behind", "It stands behind another one. Its route goes on in `route_rest`.", "AIRCRAFT", dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
-           dep="XXDB", arr="EGLL", cruise_ft=24000, route="", remarks="", squawk=2141, xpdr=1,
+           dep="XXDB", arr="EGLL", cruise_ft=24000, route=LONG_ROUTE[:255], remarks="", squawk=2141, xpdr=1,
            lat_e7=530000000, lon_e7=-55000000, alt_ft=242, vs_fpm=0, gs_kt=0, hdg=305, track=302, on_ground=1, st=5,
            status="Waiting behind AAL123", todo="Taxi to 28L via B", runway="28L", hold_short="", on="B", want_hdg=-1, want_alt=-1,
            want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=8, way_ft=310, way_held=1,
-           **no_fms, **no_motion, **no_exit, waits=1, waits_s=0, behind="AAL123", **no_note))
+           **no_fms, **no_motion, **no_exit, waits=1, waits_s=0, behind="AAL123", **{**no_note, "route_rest": LONG_ROUTE[255:]}))
     sbx_fx("gone", "The first of them left.", "GONE", dict(session="AAL123"))
     sbx_fx("file-scenario", "A scenario in the library.", "FILE", dict(
            kind=2, name="EIDW morning (2)", icao="EIDW", owner="Jane Roe", owner_cid=1000001, mine=1, size=7178,

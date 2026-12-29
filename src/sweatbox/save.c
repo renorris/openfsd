@@ -520,6 +520,7 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     }
     f_int(f, "want.dir", &c->want_dir, -1, 1);
     f_int(f, "want.told", &c->told_hdg, 0, 1);
+    f_int(f, "want.route", &c->pub.rerouted, 0, 1);
     f_dbl(f, "want.alt", &c->hold_alt, -5000.0, 100000.0);
     f_dbl(f, "want.kt", &c->hold_kt, 0.0, 1000.0);
     f_dbl(f, "aim.x", &c->aim.x, -FAR_OUT, FAR_OUT);

@@ -129,6 +129,8 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     /* what an operator noted about it; it flies the same with and without (0 and "" from an older server too): */
     uint8_t cleared_land;        /* 1: cleared to land, until it has landed, goes around or gets another approach */
     char contact[24];            /* who its pilot talks to, as the operator wrote it: "TOWER 118.6" */
+    char route_rest[257];        /* what goes on behind route where that is full, without a blank between ("" from an older server too) */
+    uint8_t rerouted;            /* 1: an operator has given it another route since this one was filed (0 from an older server too) */
 } v2_sbx_aircraft;
 
 enum { V2_SBX_WAITS_NO = 0,

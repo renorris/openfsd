@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "gui/sbxtry.h"
+#include "gui/sbxfiled.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -131,7 +132,7 @@ int sbt_try(sbt *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, const char *l
     put(d.dep, sizeof d.dep, a->dep);
     put(d.arr, sizeof d.arr, a->arr);
     d.cruise_ft = (int)a->cruise_ft;
-    put(d.route, sizeof d.route, a->route); /* what it filed: `rte` alone, `sid` and the rest go by it */
+    sbf_route(a, d.route, sizeof d.route); /* what it filed: `rte` alone, `sid` and the rest go by it */
     d.pos.lat = a->lat_e7 * 1e-7;
     d.pos.lon = a->lon_e7 * 1e-7;
     d.resolved = 1;

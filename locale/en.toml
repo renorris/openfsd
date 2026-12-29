@@ -7421,6 +7421,7 @@ plus_minus = "+ -"
 ctrl_c_x_v = "Ctrl+C, X, V"
 ctrl_a = "Ctrl+A"
 ctrl_d = "Ctrl+D"
+ctrl_e = "Ctrl+E"
 ctrl_f = "Ctrl+F"
 ctrl_g = "Ctrl+G"
 ctrl_n = "Ctrl+N"
@@ -7466,6 +7467,7 @@ next = "Select the aircraft before or after it in the list"
 waits = "Select the next aircraft that waits for you"
 pause = "Pause or continue"
 taxi = "Taxi: click or draw the route; right-click: hold short"
+plan = "Change the flight plan as text; Enter files it"
 back = "Taxi: take back the last point"
 point = "Taxi: exactly to this point, not to the taxiway there"
 add = "Add aircraft"
@@ -7534,6 +7536,12 @@ empty = "The session has no aircraft."
 busy = "The files are being read."
 old_server = "This server cannot keep navigation data. It needs an update."
 other_airport = "This data is for another airport than the session's."
+# The flight plan while it is being changed. "EIDW", "EGLL", "FL340", "8500" and "A320" are examples: keep them.
+plan_route = "Enter the route first, from the departure to the destination: EIDW DCT EGLL."
+plan_level = "Enter a cruising level, such as FL340 or 8500."
+plan_type = "Enter an aircraft type, such as A320."
+plan_long = "The route is too long. Leave out some of its fixes."
+plan_same = "Change something in the flight plan first."
 
 # The tab Control: the bar at the top and the command line at the bottom.
 [gui.sweatbox.control]
@@ -7848,8 +7856,8 @@ squawk_on = "Transponder on"
 squawk_standby = "Transponder standby"
 
 # About the aircraft itself.
-file_ifr = "File an IFR plan"
-file_vfr = "File a VFR plan"
+# Opens the flight plan as a text to change.
+edit_plan = "Edit flight plan"
 remarks = "Remarks"
 rename = "Change the callsign"
 info = "Everything about it"
@@ -8496,6 +8504,15 @@ leg = "Course {course}°, {miles} NM"
 flown = { one = "{count:d} point passed", other = "{count:d} points passed" }
 # {names}: points and airways of the filed route, "LUMIX, X21".
 missing = "Not in the navigation data: {names}"
+
+# The flight plan as a text, "EIDW NEVRI UL975 LIFFF EGLL". In the empty field:
+write = "Click to write a route"
+# While it is being changed: the labels of two short fields, and two buttons. There is room for about 20 characters on the first
+# button, and for 10 on the second.
+level = "Level"
+type = "Type"
+file = "File plan"
+cancel = "Cancel"
 
 # A card in the middle of the tab Control when there is no session to steer: title, one sentence, and a button when there is
 # something to do. {network}: its name.

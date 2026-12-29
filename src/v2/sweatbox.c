@@ -97,6 +97,7 @@ static const field f_aircraft[] = {
     F_STR(v2_sbx_aircraft, exit),       F_SVU(v2_sbx_aircraft, exit_side),
     F_U8(v2_sbx_aircraft, waits), F_SVU(v2_sbx_aircraft, waits_s), F_STR(v2_sbx_aircraft, behind),
     F_U8(v2_sbx_aircraft, cleared_land), F_STR(v2_sbx_aircraft, contact),
+    F_STR(v2_sbx_aircraft, route_rest), F_U8(v2_sbx_aircraft, rerouted),
 };
 static const field f_route[] = {
     F_U64(v2_sbx_route, session),       F_VU(v2_sbx_route, way),

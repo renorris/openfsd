@@ -297,6 +297,14 @@ Select an aircraft in the air. Its flight plan is at the right, below the button
 - **Amber dots** are a gap: the arrival ends there, and it waits for your heading or **Direct to...**.
 - **Under a name** are its limits. A line under the number is *at or above*, a line over it is *at or below*.
 
+### Change the route
+
+1. Click the text under **Flight plan**, or press Ctrl+E.
+2. Change it as you like: add a fix, take one out, or write another airport at the end. The map shows the new route in blue.
+3. Press Enter. The aircraft flies it.
+
+Esc drops your changes. This works for every aircraft at any time, also at the stand.
+
 ### Choose an approach
 
 1. Press **No approach**, or the approach that is there.
@@ -471,6 +479,7 @@ too: `turn left heading 200, descend and maintain 4000`.
 | F2 | the next aircraft that waits for you |
 | Ctrl+P | pause, go on |
 | Ctrl+T | taxi |
+| Ctrl+E | change the flight plan as text |
 | Ctrl+N | add aircraft |
 | Esc | close, clear, let go |
 
