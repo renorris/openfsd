@@ -128,8 +128,9 @@ NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.
                   $(BUILD)/adapters/native/sweatbox_view.o $(BUILD)/adapters/coreclr/il.o $(call text_obj,adapters)
 
 # DNS records (src/net/srv.c): part of the C library, but not in glibc before 2.34. musl has an empty one.
+# Not when this Linux builds for Windows or macOS.
 ifeq ($(shell uname -s),Linux)
-ifeq ($(findstring mingw,$(CC)),)
+ifeq ($(findstring mingw,$(CC))$(filter macos,$(GUI_OS)),)
 LDLIBS += -lresolv
 endif
 endif
