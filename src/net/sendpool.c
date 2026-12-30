@@ -50,12 +50,12 @@ static void send_range(void *ctx, size_t a, size_t b, unsigned worker)
         send_one(&items[i]);
 }
 
-sendpool *sendpool_start(unsigned helpers)
+sendpool *sendpool_start(unsigned max)
 {
     sendpool *p = calloc(1, sizeof *p);
     if (p == NULL)
         return NULL;
-    p->fj = fj_start(helpers);
+    p->fj = fj_start(max);
     if (p->fj == NULL) {
         free(p);
         return NULL;
@@ -71,6 +71,25 @@ void sendpool_set_min_batch(sendpool *p, size_t min_items)
 }
 
 unsigned sendpool_helpers(const sendpool *p) { return p ? fj_helpers(p->fj) : 0u; }
+unsigned sendpool_max(const sendpool *p) { return p ? fj_max(p->fj) : 0u; }
+
+void sendpool_tick(sendpool *p, long long now_ms, unsigned busy_pct)
+{
+    if (p)
+        fj_tick(p->fj, now_ms, busy_pct);
+}
+
+void sendpool_rest(sendpool *p)
+{
+    if (p)
+        fj_rest(p->fj);
+}
+
+void sendpool_fill(sendpool *p)
+{
+    if (p)
+        fj_fill(p->fj);
+}
 
 void sendpool_run(sendpool *p, send_item *items, size_t n)
 {

@@ -59,6 +59,33 @@ typedef struct {
 void log_limited(log_limit *ll, log_level lvl, long long now_ms, const char *fmt, ...) OPENFSD_PRINTF(4, 5);
 #define log_limited_info(ll, now_ms, ...) log_limited((ll), LOG_INFO, (now_ms), __VA_ARGS__)
 
+/* The same for lines that are each about somebody (an account's logins): every
+ * one of them has their own, LOG_EACH_LINES per LOG_EACH_WINDOW_MS, so that
+ * nobody's line is lost because of somebody else's. The table (zeroed: empty)
+ * holds whoever had a line within the window, at most LOG_EACH_MAX of them;
+ * with more than that every line is logged. */
+#define LOG_EACH_LINES 20u
+#define LOG_EACH_WINDOW_MS 60000
+#define LOG_EACH_MAX 4096u
+typedef struct {
+    int who;
+    unsigned lines;
+    unsigned long long more;
+    long long since_ms;
+} log_each_one;
+typedef struct {
+    log_each_one *e;
+    size_t n, cap;
+} log_each;
+/* Logs that so many more lines of who were left out. */
+typedef void (*log_each_more)(int who, unsigned long long more);
+/* 1: log this line. 0: it was one too many, and is counted. Windows that are over
+ * end here too. */
+int log_each_ok(log_each *le, int who, long long now_ms, log_each_more say);
+/* Ends the windows that are over: now and then, so that the counts are logged
+ * even if nobody has a line any more. all: every window, and the table is freed. */
+void log_each_end(log_each *le, long long now_ms, int all, log_each_more say);
+
 #define log_debug(...) log_msg(LOG_DEBUG, __VA_ARGS__)
 #define log_info(...) log_msg(LOG_INFO, __VA_ARGS__)
 #define log_warn(...) log_msg(LOG_WARN, __VA_ARGS__)

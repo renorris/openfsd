@@ -5,6 +5,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -180,6 +181,56 @@ void log_limited(log_limit *ll, log_level lvl, long long now_ms, const char *fmt
     va_start(ap, fmt);
     log_vmsg(lvl, fmt, ap);
     va_end(ap);
+}
+
+void log_each_end(log_each *le, long long now_ms, int all, log_each_more say)
+{
+    size_t i = 0;
+    while (i < le->n) {
+        log_each_one *o = &le->e[i];
+        if (!all && now_ms - o->since_ms < LOG_EACH_WINDOW_MS) {
+            i++;
+            continue;
+        }
+        if (o->more > 0)
+            say(o->who, o->more);
+        *o = le->e[--le->n];
+    }
+    if (le->n == 0 && le->e != NULL) {
+        free(le->e);
+        memset(le, 0, sizeof *le);
+    }
+}
+
+int log_each_ok(log_each *le, int who, long long now_ms, log_each_more say)
+{
+    log_each_one *o;
+    size_t i;
+    log_each_end(le, now_ms, 0, say);
+    for (i = 0; i < le->n; i++) {
+        o = &le->e[i];
+        if (o->who != who)
+            continue;
+        if (o->lines >= LOG_EACH_LINES) {
+            o->more++;
+            return 0;
+        }
+        o->lines++;
+        return 1;
+    }
+    if (le->n == le->cap) {
+        size_t cap = le->cap != 0 ? le->cap * 2u : 16u;
+        if (cap > LOG_EACH_MAX || (o = realloc(le->e, cap * sizeof *o)) == NULL)
+            return 1;
+        le->e = o;
+        le->cap = cap;
+    }
+    o = &le->e[le->n++];
+    o->who = who;
+    o->lines = 1;
+    o->more = 0;
+    o->since_ms = now_ms;
+    return 1;
 }
 
 void log_set_sink(log_sink fn, void *ud)

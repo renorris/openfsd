@@ -207,6 +207,56 @@ static void log_collect(void *ud, log_level lvl, const char *line)
     snprintf(ls->last, sizeof ls->last, "%s", line);
 }
 
+static int each_who[4];
+static unsigned long long each_more[4];
+static int each_n;
+
+static void each_say(int who, unsigned long long more)
+{
+    if (each_n < 4) {
+        each_who[each_n] = who;
+        each_more[each_n] = more;
+    }
+    each_n++;
+}
+
+static void test_log_each(void)
+{
+    log_each le;
+    int i, k, ok = 0, bad = 0;
+    T_CASE("log: lines about many people: each has their own number of lines, and a count of the rest");
+    memset(&le, 0, sizeof le);
+    each_n = 0;
+    for (i = 0; i < 50; i++)
+        ok += log_each_ok(&le, 7, 1000 + i, each_say);
+    T_EQ_INT(ok, (int)LOG_EACH_LINES);
+    T_EQ_INT(log_each_ok(&le, 8, 1100, each_say), 1);
+    T_EQ_INT(log_each_ok(&le, 7, 1000 + LOG_EACH_WINDOW_MS - 1, each_say), 0);
+    T_EQ_INT(each_n, 0);
+    T_EQ_INT(log_each_ok(&le, 7, 1000 + LOG_EACH_WINDOW_MS, each_say), 1); /* a new minute */
+    T_EQ_INT(each_n, 1);
+    T_ASSERT(each_who[0] == 7 && each_more[0] == 31);
+    log_each_end(&le, 1100 + LOG_EACH_WINDOW_MS, 0, each_say);
+    T_EQ_INT(le.n, 1); /* 8's is over, and there is nothing to say about it */
+    T_EQ_INT(each_n, 1);
+    for (i = 0; i < 25; i++)
+        (void)log_each_ok(&le, 7, 1200 + LOG_EACH_WINDOW_MS, each_say);
+    log_each_end(&le, 0, 1, each_say);
+    T_EQ_INT(each_n, 2);
+    T_EQ_INT((int)each_more[1], 6);
+    T_ASSERT(le.e == NULL && le.n == 0);
+
+    T_CASE("log: more people than the table holds: every line is logged");
+    for (k = 0; k < 2; k++)
+        for (i = 0; i < (int)LOG_EACH_MAX + 100; i++)
+            bad += log_each_ok(&le, i + 1, 5000, each_say) != 1;
+    T_EQ_INT(bad, 0);
+    T_EQ_INT(le.n, LOG_EACH_MAX);
+    log_each_end(&le, 5000 + LOG_EACH_WINDOW_MS, 0, each_say);
+    T_ASSERT(le.e == NULL);
+    T_EQ_INT(each_n, 2);
+}
+
 static void test_log_limited(void)
 {
     log_seen ls;
@@ -317,4 +367,5 @@ void suite_buf(void)
     test_json_hardening();
     test_log_escape();
     test_log_limited();
+    test_log_each();
 }

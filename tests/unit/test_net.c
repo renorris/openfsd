@@ -927,7 +927,10 @@ static void test_sendpool(void)
         T_ASSERT(p != NULL);
         if (p == NULL)
             break;
+        T_EQ_INT((int)sendpool_helpers(p), 0);
+        sendpool_fill(p);
         T_EQ_INT((int)sendpool_helpers(p), (int)helpers);
+        T_EQ_INT((int)sendpool_max(p), (int)helpers);
         sendpool_set_min_batch(p, 1);
         for (i = 0; i < N; i++)
             T_EQ_INT(sock_pair(pairs[i]), 0);
@@ -1030,7 +1033,10 @@ static void test_fjpool(void)
         int round, ok = 1;
         size_t i;
         T_ASSERT(p != NULL);
+        T_EQ_INT((int)fj_helpers(p), 0);
+        fj_fill(p);
         T_EQ_INT((int)fj_helpers(p), (int)helpers);
+        T_EQ_INT((int)fj_max(p), (int)helpers);
         for (round = 0; round < 40; round++) {
             memset(&c, 0, sizeof c);
             memset(hits, 0, sizeof hits);

@@ -16,6 +16,7 @@
     X(keys)         \
     X(net)          \
     X(clock)        \
+    X(threads)      \
     X(http)         \
     X(registry)     \
     X(fsd)          \

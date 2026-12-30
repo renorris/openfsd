@@ -37,13 +37,20 @@ typedef struct {
 
 typedef struct sendpool sendpool;
 
-/* Start `helpers` threads. 0 is valid: every batch is then sent on the
- * calling thread. NULL only if memory or threads ran out. */
-sendpool *sendpool_start(unsigned helpers);
+/* A pool of at most max helpers. Starts none: they come and go with the load
+ * (net/fjpool.h). 0 is valid: every batch is then sent on the calling thread.
+ * NULL: out of memory. */
+sendpool *sendpool_start(unsigned max);
+/* As fj_tick, fj_rest and fj_fill. p may be NULL. */
+void sendpool_tick(sendpool *p, long long now_ms, unsigned busy_pct);
+void sendpool_rest(sendpool *p);
+void sendpool_fill(sendpool *p);
 /* Batches with fewer items than this are sent on the calling thread alone
  * (waking helpers costs more than a few sends). Default 64. */
 void sendpool_set_min_batch(sendpool *p, size_t min_items);
+/* Helper threads now, and at most. */
 unsigned sendpool_helpers(const sendpool *p);
+unsigned sendpool_max(const sendpool *p);
 /* Send every item and fill in its result. p may be NULL (no helpers). */
 void sendpool_run(sendpool *p, send_item *items, size_t n);
 /* Join the helpers and free. Not while sendpool_run is in progress. */

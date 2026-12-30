@@ -49,9 +49,11 @@
  * the kernel samples with its tick; what was refused (socket buffer full) and
  * what the interface counted.
  *
- * Not in the Makefile. On Linux, from the root of the tree:
- *   gcc -std=c99 -O2 -g -D_POSIX_C_SOURCE=200809L -Isrc -Ithird_party/monocypher -o /tmp/bench_send \
- *      tests/bench/bench_send.c src/net/udp.c src/net/xdp.c src/net/sock.c src/net/fjpool.c src/core/log.c \
+ * Not in the Makefile. On Linux, from the root of the tree, after make (for
+ * build/gen):
+ *   gcc -std=c99 -O2 -g -D_POSIX_C_SOURCE=200809L -Isrc -Ibuild/gen -Ithird_party/monocypher -o /tmp/bench_send \
+ *      tests/bench/bench_send.c src/net/udp.c src/net/xdp.c src/net/sock.c src/net/fjpool.c src/net/loop.c \
+ *      src/net/loop_epoll.c src/net/loop_poll.c src/core/log.c \
  *      src/core/thread.c src/core/slice.c src/crypto/aead.c third_party/monocypher/monocypher.c \
  *      third_party/monocypher/optional/monocypher-ed25519.c -lpthread
  * and for xdp= also -DOPENFSD_XDP -lxdp -lbpf. Use two machines (loopback has
@@ -1010,6 +1012,9 @@ static int run_frames(void)
     counters a, b;
     int t;
     if (pool == NULL)
+        die("threads");
+    fj_fill(pool);
+    if (fj_helpers(pool) + 1u < (unsigned)g_opt.threads)
         die("threads");
     g_w = must_alloc((size_t)g_opt.threads * sizeof *g_w);
     for (t = 0; t < g_opt.threads; t++) {

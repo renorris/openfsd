@@ -8,7 +8,8 @@
  * STATUS=, STOPPING=1 and WATCHDOG=1 are sent to it. With $WATCHDOG_USEC
  * (and $WATCHDOG_PID unset or ours) svc_watchdog pings at half the
  * interval. Pinged from the event loop, so a stuck loop stops the pings and
- * systemd restarts the process.
+ * systemd restarts the process. A loop that sleeps because nobody is there
+ * tells systemd so first (svc_watchdog_rest).
  *
  * Windows: svc_run_service runs the server under the Service Control
  * Manager (`openfsd --service`), reporting running/stopping/stopped and
@@ -29,6 +30,17 @@ void svc_stopping(const char *status);
 /* Send WATCHDOG=1 if half the interval has passed since the last one.
  * Returns ms until the next ping is due, or -1 if there is no watchdog. */
 int svc_watchdog(long long now_ms);
+/* The loop wants to sleep for up to sleep_ms, with nobody on the server. Call
+ * it before every such wait, instead of svc_watchdog. Once it has been so for
+ * half the interval, systemd is told a period that is long enough
+ * (WATCHDOG_USEC=), and no ping is needed any more. Returns how long the loop
+ * may sleep because of the watchdog, or -1: as long as it likes. A systemd
+ * older than 248 is not told, as it may not know the message: it gets its
+ * pings as ever. */
+int svc_watchdog_rest(long long now_ms, int sleep_ms);
+/* The loop is awake: before its first work (loop_on_woke), so that a hang in
+ * it is noticed as soon as ever. Nothing to do if the period is the usual. */
+void svc_watchdog_woke(long long now_ms);
 /* The watchdog interval systemd asked for, in ms (0 = none). */
 long long svc_watchdog_interval_ms(void);
 /* Release the notify socket (and, on Windows, report "stopped" with exit_code). */

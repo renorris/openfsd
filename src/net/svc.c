@@ -4,6 +4,7 @@
 #include "net/svc.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -119,6 +120,13 @@ int svc_watchdog(long long now_ms)
     (void)now_ms;
     return -1;
 }
+int svc_watchdog_rest(long long now_ms, int sleep_ms)
+{
+    (void)now_ms;
+    (void)sleep_ms;
+    return -1;
+}
+void svc_watchdog_woke(long long now_ms) { (void)now_ms; }
 long long svc_watchdog_interval_ms(void) { return 0; }
 void svc_shutdown(int exit_code) { (void)exit_code; /* scm_main reports SERVICE_STOPPED after fn returns */ }
 
@@ -131,6 +139,9 @@ static struct sockaddr_un notify_addr;
 static socklen_t notify_len;
 static long long wd_interval_ms; /* WATCHDOG_USEC / 1000, 0 = none */
 static long long wd_last_ms;
+static int wd_can_rest;            /* this systemd surely knows WATCHDOG_USEC= */
+static int wd_long;                /* it was told the long period */
+static long long wd_rest_ms = -1;  /* when the loop first wanted to rest; -1: not since it last worked */
 
 static int env_u64(const char *name, uint64_t *out)
 {
@@ -170,17 +181,23 @@ void svc_init(void)
     if (env_u64("WATCHDOG_USEC", &usec) == 0 && usec >= 2000 &&
         (env_u64("WATCHDOG_PID", &pid) != 0 || pid == (uint64_t)getpid())) {
         wd_interval_ms = (long long)(usec / 1000u);
+        /* WATCHDOG_USEC= is there since systemd 233, this variable since 248
+         * (systemd.exec(5)). An older one could ignore the message and end a
+         * server that only sleeps: there it goes on pinging. */
+        wd_can_rest = env_u64("SYSTEMD_EXEC_PID", &pid) == 0 && pid == (uint64_t)getpid();
         log_info(TE(common_service_log_watchdog), wd_interval_ms);
     }
 }
 
 int svc_active(void) { return notify_fd >= 0; }
 
-static void notify(const char *a, const char *b)
+/* 1: it is on its way. */
+static int notify(const char *a, const char *b)
 {
     buf m;
+    int sent = 0;
     if (notify_fd < 0)
-        return;
+        return 0;
     buf_init(&m, 1024);
     buf_puts(&m, a);
     if (b && *b) {
@@ -190,11 +207,12 @@ static void notify(const char *a, const char *b)
             buf_putc(&m, *q == '\n' ? ' ' : *q);
     }
     if (!m.err && m.len)
-        (void)sendto(notify_fd, m.p, m.len, 0, (const struct sockaddr *)&notify_addr, notify_len);
+        sent = sendto(notify_fd, m.p, m.len, 0, (const struct sockaddr *)&notify_addr, notify_len) >= 0;
     buf_free(&m);
+    return sent;
 }
 
-void svc_ready(const char *status) { notify("READY=1", status); }
+void svc_ready(const char *status) { (void)notify("READY=1", status); }
 
 void svc_status(const char *status)
 {
@@ -210,20 +228,62 @@ void svc_status(const char *status)
     buf_free(&m);
 }
 
-void svc_stopping(const char *status) { notify("STOPPING=1", status); }
+void svc_stopping(const char *status) { (void)notify("STOPPING=1", status); }
 
-int svc_watchdog(long long now)
+static int ping(long long now)
 {
-    long long half, next;
-    if (notify_fd < 0 || wd_interval_ms <= 0)
-        return -1;
-    half = wd_interval_ms / 2;
+    long long half = wd_interval_ms / 2, next;
     if (now - wd_last_ms >= half) {
-        notify("WATCHDOG=1", NULL);
+        (void)notify("WATCHDOG=1", NULL);
         wd_last_ms = now;
     }
     next = wd_last_ms + half - now;
     return next < 0 ? 0 : next > 0x7fffffff ? 0x7fffffff : (int)next;
+}
+
+/* A new period counts from the last ping, which may be long ago: so a ping
+ * goes first, and the period only if that one went. */
+static int set_period(long long now, long long ms)
+{
+    char m[48];
+    snprintf(m, sizeof m, "WATCHDOG_USEC=%lld", ms * 1000);
+    if (!notify("WATCHDOG=1", NULL) || !notify(m, NULL))
+        return 0;
+    wd_last_ms = now;
+    return 1;
+}
+
+int svc_watchdog(long long now)
+{
+    if (notify_fd < 0 || wd_interval_ms <= 0)
+        return -1;
+    svc_watchdog_woke(now);
+    wd_rest_ms = -1;
+    return ping(now);
+}
+
+int svc_watchdog_rest(long long now, int sleep_ms)
+{
+    int left;
+    if (notify_fd < 0 || wd_interval_ms <= 0 || wd_long)
+        return -1;
+    left = ping(now);
+    if (!wd_can_rest || sleep_ms <= left)
+        return left;
+    if (wd_rest_ms < 0)
+        wd_rest_ms = now;
+    if (now - wd_rest_ms < wd_interval_ms / 2 || !set_period(now, 2LL * sleep_ms + wd_interval_ms))
+        return left;
+    wd_long = 1;
+    return -1;
+}
+
+void svc_watchdog_woke(long long now)
+{
+    if (!wd_long || !set_period(now, wd_interval_ms))
+        return; /* not told: the next call tries again */
+    wd_long = 0;
+    wd_rest_ms = -1;
 }
 
 long long svc_watchdog_interval_ms(void) { return notify_fd >= 0 ? wd_interval_ms : 0; }
@@ -236,6 +296,8 @@ void svc_shutdown(int exit_code)
     notify_fd = -1;
     wd_interval_ms = 0;
     wd_last_ms = 0;
+    wd_can_rest = wd_long = 0;
+    wd_rest_ms = -1;
 }
 
 int svc_run_service(int (*fn)(int argc, char **argv), void (*on_stop)(void), int argc, char **argv)

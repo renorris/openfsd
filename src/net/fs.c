@@ -11,6 +11,7 @@
 
 #include "net/fs.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -246,6 +247,12 @@ int fs_map_broken(const void *p)
     return 0;
 }
 
+/* 100 ns since 1601 -> ns since 1970 */
+static unsigned long long unix_ns(FILETIME t)
+{
+    return (((unsigned long long)t.dwHighDateTime << 32 | t.dwLowDateTime) - 116444736000000000ULL) * 100u;
+}
+
 int fs_identify(const char *path, fs_id *id)
 {
     WIN32_FILE_ATTRIBUTE_DATA a;
@@ -253,7 +260,8 @@ int fs_identify(const char *path, fs_id *id)
     if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a) || (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
         return -1;
     id->size = (unsigned long long)a.nFileSizeHigh << 32 | a.nFileSizeLow;
-    id->mtime = (unsigned long long)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime;
+    id->mtime = unix_ns(a.ftLastWriteTime);
+    id->changed = unix_ns(a.ftCreationTime);
     return 0;
 }
 
@@ -424,6 +432,11 @@ void fs_will_need(const void *p, size_t len, size_t off, size_t n)
     (void)posix_madvise(q, n + before, POSIX_MADV_WILLNEED);
 }
 
+static unsigned long long unix_ns(struct timespec t)
+{
+    return (unsigned long long)t.tv_sec * 1000000000u + (unsigned long long)t.tv_nsec;
+}
+
 int fs_identify(const char *path, fs_id *id)
 {
     struct stat st;
@@ -432,9 +445,11 @@ int fs_identify(const char *path, fs_id *id)
         return -1;
     id->size = (unsigned long long)st.st_size;
 #ifdef __APPLE__
-    id->mtime = (unsigned long long)st.st_mtimespec.tv_sec * 1000000000u + (unsigned long long)st.st_mtimespec.tv_nsec;
+    id->mtime = unix_ns(st.st_mtimespec);
+    id->changed = unix_ns(st.st_ctimespec);
 #else
-    id->mtime = (unsigned long long)st.st_mtim.tv_sec * 1000000000u + (unsigned long long)st.st_mtim.tv_nsec;
+    id->mtime = unix_ns(st.st_mtim);
+    id->changed = unix_ns(st.st_ctim);
 #endif
     id->ino = (unsigned long long)st.st_ino;
     return 0;
@@ -450,6 +465,39 @@ int fs_free_bytes(const char *dir, unsigned long long *out)
 }
 
 #endif
+
+int fs_write(const char *path, const void *p, size_t n)
+{
+    char tmp[1024];
+    size_t len = strlen(path);
+    FILE *f;
+    int ok;
+    if (len + sizeof ".new" > sizeof tmp)
+        return -1;
+    memcpy(tmp, path, len);
+    memcpy(tmp + len, ".new", sizeof ".new");
+    (void)remove(tmp); /* left by a program that was killed */
+#ifdef _WIN32
+    f = fopen(tmp, "wb");
+#else
+    {
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+        if (f == NULL && fd >= 0) {
+            close(fd);
+            (void)remove(tmp);
+        }
+    }
+#endif
+    if (f == NULL)
+        return -1;
+    ok = fwrite(p, 1, n, f) == n && file_sync(f) == 0;
+    ok = fclose(f) == 0 && ok;
+    if (ok && file_replace(tmp, path) == 0)
+        return 0;
+    (void)remove(tmp);
+    return -1;
+}
 
 /* ---- a lock between programs ---- */
 

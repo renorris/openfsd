@@ -41,13 +41,21 @@ int fs_map_broken(const void *p);
  * whoever touches them first need not wait for the disk. Returns at once; a
  * hint, and what cannot be done is left out. */
 void fs_will_need(const void *p, size_t len, size_t off, size_t n);
-/* What tells one version of a file from the next: equal for as long as nobody
- * writes to it or puts another in its place. All zero: there is none. */
+/* What tells one version of a file from the next: size, mtime and ino are
+ * equal for as long as nobody writes to it or puts another in its place. The
+ * times are in nanoseconds of Unix time, as exact as the system has them.
+ * changed cannot be set as mtime can, but is another one also when only the
+ * file's name or owner changes. All zero: there is none. */
 typedef struct {
     unsigned long long size, mtime, ino; /* ino: 0 on Windows */
+    unsigned long long changed;          /* ctime; on Windows when the file was made */
 } fs_id;
 /* 0, or -1 and all zero when path is no regular file that can be looked at. */
 int fs_identify(const char *path, fs_id *id);
+/* path with these bytes in it, owner-only on POSIX, in place of the file there
+ * was: the old one or the new one, whatever happens, and path.new meanwhile.
+ * For files that one thread of one program writes. 0, or -1. */
+int fs_write(const char *path, const void *p, size_t n);
 /* How many bytes this program can still write to the disk that dir is on. 0, or -1 if the system does not say. */
 int fs_free_bytes(const char *dir, unsigned long long *out);
 
