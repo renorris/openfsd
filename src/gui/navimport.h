@@ -55,6 +55,7 @@ void nvi_free(nvi *x);         /* stops what is going on */
 enum { NVI_NONE = 0, NVI_READING, NVI_READY, NVI_FAILED };
 void nvi_open(nvi *x, const char *path);
 void nvi_stop(nvi *x);         /* gives the reading up: NVI_NONE */
+void nvi_hold(nvi *x, int on); /* for tests: the reading stands still at its next piece, until it is off or given up */
 int nvi_state(const nvi *x);
 int nvi_percent(const nvi *x); /* while it is reading */
 const char *nvi_path(const nvi *x);            /* what was opened */
