@@ -441,6 +441,8 @@ static const char *start(oa *k, const oa_config *cfg)
     network[64] = '\0';
     memcpy(cc.servers, vc.servers, sizeof cc.servers);
     cc.nservers = vc.nservers;
+    memcpy(cc.homes, vc.homes, sizeof cc.homes);
+    cc.nhomes = vc.nhomes;
     cc.network = network;
     cc.client_name = cfg->client_name;
     cc.language = cfg->language;

@@ -7,10 +7,11 @@
  * host's addresses, a port the router forwards, the addresses of a few public
  * STUN servers, and sockets for hard NATs.
  *
- * All on the client's thread, except that a thread of its own looks up the
- * STUN servers' names (the system's resolver blocks, for many seconds when
- * there is no DNS). It shares nothing but the lookup it was started for, and
- * nobody waits for it: a client that goes away leaves it to end by itself. */
+ * All on the client's thread, except that threads of their own look up the
+ * STUN servers' names, and those of the client's servers when none answers
+ * (the system's resolver blocks, for many seconds when there is no DNS). Such a
+ * thread shares nothing but the lookup it was started for, and nobody waits
+ * for it: a client that goes away leaves it to end by itself. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,6 +53,7 @@ struct v2c_net {
     int looked;       /* v4 is what look_around saw last (family 0: none) */
     int want_stun;
     lookup *look;
+    struct home_lookup *home; /* the servers' names are being looked up */
 };
 
 /* ---- STUN servers' addresses ------------------------------------------------------------- */
@@ -166,6 +168,88 @@ static void lookup_check(v2c *c)
     lookup_drop(n);
     log_debug(TE(client_log_stun_ask), k);
     (void)v2c_p2p_set_stun(c, a, k);
+}
+
+/* ---- the servers' names ------------------------------------------------------------------------- */
+
+struct home_lookup {
+    mutex_t mu;
+    int refs, done;
+    size_t n;
+    v2c_home h[V2C_MAX_SERVERS]; /* addr: the answer, family 0: none */
+};
+
+static void home_unref(struct home_lookup *k)
+{
+    int left;
+    mutex_lock(&k->mu);
+    left = --k->refs;
+    mutex_unlock(&k->mu);
+    if (left == 0) {
+        mutex_destroy(&k->mu);
+        free(k);
+    }
+}
+
+static void home_run(void *arg)
+{
+    struct home_lookup *k = arg;
+    size_t i;
+    for (i = 0; i < k->n; i++) { /* the names never change, the answers are read when done is set */
+        udp_addr ua;
+        memset(&k->h[i].addr, 0, sizeof k->h[i].addr);
+        if (udp_resolve(&ua, k->h[i].link.host, k->h[i].link.port) == 0)
+            tp_addr_from_udp(&k->h[i].addr, &ua);
+    }
+    mutex_lock(&k->mu);
+    k->done = 1;
+    mutex_unlock(&k->mu);
+    home_unref(k);
+}
+
+static void home_start(v2c *c)
+{
+    struct home_lookup *k = calloc(1, sizeof *k);
+    thread_t t;
+    if (k == NULL)
+        return;
+    k->n = c->cfg.nhomes;
+    memcpy(k->h, c->cfg.homes, sizeof k->h);
+    mutex_init(&k->mu);
+    k->refs = 2;
+    if (thread_start(&t, home_run, k) != 0) {
+        mutex_destroy(&k->mu);
+        free(k);
+        return;
+    }
+    thread_detach(t);
+    c->net->home = k;
+}
+
+/* Returns when to come back. */
+static uint64_t home_poll(v2c *c, uint64_t now)
+{
+    struct v2c_net *n = c->net;
+    if (n->home != NULL) {
+        int done;
+        size_t i;
+        mutex_lock(&n->home->mu);
+        done = n->home->done;
+        mutex_unlock(&n->home->mu);
+        if (!done)
+            return now + LOOKUP_POLL_US;
+        for (i = 0; i < n->home->n; i++)
+            if (n->home->h[i].addr.family == 4 || n->family == 6) /* our socket reaches that one */
+                v2c_home_found(c, i, &n->home->h[i].addr, now);
+        home_unref(n->home);
+        n->home = NULL;
+    }
+    if (v2c_home_due(c, now)) {
+        v2c_home_asked(c, now);
+        home_start(c);
+        return now + LOOKUP_POLL_US;
+    }
+    return v2c_home_next(c);
 }
 
 /* ---- sockets ----------------------------------------------------------------------------------- */
@@ -361,6 +445,11 @@ static void net_poll(v2c *c, uint64_t now)
         if (t < n->next)
             n->next = t;
     }
+    if (c->cfg.nhomes > 0) {
+        uint64_t t = home_poll(c, now);
+        if (t < n->next)
+            n->next = t;
+    }
 }
 
 int v2c_attach(v2c *c, loop *l)
@@ -401,6 +490,8 @@ void v2c_net_free(v2c *c)
     if (c->net == NULL)
         return;
     lookup_drop(c->net);
+    if (c->net->home != NULL)
+        home_unref(c->net->home);
     if (c->net->pm != NULL)
         portmap_free(c->net->pm);
     free(c->net);

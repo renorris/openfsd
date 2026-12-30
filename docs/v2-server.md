@@ -43,6 +43,9 @@ client that opens it connects only to a server that proves it holds that key. A 
 the handshake and the client sees an error; nothing falls back to plaintext.
 
 - **Back up the key file.** If you lose it, every user needs a new link.
+- **Give the link a host name if you can.** Then the server can move to another address: when nobody
+  answers for a second, the client looks the name up again (and then after 2 s, 4 s, up to every 30 s),
+  and goes to the new address with its session. A link with an address in it only leads there.
 - The host in the link comes from `--v2-public-host`. Without it, the server uses the listen
   address, or this machine's own address when it listens on all interfaces. In containers and
   behind NAT, set `--v2-public-host` to the name clients use.

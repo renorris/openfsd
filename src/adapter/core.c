@@ -1104,6 +1104,8 @@ static int start_v2(acore *a, const hub_login *l)
     v2c_config_defaults(&cc);
     memcpy(cc.servers, a->cfg.servers, sizeof cc.servers);
     cc.nservers = a->cfg.nservers;
+    memcpy(cc.homes, a->cfg.homes, sizeof cc.homes);
+    cc.nhomes = a->cfg.nhomes;
     cc.role = (uint8_t)l->role;
     cc.cid = l->cid;
     cc.auth = jwt_shaped(l->password, l->password_n) ? V2_AUTH_TOKEN : V2_AUTH_PASSWORD;

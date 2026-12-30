@@ -361,6 +361,7 @@ static struct { sim *sm; const uint8_t *priv; } fixed_rng;
 static uint64_t client_caps = V2C_CAPS; /* h_client_key: what the next clients announce */
 static const char *client_language;     /* and say that their user reads */
 static int client_chose_language;
+static const char *client_home;         /* and know their server by this name */
 
 static void fixed_first_cb(void *ud, void *out, size_t n)
 {
@@ -395,6 +396,13 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
         cc.servers[1].addr = h->saddr;
         memcpy(cc.servers[1].pub, second_key, 32);
         cc.nservers = 2;
+    }
+    if (client_home != NULL) {
+        snprintf(cc.homes[0].link.host, sizeof cc.homes[0].link.host, "%s", client_home);
+        cc.homes[0].link.port = h->saddr.port;
+        memcpy(cc.homes[0].link.pub, pub, 32);
+        cc.homes[0].addr = h->saddr;
+        cc.nhomes = 1;
     }
     cc.cid = (uint32_t)cid;
     cc.secret = pw;
@@ -1870,6 +1878,78 @@ static void test_node_switch(void)
     node_switch(0, 1, 0, 14);
 }
 
+/* ---- a server that moves, and its name with it ---------------------------------------------- */
+
+static uint64_t name_wait(h2 *h, tcl *p, uint64_t max)
+{
+    uint64_t t0 = h->sm.now;
+    while (!v2c_home_due(p->c, sim_node_now(p->n)) && h->sm.now - t0 < max)
+        run_for(h, 50 * MS);
+    return h->sm.now - t0;
+}
+
+/* The owner's part: what the name says now is found, or found to be the same. */
+static void name_says(tcl *p, const tp_addr *a)
+{
+    T_ASSERT(v2c_home_due(p->c, sim_node_now(p->n)));
+    v2c_home_asked(p->c, sim_node_now(p->n));
+    T_ASSERT(!v2c_home_due(p->c, sim_node_now(p->n)));
+    v2c_home_found(p->c, 0, a, sim_node_now(p->n));
+}
+
+static void test_name_moves(void)
+{
+    h2 h;
+    tcl *p, *q;
+    uint64_t ps, w, was;
+    tp_addr first, next = sim_addr4(10, 0, 0, 77, 6811);
+    int i;
+    T_CASE("v2 client: a server that moved is found by its name");
+    h_init(&h, 21);
+    first = h.saddr;
+    q = h_client(&h, 1003, "pw", "DLH1", V2_ROLE_PILOT, 1); /* knows an address, no name */
+    client_home = "fsd.example";
+    p = h_client(&h, 1004, "pw", "AFR22", V2_ROLE_PILOT, 1);
+    client_home = NULL;
+    run_for(&h, 5 * SEC);
+    T_ASSERT(v2c_online(p->c) && v2c_online(q->c));
+    T_ASSERT(v2c_home_next(p->c) == UINT64_MAX); /* nothing to ask while a server answers */
+    v2c_home_found(p->c, 0, &next, sim_node_now(p->n)); /* and no reason to go */
+    run_for(&h, 5 * SEC);
+    T_ASSERT(v2c_online(p->c) && p->failovers + p->offline == 0);
+    ps = p->session;
+
+    for (i = 0; i < 2; i++) { /* there, and back again */
+        const tp_addr *from = i == 0 ? &first : &next, *to = i == 0 ? &next : &first;
+        h.sn->ep = NULL;
+        v2srv_stop(h.v);
+        h.v = NULL;
+        w = name_wait(&h, p, 20 * SEC);
+        T_ASSERT(w >= 1 * SEC && w <= 5 * SEC);
+        name_says(p, from); /* it still says the old address */
+        w = name_wait(&h, p, 20 * SEC);
+        T_ASSERT(w >= 1900 * MS && w <= 2100 * MS); /* less and less often */
+        name_says(p, from);
+        w = name_wait(&h, p, 20 * SEC);
+        T_ASSERT(w >= 3900 * MS && w <= 4100 * MS);
+        T_ASSERT(!v2c_online(p->c));
+        h.sn->addr = *to;
+        h_server(&h);
+        name_says(p, to);
+        was = h.sm.now;
+        while (!v2c_online(p->c) && h.sm.now - was < 20 * SEC)
+            run_for(&h, 50 * MS);
+        T_ASSERT(h.sm.now - was <= 1 * SEC);
+        T_EQ_INT(p->resumed, i + 1);
+        T_EQ_INT((long long)p->session, (long long)ps);
+        T_ASSERT(v2c_home_next(p->c) == UINT64_MAX);
+        T_ASSERT(i == 1 || !v2c_online(q->c));
+    }
+    run_for(&h, 20 * SEC);
+    T_ASSERT(v2c_online(q->c)); /* its address counts again */
+    h_free(&h);
+}
+
 /* ---- plaintext FSD interop over loopback ---------------------------------------------------- */
 
 typedef struct {
@@ -2332,6 +2412,42 @@ static void test_goodbye(void)
         T_EQ_INT(f.t[0].resumed, 1);
         T_ASSERT(f.t[0].session == was);
     }
+    fx_end(&f);
+}
+
+/* The name in the join link, looked up again on a real socket. */
+static void test_name_lookup(void)
+{
+    fx f;
+    v2c_config cc;
+    char link[512];
+    const char *key;
+    tcl *t = &f.t[0];
+    v2c *c;
+    T_CASE("v2 client: nobody at the address it had, so the server's name is looked up again");
+    if (fx_begin(&f) != 0)
+        return;
+    key = strchr(v2srv_join_link(f.v), '#');
+    T_ASSERT(key != NULL);
+    snprintf(link, sizeof link, "openfsd://localhost:%d%s", v2srv_port(f.v), key != NULL ? key : "");
+    v2c_config_defaults(&cc);
+    T_EQ_INT(v2c_config_link(&cc, v2srv_join_link(f.v)), 0);
+    T_EQ_INT((long long)cc.nhomes, 0); /* an address has nothing to look up */
+    v2c_config_defaults(&cc);
+    T_EQ_INT(v2c_config_link(&cc, link), 0);
+    T_EQ_INT((long long)cc.nhomes, 1);
+    cc.servers[0].addr.port = cc.homes[0].addr.port = 1; /* as if it had been there */
+    cc.cid = 1001;
+    cc.secret = "pw";
+    cc.label = "EIN1";
+    cc.on_event = on_cev;
+    cc.ud = t;
+    c = v2c_new(&cc, tp_driver_now());
+    T_ASSERT(c != NULL);
+    T_EQ_INT(v2c_attach(c, f.e.l), 0);
+    T_EQ_INT(v2c_start(c, tp_driver_now()), 0);
+    f.c[f.nc++] = c;
+    T_ASSERT(fx_wait_online(&f, 1));
     fx_end(&f);
 }
 
@@ -3878,6 +3994,7 @@ void suite_v2srv(void)
     run_case("motd blank lines", test_motd_blank_lines);
     run_case("language choice", test_language_choice);
     run_case("node_switch", test_node_switch);
+    run_case("name_moves", test_name_moves);
     log_set_level(LOG_INFO);
 }
 
@@ -3887,6 +4004,7 @@ void suite_v2srv_fsd(void)
     log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
     run_case("fsd", test_fsd_interop);
     run_case("goodbye", test_goodbye);
+    run_case("name_lookup", test_name_lookup);
     run_case("fsd_pressure", test_fsd_pressure);
     run_case("server_words", test_server_words);
     run_case("fsd_fast", test_fsd_fast);

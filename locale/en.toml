@@ -6116,6 +6116,8 @@ stun_unknown = "v2: p2p: {answers:u} of {asked:u} STUN servers answered: it is n
 # {how}: the protocol the router speaks, "UPnP".
 port_forwarded = "v2: p2p: the router forwards a port to this computer ({how})"
 address_changed = "v2: p2p: this computer's address changed"
+# {host}: a server's name, from the join link. Nobody answered at the address it had.
+server_moved = "v2: {host} has another address now: connecting to that one"
 # {why}: the name of the server's error.
 device_key_refused = "v2: the server refused this computer's device key ({why}): no direct connections (peer to peer) in this session"
 device_key_no_room = "v2: the server refused this computer's device key ({why}: the account has as many as the server keeps): no direct connections (peer to peer) in this session"

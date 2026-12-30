@@ -109,6 +109,9 @@ struct v2c {
     uint32_t edge_serial;
     int have_edges;
     int migrate;             /* the current edge is draining: move at the next poll */
+    /* names of servers (v2c_home) */
+    uint64_t home_at;        /* look them up then, 0: a server answers */
+    uint64_t home_wait;      /* and then again after this long */
     tp_peer cur;             /* the server of the established connection */
     v2c_stats st;
     /* peer to peer (peer.c) */

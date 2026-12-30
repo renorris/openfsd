@@ -58,12 +58,25 @@ static int add_server(v2c_config *cfg, const char *host, uint16_t port, const ui
     return 0;
 }
 
+static int is_numeric(const joinlink *jl)
+{
+    udp_addr ua;
+    return udp_addr_parse(&ua, jl->host, jl->port) == 0;
+}
+
 int v2c_config_link(v2c_config *cfg, const char *link)
 {
     joinlink jl;
     if (link == NULL || joinlink_parse(slice_cstr(link), &jl) != 0)
         return -1;
-    return add_server(cfg, jl.host, jl.port, jl.pub);
+    if (add_server(cfg, jl.host, jl.port, jl.pub) != 0)
+        return -1;
+    if (cfg->nhomes < V2C_MAX_SERVERS && !is_numeric(&jl)) {
+        cfg->homes[cfg->nhomes].link = jl;
+        cfg->homes[cfg->nhomes].addr = cfg->servers[cfg->nservers - 1u].addr;
+        cfg->nhomes++;
+    }
+    return 0;
 }
 
 /* ---- events ----------------------------------------------------------------------- */
@@ -655,8 +668,93 @@ static void send_login(v2c *c)
     c->state = C_LOGIN;
 }
 
+/* ---- names of servers ---------------------------------------------------------------- */
+
+#define HOME_FIRST_US 1000000u /* a server that only restarted is back by then */
+#define HOME_WAIT_US 2000000u
+#define HOME_WAIT_MAX_US 30000000u
+
+/* Nobody answers, from now on. */
+static void home_watch(v2c *c, uint64_t now)
+{
+    if (c->cfg.nhomes == 0 || c->home_at != 0)
+        return;
+    c->home_at = now + HOME_FIRST_US;
+    c->home_wait = HOME_WAIT_US;
+}
+
+uint64_t v2c_home_next(const v2c *c)
+{
+    return c->home_at != 0 && (c->state == C_CONNECTING || c->state == C_WAIT) ? c->home_at : UINT64_MAX;
+}
+
+int v2c_home_due(const v2c *c, uint64_t now) { return now >= v2c_home_next(c); }
+
+void v2c_home_asked(v2c *c, uint64_t now)
+{
+    c->home_at = now + c->home_wait;
+    c->home_wait = c->home_wait * 2u > HOME_WAIT_MAX_US ? HOME_WAIT_MAX_US : c->home_wait * 2u;
+}
+
+static size_t find_server(const v2c *c, const tp_addr *a, const uint8_t pub[32])
+{
+    size_t i;
+    for (i = 0; i < c->cfg.nservers; i++)
+        if (tp_addr_eq(&c->cfg.servers[i].addr, a) && memcmp(c->cfg.servers[i].pub, pub, 32) == 0)
+            return i;
+    return SIZE_MAX;
+}
+
+static void drop_server(v2c *c, size_t i)
+{
+    c->cfg.nservers--;
+    memmove(&c->cfg.servers[i], &c->cfg.servers[i + 1u], (c->cfg.nservers - i) * sizeof c->cfg.servers[0]);
+}
+
+void v2c_home_found(v2c *c, size_t i, const tp_addr *a, uint64_t now)
+{
+    v2c_home *h;
+    tp_peer p;
+    size_t at;
+    if (i >= c->cfg.nhomes || a->family == 0 || v2c_home_next(c) == UINT64_MAX)
+        return; /* a server answered meanwhile */
+    h = &c->cfg.homes[i];
+    if (tp_addr_eq(a, &h->addr))
+        return;
+    /* Where the name pointed before is out of date. */
+    at = find_server(c, &h->addr, h->link.pub);
+    h->addr = *a;
+    if (at != SIZE_MAX)
+        drop_server(c, at);
+    at = find_server(c, a, h->link.pub);
+    if (at != SIZE_MAX)
+        drop_server(c, at); /* a server had told us already: it only comes first now */
+    else if (c->cfg.nservers == V2C_MAX_SERVERS)
+        c->cfg.nservers--;
+    memset(&p, 0, sizeof p);
+    p.addr = *a;
+    memcpy(p.pub, h->link.pub, 32);
+    memmove(&c->cfg.servers[1], &c->cfg.servers[0], c->cfg.nservers * sizeof c->cfg.servers[0]);
+    c->cfg.servers[0] = p;
+    c->cfg.nservers++;
+    log_info(TE(client_log_server_moved), h->link.host);
+    c->retry_us = c->cfg.reconnect_min_us;
+    if (c->state == C_WAIT) {
+        c->retry_at = now;
+    } else if (c->conn != NULL) {
+        /* A list of one, and it is next whichever was tried so far. */
+        (void)tp_conn_set_servers(c->conn, &p, 1);
+        tp_conn_migrate(c->conn, now);
+        if (c->conn != NULL)
+            (void)tp_conn_set_servers(c->conn, c->cfg.servers, c->cfg.nservers);
+    }
+}
+
+/* ---- connecting ------------------------------------------------------------------------ */
+
 static void connect_now(v2c *c, uint64_t now)
 {
+    home_watch(c, now);
     c->conn = tp_endpoint_connect(c->ep, now, c->cfg.servers, c->cfg.nservers, NULL, 0, NULL, 0, c);
     c->server_caps = 0;
     c->login_due = 0;
@@ -1039,6 +1137,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         c->time_set = 0;
         c->time_kept = c->time_known;
         c->time_samples = 0;
+        c->home_at = 0;
         /* What a server says first is SERVER_INFO, at once. Whether it takes
          * LANGUAGE is in there, and that comes before the login. */
         c->login_due = !c->cfg.look && c->language[0] != '\0';
@@ -1065,6 +1164,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         break; /* the transport keeps it for failover */
     case TP_EV_FAILOVER:
         /* The stream was reset: log in again (resume) once established. */
+        home_watch(c, now);
         if (c->state == C_ONLINE && c->lost_at == 0)
             c->lost_at = now != 0 ? now : 1u;
         v2c_p2p_offline(c);
@@ -1086,10 +1186,12 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         retry = c->cfg.reconnect && (c->token_len > 0 || c->token_refused || !was_online);
         if (was_online)
             c->st.reconnects += (unsigned long long)retry;
-        if (retry)
+        if (retry) {
             schedule_retry(c, now);
-        else
+            home_watch(c, now);
+        } else {
             c->state = C_STOPPED;
+        }
         {
             char t[257];
             size_t k = ev->len < sizeof t - 1u ? ev->len : sizeof t - 1u;
@@ -1401,13 +1503,15 @@ int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
         r->cid != c->cfg.cid || r->role != c->cfg.role || r->session == 0)
         return -1;
     for (i = 0; i < c->cfg.nservers; i++)
-        if (crypto_ct_equal(c->cfg.servers[i].pub, r->server.pub, 32)) {
+        if (crypto_ct_equal(c->cfg.servers[i].pub, r->server.pub, 32) &&
+            tp_addr_eq(&c->cfg.servers[i].addr, &r->server.addr)) {
             at = i;
             break;
         }
     if (at == c->cfg.nservers) {
-        /* Issued by a server we do not list (one we failed over to): try
-         * it first, then the configured ones. */
+        /* Issued by a server we do not list (one we failed over to, or ours
+         * that has moved to another address): try it first, then the
+         * configured ones. */
         if (c->cfg.nservers == V2C_MAX_SERVERS)
             at = --c->cfg.nservers;
         else

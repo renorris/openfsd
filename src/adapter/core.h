@@ -20,6 +20,8 @@
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS];
     size_t nservers;
+    v2c_home homes[V2C_MAX_SERVERS]; /* v2c_config's */
+    size_t nhomes;
     const char *network;           /* names the network in the state directory */
     const char *client_name;
     const uint8_t *device_secret;  /* 64 bytes, copied; NULL: none */

@@ -51,6 +51,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "crypto/keytext.h"
 #include "crypto/noise.h"
 #include "net/loop.h"
 #include "transport/transport.h"
@@ -178,9 +179,18 @@ typedef void (*v2c_voice_fn)(void *ud, v2c *c, const v2_voice_down *d, uint64_t 
 /* A packet to be sent now. */
 typedef void (*v2c_out_fn)(void *ud, const tp_addr *to, const uint8_t *p, size_t n);
 
+/* A server that is named by a host name. It may move to another address: the
+ * name says where, the key that it is the same one. */
+typedef struct {
+    joinlink link;
+    tp_addr addr; /* what the name stood for when it was last looked up */
+} v2c_home;
+
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
     size_t nservers;
+    v2c_home homes[V2C_MAX_SERVERS];  /* those of them that have a name ("names" below) */
+    size_t nhomes;
     int look;                  /* 1: no login. The server says what it is (v2c_p2p_offered,
                                 * v2c_network_name) and nothing else; the owner then ends it */
     /* login */
@@ -260,6 +270,18 @@ tp_endpoint *v2c_endpoint(v2c *c);
 uint64_t v2c_poll(v2c *c, uint64_t now);
 /* tp_config.on_event of an endpoint shared by several clients. */
 void v2c_dispatch(void *ud, const tp_event *ev);
+
+/* Names. While nobody answers, the names of cfg->homes are looked up again,
+ * the first time after a second, then less and less often: v2c_attach does
+ * that, on a thread of its own. Without it the owner does: when v2c_home_due
+ * says so, call v2c_home_asked, look the names up, and v2c_home_found for each.
+ * The client goes to an address it did not have at once; the others stay in
+ * the list, for a name may still say where the server was. */
+int v2c_home_due(const v2c *c, uint64_t now);
+/* When it will be due, UINT64_MAX: not now. */
+uint64_t v2c_home_next(const v2c *c);
+void v2c_home_asked(v2c *c, uint64_t now);
+void v2c_home_found(v2c *c, size_t i, const tp_addr *a, uint64_t now);
 
 /* Real socket: open a UDP socket and a tp_driver on loop l for the own
  * endpoint. Then call v2c_service after every loop pass, and wait at most
