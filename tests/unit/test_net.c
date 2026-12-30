@@ -571,6 +571,231 @@ static void test_gate_runs(void)
     cond_destroy(&look.cv);
 }
 
+/* ---- whose turn it is, and who gives way ---- */
+
+typedef struct {
+    loop *l;
+    workers *w;
+    jobgate *g;
+    gate_latch hold;
+    int owner, log[64], nlog;
+    held_job *of[64]; /* by id, while they wait */
+} fair;
+
+/* One check runs, and it is held: whatever comes now waits. */
+static void fair_open(fair *f, unsigned queue)
+{
+    memset(f, 0, sizeof *f);
+    mutex_init(&f->hold.mu);
+    cond_init(&f->hold.cv);
+    f->l = loop_new();
+    f->w = workers_start(f->l, 2);
+    f->g = jobgate_new(f->w, 1, queue);
+    T_ASSERT(f->l != NULL && f->w != NULL && f->g != NULL);
+    f->of[0] = held_new(0, &f->hold, &f->owner, f->log, &f->nlog);
+    T_EQ_INT(jobgate_submit(f->g, &f->of[0]->g), JOBGATE_OK);
+}
+
+/* What the gate said. It frees the job that it did not take. */
+static int fair_add(fair *f, int id, int first, const char *ip)
+{
+    int rc;
+    held_job *h = held_new(id, &f->hold, &f->owner, f->log, &f->nlog);
+    h->g.first = first;
+    jobgate_from(&h->g, ip);
+    f->of[id] = h;
+    rc = jobgate_submit(f->g, &h->g);
+    if (rc != JOBGATE_OK)
+        free(h);
+    return rc;
+}
+
+static unsigned fair_waiting(const fair *f)
+{
+    jobgate_stats st;
+    jobgate_get_stats(f->g, &st);
+    return st.waiting;
+}
+
+/* Everybody has their turn. The log then says who was refused (less than 0), and who ran, in their order. */
+static void fair_close(fair *f, const int *want, int n)
+{
+    int i;
+    latch_set(&f->hold, 1);
+    for (i = 0; i < 4000 && f->nlog < n; i++)
+        loop_run_once(f->l, 5);
+    T_EQ_INT(f->nlog, n);
+    for (i = 0; i < n && i < f->nlog; i++)
+        T_EQ_INT(f->log[i], want[i]);
+    T_EQ_INT((int)fair_waiting(f), 0);
+    jobgate_free(f->g);
+    workers_stop(f->w);
+    loop_free(f->l);
+    mutex_destroy(&f->hold.mu);
+    cond_destroy(&f->hold.cv);
+}
+
+/* What waits for its look, and what comes of a look. */
+static void test_gate_looks(void)
+{
+    loop *l = loop_new();
+    workers *w = workers_start(l, 8);
+    jobgate *g = jobgate_new(w, 1, 2);
+    jobgate_stats st;
+    gate_latch hold, look;
+    int o, other, log[32], nlog = 0, busy = 0, i;
+    long long t = 1000;
+    steps_job *s;
+    mutex_init(&hold.mu);
+    cond_init(&hold.cv);
+    mutex_init(&look.mu);
+    cond_init(&look.cv);
+    hold.open = look.open = 0;
+
+    T_CASE("job gate, looks: whoever left during theirs does not wait for a check");
+    s = steps_new(1, 3, &o, log, &nlog, &busy);
+    s->holds = &hold;
+    T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+    for (i = 0; i < 2000 && (jobgate_get_stats(g, &st), st.running == 0); i++)
+        turn(l, w, &t);
+    s = steps_new(2, 2, &o, log, &nlog, &busy);
+    s->looks = &look;
+    T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+    s->stale = 1;
+    latch_set(&look, 1);
+    for (i = 0; i < 2000 && nlog < 1; i++)
+        turn(l, w, &t);
+    T_ASSERT(nlog == 1 && log[0] == -21);
+    jobgate_get_stats(g, &st);
+    T_EQ_INT(st.waiting, 0);
+    T_EQ_INT((int)st.cancelled, 1);
+
+    T_CASE("job gate, looks: what waits for one goes with its owner");
+    latch_set(&look, 0);
+    for (i = 11; i <= 16; i++) { /* as many as may look at once, and two more */
+        s = steps_new(i, 1, i == 15 ? &other : &o, log, &nlog, &busy);
+        s->looks = &look;
+        s->g.busy = 1; /* of an earlier try: it does not stay */
+        T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+    }
+    jobgate_cancel(g, &other, 1);
+    T_ASSERT(nlog == 2 && log[1] == -150);
+
+    T_CASE("job gate, looks: what a check found is dealt with, however many wait for a look");
+    latch_set(&hold, 1);
+    for (i = 0; i < 2000 && nlog < 3; i++)
+        turn(l, w, &t);
+    T_ASSERT(nlog == 3 && log[2] == 13);
+
+    T_CASE("job gate, looks: a gate that stops drops what waits for one");
+    jobgate_stop(g);
+    T_ASSERT(nlog == 4 && log[3] == -160);
+    latch_set(&look, 1);
+    for (i = 0; i < 2000 && nlog < 8; i++)
+        turn(l, w, &t);
+    T_EQ_INT(nlog, 8);
+    T_EQ_INT(busy, 0);
+
+    jobgate_free(g);
+    workers_stop(w);
+    loop_free(l);
+    cond_destroy(&look.cv);
+    mutex_destroy(&look.mu);
+    cond_destroy(&hold.cv);
+    mutex_destroy(&hold.mu);
+}
+
+static void test_gate_fair(void)
+{
+    static const int TURNS[] = {0, 5, 6, 7, 2, 8, 9, 10, 3, 11, 4};
+    static const int QUARTER[] = {-8, -7, -11, -12, 0, 1, 2, 3, 9, 4, 5, 6, 10};
+    static const int BORROWED[] = {-9, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+    static const int CROWD[] = {-4, -3, -7, 0, 1, 2, 5, 6};
+    static const int SITE[] = {-5, 0, 1, 2, 3, 4, 6};
+    static const int PLACES[] = {-4, 0, 1, 2, 5, 3};
+    static const int GONE[] = {-2, 0, 5, 1, 3, 4};
+    fair f;
+    char ip[64];
+    int i;
+
+    T_CASE("job gate, turns: every fourth check goes to the oldest of those who do not go first");
+    fair_open(&f, 16);
+    for (i = 2; i <= 4; i++)
+        T_EQ_INT(fair_add(&f, i, 0, "192.0.2.1"), JOBGATE_OK);
+    for (i = 5; i <= 11; i++)
+        T_EQ_INT(fair_add(&f, i, 1, "192.0.2.2"), JOBGATE_OK);
+    fair_close(&f, TURNS, 11);
+
+    T_CASE("job gate, places: a quarter of them is there for those who do not go first, however many others wait");
+    fair_open(&f, 8);
+    for (i = 1; i <= 8; i++) { /* all from other addresses */
+        (void)snprintf(ip, sizeof ip, "192.0.2.%d", i);
+        T_EQ_INT(fair_add(&f, i, 1, ip), JOBGATE_OK);
+    }
+    T_EQ_INT((int)fair_waiting(&f), 8); /* nobody else is there: they have the quarter too */
+    T_EQ_INT(fair_add(&f, 9, 0, "198.51.100.1"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 10, 0, "198.51.100.2"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 11, 0, "198.51.100.3"), JOBGATE_FULL); /* the quarter is full */
+    f.log[f.nlog++] = -11;
+    T_EQ_INT(fair_add(&f, 12, 1, "192.0.2.12"), JOBGATE_FULL);
+    f.log[f.nlog++] = -12;
+    T_EQ_INT((int)fair_waiting(&f), 8);
+    fair_close(&f, QUARTER, 13);
+
+    T_CASE("job gate, places: those who do not go first have all of them while nobody else wants one");
+    fair_open(&f, 8);
+    for (i = 1; i <= 8; i++) {
+        (void)snprintf(ip, sizeof ip, "192.0.2.%d", i);
+        T_EQ_INT(fair_add(&f, i, 0, ip), JOBGATE_OK);
+    }
+    T_EQ_INT(fair_add(&f, 9, 0, "198.51.100.1"), JOBGATE_FULL);
+    f.log[f.nlog++] = -9;
+    fair_close(&f, BORROWED, 10);
+
+    T_CASE("job gate, places: in a full one the newest of the address that has the most waiting gives way");
+    fair_open(&f, 4);
+    for (i = 1; i <= 4; i++)
+        T_EQ_INT(fair_add(&f, i, 0, "192.0.2.1"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 5, 0, "198.51.100.1"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 6, 0, "198.51.100.2"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 7, 0, "192.0.2.1"), JOBGATE_FULL); /* it would have the most itself */
+    f.log[f.nlog++] = -7;
+    fair_close(&f, CROWD, 8);
+
+    T_CASE("job gate, places: one with a whole IPv6 /48 is one, whichever addresses it takes");
+    fair_open(&f, 5);
+    T_EQ_INT(fair_add(&f, 1, 0, "2001:db8:1:1::1"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 2, 0, "192.0.2.1"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 3, 0, "192.0.2.1"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 4, 0, "2001:db8:1:2::1"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 5, 0, "2001:db8:1:2::2"), JOBGATE_OK); /* the same /64 as 4 */
+    T_EQ_INT(fair_add(&f, 6, 0, "198.51.100.1"), JOBGATE_OK);
+    fair_close(&f, SITE, 7);
+
+    T_CASE("job gate, places: those who go first and the others are counted by themselves");
+    fair_open(&f, 4);
+    for (i = 1; i <= 2; i++)
+        T_EQ_INT(fair_add(&f, i, 1, "192.0.2.1"), JOBGATE_OK);
+    for (i = 3; i <= 4; i++)
+        T_EQ_INT(fair_add(&f, i, 0, i == 3 ? "192.0.2.1" : "198.51.100.2"), JOBGATE_OK);
+    T_EQ_INT(fair_add(&f, 5, 1, "198.51.100.1"), JOBGATE_OK); /* 4 goes: among equals the newest */
+    fair_close(&f, PLACES, 6);
+
+    T_CASE("job gate, places: before anybody gives way, somebody who has left does");
+    fair_open(&f, 4);
+    for (i = 1; i <= 4; i++)
+        T_EQ_INT(fair_add(&f, i, 0, "192.0.2.1"), JOBGATE_OK);
+    f.of[2]->stale = 1;
+    T_EQ_INT(fair_add(&f, 5, 1, "192.0.2.1"), JOBGATE_OK);
+    {
+        jobgate_stats st;
+        jobgate_get_stats(f.g, &st);
+        T_EQ_INT((int)st.refused_full, 0);
+        T_EQ_INT((int)st.cancelled, 1);
+    }
+    fair_close(&f, GONE, 6);
+}
+
 typedef struct {
     int a_calls, b_calls, c_calls;
     sock_t b, b_peer, c, c_peer;
@@ -1563,6 +1788,8 @@ void suite_net(void)
     test_workers_stop_in_flight();
     test_gate();
     test_gate_runs();
+    test_gate_looks();
+    test_gate_fair();
     test_fjpool();
     test_sendpool();
     test_loop_lifetimes();

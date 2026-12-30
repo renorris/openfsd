@@ -6,17 +6,24 @@
 
 #include <stdlib.h>
 
+#include "net/sock.h"
+
 typedef struct {
-    gate_job *head, *tail;
+    gate_job *head, *tail; /* the oldest first */
     unsigned n;
+    ipcount *from;         /* how many of them each address has; NULL: not counted */
 } gate_list;
+
+enum { OTHERS, FIRST, KINDS };
 
 struct jobgate {
     workers *w;
     unsigned limit, queue;
     unsigned running, plain;  /* checks on the workers, and other runs */
     int shed, stopped;
-    gate_list waiting;        /* checks, for their turn, the oldest first */
+    gate_list waiting[KINDS]; /* checks, for their turn: by gate_job.first */
+    ipcount from[KINDS];
+    unsigned in_row;          /* checks begun of those who go first, since the last of another */
     gate_list new_ones;       /* for their first run, where that is no check */
     unsigned long long taken, refused_full, refused_shed, cancelled;
 };
@@ -29,8 +36,12 @@ jobgate *jobgate_new(workers *w, unsigned limit, unsigned queue)
     g->w = w;
     g->limit = limit;
     g->queue = queue;
+    g->waiting[OTHERS].from = &g->from[OTHERS];
+    g->waiting[FIRST].from = &g->from[FIRST];
     return g;
 }
+
+void jobgate_from(gate_job *j, const char *ip) { j->v6 = sock_ip_net(ip, &j->net) == 1; }
 
 static void append(gate_list *l, gate_job *j)
 {
@@ -41,58 +52,64 @@ static void append(gate_list *l, gate_job *j)
         l->head = j;
     l->tail = j;
     l->n++;
+    if (l->from != NULL)
+        j->who = ipcount_join(l->from, j->net, j->v6); /* NULL: no memory, it is not counted */
+}
+
+/* j, which comes after before (NULL: it is the first). */
+static void cut(gate_list *l, gate_job *before, gate_job *j)
+{
+    if (before != NULL)
+        before->next = j->next;
+    else
+        l->head = j->next;
+    if (l->tail == j)
+        l->tail = before;
+    l->n--;
+    j->next = NULL;
+    if (l->from != NULL)
+        ipcount_leave(l->from, j->who);
+    j->who = NULL;
 }
 
 static gate_job *take_first(gate_list *l)
 {
     gate_job *j = l->head;
-    if (j == NULL)
-        return NULL;
-    l->head = j->next;
-    if (l->head == NULL)
-        l->tail = NULL;
-    l->n--;
-    j->next = NULL;
+    if (j != NULL)
+        cut(l, NULL, j);
     return j;
 }
 
-/* A check that waits for its turn: behind those that go first, and if it is not
- * one of them behind everybody. */
-static void append_check(gate_list *l, gate_job *j)
+static int is_stale(gate_job *j) { return j->stale != NULL && j->stale(j); }
+
+static gate_job *take_stale(gate_list *l)
 {
-    gate_job *before = NULL, *o;
-    if (!j->first) {
-        append(l, j);
-        return;
+    gate_job *before = NULL, *j;
+    for (j = l->head; j != NULL && !is_stale(j); j = j->next)
+        before = j;
+    if (j != NULL)
+        cut(l, before, j);
+    return j;
+}
+
+/* The newest of the address that has the most in l, which is not empty; of
+ * equals the newest of all. */
+static gate_job *take_most(gate_list *l)
+{
+    const ipcount_who *most = l->tail->who;
+    gate_job *before = NULL, *out = l->tail, *out_before = NULL, *j;
+    for (j = l->head; most != NULL && j != NULL; j = j->next)
+        if (j->who != NULL && ipcount_cmp(j->who, most, 0) > 0)
+            most = j->who;
+    for (j = l->head; j != NULL; j = j->next) {
+        if (j->who == most) {
+            out = j;
+            out_before = before;
+        }
+        before = j;
     }
-    for (o = l->head; o != NULL && o->first; o = o->next)
-        before = o;
-    j->next = o;
-    if (before != NULL)
-        before->next = j;
-    else
-        l->head = j;
-    if (o == NULL)
-        l->tail = j;
-    l->n++;
-}
-
-/* The last of those that wait, unless it is one that goes first: then NULL. */
-static gate_job *take_last(gate_list *l)
-{
-    gate_job *before = NULL, *j = l->tail;
-    if (j == NULL || j->first)
-        return NULL;
-    if (l->head != j)
-        for (before = l->head; before->next != j;)
-            before = before->next;
-    l->tail = before;
-    if (before != NULL)
-        before->next = NULL;
-    else
-        l->head = NULL;
-    l->n--;
-    return j;
+    cut(l, out_before, out);
+    return out;
 }
 
 /* done() of a job that was cancelled. */
@@ -106,27 +123,58 @@ static void finish_unrun(jobgate *g, gate_job *j)
 static void start(jobgate *g, gate_job *j, int kind);
 
 static int check_free(const jobgate *g) { return g->limit == 0 || g->running < g->limit; }
-static int check_full(const jobgate *g) { return !check_free(g) && g->waiting.n >= g->queue; }
+static unsigned waiting(const jobgate *g) { return g->waiting[OTHERS].n + g->waiting[FIRST].n; }
+
+/* A check that waits for its turn. Now there may be one too many: whoever gives
+ * way, which can be j. It has left (is_stale), or there is no place for it. */
+static gate_job *add_check(jobgate *g, gate_job *j)
+{
+    gate_job *out;
+    append(&g->waiting[j->first ? FIRST : OTHERS], j);
+    if (check_free(g) || waiting(g) <= g->queue)
+        return NULL;
+    if ((out = take_stale(&g->waiting[OTHERS])) != NULL || (out = take_stale(&g->waiting[FIRST])) != NULL)
+        return out;
+    return take_most(&g->waiting[g->waiting[OTHERS].n > g->queue / JOBGATE_SHARE ? OTHERS : FIRST]);
+}
 
 static void start_first(jobgate *g, gate_list *l, int kind)
 {
     gate_job *j = take_first(l);
-    if (j->stale != NULL && j->stale(j))
+    if (is_stale(j)) {
         finish_unrun(g, j);
-    else
-        start(g, j, kind);
+        return;
+    }
+    if (kind == JOBGATE_CHECK)
+        g->in_row = j->first ? g->in_row + 1u : 0;
+    start(g, j, kind);
+}
+
+/* Whose turn it is; NULL: nobody waits. */
+static gate_list *next_check(jobgate *g)
+{
+    gate_list *others = &g->waiting[OTHERS], *first = &g->waiting[FIRST];
+    if (others->head != NULL && (first->head == NULL || g->in_row >= JOBGATE_TURN - 1u))
+        return others;
+    return first->head != NULL ? first : NULL;
 }
 
 static void pump(jobgate *g)
 {
+    gate_list *l;
     while (!g->stopped && g->new_ones.head != NULL && g->plain < JOBGATE_PLAIN_MAX)
         start_first(g, &g->new_ones, JOBGATE_PLAIN);
-    while (!g->stopped && g->waiting.head != NULL && check_free(g))
-        start_first(g, &g->waiting, JOBGATE_CHECK);
+    while (!g->stopped && check_free(g) && (l = next_check(g)) != NULL)
+        start_first(g, l, JOBGATE_CHECK);
 }
 
-static void no_place(jobgate *g, gate_job *j)
+/* Whoever gave way (add_check). */
+static void gave_way(jobgate *g, gate_job *j)
 {
+    if (is_stale(j)) {
+        finish_unrun(g, j);
+        return;
+    }
     g->refused_full++;
     j->busy = 1;
     j->user_done(&j->base); /* may free j */
@@ -135,16 +183,10 @@ static void no_place(jobgate *g, gate_job *j)
 /* It has looked, and needs a check. */
 static void want_check(jobgate *g, gate_job *j)
 {
-    if (j->stale != NULL && j->stale(j)) {
+    if (is_stale(j)) {
         finish_unrun(g, j);
-    } else {
-        gate_job *out = j->first && check_full(g) ? take_last(&g->waiting) : NULL;
-        if (check_full(g))
-            no_place(g, j);
-        else
-            append_check(&g->waiting, j); /* the caller pumps */
-        if (out != NULL)
-            no_place(g, out);
+    } else if ((j = add_check(g, j)) != NULL) { /* the caller pumps */
+        gave_way(g, j);
     }
 }
 
@@ -196,7 +238,12 @@ int jobgate_check(const jobgate *g) { return refuse(g, g->limit != 0 && g->new_o
 int jobgate_submit(jobgate *g, gate_job *j)
 {
     int plain = j->then == JOBGATE_PLAIN;
-    int rc = plain ? jobgate_check(g) : refuse(g, check_full(g));
+    int rc = plain ? jobgate_check(g) : refuse(g, 0);
+    gate_job *out = NULL;
+    j->next = NULL;
+    j->who = NULL;
+    if (rc == JOBGATE_OK && !plain && (out = add_check(g, j)) == j)
+        rc = JOBGATE_FULL;
     if (rc == JOBGATE_SHED)
         g->refused_shed++;
     else if (rc == JOBGATE_FULL)
@@ -208,11 +255,10 @@ int jobgate_submit(jobgate *g, gate_job *j)
     j->user_done = j->base.done;
     j->base.done = gate_done;
     j->ran = j->busy = 0;
-    j->next = NULL;
     if (plain)
         append(&g->new_ones, j);
-    else
-        append_check(&g->waiting, j);
+    if (out != NULL)
+        gave_way(g, out);
     pump(g);
     return JOBGATE_OK;
 }
@@ -221,22 +267,28 @@ int jobgate_submit(jobgate *g, gate_job *j)
 
 static void cancel_in(gate_list *l, void *owner, int all, gate_list *out)
 {
-    gate_list keep = {NULL, NULL, 0};
-    gate_job *j;
-    while ((j = take_first(l)) != NULL)
-        append(j->owner == owner && (all || (j->stale != NULL && j->stale(j))) ? out : &keep, j);
-    *l = keep;
+    gate_job *before = NULL, *j, *next;
+    for (j = l->head; j != NULL; j = next) {
+        next = j->next;
+        if (j->owner == owner && (all || is_stale(j))) {
+            cut(l, before, j);
+            append(out, j);
+        } else {
+            before = j;
+        }
+    }
 }
 
 void jobgate_cancel(jobgate *g, void *owner, int all)
 {
-    gate_list out = {NULL, NULL, 0};
+    gate_list out = {NULL, NULL, 0, NULL};
     gate_job *j;
     if (g == NULL)
         return;
     /* Unlink first, then run the done()s: they may submit again. */
     cancel_in(&g->new_ones, owner, all, &out);
-    cancel_in(&g->waiting, owner, all, &out);
+    cancel_in(&g->waiting[FIRST], owner, all, &out);
+    cancel_in(&g->waiting[OTHERS], owner, all, &out);
     while ((j = take_first(&out)) != NULL)
         finish_unrun(g, j);
 }
@@ -255,7 +307,8 @@ void jobgate_stop(jobgate *g)
     if (g == NULL)
         return;
     g->stopped = 1;
-    while ((j = take_first(&g->new_ones)) != NULL || (j = take_first(&g->waiting)) != NULL)
+    while ((j = take_first(&g->new_ones)) != NULL || (j = take_first(&g->waiting[FIRST])) != NULL ||
+           (j = take_first(&g->waiting[OTHERS])) != NULL)
         finish_unrun(g, j);
 }
 
@@ -272,7 +325,7 @@ void jobgate_get_stats(const jobgate *g, jobgate_stats *out)
     out->limit = g->limit;
     out->queue = g->queue;
     out->running = g->running;
-    out->waiting = g->waiting.n;
+    out->waiting = waiting(g);
     out->shed = g->shed;
     out->taken = g->taken;
     out->refused_full = g->refused_full;

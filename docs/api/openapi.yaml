@@ -40,8 +40,10 @@ info:
       `/api/v1/auth/login` and the web sign-in and password forms) allow a burst of 10 wrong attempts per client
       address (per /64 for IPv6), refilled at 10 per minute; right ones do not count. An account at which
       many wrong passwords were tried from new addresses also refuses further ones from such addresses,
-      without looking at the password. Over a limit they answer `429` with
-      `Retry-After: 60`, and `503` while 256 passwords already wait for their check. A refused password takes
+      without looking at the password. Right ones have a limit for programs that go wrong: 100 at once for an
+      account, then one a second. Over a limit they answer `429` with
+      `Retry-After: 60`. While 256 passwords already wait for their check, they answer one of those, or the new
+      one, with `503`: one from the address that has the most waiting. A refused password takes
       as long as a check, also for an account that does not exist. Behind a reverse
       proxy, start the server with `--trusted-proxy <proxy address>` so the limit applies to the last
       address in `X-Forwarded-For`.
@@ -1244,8 +1246,8 @@ components:
           schema: { type: string }
     TooManyAttempts:
       description: |
-        Too many wrong passwords from this address or for this account, or (new) too many requests of any
-        kind. Retry after the `Retry-After` seconds.
+        Too many wrong passwords from this address or for this account, or (new) too many logins of this
+        account or requests of any kind. Retry after the `Retry-After` seconds.
       headers:
         Retry-After: { schema: { type: integer, example: 60 } }
       content:

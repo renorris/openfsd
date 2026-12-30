@@ -19,12 +19,13 @@ the port is open; they do not make it safe for its users.
 | Addresses tracked (an IPv6 /48 is one more) | 2 × max clients + 1024 (65536 without a limit) | derived | `src/fsd/limits.c:addr_lookup` | "Server full" when no idle entry can be reused |
 | Wrong logins per address | 10 a minute, burst 10. Only wrong ones count: [password attempts](#password-attempts) | `--fsd-logins-per-min` (`OPENFSD_FSD_LOGINS_PER_MIN`, 0 = none) | `src/fsd/server.c:handle_add` → `src/net/pwguard.c:pwg_ask` | `$ER`, closed; `openfsd_fsd_login_failures_total{reason="rate_limited"}`, `openfsd_password_attempts_refused_total{for="address"}` |
 | Password checks handed to the workers | 8, shared with v2 logins (and with the logins edges forward to this node as their core). At once run only as many as there are [threads for checks](operations.md#threads) | const `auth_concurrency` (`src/fsd/server.c:fsd_config_defaults`) | `src/net/gate.c:jobgate_submit` (one gate made in `src/main.c`) | wait in the queue below |
-| Password checks waiting | 256, shared like the above; oldest first, but those from an address where people logged in before go ahead of others and take the last of their places; a check whose session has gone is dropped unrun. A password that is remembered needs none | `--auth-queue` (`OPENFSD_AUTH_QUEUE`) | `src/fsd/server.c:handle_add` → `src/net/gate.c` | `$ER` 12 "Server busy", closed; the attempt does not count for the address or the account; `openfsd_fsd_login_failures_total{reason="overloaded"}`; logged at info, rate-limited |
+| Password checks waiting | 256, shared like the above; [who comes first, and who gives way](#who-waits-for-a-check) when all are taken. A check whose session has gone is dropped unrun. A password that is remembered needs none | `--auth-queue` (`OPENFSD_AUTH_QUEUE`) | `src/fsd/server.c:handle_add` → `src/net/gate.c` | `$ER` 12 "Server busy", closed; the attempt does not count for the address or the account; `openfsd_fsd_login_failures_total{reason="overloaded"}`; logged at info, rate-limited |
 | Logins looking at their account | 4 at once, shared like the above; the others wait, and with 264 waiting it is full. What needs no check is answered there ([why](crypto.md#passwords)) | const `JOBGATE_PLAIN_MAX` (`src/net/gate.h`) | `src/net/gate.c:jobgate_submit` | as when the queue is full |
 | Passwords tried, all addresses together | about 20 a second for each thread that does checks ([how many](operations.md#threads)). A refusal takes the time of a bcrypt there, also without an account | derived | `src/app/pwpace.c` | wait in the queue above |
 | Passwords remembered | 16,384 accounts, about 100 bytes each, taken as they come; for 24 h after bcrypt checked the password | const `PWMEM_MAX`, `PWMEM_KEEP_MS` (`src/app/pwmem.h`) | `src/app/pwmem.c:pwmem_verify` | whoever has not logged in for the longest time is forgotten: their next login takes a bcrypt; `openfsd_passwords_remembered` |
 | New logins while overloaded | refused, FSD and v2 alike | `--overload-shed`, `--overload-*` thresholds ([operations](operations.md#load-shedding)) | `src/fsd/server.c:handle_add`, `src/net/gate.c:jobgate_set_shed` | `$ER` 12 "Server busy"; `openfsd_fsd_login_failures_total{reason="overloaded"}` |
-| Login must finish within | 15 s | const `login_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | closed "login timeout"; sooner when somebody else needs the place (above) |
+| Login must be sent within | 15 s | const `login_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | closed "login timeout"; sooner when somebody else needs the place (above) |
+| Wait for the password check | 60 s; the 15 s above do not run meanwhile | const `auth_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | as when the queue is full |
 | Idle connection | 300 s | const `idle_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | closed "idle timeout" |
 | Input bytes per client | 16 KiB/s, burst 128 KiB | const `in_rate`, `in_burst` | `src/fsd/server.c:on_readable` | reading pauses until the budget refills; `openfsd_fsd_input_pauses_total` |
 | Text messages per client, to a frequency, to everybody or to one person | 20/s, burst 100, as on v2 | const `fan_limits` (`src/fsd/limits.c`) | `src/fsd/server.c:fan_ok` | dropped, and the sender is told, at most every 10 s; `openfsd_fsd_lines_dropped_total{kind="text"}`. Somebody who types sends one in a few seconds, and an ATIS or an alias a few lines at once |
@@ -86,7 +87,9 @@ the port is open; they do not make it safe for its users.
 | Sessions online of one account at one address | 16; no such limit when `--v2-max-per-ip` is given, whose number then holds alone | const `V2SRV_MAX_PER_ACCOUNT_DEFAULT` | `src/v2srv/server.c:over_session_limits` | `SERVER_FULL`, closed; `openfsd_v2_refused_total{reason="per_account"}` |
 | Wrong passwords per address | 10 a minute, burst 10, and the first attempt of each account there apart from that. Only wrong ones count: [password attempts](#password-attempts). Device keys, login tokens and resumes have no such limit: nobody can guess them | `--v2-logins-per-min` (`OPENFSD_V2_LOGINS_PER_MIN`, 0 = none) | `src/v2srv/server.c:v2s_login` → `src/net/pwguard.c:pwg_ask` | refused, closed; `openfsd_v2_login_failures_total`, `openfsd_password_attempts_refused_total{for="address"}` |
 | Password checks (password, token, device logins) | 8 at once and 256 waiting, shared with FSD logins (above); none while overloaded. On an edge, where the core checks: 528 forwarded logins waiting for the core at most (twice 8 + 256: the core has as many that look at their account as wait for a check), and the core's own gate applies there | `--auth-queue`, `--overload-shed` | `src/v2srv/server.c:v2s_login` (`auth_busy`), `src/ctl/core.c` (`CT_AUTH`) | `LOGIN_RESULT` `UNAVAILABLE` (37), closed; the attempt does not count for the address or the account; resumes are not refused this way. Clients retry after 2 s, doubling to 8 s, ±50 %, at most 8 times (`src/client/client.c`). `openfsd_v2_logins_busy_total`, `openfsd_core_logins_total{result="busy"}` |
-| Login must finish within | 15 s | const `login_timeout_ms` | `src/v2srv/server.c:housekeep` | closed. Whoever connects and does not log in does not wake a server that [nobody is on](operations.md#with-nobody-on-the-server) |
+| Wait for the password check | 25 s; an edge waits 20 s for its core. The openfsd client waits as long as it takes, the adapters 30 s | const `auth_timeout_ms`, `CTL_AUTH_TIMEOUT_MS` (`src/ctl/internal.h`) | `src/v2srv/server.c:housekeep`, `src/ctl/edge.c` | `UNAVAILABLE` as in the row above: clients try again by themselves. The core drops a check that its edge no longer waits for |
+| Login must be sent within | 15 s | const `login_timeout_ms` | `src/v2srv/server.c:housekeep` | closed. Whoever connects and does not log in does not wake a server that [nobody is on](operations.md#with-nobody-on-the-server) |
+| Log lines about logins and resumes that were right, and about the end of those sessions | 20 logins a minute for each account, then one line with the count of the rest, when the minute is over (on a server that nobody is connected to: with the next login) | const `LOG_EACH_*` (`src/core/log.h`) | `src/v2srv/server.c:go_online` | nobody else's line is lost. More than 4096 accounts within a minute: every line is logged |
 | Logins of one account | 100 at once, then one a second, by any means | const `PWG_LOGINS` (`src/net/pwguard.h`) | `src/net/pwguard.c:account_take`, `pwg_again` | `UNAVAILABLE` "This account logs in too often.", closed; the client tries again by itself |
 | Password | 1–2047 bytes (device login exactly 96) | const | `src/v2srv/server.c:v2s_login` | AUTH_FAILED |
 | Resume token | ≤ 96 bytes, single use per node, valid 120 s after the drop | const `V2S_TOKEN_MAX`, `resume_lifetime_s` | `src/v2srv/server.c:token_check` | RESUME_EXPIRED; `openfsd_v2_resume_failures_total` |
@@ -241,7 +244,7 @@ once a second.
 | Output per connection; live stream backlog | 32 MiB; 1 MiB | `src/http/http.c:http_stream_write` | closed |
 | Output that nobody has read yet, together | 64 MiB. An answer that many get (the feeds, the live stream's first list) is in memory once and counts once, from the first who is sent it until the last has read it; an old version that somebody still reads counts too | `src/http/http.c:shed_out` | the address with the most (first the /48, then the /64 in it; those who read the same answer share it) loses what has waited for longest (`reason="memory"`); `openfsd_http_buffer_bytes` |
 | Wrong password attempts (web and API login, `/api/v1/fsd-jwt`, password change) | 10 per address, refilled at 10 a minute. Only wrong ones count: [password attempts](#password-attempts) | `src/web/web.c:start_password_job` → `src/net/pwguard.c:pwg_ask` | `429`; `openfsd_password_attempts_refused_total` |
-| Password checks from the web | 4 handed to the workers, 256 more wait, those from an address where people signed in before first; not shared with logins. A password that is remembered needs none | `MAX_PASSWORD_JOBS`, `MAX_PASSWORD_WAITING` (`src/web/internal.h`) | `503` |
+| Password checks from the web | 4 handed to the workers, 256 more wait, [in the same order](#who-waits-for-a-check) as logins, but not shared with them. A password that is remembered needs none | `MAX_PASSWORD_JOBS`, `MAX_PASSWORD_WAITING` (`src/web/internal.h`) | `503` |
 | Body of a request with a password | 8 KiB | `src/web/limits.c:web_body_max` | `413` |
 | Live stream subscribers | 1024 (at most half of the connections). One address may have them all while nobody else wants one | `src/web/data.c:live_place` | when all places are taken, whoever has the most gives up their oldest: first the IPv6 /48 with the most, in it the /64. Not if the newcomer has as many: `503`, `Retry-After: 5`; the page stays as it is and asks again by itself |
 | Work for the feeds | the data feed is made at most every 5 s, the list of who is online, the live stream's changes and (from 100 people online) the overview's tables every second, however many ask | `src/web/data.c`, `src/web/pages.c:online_tables` | everybody gets the same answer |
@@ -293,7 +296,7 @@ for 5 minutes. All /64s of an IPv6 /48 together have 16 times the first and the 
 | Wrong attempts from an address that is new to the account | 3 a day | `PWG_FREE` | they draw from the account's allowance |
 | The account's allowance | 20, then one every 20 s | `PWG_BURST`, `PWG_EACH_S` | "Too many wrong passwords came in for this CID, so this one was not checked." and what to do; `openfsd_password_attempts_refused_total{for="account"}`; the log names the CID once an hour, at most 8 of them |
 | Known places of an account | the last 4, for 30 days | `PWG_KNOWN_PLACES`, `PWG_KNOWN_DAYS` | the one not used for the longest time is forgotten |
-| Attempts that wait for others of their address | 1024 of one address, 4096 in all; the website 16 | `PWG_WAIT_MAX`, `PWG_WAIT_ALL` | refused as too many |
+| Attempts that wait for others of their address | 1024 of one address, 4096 in all; the website 256 of one address | `PWG_WAIT_MAX`, `PWG_WAIT_ALL` | refused as too many |
 | Logins that are right | 100 of one account at once, and one more every second, by any means, resumes included. That is a program that went wrong | `PWG_LOGINS` | "This account logs in too often."; the client of v2 tries again by itself; counted `for="account"` |
 | Memory | 32,768 accounts of 72 bytes; of 8 bytes each 262,144 pairs of account and address, 65,536 accounts under attack, 32,768 accounts that logged in just now, and 32,768 addresses that people log in from; 32,768 addresses that owe something | `PWG_*_MAX` | room is made by forgetting whoever owes least. When more than half of the addresses that owe something are taken, new IPv6 addresses are counted by their /48. All limits hold in a full table too |
 
@@ -319,6 +322,27 @@ for 5 minutes. All /64s of an IPv6 /48 together have 16 times the first and the 
   client resumes or uses its device key.
 - An edge of an older release does not tell its core where a login came from. Such a login has no limit for the
   account, because its owner could not be told from everybody else. The edge's own limit for each address holds.
+
+### Who waits for a check
+
+At most 256 attempts wait for their check (`--auth-queue`), and the website has 256 places of its own. Those that need no
+check, because the password is [remembered](crypto.md#passwords) or it is a token or a device key, do not wait here
+(`src/net/gate.c`).
+
+- **Whoever comes from an address where people logged in before goes first**, but never alone: every fourth check is for the
+  one of the others who has waited for longest, and a quarter of the places is theirs as soon as they want it.
+- **When all places are taken, somebody gives way.** It is the last one of the address that has the most waiting: first the
+  IPv6 /48 with the most, then the /64 in it. So whoever sends many passwords from a few addresses takes the
+  places from themselves, not from others. If no address has more than one waiting, it is the newcomer.
+- **Nobody is left without an answer.** After 60 s on plaintext FSD and 25 s on v2, or when somebody has to give way, they
+  hear that the server is busy, and that was no attempt.
+
+**What is left.** Somebody who attacks from more addresses than there are places can still fill all of them, with one
+password from each. Then a newcomer finds a place only when a check has ended and nobody else was faster: in a test with
+400 addresses and one thread for checks, 3 of 11 did at their first try. v2 clients try again by themselves, up to 8
+times, and whoever logged in within 24 hours needs no check and does not notice any of this. Attackers gain nothing by
+logging in from all those addresses with an account of their own first: then 58 of 58 newcomers got in, each within half a
+second, because of the turns and places that are kept for the others.
 
 ## Who comes first in a flood
 

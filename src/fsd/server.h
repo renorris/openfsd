@@ -19,7 +19,7 @@
 /* What an fsd_auth_fn keeps from one call to the next; all zero at the first. */
 typedef struct {
     int step;
-    int refused;
+    int refused, known; /* whatever the password; known to be right */
     char hash[64];
 } fsd_auth_state;
 
@@ -111,7 +111,10 @@ typedef struct {
      * -1 = one per processor beyond the first, at most 7; 0 = none. */
     int write_threads;
     size_t write_batch_min;      /* fewest writes in a flush worth sharing (tests use 1) */
-    int login_timeout_ms;        /* time to send $ID + #AA/#AP and finish auth */
+    int login_timeout_ms;        /* time to send $ID + #AA/#AP (15000) */
+    int auth_timeout_ms;         /* then, for the check of its password to come: it is the server that is
+                                  * slow, so far longer (60000). Whoever has waited so long hears that it
+                                  * is busy */
     int idle_timeout_ms;         /* disconnect after this long with no input */
     double pilot_range_nm;       /* visibility range assumed for pilots */
     double max_vis_range_nm;     /* ATC visibility ranges above this are clamped */

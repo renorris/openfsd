@@ -38,6 +38,7 @@
 #include "log_args.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "busy_gate.h"
+#include "tries_left.h"
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -1289,6 +1290,8 @@ static void test_busy(void)
 /* ---- what needs a password check and what does not (net/gate.h) ---- */
 
 static a32 n_looks, n_checks, n_afters; /* the runs of kinds_auth */
+static a32 who_checked[8];              /* whose the first checks were */
+static a32 check_held;                  /* 1: a check does not end */
 
 /* As app/auth.h: what the first look can tell it tells. A right password that
  * is not remembered ("first") and a wrong one take a check. */
@@ -1296,6 +1299,7 @@ static void kinds_auth(void *ctx, int cid, const char *secret, size_t len, fsd_a
 {
     slice s = slice_make(secret, len);
     int first = slice_eq(s, slice_cstr("first"));
+    uint32_t at;
     (void)ctx;
     switch (out->state.step++) {
     case 0:
@@ -1306,7 +1310,11 @@ static void kinds_auth(void *ctx, int cid, const char *secret, size_t len, fsd_a
             out->then = JOBGATE_CHECK;
         break;
     case 1:
-        (void)a32_add(&n_checks, 1);
+        at = a32_add(&n_checks, 1);
+        if (at < 8)
+            a32_store(&who_checked[at], (uint32_t)cid);
+        while (a32_load(&check_held))
+            thread_sleep_ms(1);
         out->then = first ? JOBGATE_PLAIN : 0;
         break;
     default:
@@ -1478,6 +1486,379 @@ static void test_checks(void)
     T_EQ_INT(a32_load(&n_checks), 1 + 3);
     h_free(&h);
     busy_close(&b);
+}
+
+/* ---- who waits, for how long, and what counts as an attempt ---- */
+
+static int is_token(slice secret) { return slice_eq(secret, slice_cstr("token")); }
+
+static int left_at(const h2 *h, const char *ip)
+{
+    return tries_left(h->cfg.guard, PWG_LANE_V2, 0, ip, v2s_wall_ms(h->v));
+}
+
+/* A wrong password, or many, from somewhere: how the last one was answered. */
+static int guess(const h2 *h, int cid, const char *ip, int lane, int n)
+{
+    int verdict = PWG_CHECK;
+    while (n-- > 0) {
+        pwg_try t;
+        memset(&t, 0, sizeof t);
+        t.cid = cid;
+        t.lane = lane;
+        t.password = 1;
+        verdict = pwg_ask(h->cfg.guard, &t, ip, v2s_wall_ms(h->v));
+        if (verdict == PWG_CHECK)
+            pwg_done(h->cfg.guard, &t, PWG_WRONG, v2s_wall_ms(h->v));
+    }
+    return verdict;
+}
+
+/* The first attempt of an account at an address in a day has an allowance of its own: not any more. */
+static void not_the_first(const h2 *h, int cid, const char *ip)
+{
+    T_EQ_INT(guess(h, cid, ip, PWG_LANE_V2, 1), PWG_CHECK);
+}
+
+/* A server that shares its gate, which somebody else keeps busy, and its guard, as in main.c. */
+static void held_start(h2 *h, busy_gate *b, uint64_t seed, unsigned burst)
+{
+    if (b != NULL)
+        busy_open(b, 8);
+    h_init(h, seed);
+    h->cfg.auth = kinds_auth;
+    h->cfg.auth_gate = b != NULL ? b->g : NULL;
+    h->cfg.guard = pwg_new_random();
+    T_ASSERT(h->cfg.guard != NULL);
+    pwg_set_token_form(h->cfg.guard, is_token);
+    h->cfg.login_burst = burst;
+    h_restart(h);
+    runs_zero();
+}
+
+static void held_stop(h2 *h, busy_gate *b)
+{
+    pwguard *guard = h->cfg.guard;
+    h_free(h);
+    if (b != NULL)
+        busy_close(b);
+    pwg_free(guard);
+}
+
+static unsigned guard_waiting(const h2 *h)
+{
+    pwg_stats st;
+    pwg_get_stats(h->cfg.guard, &st);
+    return st.waiting;
+}
+
+/* Its line is cut: the server notices after 10 s. */
+static void cut(tcl *t) { t->n->out.down = t->n->in_down = 1; }
+
+static void test_waits(void)
+{
+    h2 h;
+    tcl *t[6];
+    busy_gate b;
+    busy_other other[8];
+    v2srv_stats st;
+    pwg_stats gs;
+    tp_addr one = sim_addr4(10, 0, 7, 7, 40000);
+    int i;
+
+    T_CASE("v2srv waits: the time to log in does not run while a check has to be waited for");
+    held_start(&h, &b, 61, 4);
+    t[0] = h_client(&h, 1004, "first", "WTA1", V2_ROLE_PILOT, 1); /* 10.0.1.1 */
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 1);
+    run_for(&h, 20 * SEC);
+    T_EQ_INT(busy_waiting(&b), 1);
+    T_EQ_INT((int)busy_retries(t[0]), 0);
+
+    T_CASE("v2srv waits: whoever comes from a known place goes first");
+    t[1] = h_client(&h, 1006, "wrong", "WTA2", V2_ROLE_PILOT, 1); /* 10.0.1.2 */
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 2);
+    pwg_known(h.cfg.guard, 1005, "10.0.1.3", v2s_wall_ms(h.v));
+    t[2] = h_client(&h, 1005, "wrong", "WTA3", V2_ROLE_PILOT, 1);
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 3);
+    busy_end(&b);
+    RUN_UNTIL(&h, &b, t[0]->online && t[1]->failed && t[2]->failed);
+    T_EQ_INT((int)busy_retries(t[0]), 0);
+    T_ASSERT(a32_load(&who_checked[0]) == 1005 && a32_load(&who_checked[1]) == 1004 && a32_load(&who_checked[2]) == 1006);
+    T_EQ_INT((long long)h.v->auth_inflight, 0);
+    held_stop(&h, &b);
+
+    T_CASE("v2srv waits: after 25 s a client hears that the server is busy, comes again by itself, and has tried nothing");
+    held_start(&h, &b, 62, 4);
+    not_the_first(&h, 1004, "10.0.1.1");
+    t[0] = h_client(&h, 1004, "wrong", "WTB1", V2_ROLE_PILOT, 1);
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 1);
+    T_EQ_INT(left_at(&h, "10.0.1.1"), 3);
+    run_for(&h, 24 * SEC);
+    T_EQ_INT((int)busy_retries(t[0]), 0);
+    for (i = 0; i < 400 && busy_retries(t[0]) == 0; i++)
+        run_for(&h, 10 * MS);
+    T_EQ_INT((int)busy_retries(t[0]), 1);
+    T_EQ_INT(busy_waiting(&b), 0);
+    T_EQ_INT(left_at(&h, "10.0.1.1"), 4);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.login_busy, 1);
+    busy_end(&b);
+    RUN_UNTIL(&h, &b, t[0]->failed);
+    T_EQ_INT(t[0]->fail_code, V2_EC_AUTH_FAILED);
+    T_EQ_INT(left_at(&h, "10.0.1.1"), 3);
+    held_stop(&h, &b);
+
+    T_CASE("v2srv waits: when there is no place left, the last one of the address that has the most waiting gives way");
+    held_start(&h, &b, 67, 4);
+    T_EQ_INT(busy_put(&b, &other[0], "10.0.1.1"), JOBGATE_OK);
+    t[0] = h_client(&h, 1004, "wrong", "WTG1", V2_ROLE_PILOT, 1); /* 10.0.1.1 */
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 2);
+    busy_crowd(&b, other);
+    run_for(&h, 500 * MS);
+    T_EQ_INT((int)busy_retries(t[0]), 1);
+    held_stop(&h, &b);
+
+    T_CASE("v2srv waits: what nobody could look at was no attempt, and a token is none");
+    held_start(&h, NULL, 63, 2);
+    not_the_first(&h, 1004, "10.0.1.1");
+    t[0] = h_client(&h, 1004, "paused", "WTC1", V2_ROLE_PILOT, 1);
+    run_for(&h, 20 * SEC);
+    T_ASSERT(busy_retries(t[0]) >= 3 && !t[0]->failed);
+    T_EQ_INT(left_at(&h, "10.0.1.1"), 2);
+    client_ip = &one;
+    for (i = 0; i < 5; i++) {
+        t[0] = h_client(&h, 1006, "token", "WTC2", V2_ROLE_PILOT, 1);
+        run_for(&h, 1 * SEC);
+        T_EQ_INT(t[0]->fail_code, V2_EC_AUTH_FAILED);
+    }
+    client_ip = NULL;
+    T_EQ_INT(left_at(&h, "10.0.7.7"), 2);
+    held_stop(&h, NULL);
+
+    T_CASE("v2srv waits: whoever waited for others of the address, and then finds the server busy, has tried nothing");
+    held_start(&h, &b, 64, 1);
+    not_the_first(&h, 1004, "10.0.7.7");
+    client_ip = &one;
+    for (i = 0; i < 3; i++) {
+        t[i] = h_client(&h, 1004, "wrong", i == 0 ? "WTD1" : i == 1 ? "WTD2" : "WTD3", V2_ROLE_PILOT, 1);
+        run_both(&h, &b, 200 * MS);
+    }
+    client_ip = NULL;
+    T_EQ_INT(busy_waiting(&b), 1);
+    T_EQ_INT(guard_waiting(&h), 2);
+    jobgate_set_shed(b.g, 1);
+    cut(t[1]); /* this one leaves, */
+    run_for(&h, 2 * SEC);
+    cut(t[0]); /* and then the one that all wait for */
+    run_for(&h, 12 * SEC);
+    T_EQ_INT(guard_waiting(&h), 0);
+    T_EQ_INT(left_at(&h, "10.0.7.7"), 1);
+    T_ASSERT(busy_retries(t[2]) >= 1);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.login_busy, (long long)busy_retries(t[2])); /* nobody else was refused */
+    T_EQ_INT((long long)h.v->auth_inflight, 0);
+    held_stop(&h, &b);
+
+    T_CASE("v2srv waits: a client that leaves during its check is not online after it, and its attempt counts");
+    held_start(&h, NULL, 65, 4);
+    h.cfg.auth_gate = NULL;
+    not_the_first(&h, 1006, "10.0.1.2");
+    {
+        busy_gate own;
+        busy_open(&own, 8);
+        busy_end(&own); /* its workers are free */
+        h.cfg.auth_gate = own.g;
+        h_restart(&h);
+        a32_store(&check_held, 1);
+        t[0] = h_client(&h, 1005, "first", "WTE1", V2_ROLE_PILOT, 1);
+        RUN_UNTIL(&h, &own, a32_load(&n_checks) == 1);
+        cut(t[0]);
+        run_for(&h, 12 * SEC);
+        a32_store(&check_held, 0);
+        RUN_UNTIL(&h, &own, h.v->auth_inflight == 0);
+        pwg_get_stats(h.cfg.guard, &gs);
+        T_EQ_INT((int)gs.accounts, 1); /* it was right */
+        a32_store(&check_held, 1);
+        t[1] = h_client(&h, 1006, "wrong", "WTE2", V2_ROLE_PILOT, 1);
+        RUN_UNTIL(&h, &own, a32_load(&n_checks) == 2);
+        cut(t[1]);
+        run_for(&h, 12 * SEC);
+        a32_store(&check_held, 0);
+        RUN_UNTIL(&h, &own, h.v->auth_inflight == 0);
+        T_EQ_INT(left_at(&h, "10.0.1.2"), 3);
+        run_for(&h, 1 * SEC);
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.logins, 0);
+        T_EQ_INT((long long)st.login_failures, 0);
+
+        T_CASE("v2srv waits: a server that is about to stop lets nobody in whose check it still made");
+        a32_store(&check_held, 1);
+        t[2] = h_client(&h, 1004, "first", "WTE3", V2_ROLE_PILOT, 1);
+        RUN_UNTIL(&h, &own, a32_load(&n_checks) == 3);
+        v2srv_drain(h.v, TR(server_notice_shutting_down));
+        a32_store(&check_held, 0);
+        RUN_UNTIL(&h, &own, t[2]->failed || t[2]->online);
+        T_EQ_INT(t[2]->fail_code, V2_EC_SERVER_FULL);
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.logins, 0);
+        held_stop(&h, NULL);
+        busy_close(&own);
+    }
+
+    T_CASE("v2srv waits: a server that stops takes along what waits at a gate and a guard that others use too");
+    held_start(&h, &b, 66, 1);
+    not_the_first(&h, 1004, "10.0.7.7");
+    client_ip = &one;
+    t[0] = h_client(&h, 1004, "wrong", "WTF1", V2_ROLE_PILOT, 1);
+    t[1] = h_client(&h, 1004, "wrong", "WTF2", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 1 && guard_waiting(&h) == 1);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    T_EQ_INT(busy_waiting(&b), 0);
+    T_EQ_INT(guard_waiting(&h), 0);
+    T_EQ_INT(tries_left(h.cfg.guard, PWG_LANE_V2, 0, "10.0.7.7", (long long)(h.sm.now / 1000u)), 1);
+    held_stop(&h, &b);
+}
+
+/* An edge, whose core checks: what it says counts at the edge's guard. */
+static void test_core_answers(void)
+{
+    static const struct { int result, code, left; } SAYS[] = {
+        {V2SRV_LOGIN_BAD, V2_EC_AUTH_FAILED, 3},
+        {V2SRV_LOGIN_UNAVAILABLE, 0, 4},
+        {V2SRV_LOGIN_BUSY, 0, 4},
+        {V2SRV_LOGIN_BANNED, V2_EC_SUSPENDED, 4 + 1}, /* it was right: and one more for whoever mistypes */
+        {V2SRV_LOGIN_OK, 0, 4 + 1},
+    };
+    h2 h;
+    tcl *t[3];
+    held_logins hl;
+    v2srv_stats st;
+    tp_addr one = sim_addr4(10, 0, 7, 7, 40000);
+    size_t i;
+    int n;
+
+    T_CASE("v2srv edge: only a password that the core found wrong counts as an attempt");
+    for (i = 0; i < sizeof SAYS / sizeof SAYS[0]; i++) {
+        memset(&hl, 0, sizeof hl);
+        held_start(&h, NULL, 71, 4);
+        h.cfg.hooks.login = hold_login;
+        h.cfg.hooks.ud = &hl;
+        h_restart(&h);
+        not_the_first(&h, 1004, "10.0.1.1");
+        t[0] = h_client(&h, 1004, "pw", "COR1", V2_ROLE_PILOT, 1);
+        run_for(&h, 1 * SEC);
+        T_EQ_INT(hl.n, 1);
+        T_EQ_INT(left_at(&h, "10.0.1.1"), 3);
+        answer_logins(&hl, SAYS[i].result);
+        T_EQ_INT(left_at(&h, "10.0.1.1"), SAYS[i].left);
+        run_for(&h, 500 * MS);
+        T_EQ_INT(t[0]->fail_code, SAYS[i].code);
+        T_EQ_INT(t[0]->online, SAYS[i].result == V2SRV_LOGIN_OK);
+        T_EQ_INT((long long)h.v->auth_inflight, 0);
+        held_stop(&h, NULL);
+    }
+
+    T_CASE("v2srv edge: the core keeps the limit of an account, not the edge");
+    memset(&hl, 0, sizeof hl);
+    held_start(&h, NULL, 72, 1);
+    h.cfg.hooks.login = hold_login;
+    h.cfg.hooks.ud = &hl;
+    h_restart(&h);
+    for (n = 0; n < 12; n++) {
+        char ip[32];
+        snprintf(ip, sizeof ip, "192.0.2.%d", n);
+        (void)guess(&h, 1005, ip, PWG_LANE_NONE, 8);
+    }
+    T_EQ_INT(guess(&h, 1005, "10.0.1.1", PWG_LANE_NONE, 4), PWG_ACCOUNT);
+    t[0] = h_client(&h, 1005, "pw", "COR2", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(hl.n, 1);
+    answer_logins(&hl, V2SRV_LOGIN_OK);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(t[0]->online, 1);
+
+    T_CASE("v2srv edge: the core is not asked about somebody who has left, nor while the edge has too much to do");
+    not_the_first(&h, 1004, "10.0.7.7");
+    client_ip = &one;
+    t[0] = h_client(&h, 1004, "wrong", "COR3", V2_ROLE_PILOT, 1);
+    run_for(&h, 200 * MS);
+    t[1] = h_client(&h, 1004, "wrong", "COR4", V2_ROLE_PILOT, 1);
+    run_for(&h, 200 * MS);
+    client_ip = NULL;
+    n = hl.total;
+    T_EQ_INT(guard_waiting(&h), 1);
+    cut(t[1]);
+    run_for(&h, 12 * SEC);
+    answer_logins(&hl, V2SRV_LOGIN_UNAVAILABLE); /* now it would be the turn of the other one */
+    T_EQ_INT(guard_waiting(&h), 0);
+    T_EQ_INT(hl.total, n);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.login_busy, 0);
+    v2c_stop(t[0]->c, sim_node_now(t[0]->n));
+    jobgate_set_shed(h.v->gate, 1);
+    t[2] = h_client(&h, 1006, "pw", "COR5", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(hl.total, n);
+    T_EQ_INT((int)busy_retries(t[2]), 1);
+    held_stop(&h, NULL);
+}
+
+/* ---- the lines about who came and who left ---- */
+
+typedef struct {
+    int came, left, other;
+    char more[64];
+} came_seen;
+
+static void came_sink(void *ud, log_level lvl, const char *line)
+{
+    came_seen *c = ud;
+    log_args a;
+    (void)lvl;
+    if (log_args_get(line, TE(server_v2_log_logged_in), &a)) {
+        c->came += strcmp(a.a[2], "1004") == 0;
+        c->other += strcmp(a.a[2], "1005") == 0;
+    } else if (log_args_get(line, TE(server_v2_log_left), &a)) {
+        c->left += strcmp(a.a[2], "1004") == 0;
+    } else if (log_args_get(line, TE(server_v2_log_logged_in_more), &a)) {
+        snprintf(c->more, sizeof c->more, "%.20s %.20s", a.a[0], a.a[1]);
+    }
+}
+
+static void test_came_lines(void)
+{
+    h2 h;
+    tcl *t = NULL;
+    came_seen c;
+    log_level was = log_get_level();
+    int i;
+    T_CASE("v2srv: logins of one account that never end do not fill the log, nor cost others their line");
+    memset(&c, 0, sizeof c);
+    h_init(&h, 73);
+    log_set_sink(came_sink, &c);
+    log_set_level(LOG_INFO);
+    for (i = 0; i < 25; i++) {
+        t = h_client(&h, 1004, "pw", "OVER", V2_ROLE_PILOT, 1);
+        run_for(&h, 500 * MS);
+        T_EQ_INT(t->online, 1);
+        v2c_stop(t->c, sim_node_now(t->n));
+        run_for(&h, 500 * MS);
+    }
+    T_EQ_INT(c.came, 20);
+    T_EQ_INT(c.left, 20);
+    t = h_client(&h, 1005, "pw", "OTHER", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(t->online, 1);
+    T_EQ_INT(c.other, 1);
+    T_EQ_STR(c.more, ""); /* the minute is not over */
+    run_for(&h, 60 * SEC);
+    T_EQ_STR(c.more, "1004 5");
+    h_free(&h);
+    log_set_sink(NULL, NULL);
+    log_set_level(was);
 }
 
 static void test_session_limits(void)
@@ -5413,6 +5794,9 @@ void suite_v2srv(void)
     run_case("devkeys", test_devkeys_per_account);
     run_case("busy", test_busy);
     run_case("checks", test_checks);
+    run_case("waits", test_waits);
+    run_case("core-answers", test_core_answers);
+    run_case("came-lines", test_came_lines);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);
     run_case("net_epoch", test_net_epoch);

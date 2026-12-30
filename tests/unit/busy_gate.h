@@ -8,6 +8,7 @@
 #ifndef OPENFSD_TESTS_BUSY_GATE_H
 #define OPENFSD_TESTS_BUSY_GATE_H
 
+#include <stdio.h>
 #include <string.h>
 
 #include "harness.h"
@@ -81,6 +82,43 @@ static void busy_close(busy_gate *b)
     loop_free(b->l);
     cond_destroy(&b->cv);
     mutex_destroy(&b->mu);
+}
+
+static unsigned busy_waiting(const busy_gate *b);
+
+/* Somebody else's check, from another address. It waits, or ends when the gate
+ * is closed: it has to live until then. */
+typedef struct {
+    gate_job g; /* must be first */
+    int ended;
+} busy_other;
+
+static inline void busy_other_run(job *j) { (void)j; }
+static inline void busy_other_done(job *j) { ((busy_other *)j)->ended = 1; }
+
+static inline int busy_put(busy_gate *b, busy_other *o, const char *ip)
+{
+    memset(o, 0, sizeof *o);
+    o->g.base.run = busy_other_run;
+    o->g.base.done = busy_other_done;
+    jobgate_from(&o->g, ip);
+    return jobgate_submit(b->g, &o->g);
+}
+
+/* At the gate of busy_open(b, 8) two checks wait: o[0], and after it one that a
+ * test is about, both from one address. Six more from as many others, and one
+ * too many: the address with the most has two, so the test's gives way. */
+static inline void busy_crowd(busy_gate *b, busy_other o[8])
+{
+    int i;
+    for (i = 1; i < 8; i++) {
+        char ip[32];
+        T_EQ_INT((int)busy_waiting(b), i + 1);
+        snprintf(ip, sizeof ip, "198.51.100.%d", i);
+        T_EQ_INT(busy_put(b, &o[i], ip), JOBGATE_OK);
+    }
+    T_EQ_INT(o[0].ended, 0);
+    T_EQ_INT(o[7].ended, 0);
 }
 
 static unsigned busy_waiting(const busy_gate *b)

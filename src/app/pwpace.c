@@ -75,6 +75,36 @@ void pwpace_stop(pwpace *p)
 
 long long pwpace_begin(pwpace *p) { return p != NULL ? p->c.now_us(p->c.ud) : 0; }
 
+/* The i-th newest. */
+static const sample *kept(const pwpace *p, unsigned i) { return &p->last[(p->next + PWPACE_KEPT - 1u - i) % PWPACE_KEPT]; }
+
+/* With the lock, before a check that took so long is kept. The machine has more to
+ * do than it had, or less, when a check took about twice as long as any that is
+ * kept, or half as long. Or when this one and the one before it were both clearly
+ * beyond all others: one alone may be chance. Then the others say nothing any
+ * more. That costs a few bcrypts for nothing, no more. */
+static void forget(pwpace *p, long long took)
+{
+    long long prev, least, most, lo, hi; /* lo, hi: without the newest */
+    unsigned i;
+    if (p->n == 0)
+        return;
+    prev = kept(p, 0)->took;
+    lo = PWPACE_MAX_US * 1000;
+    hi = 0;
+    for (i = 1; i < p->n; i++) {
+        long long t = kept(p, i)->took;
+        lo = t < lo ? t : lo;
+        hi = t > hi ? t : hi;
+    }
+    least = prev < lo ? prev : lo;
+    most = prev > hi ? prev : hi;
+    if (took * 5 > most * 9 || took * 9 < least * 5)
+        p->n = 0;
+    else if (p->n >= PWPACE_ENOUGH && ((took * 10 > hi * 11 && prev * 10 > hi * 11) || (took * 11 < lo * 10 && prev * 11 < lo * 10)))
+        p->n = 1;
+}
+
 void pwpace_took(pwpace *p, long long begin)
 {
     sample *s;
@@ -83,6 +113,7 @@ void pwpace_took(pwpace *p, long long begin)
         return;
     now = p->c.now_us(p->c.ud);
     mutex_lock(&p->mu);
+    forget(p, now - begin);
     s = &p->last[p->next];
     s->took = now - begin;
     s->ended = now;
@@ -104,7 +135,7 @@ static long long draw(const pwpace *p, long long now)
     uint32_t r[4];
     unsigned i, n = 0;
     for (i = 0; i < p->n; i++) { /* the newest first */
-        const sample *s = &p->last[(p->next + PWPACE_KEPT - 1u - i) % PWPACE_KEPT];
+        const sample *s = kept(p, i);
         if (now - s->ended >= (i == 0 ? PWPACE_FRESH_US : PWPACE_OLD_US))
             break;
         of[n++] = s->took;

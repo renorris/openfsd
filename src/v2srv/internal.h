@@ -147,11 +147,12 @@ struct v2s_sess {
     int metar_jobs;
     int pending_jobs;
     /* lifecycle */
-    long long created_ms;
+    long long created_ms;    /* or since when it is in its state, for VS_AUTH and VS_CLOSING */
     long long token_ms;      /* last RESUME_TOKEN */
     uint8_t unbind_reason;   /* V2_UNBIND_* when it goes */
     uint8_t release_sectors; /* orderly logoff: sectors released, not held */
     uint8_t logged_in;
+    uint8_t in_log;         /* its coming was logged: so will be that it left */
     uint8_t counted;        /* in its address's sessions count */
     uint8_t online_counted; /* in its address's online count */
     uint8_t closing_queued;
@@ -294,6 +295,7 @@ struct v2srv {
     pwguard *guard;          /* cfg.guard or own_guard */
     pwguard *own_guard;
     log_limit login_log;     /* refused logins, at info */
+    log_each online_log;     /* who came online, for each account */
     /* timers (ms on the endpoint clock) */
     uint32_t now_ms;
     uint64_t now_us;

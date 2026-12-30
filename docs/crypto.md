@@ -204,13 +204,16 @@ refused password takes one place among the checks, on a thread of its own and fo
 Either bcrypt runs, or the thread sleeps for as long as bcrypt would have taken: one of the last eight times that were
 measured, a little longer or shorter. When the last bcrypt was 10 seconds ago or more, nobody knows how long one takes now. Then
 the refusal runs one for nothing, and that is measured. So however many passwords somebody tries for accounts that do not
-exist, they cost about one bcrypt in 10 seconds.
+exist, they cost about one bcrypt in 10 seconds. When the machine gets more to do, or less, the times from before say
+nothing any more: as soon as one bcrypt takes about twice as long as all those that are known, or half as long, or two in a
+row are a tenth beyond them, those are forgotten, and the next refusals run a bcrypt each until four times are known again.
 
 **What needs no check does not wait for one** (`src/net/gate.c`). Every login first looks at the account, in a job of its own in
 front of the checks. That look answers a right password that is remembered, a login token or device key, good or bad, and
 "the store does not answer". It takes as long for an account that does not exist, but for some microseconds. So whoever
 has logged in within 24 hours is let in at once, also while others guess passwords. All the rest waits for the
-checks in the order it came, but whoever comes from an address where people logged in before goes ahead of the others. A login for which there is no place there is refused as busy, before anything about its account shows.
+checks. Who comes first, and who is refused as busy when too many wait, depends on the address they come from
+([abuse limits](abuse-limits.md#who-waits-for-a-check)), and is decided before anything about the account shows.
 
 This holds for plaintext FSD, v2, logins that edges forward to a core, and the website and API. A suspended account is
 told so only with the right password. The website's login does not say it at all.
@@ -230,7 +233,7 @@ What it does not hide:
 - **Load that comes in pulses** shorter than 10 seconds. A refusal without a bcrypt takes the time of the last bcrypts, not of one that
   would run now. Whoever can make the server busy from outside for a second can find out with one or two attempts whether an
   account exists. In tests with one CPU a bcrypt then took 65 to 110 ms and a sleep 55 ms, with four CPUs 67 and 55 ms. Load that
-  lasts longer is measured, and does not show in this way.
+  lasts longer is measured: the first bcrypt under it, 10 seconds after the last one or sooner, ends this.
 - **A stored hash with a higher cost than 10**, from an imported database, takes longer than any refusal without a bcrypt. That
   shows that the account exists. It ends when the account gets a new password.
 - Who is online is public anyway, with the CID.

@@ -159,10 +159,12 @@ static void fsdjwt_finish(wreq *q)
     wreq_free(q);
 }
 
-static void fsdjwt_too_many(buf *b, text_lang lang, int account)
+static void fsdjwt_too_many(buf *b, text_lang lang, int verdict)
 {
     buf_puts(b, "{\"success\":false,\"error_msg\":");
-    json_put_string(b, account ? TL(lang, web_api_fsd_jwt_guessed) : TL(lang, web_api_fsd_jwt_too_many));
+    json_put_string(b, verdict == PWG_ACCOUNT     ? TL(lang, web_api_fsd_jwt_guessed)
+                       : verdict == PWG_TOO_OFTEN ? TL(lang, web_api_fsd_jwt_too_often)
+                                                  : TL(lang, web_api_fsd_jwt_too_many));
     buf_putc(b, '}');
 }
 
@@ -208,9 +210,11 @@ static void fsdjwt_work(wreq *q)
 
 /* ---- POST /api/v1/auth/login, /auth/refresh ---- */
 
-static void login_too_many(buf *b, text_lang lang, int account)
+static void login_too_many(buf *b, text_lang lang, int verdict)
 {
-    put_api_error(b, account ? TL(lang, web_api_guessed) : TL(lang, web_api_too_many));
+    put_api_error(b, verdict == PWG_ACCOUNT     ? TL(lang, web_api_guessed)
+                     : verdict == PWG_TOO_OFTEN ? TL(lang, web_api_too_often)
+                                                : TL(lang, web_api_too_many));
 }
 
 /* Whose password it is; 0: it does not say. */

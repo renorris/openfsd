@@ -626,8 +626,10 @@ static void password_busy(wreq *q, int line)
 static void password_go(pwg_try *t, int verdict)
 {
     wreq *q = (wreq *)(void *)((char *)t - offsetof(wreq, guard));
-    int account = verdict == PWG_ACCOUNT;
     if (verdict == PWG_CHECK) {
+        char ip[64];
+        client_ip(q->w, q->r, ip);
+        jobgate_from(&q->g, ip);
         q->g.first = t->known;
         if (jobgate_submit(q->w->pw_gate, &q->g) == JOBGATE_OK)
             return;
@@ -639,12 +641,14 @@ static void password_go(pwg_try *t, int verdict)
     } else if (q->too_many) {
         buf b;
         buf_init(&b, 4096);
-        q->too_many(&b, q->lang, account);
+        q->too_many(&b, q->lang, verdict);
         http_respond_buf(q->r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, &b);
         buf_free(&b);
     } else {
         pages_note(q->w, q->r, 429, TR(web_note_too_many_title),
-                   account ? TR(web_note_guessed) : TR(web_note_too_many));
+                   verdict == PWG_ACCOUNT     ? TR(web_note_guessed)
+                   : verdict == PWG_TOO_OFTEN ? TR(web_note_too_often)
+                                              : TR(web_note_too_many));
     }
     wreq_free(q);
 }

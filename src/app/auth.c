@@ -276,7 +276,10 @@ int auth_password(auth *a, fsd_auth_state *t, int cid, slice password, int below
         cost = bcrypt_cost(slice_cstr(t->hash));
         if (cost > BCRYPT_MAX_VERIFY_COST)
             log_warn(TE(server_account_log_hash_too_costly), cid, BCRYPT_MAX_VERIFY_COST);
-        right = pwmem_verify(a->mem, cid, password, slice_cstr(t->hash), loop_now_ms(), &ran) == 1 && !t->refused;
+        /* If it is known already, the memory has answered, and has counted that. */
+        ran = 0;
+        right = !t->known && pwmem_verify(a->mem, cid, password, slice_cstr(t->hash), loop_now_ms(), &ran) == 1 &&
+                !t->refused;
         if (ran && cost == AUTH_BCRYPT_COST) {
             pwpace_took(a->pace, begin);
         } else if (!right && pwpace_wait(a->pace, begin) != 0) {
@@ -295,7 +298,8 @@ int auth_password(auth *a, fsd_auth_state *t, int cid, slice password, int below
         memcpy(t->hash, u->password_hash, sizeof t->hash);
     t->refused = rc != 0 || too_low(u, below);
     /* Asked for everybody: it takes a few microseconds. */
-    if (pwmem_knows(a->mem, cid, password, slice_cstr(rc == 0 ? t->hash : NOBODY), loop_now_ms()) && !t->refused)
+    t->known = pwmem_knows(a->mem, cid, password, slice_cstr(rc == 0 ? t->hash : NOBODY), loop_now_ms());
+    if (t->known && !t->refused)
         return 0;
     t->step = STEP_CHECK;
     return AUTH_NEXT_CHECK;

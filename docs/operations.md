@@ -85,10 +85,13 @@ logins again. The warning repeats every minute while overloaded.
 
 Independently of the overload state, password checks have a bounded queue: 8 run on the
 workers at once, FSD and v2 logins (and a core's forwarded ones) together, and at most
-`--auth-queue N` (`OPENFSD_AUTH_QUEUE`, default 256) wait. A login that would wait beyond
-that is refused the same way at once. Only as many run as there are [threads for checks](#threads): a
-queue of 264 takes about 13 seconds with one thread and 5 with three, and longer on a slow or busy machine. A login that has
-waited for 15 seconds is given up. Database jobs on the same pool go first.
+`--auth-queue N` (`OPENFSD_AUTH_QUEUE`, default 256) wait. When there is one too many, the last one from the
+address that has the most waiting is refused the same way at once
+([who waits for a check](abuse-limits.md#who-waits-for-a-check)). Only as many run as there are [threads for checks](#threads): a
+queue of 264 takes about 13 seconds with one thread and 5 with three, and longer on a slow or busy machine. Whoever has
+waited for 60 seconds on plaintext FSD ([officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)), or for 25
+on v2 (an edge waits 20 for its core), is told that the server is busy; v2 clients try again by themselves. Database jobs
+on the same pool go first.
 An account that has logged in within 24 hours takes no check at its next login, and does not wait for those of
 others ([passwords](crypto.md#passwords)); after a restart everybody's first login does. A refused password always takes one,
 also when there is no such account.

@@ -884,6 +884,7 @@ typedef struct {
     gate_job base;               /* the first member; password checks go through the gate */
     pwg_try guard;               /* AUTH */
     int asked;                   /* AUTH: what pwg_ask said */
+    uint32_t since_ms;           /* AUTH: when the edge asked (ctl_now_ms) */
     ctl_core *k;
     int kind;
     uint16_t edge;
@@ -1028,7 +1029,22 @@ static int auth_ask(ctl_core *k, core_job *a)
     a->guard.password = !a->device && !pwg_is_token(k->c->cfg.guard, a->secret, a->secret_len);
     a->asked = pwg_ask(k->c->cfg.guard, &a->guard, a->ip, now_ms(k));
     a->base.first = a->guard.known;
+    jobgate_from(&a->base, a->ip);
     return a->asked == PWG_CHECK;
+}
+
+/* The edge that asked, if it is still there to hear the answer. */
+static core_edge *job_edge(const core_job *a)
+{
+    core_edge *e = edge_by_id(a->k, a->edge);
+    return e != NULL && e->alive && e->link != NULL && e->inc == a->inc ? e : NULL;
+}
+
+/* A login that nobody waits for any more: its edge has gone, or has given up. */
+static int auth_stale(gate_job *g)
+{
+    const core_job *a = (const core_job *)g;
+    return job_edge(a) == NULL || ctl_now_ms(a->k->c) - a->since_ms >= CTL_AUTH_TIMEOUT_MS;
 }
 
 static void auth_settle(ctl_core *k, core_job *a)
@@ -1042,12 +1058,12 @@ static void job_done(job *j)
 {
     core_job *a = (core_job *)j;
     ctl_core *k = a->k;
-    core_edge *e = edge_by_id(k, a->edge);
+    core_edge *e = job_edge(a);
     buf *b = &k->c->mb;
     int i;
     k->jobs--;
     auth_settle(k, a);
-    if (e == NULL || !e->alive || e->link == NULL || e->inc != a->inc || a->req == 0) {
+    if (e == NULL || a->req == 0) {
         free(a->rows);
         free(a->cids);
         crypto_wipe_mem(a, sizeof *a);
@@ -1685,6 +1701,8 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         a->auth = k->c->cfg.auth;
         a->auth_ctx = k->c->cfg.auth_ctx;
         a->base.then = JOBGATE_PLAIN;
+        a->base.stale = auth_stale;
+        a->since_ms = ctl_now_ms(k->c);
         k->auth_requests++;
         /* Through the gate the FSD and local v2 logins share: past its
          * limit, or while overloaded, answered busy at once. */
@@ -1862,6 +1880,7 @@ void core_tick(ctl_core *k, uint64_t now_us)
         }
         if (keys_look(k))
             push_keys(k);
+        jobgate_cancel(k->gate, k, 0); /* logins that nobody waits for any more */
     }
     if (k->dir_dirty) {
         build_dir(k, &k->c->mb2);

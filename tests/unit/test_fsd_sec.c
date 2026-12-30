@@ -18,6 +18,8 @@
 #include "text/server.h"
 #include "text/web.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "busy_gate.h"
+#include "tries_left.h"
 
 /* ---- helpers ---- */
 
@@ -59,6 +61,13 @@ static int count_lines(env *e, tclient *c, const char *prefix, int rounds)
     memmove(c->in, c->in + start, c->n - start);
     c->n -= start;
     return n;
+}
+
+/* Has the server read a position of cs? */
+static int placed(env *e, const char *cs)
+{
+    const session *s = registry_find(e->srv->reg, slice_cstr(cs));
+    return s != NULL && s->has_position;
 }
 
 /* A gate the worker-side callbacks block on, and call counters. */
@@ -826,13 +835,15 @@ static void fan_cases(void)
         snprintf(line, sizeof line, "@N:FAN%d:1200:1:40.00000:-74.00000:400:120:0:0", i);
         tc_send(&e, &t[i], line);
     }
+    for (i = 0; i < 5000 && !(placed(&e, "FAN0") && placed(&e, "FAN1")); i++)
+        pump(&e, 1); /* or the first lines are not for the other one */
     (void)count_lines(&e, &t[0], "", 5);
     (void)count_lines(&e, &t[1], "", 5);
     for (i = 0; i < 150; i++)
         sock_send(t[0].s, "#TMFAN0:@22800:hello\r\n", 22);
     n = count_lines(&e, &t[1], "#TMFAN0:@22800:", 30);
-    for (i = 0; i < 200 && n + (int)e.srv->st.dropped_text < 150; i++) /* a slow machine */
-        n += count_lines(&e, &t[1], "#TMFAN0:@22800:", 5);
+    for (i = 0; i < 5000 && n + (int)e.srv->st.dropped_text < 150; i++) /* a slow machine */
+        n += count_lines(&e, &t[1], "#TMFAN0:@22800:", 1);
     T_ASSERT(n >= 100);
     T_EQ_INT(n + (int)e.srv->st.dropped_text, 150);
     T_EQ_INT(count_lines(&e, &t[0], "#TMserver:FAN0:" TE(server_fsd_too_many_lines), 5), e.srv->st.dropped_text ? 1 : 0);
@@ -842,10 +853,13 @@ static void fan_cases(void)
         if (sock_send(t[0].s, "#TMFAN0:@22800:hello\r\n", 22) != 22 || i % 100 == 99)
             pump(&e, 1);
     }
+    for (i = 0; i < 5000 && fsd_count(e.srv) == 2; i++)
+        pump(&e, 1);
     T_EQ_INT(fsd_count(e.srv), 1);
     T_EQ_INT(e.srv->st.floods, 1);
     T_ASSERT(tc_closed(&e, &t[0]));
-    T_EQ_INT(count_lines(&e, &t[1], "#DPFAN0", 5), 1);
+    T_EQ_INT(tc_expect(&e, &t[1], "#DPFAN0", NULL, 0), 0);
+    T_EQ_INT(count_lines(&e, &t[1], "#DPFAN0", 5), 0);
     tc_close(&t[0]);
     tc_close(&t[1]);
     env_stop(&e);
@@ -1277,6 +1291,259 @@ static void check_cases(void)
     mutex_destroy(&counter_mu);
 }
 
+/* ---- who waits, for how long, and what counts as an attempt ---- */
+
+#define HERE "127.0.0.1"
+#define UNTIL(e, b, cond)                           \
+    do {                                            \
+        int i_;                                     \
+        for (i_ = 0; i_ < 5000 && !(cond); i_++) {  \
+            pump(e, 1);                             \
+            busy_pump(b);                           \
+        }                                           \
+        T_ASSERT(cond);                             \
+    } while (0)
+
+static int left_here(pwguard *g) { return tries_left(g, PWG_LANE_FSD, 0, HERE, loop_now_ms()); }
+
+/* The first attempt of an account at an address in a day has an allowance of its own: not any more. */
+static void not_the_first(pwguard *g, int cid)
+{
+    pwg_try t;
+    memset(&t, 0, sizeof t);
+    t.cid = cid;
+    t.lane = PWG_LANE_FSD;
+    t.password = 1;
+    T_EQ_INT(pwg_ask(g, &t, HERE, loop_now_ms()), PWG_CHECK);
+    pwg_done(g, &t, PWG_WRONG, loop_now_ms());
+}
+
+/* A server whose gate somebody else keeps busy, and that shares its guard, as in main.c. */
+static void held_start(env *e, busy_gate *b, fsd_config *c, unsigned burst)
+{
+    busy_open(b, 8);
+    env_config(c);
+    c->auth = kinds_auth;
+    c->auth_gate = b->g;
+    c->guard = pwg_new_random();
+    c->login_burst = burst;
+    c->login_per_minute = 1;
+    T_ASSERT(c->guard != NULL);
+    pwg_set_token_form(c->guard, short_token);
+    T_EQ_INT(env_start_cfg(e, c), 0);
+    looks = n_checked = 0;
+}
+
+static void held_stop(env *e, busy_gate *b, fsd_config *c)
+{
+    env_stop(e);
+    busy_close(b);
+    pwg_free(c->guard);
+}
+
+static void wait_cases(void)
+{
+    env e;
+    fsd_config c;
+    busy_gate b;
+    tclient t[4];
+    busy_other other[8];
+    char line[256];
+    fsd_stats st;
+    pwg_stats gs;
+    pwg_try theirs;
+    int i;
+    mutex_init(&gate);
+    mutex_init(&counter_mu);
+
+    T_CASE("sec: the time to log in does not run while the password waits for its check");
+    held_start(&e, &b, &c, 4);
+    attempt(&e, &t[0], "WA1", 1000, "first");
+    UNTIL(&e, &b, busy_waiting(&b) == 1);
+    e.srv->cfg.login_timeout_ms = 0;
+    thread_sleep_ms(20);
+    fsd_server_tick(e.srv);
+    T_EQ_INT(busy_waiting(&b), 1);
+
+    T_CASE("sec: among those who wait, whoever comes from a known place goes first");
+    attempt(&e, &t[1], "WA2", 2000, "wrong");
+    UNTIL(&e, &b, busy_waiting(&b) == 2);
+    pwg_known(c.guard, 2001, HERE, loop_now_ms());
+    attempt(&e, &t[2], "WA3", 2001, "wrong");
+    UNTIL(&e, &b, busy_waiting(&b) == 3);
+    busy_end(&b);
+    UNTIL(&e, &b, read_counter(&n_checked) == 3 && fsd_count(e.srv) == 1);
+    T_ASSERT(checked[0] == 2001 && checked[1] == 1000 && checked[2] == 2000);
+    T_ASSERT(online(&e, &t[0], "WA1"));
+    for (i = 0; i < 3; i++)
+        tc_close(&t[i]);
+    held_stop(&e, &b, &c);
+
+    T_CASE("sec: whoever waited too long hears that the server is busy, and has tried nothing");
+    held_start(&e, &b, &c, 4);
+    not_the_first(c.guard, 2000);
+    attempt(&e, &t[0], "WB1", 2000, "wrong");
+    UNTIL(&e, &b, busy_waiting(&b) == 1);
+    T_EQ_INT(left_here(c.guard), 3);
+    e.srv->cfg.auth_timeout_ms = 0;
+    thread_sleep_ms(20);
+    fsd_server_tick(e.srv);
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:WB1:012:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, TE(server_fsd_login_busy)) != NULL);
+    T_ASSERT(tc_closed(&e, &t[0]));
+    tc_close(&t[0]);
+    fsd_get_stats(e.srv, &st);
+    T_EQ_INT((int)st.login_shed, 1);
+    T_EQ_INT(busy_waiting(&b), 0);
+    T_EQ_INT(left_here(c.guard), 4);
+    held_stop(&e, &b, &c);
+
+    T_CASE("sec: when there is no place left, the last one of the address that has the most waiting gives way");
+    held_start(&e, &b, &c, 4);
+    T_EQ_INT(busy_put(&b, &other[0], HERE), JOBGATE_OK);
+    attempt(&e, &t[0], "WG1", 2000, "wrong");
+    UNTIL(&e, &b, busy_waiting(&b) == 2);
+    busy_crowd(&b, other);
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:WG1:012:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, TE(server_fsd_login_busy)) != NULL);
+    tc_close(&t[0]);
+    held_stop(&e, &b, &c);
+
+    T_CASE("sec: a password that nobody could look at was no attempt");
+    held_start(&e, &b, &c, 2);
+    not_the_first(c.guard, 1003);
+    for (i = 0; i < 6; i++) { /* the store does not answer */
+        attempt(&e, &t[0], "WC1", 1003, "wrong");
+        UNTIL(&e, &b, (int)e.srv->st.login_fail_credentials == i + 1);
+        T_ASSERT(tc_expect(&e, &t[0], "$ERserver:WC1:012:", line, sizeof line) == 0);
+        T_ASSERT(strstr(line, TE(server_fsd_login_paused)) != NULL);
+        tc_close(&t[0]);
+    }
+    T_EQ_INT(left_here(c.guard), 2);
+    held_stop(&e, &b, &c);
+
+    T_CASE("sec: whoever waited for others of the address, and then finds the server busy, has tried nothing either");
+    held_start(&e, &b, &c, 1);
+    not_the_first(c.guard, 2000);
+    attempt(&e, &t[0], "WD1", 2000, "wrong");
+    UNTIL(&e, &b, busy_waiting(&b) == 1);
+    attempt(&e, &t[1], "WD2", 2000, "wrong");
+    attempt(&e, &t[2], "WD3", 2000, "wrong");
+    pwg_get_stats(c.guard, &gs);
+    T_EQ_INT((int)gs.waiting, 2);
+    jobgate_set_shed(b.g, 1);
+    tc_close(&t[0]);
+    pump(&e, 5);
+    fsd_server_tick(e.srv); /* 1 has left: it is the turn of 2 */
+    T_ASSERT(tc_expect(&e, &t[1], "$ERserver:WD2:012:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, TE(server_fsd_login_busy)) != NULL);
+    T_ASSERT(tc_expect(&e, &t[2], "$ERserver:WD3:012:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, TE(server_fsd_login_busy)) != NULL);
+    tc_close(&t[1]);
+    tc_close(&t[2]);
+    T_EQ_INT(left_here(c.guard), 1);
+
+    T_CASE("sec: a server under too much load refuses a login before it looks at anything");
+    i = read_counter(&looks);
+    attempt(&e, &t[0], "WE1", 1000, "pw");
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:WE1:012:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, TE(server_fsd_login_busy)) != NULL);
+    tc_close(&t[0]);
+    jobgate_set_shed(b.g, 0);
+    fsd_set_login_shed(e.srv, 1);
+    attempt(&e, &t[0], "WE2", 1000, "pw");
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:WE2:012:", line, sizeof line) == 0);
+    tc_close(&t[0]);
+    fsd_set_login_shed(e.srv, 0);
+    T_EQ_INT(read_counter(&looks), i);
+
+    T_CASE("sec: a server that stops takes along what waits at a gate and a guard that others use too");
+    attempt(&e, &t[0], "WF1", 2000, "wrong");
+    UNTIL(&e, &b, busy_waiting(&b) == 1);
+    attempt(&e, &t[1], "WF2", 2000, "wrong");
+    pwg_get_stats(c.guard, &gs);
+    T_EQ_INT((int)gs.waiting, 1);
+    env_stop(&e);
+    T_EQ_INT(busy_waiting(&b), 0);
+    pwg_get_stats(c.guard, &gs);
+    T_EQ_INT((int)gs.waiting, 0);
+    T_EQ_INT(left_here(c.guard), 1);
+    tc_close(&t[0]);
+    tc_close(&t[1]);
+
+    T_CASE("sec: a server that stops takes along what waits for somebody else's attempt");
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    T_EQ_INT(others_try(c.guard, &theirs, PWG_LANE_FSD, 0, HERE, loop_now_ms()), PWG_CHECK);
+    attempt(&e, &t[0], "WG1", 2000, "wrong");
+    UNTIL(&e, &b, (pwg_get_stats(c.guard, &gs), gs.waiting == 1));
+    env_stop(&e);
+    pwg_get_stats(c.guard, &gs);
+    T_EQ_INT((int)gs.waiting, 0);
+    if (gs.waiting == 0)
+        pwg_done(c.guard, &theirs, PWG_UNCHECKED, loop_now_ms());
+    tc_close(&t[0]);
+    busy_close(&b);
+    pwg_free(c.guard);
+
+    T_CASE("sec: a client that leaves during its check is not online after it, and its attempt counts");
+    env_config(&c);
+    c.auth = kinds_auth;
+    c.guard = pwg_new_random();
+    c.login_burst = 4;
+    c.login_per_minute = 1;
+    n_checked = 0;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    not_the_first(c.guard, 2000);
+    mutex_lock(&gate);
+    attempt(&e, &t[0], "WG1", 1000, "first"); /* right */
+    attempt(&e, &t[1], "WG2", 2000, "wrong");
+    for (i = 0; i < 5000 && read_counter(&n_checked) == 0; i++)
+        pump(&e, 1);
+    T_EQ_INT(read_counter(&n_checked), 1); /* the other waits: one of two workers may check */
+    tc_close(&t[0]);
+    pump(&e, 5);
+    mutex_unlock(&gate);
+    T_ASSERT(tc_expect(&e, &t[1], "$ERserver:WG2:006:", NULL, 0) == 0);
+    for (i = 0; i < 5000; i++) {
+        pwg_get_stats(c.guard, &gs);
+        if (gs.accounts == 1)
+            break;
+        pump(&e, 1);
+    }
+    T_EQ_INT((int)gs.accounts, 1); /* it was right: this is a known place of 1000 now */
+    T_EQ_INT(fsd_count(e.srv), 0);
+    fsd_get_stats(e.srv, &st);
+    T_EQ_INT((int)st.logins, 0);
+    T_EQ_INT(left_here(c.guard), 3 + 1); /* and one more for whoever mistypes (PWG_EXTRA_S) */
+    mutex_lock(&gate);
+    n_checked = 0;
+    attempt(&e, &t[2], "WG3", 2000, "wrong");
+    for (i = 0; i < 5000 && read_counter(&n_checked) == 0; i++)
+        pump(&e, 1);
+    tc_close(&t[2]);
+    pump(&e, 5);
+    mutex_unlock(&gate);
+    for (i = 0; i < 5000; i++) {
+        jobgate_stats js;
+        jobgate_get_stats(e.srv->gate, &js);
+        if (js.running == 0)
+            break;
+        pump(&e, 1);
+    }
+    T_EQ_INT(left_here(c.guard), 2 + 1); /* whoever leaves early cannot try more */
+    tc_close(&t[1]);
+    env_stop(&e);
+    pwg_free(c.guard);
+    mutex_destroy(&gate);
+    mutex_destroy(&counter_mu);
+}
+
 /* ---- input throttle ---- */
 
 static void throttle_cases(void)
@@ -1330,5 +1597,6 @@ void suite_fsd_sec(void)
     fan_cases();
     login_cases();
     check_cases();
+    wait_cases();
     throttle_cases();
 }

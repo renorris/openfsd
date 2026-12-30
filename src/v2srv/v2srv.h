@@ -408,6 +408,9 @@ typedef struct {
                                   * account and label within this long of its last activity:
                                   * filed, amended, or the end of its last session (86400) */
     uint32_t login_timeout_ms;   /* LOGIN must arrive within (15000) */
+    uint32_t auth_timeout_ms;    /* then its check must come within, or it hears that the server is busy and
+                                  * tries again by itself (25000). An adapter gives a server up that has said
+                                  * nothing for 30 s; an edge waits for its core for 20 (ctl/internal.h) */
     double handshakes_per_s;     /* new connections per second in all; each costs five X25519
                                   * operations (on hs_threads). -1 auto: 500 per handshake thread,
                                   * 500 without; 0 = no limit */

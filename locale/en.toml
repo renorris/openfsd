@@ -1838,6 +1838,9 @@ no_sweatbox = "v2: could not start the sweatbox"
 login_refused = "v2: login from {address} refused: {code} ({reason})"
 login_refused_cid = "v2: login from {address} (cid {cid:d}) refused: {code} ({reason})"
 logged_in = "v2: {callsign} logged in ({session:016llx}, cid {cid:d}, {role}) from {address}"
+# After 20 lines like the one before and the one after for one account within a minute, in place of the rest. {count}: how
+# many were left out.
+logged_in_more = "v2: cid {cid:d} logged in more often within a minute (lines like these that were left out: {count:llu})"
 resumed = "v2: {callsign} resumed the session ({session:016llx}, cid {cid:d}, {role}) from {address}"
 resumed_new_connection = "v2: {callsign} resumed the session ({session:016llx}) on a new connection"
 resumed_other_edge = "v2: {callsign} resumed the session ({session:016llx}) on another edge server"
@@ -1904,7 +1907,6 @@ closed_resumed_elsewhere = "the session continues on another connection"
 closed_merged = "the session continues on this connection"
 closed_timed_out = "timed out"
 closed_connection = "the connection was closed"
-closed_auth_timeout = "the login was not checked in time"
 closed_stopping = "the server is stopping"
 closed_other_server = "the session continues on another server"
 closed_killed = "disconnected by a supervisor"
@@ -3066,6 +3068,8 @@ too_many = "There were too many attempts to sign in from your address. Wait a mi
 guessed = """
 Too many wrong passwords came in for this CID, so this one was not checked. Use an internet connection that you signed \
 in from before, or try again in a few minutes."""
+# More than a hundred sign-ins of one account at once, and then more than one a second: a program that goes wrong.
+too_often = "This account signs in too often. Wait a minute, then try again."
 busy_title = "Server busy"
 busy = "Many people are signing in. Go back, wait a moment and try again."
 
@@ -3561,6 +3565,8 @@ not_found = "not found"
 too_many = "too many attempts; try again later"
 # 429 too: many wrong passwords for this account came from other addresses, and this one was not looked at.
 guessed = "too many wrong passwords for this CID; try again later, or from an address used before"
+# 429 as well: more than a hundred sign-ins of one account at once, and then more than one a second.
+too_often = "this account logs in too often; try again in a minute"
 # 429: too much was asked for in a few seconds, whatever it was.
 too_many_requests = "too many requests; try again in a few seconds"
 # 503.
@@ -3629,6 +3635,8 @@ internal = "Internal server error"
 too_many = "Too many attempts; try again later"
 # Many wrong passwords for this account came from other addresses, and this one was not looked at.
 guessed = "Too many wrong passwords for this CID; try again later, or from an address you used before"
+# More than a hundred sign-ins of one account at once, and then more than one a second.
+too_often = "This account logs in too often; try again in a minute"
 
 
 # ---- /metrics ----

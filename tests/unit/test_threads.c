@@ -59,14 +59,14 @@ static void act_run(job *j)
 
 static void act_done(job *j) { ((act *)j)->s->done++; }
 
-static void stage_open(stage *s, unsigned max)
+static void stage_open_on(stage *s, unsigned max, unsigned cpus)
 {
     int i;
     memset(s, 0, sizeof *s);
     mutex_init(&s->mu);
     cond_init(&s->cv);
     s->l = loop_new();
-    s->w = workers_start(s->l, max);
+    s->w = workers_start_on(s->l, max, cpus);
     T_ASSERT(s->w != NULL);
     for (i = 0; i < NACT; i++) {
         s->a[i].base.run = act_run;
@@ -75,6 +75,8 @@ static void stage_open(stage *s, unsigned max)
         s->a[i].id = i;
     }
 }
+
+static void stage_open(stage *s, unsigned max) { stage_open_on(s, max, thread_cpu_count()); }
 
 static void submit(stage *s, int id)
 {
@@ -558,6 +560,184 @@ static void test_checks(void)
     stage_close(&s);
 }
 
+/* A stage where two checks may run at once, and none waits from *t on. */
+static void two_checks(stage *s, unsigned max, unsigned cpus, long long *t)
+{
+    int i;
+    stage_open_on(s, max, cpus);
+    for (i = 0; i < 3; i++)
+        submit_check(s, i);
+    UNTIL(s, began(s) == 1);
+    for (*t = 1000; *t <= 1000 + WORKERS_CHECKS_MS + 20; *t += 10)
+        workers_tick(s->w, *t);
+    UNTIL(s, stats(s).running == 2);
+    for (i = 0; i < 3; i++)
+        let_end(s, i);
+    UNTIL(s, s->done == 3);
+    workers_tick(s->w, *t);
+}
+
+/* Ends the first check when the second has begun, too. */
+typedef struct {
+    stage *s;
+    int both;
+} ender;
+
+static void end_when_both(void *ud)
+{
+    ender *e = ud;
+    int i;
+    for (i = 0; i < 3000 && began(e->s) < 2; i++)
+        thread_sleep_ms(1);
+    e->both = began(e->s) == 2;
+    let_end(e->s, 0);
+    let_end(e->s, 1);
+}
+
+static void test_checks_more(void)
+{
+    static stage s;
+    long long t;
+    int i, late;
+
+    T_CASE("workers: checks get no more threads than there are CPUs");
+    stage_open_on(&s, 4, 2);
+    for (i = 0; i < 6; i++)
+        submit_check(&s, i);
+    UNTIL(&s, began(&s) == 1);
+    for (t = 1000; t < 1000 + 6 * WORKERS_CHECKS_MS; t += 10) {
+        workers_tick(s.w, t);
+        if (t % 100 == 0)
+            UNTIL(&s, stats(&s).running == stats(&s).threads);
+    }
+    T_EQ_INT(stats(&s).running, 2);
+    T_EQ_INT(workers_wait_ms(s.w, t, 250), 250); /* nor is there anything to wake for */
+    stage_close(&s);
+
+    T_CASE("workers: when checks may have another thread, one that has nothing to do takes the next");
+    stage_open_on(&s, 3, 4);
+    submit_check(&s, 0);
+    UNTIL(&s, began(&s) == 1);
+    submit(&s, 5);
+    workers_tick(s.w, 1000);
+    workers_tick(s.w, 1020);
+    UNTIL(&s, began(&s) == 2);
+    let_end(&s, 5);
+    UNTIL(&s, s.done == 1);
+    submit_check(&s, 1);
+    workers_tick(s.w, 1100);
+    STAYS(&s, stats(&s).running == 1);
+    T_CASE("workers: at rest nobody leaves while a check waits");
+    workers_rest(s.w);
+    STAYS(&s, stats(&s).threads == 2);
+    workers_tick(s.w, 1100 + WORKERS_CHECKS_MS);
+    UNTIL(&s, stats(&s).running == 2);
+    T_EQ_INT(stats(&s).threads, 2);
+    stage_close(&s);
+
+    for (late = 0; late < 2; late++) {
+        T_CASE("workers: that a thread has to end something first is no waiting, unless it takes 20 ms");
+        two_checks(&s, 3, 4, &t);
+        for (i = 3; i < 6; i++) { /* now every thread does something else */
+            submit(&s, i);
+            workers_tick(s.w, t);
+            workers_tick(s.w, t + 20);
+            UNTIL(&s, stats(&s).running == (unsigned)i - 2u);
+            t += 40;
+        }
+        t += 840; /* 960 ms since the last check waited */
+        submit_check(&s, 6);
+        workers_tick(s.w, t);
+        if (late)
+            workers_tick(s.w, t + 20);
+        let_end(&s, 3);
+        UNTIL(&s, s.done == 4 && stats(&s).running == 3);
+        for (i = 4; i < 7; i++)
+            let_end(&s, i);
+        UNTIL(&s, s.done == 7);
+        workers_tick(s.w, t + 30);
+        workers_tick(s.w, t - 960 + WORKERS_CALM_MS);
+        for (i = 0; i < 3; i++)
+            submit_check(&s, i);
+        UNTIL(&s, stats(&s).running == (late ? 2u : 1u));
+        STAYS(&s, stats(&s).running == (late ? 2u : 1u));
+        stage_close(&s);
+    }
+
+    T_CASE("workers: where there are more threads than one, a check is due 100 ms after it came");
+    stage_open_on(&s, 2, 4);
+    submit(&s, 0);
+    UNTIL(&s, began(&s) == 1);
+    submit_check(&s, 1);
+    workers_tick(s.w, 900);
+    workers_tick(s.w, 920);
+    UNTIL(&s, began(&s) == 2);
+    submit_check(&s, 2);
+    submit(&s, 3);
+    submit(&s, 4);
+    workers_tick(s.w, 1000);
+    T_EQ_INT(workers_wait_ms(s.w, 1000, 250), 250); /* one is running: it is not */
+    let_end(&s, 1);
+    UNTIL(&s, began(&s) == 3);
+    T_EQ_INT(s.began[2], 3);
+    T_EQ_INT(workers_wait_ms(s.w, 1095, 250), 5);
+    workers_tick(s.w, 1100);
+    let_end(&s, 3);
+    UNTIL(&s, began(&s) == 4);
+    T_EQ_INT(s.began[3], 2);
+    stage_close(&s);
+
+    T_CASE("workers: a thread that is about to take a job is enough for it");
+    stage_open(&s, 3);
+    for (i = 0; i < 100; i++) {
+        t = 1000 + 100 * i;
+        submit(&s, 0);
+        workers_tick(s.w, t);
+        workers_tick(s.w, t + 20);
+        T_EQ_INT(stats(&s).threads, 1);
+        let_end(&s, 0);
+        UNTIL(&s, s.done == i + 1);
+    }
+    T_CASE("workers: one that was to leave, and has not, stays for the job that comes");
+    for (i = 0; i < 100; i++) {
+        workers_rest(s.w);
+        submit(&s, 0);
+        let_end(&s, 0);
+        UNTIL(&s, s.done == 101 + i);
+        if (i % 10 == 0)
+            STAYS(&s, stats(&s).threads == 1);
+        T_EQ_INT(stats(&s).threads, 1);
+    }
+    stage_close(&s);
+
+    T_CASE("workers: a pool that stops does its checks on all its threads");
+    {
+        thread_t th;
+        ender e;
+        stage_open_on(&s, 3, 4);
+        submit_check(&s, 0);
+        UNTIL(&s, began(&s) == 1);
+        submit(&s, 5);
+        workers_tick(s.w, 1000);
+        workers_tick(s.w, 1020);
+        UNTIL(&s, began(&s) == 2);
+        let_end(&s, 5);
+        UNTIL(&s, s.done == 1);
+        s.nbegan = 1; /* the check that runs */
+        submit_check(&s, 1);
+        e.s = &s;
+        e.both = 0;
+        T_EQ_INT(thread_start(&th, end_when_both, &e), 0);
+        workers_stop(s.w);
+        thread_join(th);
+        T_EQ_INT(e.both, 1);
+        T_EQ_INT(s.done, 3);
+        loop_free(s.l);
+        cond_destroy(&s.cv);
+        mutex_destroy(&s.mu);
+    }
+}
+
 /* ---- helpers of a fork-join pool ---------------------------------------------- */
 
 #define LOOK FJ_LOOK_MS
@@ -950,6 +1130,7 @@ void suite_threads(void)
     test_no_thread();
     test_stop();
     test_checks();
+    test_checks_more();
     test_helpers();
     test_sendpool_threads();
     test_busy();

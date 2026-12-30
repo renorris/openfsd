@@ -344,18 +344,16 @@ static ctl_pending *pending_new(ctl_edge *e, int kind, uint32_t timeout_ms)
 /* Keep the request (sent now if the core is there, else at registration). */
 static void pending_send(ctl_edge *e, ctl_pending *p)
 {
-    (void)link_send(e->core, p->msg, p->len);
+    if (p->msg != NULL)
+        (void)link_send(e->core, p->msg, p->len);
 }
 
 static void pending_commit(ctl_edge *e, ctl_pending *p, const buf *b)
 {
-    if (b->err) {
-        e->npq--;
-        return;
-    }
-    p->msg = malloc(b->len);
-    if (p->msg == NULL) {
-        e->npq--;
+    p->msg = b->err ? NULL : malloc(b->len);
+    if (p->msg == NULL) { /* no memory: its time is over, and the next tick says so to whoever waits */
+        p->deadline_ms = ctl_now_ms(e->c);
+        p->deadline_ms += p->deadline_ms == 0; /* 0 would be never */
         return;
     }
     memcpy(p->msg, b->p, b->len);
@@ -383,10 +381,16 @@ static ctl_pending *pending_find(ctl_edge *e, uint32_t req, size_t *at)
     return NULL;
 }
 
+static void pending_free(ctl_pending *p)
+{
+    crypto_wipe_mem(p->msg, p->len); /* a login's holds the password */
+    free(p->msg);
+    free(p->local);
+}
+
 static void pending_drop(ctl_edge *e, size_t i)
 {
-    free(e->pq[i].msg);
-    free(e->pq[i].local);
+    pending_free(&e->pq[i]);
     memmove(&e->pq[i], &e->pq[i + 1u], (e->npq - i - 1u) * sizeof e->pq[0]);
     e->npq--;
 }
@@ -586,7 +590,7 @@ static void pending_expire(ctl_edge *e)
 static void h_login(void *ud, const v2srv_login_req *req, v2srv_login_done done, void *ctx)
 {
     ctl_edge *e = ((ctl *)ud)->edge;
-    ctl_pending *p = pending_new(e, PQ_AUTH, CTL_REQ_TIMEOUT_MS);
+    ctl_pending *p = pending_new(e, PQ_AUTH, CTL_AUTH_TIMEOUT_MS);
     buf *b = &e->c->mb;
     if (p == NULL) {
         v2srv_login_res res;
@@ -1348,10 +1352,8 @@ void edge_free(ctl_edge *e)
         return;
     if (e->w)
         world_set_forward_hook(e->w, NULL, NULL);
-    for (i = 0; i < e->npq; i++) {
-        free(e->pq[i].msg);
-        free(e->pq[i].local);
-    }
+    for (i = 0; i < e->npq; i++)
+        pending_free(&e->pq[i]);
     free(e->pq);
     edge_voice_free(e);
     plane_free(e);

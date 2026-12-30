@@ -54,6 +54,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->sector_grace_ms = 120000;
     c->fp_relink_s = 86400;
     c->login_timeout_ms = 15000;
+    c->auth_timeout_ms = 25000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
     c->p2p = 0; /* the operator turns it on (docs/p2p.md) */
@@ -571,8 +572,9 @@ static int finish_close(v2srv *v, v2s_sess *s)
         }
     } else if (s->logged_in) {
         v2s_voice_drop(s);
-        log_info(TE(server_v2_log_left), s->label, (unsigned long long)s->id, s->cid,
-                 s->close_why ? s->close_why : "");
+        if (s->in_log)
+            log_info(TE(server_v2_log_left), s->label, (unsigned long long)s->id, s->cid,
+                     s->close_why ? s->close_why : "");
         s->logged_in = 0;
         v2s_sbx_left(v, s->id);
         v2s_p2p_leave(s);
@@ -994,6 +996,9 @@ static int send_raw(v2s_sess *s, const uint8_t *p, size_t n)
     return 0;
 }
 
+/* An account that came online more often than log_each allows. */
+static void say_logins(int cid, unsigned long long more) { log_info(TE(server_v2_log_logged_in_more), cid, more); }
+
 /* Online: id assigned, identity set. */
 static void go_online(v2s_sess *s, int resumed)
 {
@@ -1048,6 +1053,9 @@ static void go_online(v2s_sess *s, int resumed)
     }
     v2s_fp_lookup(s); /* its stored plan, if any, relinks */
     role = s->role == V2_ROLE_ATC ? "atc" : s->role == V2_ROLE_PILOT ? "pilot" : "observer";
+    s->in_log = (uint8_t)log_each_ok(&v->online_log, s->cid, v2s_wall_ms(v), say_logins);
+    if (!s->in_log)
+        return;
     if (resumed)
         log_info(TE(server_v2_log_resumed), s->label, (unsigned long long)s->id, s->cid, role, s->ip);
     else
@@ -1579,7 +1587,8 @@ static void resume(v2s_sess *s, const v2_login *lg)
         v2s_sectors_resume(old);
         v2s_demand_resume(old);
         v->st.resumes++;
-        log_info(TE(server_v2_log_resumed_new_connection), old->label, (unsigned long long)old->id);
+        if (log_each_ok(&v->online_log, old->cid, v2s_wall_ms(v), say_logins))
+            log_info(TE(server_v2_log_resumed_new_connection), old->label, (unsigned long long)old->id);
         return;
     }
     if (s->role == V2_ROLE_PILOT && lg->label.n > 0 && v2s_label_ok(lg->label))
@@ -1629,6 +1638,7 @@ static void login_go(pwg_try *t, int verdict)
                     return;
             } else {
                 a->g.first = t->known;
+                jobgate_from(&a->g, a->ip);
                 v->auth_inflight++;
                 if (jobgate_submit(v->gate, &a->g) == JOBGATE_OK)
                     return;
@@ -1636,7 +1646,7 @@ static void login_go(pwg_try *t, int verdict)
             }
         }
         pwg_done(v->guard, t, PWG_UNCHECKED, v2s_wall_ms(v));
-        v->st.login_busy++;
+        v->st.login_busy += s->state == VS_AUTH; /* else it has left */
         code = V2_EC_UNAVAILABLE;
         why = TR(server_v2_login_busy);
     } else if (verdict == PWG_ACCOUNT) {
@@ -1746,6 +1756,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         }
     }
     s->state = VS_AUTH;
+    s->created_ms = v2s_wall_ms(v); /* since when it waits for its check */
     s->pending_jobs++;
     a->guard.cid = a->cid;
     a->guard.password = !a->device && !pwg_is_token(v->guard, a->secret, a->secret_len);
@@ -1989,12 +2000,11 @@ static void housekeep(v2srv *v)
     v2s_sess *s;
     size_t i, k;
     for (s = v->all; s; s = s->all_next) {
-        if ((s->state == VS_HELLO || s->state == VS_AUTH) &&
-            now - s->created_ms > (long long)v->cfg.login_timeout_ms) {
-            if (s->state == VS_HELLO)
-                v2s_fatal(s, V2_EC_AUTH_TIMEOUT, 0, TR(server_v2_login_timed_out));
-            else
-                v2s_close(s, V2_UNBIND_LOGOFF, TE(server_v2_log_closed_auth_timeout));
+        if (s->state == VS_HELLO && now - s->created_ms > (long long)v->cfg.login_timeout_ms) {
+            v2s_fatal(s, V2_EC_AUTH_TIMEOUT, 0, TR(server_v2_login_timed_out));
+        } else if (s->state == VS_AUTH && now - s->created_ms > (long long)v->cfg.auth_timeout_ms) {
+            v->st.login_busy++;
+            login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_busy)); /* its client tries again */
         } else if (s->state == VS_ONLINE && s->conn && now - s->token_ms >= V2S_TOKEN_REFRESH_MS) {
             send_token(s);
         }
@@ -2008,6 +2018,7 @@ static void housekeep(v2srv *v)
         }
     }
     jobgate_cancel(v->gate, v, 0); /* waiting checks of sessions that have gone */
+    log_each_end(&v->online_log, now, 0, say_logins);
     v2s_sectors_expire(v);
     v2s_fp_housekeep(v);
     v2s_p2p_housekeep(v);
@@ -2582,6 +2593,7 @@ void v2srv_stop(v2srv *v)
     }
     v2s_sbx_free(v);
     v2s_close_pending(v);
+    log_each_end(&v->online_log, 0, 1, say_logins);
     /* Sessions still waiting for a credential check are freed by its done(). */
     v2s_demo_free(v);
     v2s_bridge_stop(v);

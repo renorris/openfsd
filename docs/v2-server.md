@@ -266,15 +266,15 @@ logged in from an address before is not held up by what others try at their acco
 ([password attempts](abuse-limits.md#password-attempts)).
 
 **Busy.** Password checks, FSD and v2 together, go through one gate: 8 run at once and up to
-`--auth-queue` (256) wait their turn. A login that finds the queue full, or arrives while the
-server sheds load ([operations](operations.md#load-shedding)), is refused at once with
+`--auth-queue` (256) wait their turn. A login that finds [no place in the queue](abuse-limits.md#who-waits-for-a-check), has
+waited there for 25 s, or arrives while the server sheds load ([operations](operations.md#load-shedding)), is refused with
 `UNAVAILABLE` ("The server is too busy to check your login now. Try again in a minute."), without a check, and
 the attempt does not count as a wrong one; `openfsd_v2_logins_busy_total` counts these. A login that needs no check does not
 wait for a place: its password is [remembered](crypto.md#passwords), or it has a token or a device key. Clients retry later: openfsd's
 client core (in the openfsd client and the adapters) waits 2 s, then doubles the wait up to 8 s, each
 wait ±50 %, and gives up after 8 refusals in a row. Resumes need no password check and are never refused as
 busy. On an edge the core checks the passwords: the edge lets at most 528 logins wait for
-the core, and the core answers busy from its own gate the same way
+the core, each for 20 s, and the core answers busy from its own gate the same way
 (`openfsd_core_logins_total{result="busy"}`).
 
 **Device keys.** After a password or token login a client may register an Ed25519 device key

@@ -6,11 +6,22 @@
  * website has a second one for its own.
  *
  * At most `limit` checks of the gate are on the workers at once, at most
- * `queue` more wait their turn (oldest first), and the rest are refused
- * at once: a login burst cannot queue more work than the workers finish
- * within a login timeout, and it cannot crowd out the database jobs that
- * share the pool. A shed switch, flipped by the health monitor under
- * overload, refuses every new job while it is on.
+ * `queue` more wait their turn, and the rest are refused at once: a login burst
+ * cannot queue more work than the workers finish within a login timeout, and it
+ * cannot crowd out the database jobs that share the pool. A shed switch, flipped
+ * by the health monitor under overload, refuses every new job while it is on.
+ *
+ * Whoever comes from a place that is known (`first`, net/pwguard.h) goes before
+ * the others, but does not keep them out, because somebody who attacks may have
+ * such places too:
+ *   - every JOBGATE_TURNth check goes to the oldest of the others;
+ *   - 1 in JOBGATE_SHARE of the places is theirs. Whoever goes first has it only
+ *     until one of them wants it; the others may have more than that while
+ *     nobody who goes first wants it.
+ * In a full queue somebody gives way: one of those who go first, or one of the
+ * others if they have more than their share. It is the newest of the address
+ * that has the most waiting there, so whoever fills the queue from a few
+ * addresses keeps out nobody else. Among equals it is the newest of all.
  *
  * Loop thread only, like the workers' completions:
  *
@@ -42,6 +53,7 @@
 #ifndef OPENFSD_NET_GATE_H
 #define OPENFSD_NET_GATE_H
 
+#include "net/ipcount.h"
 #include "net/workers.h"
 
 typedef struct jobgate jobgate;
@@ -49,6 +61,8 @@ typedef struct gate_job gate_job;
 
 /* A few: a slow database must not get all the workers. */
 #define JOBGATE_PLAIN_MAX 4u
+#define JOBGATE_TURN 4u
+#define JOBGATE_SHARE 4u
 
 enum { JOBGATE_END = 0, JOBGATE_CHECK, JOBGATE_PLAIN };
 
@@ -58,10 +72,10 @@ struct gate_job {
     /* Optional, loop thread: asked when the job would start; 1 = not worth
      * running any more (its session left): done() runs with ran == 0. */
     int (*stale)(gate_job *j);
-    int first;                 /* set by the caller: its check goes before those of others that wait, and
-                                * takes the place of the last of them if there is none. For whoever comes
-                                * from a place that is known (net/pwguard.h): a flood from strangers does
-                                * not keep them out */
+    int first;                 /* set by the caller: it comes from a place that is known, and goes before
+                                * the others (above) */
+    uint64_t net;              /* where it comes from: jobgate_from. All that do not say count as one */
+    int v6;
     int then;                  /* what the next run() is; set by run(). Before jobgate_submit: what the
                                 * first is, JOBGATE_PLAIN or a check */
     int ran;                   /* set before done(): 1 if the last run() ran and its result counts */
@@ -70,6 +84,7 @@ struct gate_job {
     jobgate *gate;
     void (*user_done)(job *j);
     gate_job *next;            /* in the list it waits in */
+    ipcount_who *who;          /* its address there */
     int now;                   /* what this run() is */
 };
 
@@ -82,6 +97,8 @@ jobgate *jobgate_new(workers *w, unsigned limit, unsigned queue);
 /* Cancels whatever still waits (done() with ran == 0). Jobs on the
  * workers must have finished (stop the workers first). */
 void jobgate_free(jobgate *g);
+/* Before jobgate_submit: j comes from the address ip (text). */
+void jobgate_from(gate_job *j, const char *ip);
 /* JOBGATE_OK (taken: done() will run), or why not (the caller keeps j). */
 int jobgate_submit(jobgate *g, gate_job *j);
 /* JOBGATE_OK if a submit with then == JOBGATE_PLAIN would be taken now, else

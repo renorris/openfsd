@@ -380,6 +380,7 @@ typedef struct {
     pwmem *m; /* bcrypts of these two are counted (m may be NULL) */
     int stop_at; /* the sleep in which the server stops; 0: none */
     int sleeps;
+    int late; /* percent that each sleep is longer than it was asked for */
 } fake;
 
 static unsigned long long for_nothing(pwpace *p)
@@ -404,7 +405,7 @@ static long long fake_now(void *ud)
 static void fake_sleep(void *ud, long long us)
 {
     fake *f = ud;
-    f->slept += us;
+    f->slept += us + us * f->late / 100;
     if (us > f->longest)
         f->longest = us;
     if (++f->sleeps == f->stop_at)
@@ -518,6 +519,53 @@ static void test_pace(void)
     for (i = 0; i < 20; i++)
         T_EQ_INT(refusal(&f), 70000);
 
+    T_CASE("refusals: a check that took far longer, or far shorter, than all others makes them forgotten");
+    for (i = 0; i < 8; i++)
+        took(&f, 50000 + i * 100);
+    T_ASSERT(refusal(&f) >= 50000 && refusal(&f) < 52000);
+    took(&f, 100000); /* now the machine is busy */
+    for (i = 1; i < (int)PWPACE_ENOUGH; i++) {
+        T_EQ_INT(refusal(&f), -1);
+        took(&f, 100000);
+    }
+    for (i = 0; i < 20; i++)
+        T_EQ_INT(refusal(&f), 100000);
+    took(&f, 50000); /* and not any more */
+    for (i = 1; i < (int)PWPACE_ENOUGH; i++) {
+        T_EQ_INT(refusal(&f), -1);
+        took(&f, 50000);
+    }
+    T_EQ_INT(refusal(&f), 50000);
+
+    T_CASE("refusals: one that took a little longer may be chance, but not two in a row");
+    for (i = 0; i < 8; i++)
+        took(&f, 50000 + i * 100);
+    took(&f, 65000);
+    T_ASSERT(refusal(&f) > 0);
+    for (i = 0; i < 8; i++)
+        took(&f, 50000 + i * 100);
+    T_ASSERT(refusal(&f) > 0);
+    took(&f, 65000);
+    took(&f, 66000);
+    for (i = 2; i < (int)PWPACE_ENOUGH; i++) {
+        T_EQ_INT(refusal(&f), -1);
+        took(&f, 65000);
+    }
+    for (i = 0; i < 20; i++)
+        T_ASSERT(refusal(&f) >= 65000);
+    took(&f, 50000);
+    T_ASSERT(refusal(&f) > 0);
+    took(&f, 50000);
+    T_EQ_INT(refusal(&f), -1);
+
+    T_CASE("refusals: that every sleep is longer than it was asked for does not show");
+    for (i = 0; i < (int)PWPACE_KEPT; i++)
+        took(&f, 50000);
+    f.late = 10;
+    for (i = 0; i < 20; i++)
+        T_EQ_INT(refusal(&f), 50000);
+    f.late = 0;
+
     T_CASE("refusals: nobody sleeps for more than a second");
     for (i = 0; i < 8; i++)
         took(&f, 5000000);
@@ -536,6 +584,10 @@ static void test_pace(void)
     T_EQ_INT(pwpace_wait(NULL, pwpace_begin(NULL)), -1);
     pwpace_took(NULL, 0);
     pwpace_stop(NULL);
+    fake_open(&f, NULL);
+    pwpace_stop(f.p);
+    T_EQ_INT(refusal(&f), 0); /* nor is a bcrypt run for nothing then */
+    pwpace_free(f.p);
     pwpace_free(NULL);
 }
 
@@ -700,7 +752,7 @@ static void test_all_alike(store *d)
 {
     /* Who has no hash, one that is no hash, one of a cost never allowed, a cheap one. */
     enum { STRANGER = 6000, KNOWN, EXISTS, NO_HASH, BAD_HASH, COSTLY, CHEAP, SUSPENDED, NOBODY_AT_ALL };
-    char h[BCRYPT_HASH_LEN + 1], cheap[BCRYPT_HASH_LEN + 1];
+    char h[BCRYPT_HASH_LEN + 1], right[BCRYPT_HASH_LEN + 1], cheap[BCRYPT_HASH_LEN + 1];
     auth a;
     fake f;
     trace t;
@@ -713,6 +765,7 @@ static void test_all_alike(store *d)
     fake_open(&f, a.mem);
     a.pace = f.p;
     T_EQ_INT(bcrypt_hash(slice_cstr("right"), AUTH_BCRYPT_COST, h), 0);
+    memcpy(right, h, sizeof right);
     hash_of(slice_cstr("right"), cheap);
     add_account(d, KNOWN, 1, h);
     add_account(d, EXISTS, 1, h);
@@ -747,6 +800,50 @@ static void test_all_alike(store *d)
         T_EQ_INT(bcrypt_runs, round == 0 ? 2 : round == 1 ? 0 : 1);
         if (round > 0)
             f.slept += PWPACE_FRESH_US;
+    }
+
+    T_CASE("logins: a check that memory answers is counted once, whatever the account may do");
+    for (round = 0; round < 3; round++) {
+        static const struct { int cid; const char *password; int right, wrong; } ASKED[] = {
+            {KNOWN, "right", 1, 0}, {KNOWN, "wrong", 0, 1}, {SUSPENDED, "right", 1, 0}, {STRANGER, "right", 0, 0}};
+        size_t i;
+        for (i = 0; i < sizeof ASKED / sizeof ASKED[0]; i++) {
+            pwmem_stats was, is;
+            pwmem_get_stats(a.mem, &was);
+            t = traced(&a, &f, ASKED[i].cid, ASKED[i].password, 1);
+            pwmem_get_stats(a.mem, &is);
+            T_EQ_INT((long long)(is.right - was.right), ASKED[i].right);
+            T_EQ_INT((long long)(is.wrong - was.wrong), ASKED[i].wrong);
+            T_EQ_INT((long long)(is.bcrypts - was.bcrypts), 0);
+        }
+    }
+
+    T_CASE("logins: of two at once with the same right password the second does not wait as if it were refused");
+    {
+        fsd_auth_state one, two;
+        long long t0;
+        memset(&one, 0, sizeof one);
+        memset(&two, 0, sizeof two);
+        add_account(d, NOBODY_AT_ALL + 1, 1, right);
+        T_EQ_INT(auth_password(&a, &one, NOBODY_AT_ALL + 1, slice_cstr("right"), 0, &u), AUTH_NEXT_CHECK);
+        T_EQ_INT(auth_password(&a, &two, NOBODY_AT_ALL + 1, slice_cstr("right"), 0, &u), AUTH_NEXT_CHECK);
+        T_EQ_INT(auth_password(&a, &one, NOBODY_AT_ALL + 1, slice_cstr("right"), 0, &u), AUTH_NEXT_PLAIN);
+        t0 = fake_now(&f);
+        T_EQ_INT(auth_password(&a, &two, NOBODY_AT_ALL + 1, slice_cstr("right"), 0, &u), AUTH_NEXT_PLAIN);
+        T_EQ_INT(fake_now(&f) - t0, 0);
+    }
+
+    T_CASE("logins: what is run for nothing takes as long as a check");
+    {
+        auth real = a;
+        long long t0;
+        real.pace = pwpace_new(NULL);
+        memset(&st, 0, sizeof st);
+        T_EQ_INT(auth_password(&real, &st, STRANGER, slice_cstr("no"), 0, &u), AUTH_NEXT_CHECK);
+        t0 = loop_now_us();
+        T_EQ_INT(auth_password(&real, &st, STRANGER, slice_cstr("no"), 0, &u), AUTH_WRONG);
+        T_ASSERT(loop_now_us() - t0 > 5000); /* 40000 and more */
+        pwpace_free(real.pace);
     }
 
     T_CASE("logins: a password that is changed while the old one is checked is not let in with that");

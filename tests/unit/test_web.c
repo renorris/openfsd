@@ -29,6 +29,7 @@
 #include "web/internal.h"
 #include "web/web.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "tries_left.h"
 
 typedef struct {
     loop *l;
@@ -93,6 +94,7 @@ static void pump(stack *st, int rounds)
 
 static int many_conns; /* one address may have hundreds */
 static size_t max_conns; /* 0: the default */
+static pwguard *shared_guard; /* NULL: the website has its own */
 
 static int stack_start(stack *st)
 {
@@ -146,6 +148,7 @@ static int stack_start(stack *st)
     deps.version = "test";
     deps.trusted_proxy = "127.0.0.1"; /* lets tests pose as many clients via X-Forwarded-For */
     deps.fp_relink_s = 86400;
+    deps.guard = shared_guard;
     if (with_v2) {
         v2srv_config vc;
         uint8_t priv[32];
@@ -175,10 +178,14 @@ static int stack_start(stack *st)
     return st->http ? 0 : -1;
 }
 
-static void stack_stop(stack *st)
+static void stack_stop_web(stack *st)
 {
     http_stop(st->http); /* main.c's order */
     web_stop(st->wb);
+}
+
+static void stack_free(stack *st)
+{
     airports_stop(st->apts);
     pwpace_stop(st->a.pace);
     workers_stop(st->w);
@@ -192,6 +199,12 @@ static void stack_stop(stack *st)
     pwpace_free(st->a.pace);
     settings_free(st->s);
     tstore_close(&st->ts);
+}
+
+static void stack_stop(stack *st)
+{
+    stack_stop_web(st);
+    stack_free(st);
 }
 
 /* Send raw bytes, read until the server closes or `want` bytes arrive or
@@ -941,15 +954,34 @@ static void stopper_run(job *j)
 
 static void stopper_done(job *j) { ((stopper *)j)->ended = 1; }
 
-static void stopper_put(stack *st, stopper *p)
+/* check: only the thread that checks may have. Otherwise any thread. */
+static void stopper_put_as(stack *st, stopper *p, int check)
 {
     memset(p, 0, sizeof *p);
     mutex_init(&p->mu);
     cond_init(&p->cv);
     p->j.run = stopper_run;
     p->j.done = stopper_done;
-    p->j.no_grow = 1;
+    p->j.no_grow = check;
     workers_submit(st->w, &p->j);
+}
+
+static void stopper_put(stack *st, stopper *p) { stopper_put_as(st, p, 1); }
+
+/* Both threads, until both are at it. */
+static void stop_both(stack *st, stopper p[2])
+{
+    workers_stats ws;
+    int i;
+    stopper_put_as(st, &p[0], 0);
+    stopper_put_as(st, &p[1], 0);
+    for (i = 0; i < 5000; i++) {
+        workers_get_stats(st->w, &ws);
+        if (ws.running == 2)
+            break;
+        pump(st, 1);
+    }
+    T_EQ_INT(ws.running, 2);
 }
 
 static void stopper_open(stopper *p)
@@ -1253,6 +1285,7 @@ static void queue_cases(void)
     enum { A = 150, PLACES = 128 };
     static areq a[A + 1];
     static char r[4096];
+    stopper both[2];
     stack st;
     int i, busy = 0, before = 0;
     long long t0, end;
@@ -1265,41 +1298,55 @@ static void queue_cases(void)
         return;
     }
     st.wb->work.max_waiting = PLACES;
-    nap(&st, 300);
-    nap(&st, 300); /* both workers have something to do */
+    stop_both(&st, both); /* both workers have something to do */
     t0 = loop_now_ms();
     for (i = 0; i < A; i++)
         ask_page(&st, &a[i], "192.0.2.5");
-    (void)answered(&st, a, A, t0, t0 + 150);
+    for (end = t0 + 20000; answered(&st, a, A, t0, loop_now_ms() + 2) < A - 1 - PLACES && loop_now_ms() < end;)
+        ;
+    (void)answered(&st, a, A, t0, loop_now_ms() + 50); /* no others */
     for (i = 0; i < A; i++)
         busy += strstr(a[i].in, "HTTP/1.1 503") != NULL && strstr(a[i].in, "Retry-After: 2\r\n") != NULL;
     T_EQ_INT(busy, A - 1 - PLACES); /* one is with the workers */
 
     T_CASE("web limits: somebody else has their turn after one or two of the flood's");
     ask_page(&st, &a[A], "192.0.2.6");
-    end = loop_now_ms() + 5000;
+    end = loop_now_ms() + 20000; /* until it has a place, and the flood one less */
+    while (answered(&st, a, A, t0, loop_now_ms() + 2) < A - PLACES && loop_now_ms() < end)
+        ;
+    T_EQ_INT(a[A].when, -1);
+    stopper_open(&both[0]);
+    stopper_open(&both[1]);
+    end = loop_now_ms() + 20000;
     while (a[A].when < 0 && loop_now_ms() < end)
         (void)answered(&st, a, A + 1, t0, loop_now_ms() + 2);
     T_ASSERT(a[A].when >= 0 && strstr(a[A].in, "HTTP/1.1 303") != NULL);
     for (i = 0; i < A; i++)
         before += a[i].when >= 0 && strstr(a[i].in, "HTTP/1.1 303") != NULL;
     T_ASSERT(before < 40); /* in their order it would be all 129 */
+    for (i = 0; i < 2; i++)
+        stopper_close(&st, &both[i]);
 
     T_CASE("web limits: the API says so in JSON; what waits when the server stops is freed");
-    nap(&st, 800);
-    nap(&st, 800);
-    for (i = 0; i < A; i++)
-        sock_close(a[i].s);
-    sock_close(a[A].s);
+    stop_both(&st, both);
+    close_all(a, A + 1);
     for (i = 0; i < 130; i++)
         ask_page(&st, &a[i], "192.0.2.7");
-    pump(&st, 30);
+    for (end = loop_now_ms() + 5000; st.wb->work.waiting < PLACES && loop_now_ms() < end;)
+        pump(&st, 1);
+    T_EQ_INT(st.wb->work.waiting, PLACES);
     req(&st, "GET", "/api/v1/flightplans", "X-Forwarded-For: 192.0.2.7\r\nAuthorization: Bearer x\r\n", NULL, r, sizeof r);
     T_EQ_INT(status_of(r), 503);
     T_ASSERT(api_says(r, TE(web_api_busy)));
-    for (i = 0; i < 130; i++)
-        sock_close(a[i].s);
-    stack_stop(&st);
+    close_all(a, 130);
+    stack_stop_web(&st);
+    for (i = 0; i < 2; i++)
+        stopper_open(&both[i]);
+    stack_free(&st);
+    for (i = 0; i < 2; i++) {
+        cond_destroy(&both[i].cv);
+        mutex_destroy(&both[i].mu);
+    }
 }
 
 /* 300 people behind one address open a page in the same moment. */
@@ -1812,6 +1859,7 @@ static void check_cases(void)
     T_EQ_INT(status_of(resp), 200); /* and it is remembered, for what follows */
 
     T_CASE("web checks: more than its limit is refused to an address, and far too long a form to everybody");
+    pwg_set_lane(st.wb->guard, PWG_LANE_WEB, PASSWORD_BURST, 1); /* hardly refilled, however slow this machine is */
     for (n = 0, i = 0; i < 13; i++)
         ask(&st, &a[i], "/j", FORM, "198.51.100.106", "", "cid=2&password=nope");
     t0 = loop_now_ms();
@@ -2198,6 +2246,186 @@ static void account_cases(void)
     T_EQ_INT(v2_told(&st, 10, was[10]), 0);
     sock_close(pc);
     stack_stop(&st);
+}
+
+/* ---- whose turn it is ---- */
+
+/* store_ops.user_get */
+static int no_answer(store *s, int cid, store_user *out)
+{
+    (void)s;
+    (void)cid;
+    (void)out;
+    return -1;
+}
+
+/* Who is first, who gives way, and what counts as an attempt. */
+static void turn_cases(void)
+{
+    enum { PLACES = 4 };
+    static areq a[16];
+    static char resp[65536];
+    static const char JSON_NOPE[] = "{\"cid\":2,\"password\":\"nope\"}";
+    stack st;
+    stopper sp;
+    pwguard *g = pwg_new_random();
+    pwg_stats gs;
+    pwg_try other[3];
+    long long t0, now;
+    int i;
+    T_ASSERT(g != NULL);
+    shared_guard = g;
+    i = stack_start(&st);
+    shared_guard = NULL;
+    T_CASE("web checks: whoever comes from where they signed in before goes first");
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    pwg_set_lane(g, PWG_LANE_WEB, 10, 1); /* hardly refilled, however slow this machine is */
+    jobgate_free(st.wb->pw_gate);
+    st.wb->pw_gate = jobgate_new(st.w, 1, PLACES);
+    req(&st, "POST", "/j", "X-Forwarded-For: 198.51.100.3\r\nContent-Type: application/" FORM "\r\n",
+        "cid=2&password=pilotpass", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    stopper_put(&st, &sp);
+    t0 = loop_now_ms();
+    ask(&st, &a[0], "/j", FORM, "198.51.100.1", "", "cid=999&password=nope");
+    wait_checks(&st, 1, 0);
+    ask(&st, &a[1], "/j", FORM, "198.51.100.2", "", "cid=2&password=nope");
+    wait_checks(&st, 1, 1);
+    ask(&st, &a[2], "/j", FORM, "198.51.100.3", "", "cid=2&password=nope");
+    wait_checks(&st, 1, 2);
+    ask(&st, &a[3], "/login", FORM, "198.51.100.3", "", "cid=2&password=nope");
+    wait_checks(&st, 1, 3);
+    stopper_close(&st, &sp);
+    T_EQ_INT(answered(&st, a, 4, t0, t0 + 20000), 4);
+    for (i = 0; i < 4; i++)
+        T_EQ_INT(status_of(a[i].in), 401);
+    T_ASSERT(a[2].when < a[1].when && a[3].when < a[1].when);
+    close_all(a, 4);
+
+    T_CASE("web checks: a wrong password is an attempt, a right one is none, nor is one that found no place");
+    now = loop_now_ms();
+    T_EQ_INT(tries_left(g, PWG_LANE_WEB, 0, "198.51.100.2", now), 10); /* the first of the day has its own */
+    req(&st, "POST", "/j", "X-Forwarded-For: 198.51.100.2\r\nContent-Type: application/" FORM "\r\n",
+        "cid=2&password=nope", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 401);
+    T_EQ_INT(tries_left(g, PWG_LANE_WEB, 0, "198.51.100.2", now), 9);
+    req(&st, "POST", "/j", "X-Forwarded-For: 198.51.100.2\r\nContent-Type: application/" FORM "\r\n",
+        "cid=2&password=pilotpass", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_EQ_INT(tries_left(g, PWG_LANE_WEB, 0, "198.51.100.2", now), 9 + 1); /* and one more for whoever mistypes */
+
+    T_CASE("web checks: nor is one that nobody could look at, because the store does not answer any more");
+    {
+        const store_ops *had = st.d->ops;
+        store_ops broken = *had;
+        broken.user_get = no_answer;
+        i = tries_left(g, PWG_LANE_WEB, 2, "198.51.100.2", now); /* where the account is known now */
+        pwmem_free(st.a.mem);
+        st.a.mem = pwmem_new(0);
+        stopper_put(&st, &sp);
+        ask(&st, &a[0], "/j", FORM, "198.51.100.2", "", "cid=2&password=pilotpass");
+        wait_checks(&st, 1, 0);
+        st.d->ops = &broken;
+        stopper_close(&st, &sp);
+        t0 = loop_now_ms();
+        T_EQ_INT(answered(&st, a, 1, t0, t0 + 20000), 1);
+        st.d->ops = had;
+        T_ASSERT(status_of(a[0].in) >= 500);
+        close_all(a, 1);
+        T_EQ_INT(tries_left(g, PWG_LANE_WEB, 2, "198.51.100.2", now), i);
+    }
+
+    T_CASE("web checks: when all places are taken, whoever waits last of the address that has the most gives way");
+    stopper_put(&st, &sp);
+    t0 = loop_now_ms();
+    for (i = 0; i <= PLACES; i++) { /* the first of them has the place where checks are made */
+        ask(&st, &a[i], "/api/v1/auth/login", "json", "198.51.100.10", "", JSON_NOPE);
+        wait_checks(&st, 1, (unsigned)i);
+    }
+    T_EQ_INT(tries_left(g, PWG_LANE_WEB, 0, "198.51.100.10", now), 10 - PLACES);
+    ask(&st, &a[5], "/login", FORM, "198.51.100.11", "", "cid=2&password=nope");
+    T_EQ_INT(answered(&st, a + PLACES, 1, t0, t0 + 10000), 1);
+    T_EQ_INT(status_of(a[PLACES].in), 503);
+    T_EQ_INT(tries_left(g, PWG_LANE_WEB, 0, "198.51.100.10", now), 10 - PLACES + 1);
+    T_EQ_INT(answered(&st, a + 5, 1, t0, t0), 0);
+    stopper_close(&st, &sp);
+    T_EQ_INT(answered(&st, a, 6, t0, t0 + 20000), 6);
+    for (i = 0; i < 6; i++)
+        T_EQ_INT(status_of(a[i].in), i == PLACES ? 503 : 401);
+    close_all(a, 6);
+
+    T_CASE("web checks: an account that logs in too often is told that, not that somebody guesses");
+    for (i = 0; i < 100; i++) { /* PWG_LOGINS */
+        pwg_try t;
+        memset(&t, 0, sizeof t);
+        t.cid = 1;
+        t.lane = PWG_LANE_NONE;
+        t.password = 1;
+        (void)pwg_ask(g, &t, "198.51.100.20", loop_now_ms() + 600000);
+        pwg_done(g, &t, PWG_RIGHT, loop_now_ms() + 600000);
+    }
+    for (i = 0; i < 3; i++) {
+        static const struct { const char *path, *type, *body; } ASK[] = {
+            {"/j", FORM, "cid=1&password=adminpass"},
+            {"/api/v1/auth/login", "json", "{\"cid\":1,\"password\":\"adminpass\"}"},
+            {"/login", FORM, "cid=1&password=adminpass"}};
+        t0 = loop_now_ms();
+        ask(&st, &a[0], ASK[i].path, ASK[i].type, "198.51.100.20", "", ASK[i].body);
+        while (loop_now_ms() < t0 + 10000 && strstr(a[0].in, i == 0 ? T(web_api_fsd_jwt_too_often)
+                                                             : i == 1 ? TE(web_api_too_often)
+                                                                      : T(web_note_too_often)) == NULL) {
+            long k;
+            pump(&st, 1);
+            k = sock_recv(a[0].s, a[0].in + a[0].n, sizeof a[0].in - 1u - a[0].n);
+            a[0].n += k > 0 ? (size_t)k : 0;
+            a[0].in[a[0].n] = '\0';
+            if (a[0].n == sizeof a[0].in - 1u)
+                a[0].n = sizeof a[0].in / 2; /* a page is longer: its end counts */
+        }
+        T_EQ_INT(status_of(a[0].in), 429);
+        T_ASSERT(loop_now_ms() < t0 + 10000);
+        close_all(a, 1);
+    }
+
+    T_CASE("web checks: a website that stops takes along what waits at its gate, and at a guard that others use too");
+    stopper_put(&st, &sp);
+    for (i = 0; i < 3; i++) {
+        ask(&st, &a[i], "/j", FORM, "198.51.100.30", "", "cid=2&password=nope");
+        wait_checks(&st, 1, (unsigned)i);
+    }
+    pwg_set_lane(g, PWG_LANE_WEB, 2, 1);
+    ask(&st, &a[3], "/j", FORM, "198.51.100.31", "", "cid=2&password=nope");
+    wait_checks(&st, 1, 3);
+    ask(&st, &a[4], "/j", FORM, "198.51.100.31", "", "cid=2&password=nope");
+    wait_checks(&st, 1, 4);
+    ask(&st, &a[5], "/j", FORM, "198.51.100.31", "", "cid=2&password=nope");
+    ask(&st, &a[6], "/j", FORM, "198.51.100.31", "", "cid=2&password=nope");
+    for (i = 0; i < 3; i++) /* the account's first one there, and the two of the address */
+        T_EQ_INT(others_try(g, &other[i], PWG_LANE_WEB, 2, "198.51.100.32", loop_now_ms()), PWG_CHECK);
+    ask(&st, &a[7], "/j", FORM, "198.51.100.32", "", "cid=2&password=nope"); /* waits for somebody else's */
+    for (i = 0; i < 2000 && (pwg_get_stats(g, &gs), gs.waiting < 2); i++)
+        pump(&st, 1);
+    T_EQ_INT(gs.waiting, 2);
+    stack_stop_web(&st);
+    {
+        jobgate_stats js;
+        jobgate_get_stats(st.wb->pw_gate, &js);
+        T_EQ_INT(js.waiting, 0);
+    }
+    stopper_open(&sp);
+    stack_free(&st);
+    pwg_get_stats(g, &gs);
+    T_EQ_INT(gs.waiting, 0);
+    T_EQ_INT(tries_left(g, PWG_LANE_WEB, 0, "198.51.100.31", loop_now_ms()), 2);
+    for (i = 0; i < 3 && gs.waiting == 0; i++)
+        pwg_done(g, &other[i], PWG_UNCHECKED, loop_now_ms());
+    cond_destroy(&sp.cv);
+    mutex_destroy(&sp.mu);
+    close_all(a, 8);
+    pwg_free(g);
 }
 
 void suite_web(void)
@@ -3240,6 +3468,7 @@ void suite_web(void)
     stack_stop(&st);
     check_cases();
     account_cases();
+    turn_cases();
     rate_cases();
     rate_kinds();
     proxy_forms();

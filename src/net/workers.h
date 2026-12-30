@@ -50,6 +50,8 @@ typedef struct workers workers;
 /* A pool of at most max threads (1..WORKERS_MAX). Starts none, and registers
  * the completion socket with the loop. */
 workers *workers_start(loop *l, unsigned max);
+/* As on a machine with so many CPUs (for tests). */
+workers *workers_start_on(loop *l, unsigned max, unsigned cpus);
 /* Queue a job. Thread-safe, but normally called from the loop thread. Once
  * workers_stop has begun (e.g. from a done() it delivers), the job runs
  * synchronously in the caller instead. If the system gives no thread at all,

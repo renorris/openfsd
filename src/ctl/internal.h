@@ -19,6 +19,7 @@
 #define CTL_LOAD_MS 1000u
 #define CTL_POS_MS 5000u
 #define CTL_REQ_TIMEOUT_MS 10000u
+#define CTL_AUTH_TIMEOUT_MS 20000u        /* a login: there may be a queue. Less than v2srv_config.auth_timeout_ms */
 #define CTL_UNBIND_AFTER_MS 5000u         /* a publication outlives its subscription this long */
 #define CTL_ADOPT_MS 5000u                /* a remote entity waits this long for its session to reappear */
 #define CTL_CELL_KEEP_MS 10000u           /* interest in a cell outlives its last observer this long */

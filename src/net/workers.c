@@ -212,14 +212,14 @@ static void on_wake(loop *l, sock_t s, unsigned events, void *ud)
     deliver(w);
 }
 
-workers *workers_start(loop *l, unsigned max)
+workers *workers_start(loop *l, unsigned max) { return workers_start_on(l, max, thread_cpu_count()); }
+
+workers *workers_start_on(loop *l, unsigned max, unsigned cpus)
 {
     workers *w = calloc(1, sizeof *w);
-    unsigned cpus;
     if (w == NULL)
         return NULL;
     w->max = max == 0 ? 1u : max > WORKERS_MAX ? WORKERS_MAX : max;
-    cpus = thread_cpu_count();
     w->checking_cap = w->max > 1u ? w->max - 1u : 1u;
     if (w->checking_cap > cpus)
         w->checking_cap = cpus;

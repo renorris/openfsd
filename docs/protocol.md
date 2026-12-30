@@ -56,7 +56,7 @@ the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules
 | Client name (`$ID`) and real name | Control bytes (below 0x20 and DEL) are dropped; Latin-1 is kept |
 | Connections | 1024 in total and 512 per address (IPv6 grouped by /64; a /48 at most half of all). When all are taken, one that has not logged in is closed for a new one; if there is none, the new one gets `$ER` 012 and is closed |
 | Wrong logins | 10 per address per minute, as a burst and refill, and a limit for each account ([password attempts](abuse-limits.md#password-attempts)). Over a limit: `$ER` 012, and the password is not looked at |
-| Credential checks | At most 8 bcrypt checks on the worker pool at once, shared with v2 logins; up to 256 further logins wait (`--auth-queue`), more get `$ER` 012 "Server busy" and are closed. An account that has logged in within 24 hours takes no bcrypt |
+| Credential checks | At most 8 bcrypt checks on the worker pool at once, shared with v2 logins; up to 256 further logins wait (`--auth-queue`). When there are more, [one of them](abuse-limits.md#who-waits-for-a-check) gets `$ER` 012 "Server busy" and is closed, and so does whoever has waited for 60 s. An account that has logged in within 24 hours takes no bcrypt |
 | Wrong password or unknown CID | `$ER` 006, after the time of a password check, for a CID that does not exist too ([why](crypto.md#passwords)) |
 | Input rate | 16 KiB/s per client with a 128 KiB burst. Over it, the server stops reading that socket (TCP pushes back); nothing is dropped |
 | Text messages (`#TM`) | 20/s per client with a burst of 100. Over it, lines are dropped, and the client gets a `#TM` from `server` that says so, at most every 10 s |

@@ -145,7 +145,7 @@ struct wreq {
     int pw_job;                /* through web.pw_gate; work asks web_password */
     pwg_try guard;             /* with pw_job: the limits on attempts, and ... */
     int pw_outcome;            /* ... what web_password said: PWG_RIGHT or PWG_WRONG; 0: nothing */
-    void (*too_many)(buf *b, text_lang lang, int account); /* too_many_fn */
+    void (*too_many)(buf *b, text_lang lang, int verdict); /* too_many_fn */
     struct {
         fsd_auth_state state;
         int rc, cid, below;
@@ -253,9 +253,9 @@ void ip_key(const char *ip, char out[64]);
  * settings (never the JWT secret), single-line where the value ends up in
  * FSD or servers.txt fields, and an http(s) base URL. */
 int setting_allowed(const char *key, const char *value);
-/* Writes the JSON body of a 429 answer. account: too many wrong passwords for
- * that account, not from this address. */
-typedef void (*too_many_fn)(buf *b, text_lang lang, int account);
+/* Writes the JSON body of a 429 answer. verdict: why (net/pwguard.h):
+ * PWG_ADDRESS, PWG_ACCOUNT or PWG_TOO_OFTEN. */
+typedef void (*too_many_fn)(buf *b, text_lang lang, int verdict);
 /* Start a job that verifies the password of cid (0: the request does not say
  * whose, and work answers that): within the limits on attempts for each address
  * and account (net/pwguard.h), and capped in flight. When refused it responds

@@ -39,6 +39,7 @@
 #include "v2srv/v2srv.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "busy_gate.h"
+#include "tries_left.h"
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -137,6 +138,7 @@ struct rn {
     pwguard *guard;              /* the core's limits on password attempts, or NULL */
     int checks;                  /* password checks so far */
     int meanwhile;               /* this account is changed right after its next login was read */
+    int checked[16];             /* whose the first of them were */
     const char *network;         /* its name, in the core's settings */
     int group_keys;              /* its cores have the token keys of a group: */
     uint8_t tkeys[CTL_MAX_KEYS][32];
@@ -187,8 +189,11 @@ static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_au
         out->then = JOBGATE_CHECK;
         return;
     }
-    if (out->state.step == 2)
+    if (out->state.step == 2) {
+        if (r->checks < (int)(sizeof r->checked / sizeof r->checked[0]))
+            r->checked[r->checks] = cid;
         r->checks++;
+    }
     out->then = out->state.step == 2 && memcmp(secret, "first", 5) == 0 ? JOBGATE_PLAIN : 0;
     out->ok = out->state.step == 3;
     out->unavailable = len == 6 && memcmp(secret, "paused", 6) == 0;
@@ -1854,6 +1859,13 @@ static void test_core_busy(void)
     jobgate_free(r.gate);
 }
 
+static unsigned long long busy_retries(const cl *t)
+{
+    v2c_stats cs;
+    v2c_get_stats(t->c, &cs);
+    return cs.busy_retries;
+}
+
 static void test_stop_waiting(void)
 {
     rn r;
@@ -1908,6 +1920,12 @@ static cl *client_with(rn *r, node *n, int cid, const char *secret, const char *
     return c;
 }
 
+/* How many attempts at the account the core would still look at from there. */
+static int account_left(rn *r, int cid, const char *ip)
+{
+    return tries_left(r->guard, PWG_LANE_NONE, cid, ip, (long long)(r->sm.now / 1000u));
+}
+
 static void test_core_checks(void)
 {
     static const struct { const char *secret; int code, checks; } KIND[] = {
@@ -1920,6 +1938,7 @@ static void test_core_checks(void)
     node *n1, *n2;
     cl *a, *b;
     busy_gate bg;
+    busy_other other[8];
     size_t i;
     int n;
 
@@ -1971,15 +1990,153 @@ static void test_core_checks(void)
     a = client_with(&r, n2, 1006, "wrong", "GON1");
     RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 1);
     n2->sn->out.down = 1;
-    run_both(&r, &bg, 12 * SEC); /* the edge gives up the request after 10 s */
+    run_for(&r, 12 * SEC); /* the core has given up the edge, and with it the check */
+    T_EQ_INT(busy_waiting(&bg), 0);
     busy_end(&bg);
-    RUN_UNTIL(&r, &bg, r.checks == 1);
+    run_both(&r, &bg, 1 * SEC);
+    T_EQ_INT(r.checks, 0);
     T_EQ_INT(a->failed, 0);
     n2->sn->out.down = 0;
     RUN_UNTIL(&r, &bg, a->failed);
     T_EQ_INT(a->fail_code, V2_EC_AUTH_FAILED);
     rn_free(&r);
     busy_close(&bg);
+
+    T_CASE("roles: an edge that starts again while a check for it waits does not get the old answer");
+    busy_open(&bg, 4);
+    rn_init(&r, 45);
+    r.gate = bg.g;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    a = client_with(&r, n2, 1006, "wrong", "OLD1"); /* the edge's first request */
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 1);
+    a->n->out.down = a->n->in_down = 1;
+    node_crash(n2);
+    node_restart(n2);
+    RUN_UNTIL(&r, &bg, stats_of(n2).registered);
+    b = client_with(&r, n2, 1007, "first", "NEW1"); /* its first again */
+    RUN_UNTIL(&r, &bg, n2->v->auth_inflight == 1);
+    run_both(&r, &bg, 2 * SEC);
+    T_EQ_INT(busy_waiting(&bg), 1); /* the old one has gone */
+    busy_end(&bg);
+    RUN_UNTIL(&r, &bg, b->online || b->failed);
+    T_EQ_INT(b->online, 1);
+    T_EQ_INT((int)busy_retries(b), 0);
+    T_EQ_INT(r.checks, 1);
+    rn_free(&r);
+    busy_close(&bg);
+
+    T_CASE("roles: a check may take 17 s to come, at an edge as at the core, and nobody is refused");
+    busy_open(&bg, 4);
+    rn_init(&r, 46);
+    r.gate = bg.g;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    a = client_with(&r, n1, 1006, "first", "SLW1");
+    b = client_with(&r, n2, 1007, "first", "SLW2");
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 2);
+    run_for(&r, 17 * SEC);
+    T_EQ_INT(a->online + b->online, 0);
+    busy_end(&bg);
+    RUN_UNTIL(&r, &bg, a->online && b->online);
+    T_EQ_INT((int)(busy_retries(a) + busy_retries(b)), 0);
+    T_EQ_INT(a->failed + b->failed, 0);
+    T_EQ_INT(r.checks, 2);
+    rn_free(&r);
+    busy_close(&bg);
+
+    T_CASE("roles: after 20 s the edge says that the server is busy, and the core forgets the request too");
+    busy_open(&bg, 4);
+    rn_init(&r, 47);
+    r.gate = bg.g;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    a = client_with(&r, n2, 1006, "first", "SLW3");
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 1);
+    run_for(&r, 19 * SEC);
+    T_EQ_INT((int)busy_retries(a), 0);
+    run_both(&r, &bg, 6 * SEC); /* it has come again, 1 to 3 s later */
+    T_EQ_INT((int)busy_retries(a), 1);
+    T_EQ_INT(busy_waiting(&bg), 1);
+    busy_end(&bg);
+    RUN_UNTIL(&r, &bg, a->online);
+    T_EQ_INT(a->failed, 0);
+    T_EQ_INT(r.checks, 1);
+    rn_free(&r);
+    busy_close(&bg);
+
+    T_CASE("roles: at the core too whoever comes from a known place goes first");
+    busy_open(&bg, 4);
+    rn_init(&r, 48);
+    r.gate = bg.g;
+    r.guard = pwg_new_random();
+    pwg_known(r.guard, 1005, "10.0.1.2", (long long)(r.sm.now / 1000u));
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    a = client_with(&r, n2, 1004, "wrong", "ORD1"); /* 10.0.1.1 */
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 1);
+    b = client_with(&r, n2, 1005, "wrong", "ORD2"); /* 10.0.1.2 */
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 2);
+    busy_end(&bg);
+    RUN_UNTIL(&r, &bg, a->failed && b->failed);
+    T_EQ_INT(r.checks, 2);
+    T_ASSERT(r.checked[0] == 1005 && r.checked[1] == 1004);
+    rn_free(&r);
+    pwg_free(r.guard);
+    busy_close(&bg);
+
+    T_CASE("roles: at the core too the last one of the address that has the most waiting gives way");
+    busy_open(&bg, 8);
+    rn_init(&r, 50);
+    r.gate = bg.g;
+    r.guard = pwg_new_random();
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    T_EQ_INT(busy_put(&bg, &other[0], "10.0.1.1"), JOBGATE_OK);
+    a = client_with(&r, n2, 1006, "wrong", "GIV1"); /* 10.0.1.1 */
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 2);
+    busy_crowd(&bg, other);
+    run_for(&r, 500 * MS);
+    T_EQ_INT((int)busy_retries(a), 1);
+    T_EQ_INT(account_left(&r, 1006, "10.0.1.1"), PWG_FREE + PWG_BURST); /* that was no attempt */
+    v2c_stop(a->c, sim_node_now(a->n));
+    run_both(&r, &bg, 1 * SEC);
+    rn_free(&r);
+    pwg_free(r.guard);
+    busy_close(&bg);
+
+    T_CASE("roles: a login that an edge has no memory to ask about is refused at once, not forgotten");
+    rn_init(&r, 49);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    {
+        size_t limit = n2->c->mb.limit;
+        buf_free(&n2->c->mb);
+        buf_init(&n2->c->mb, 4);
+        a = client_with(&r, n2, 1006, "pw", "MEM1");
+        run_for(&r, 1 * SEC);
+        T_EQ_INT((int)busy_retries(a), 1);
+        T_EQ_INT((long long)n2->v->auth_inflight, 0);
+        T_EQ_INT((long long)stats_of(n2).pending, 0);
+        buf_free(&n2->c->mb);
+        buf_init(&n2->c->mb, limit);
+    }
+    n2->c->edge->stopping = 1; /* nor does it ask any more */
+    b = client_with(&r, n2, 1007, "pw", "MEM2");
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((int)busy_retries(b), 1);
+    T_EQ_INT((long long)n2->v->auth_inflight, 0);
+    n2->c->edge->stopping = 0;
+    run_for(&r, 10 * SEC);
+    T_ASSERT(a->online && b->online);
+    T_EQ_INT(a->failed + b->failed, 0);
+    rn_free(&r);
 
     T_CASE("roles: a core that stops while checks wait");
     busy_open(&bg, 4);
@@ -2021,6 +2178,8 @@ static void guess(rn *r, int cid, const char *ip)
     T_EQ_INT(n, PWG_ACCOUNT);
 }
 
+static int is_token(slice secret) { return slice_eq(secret, slice_cstr("token")); }
+
 static void test_core_guessed(void)
 {
     rn r;
@@ -2047,6 +2206,28 @@ static void test_core_guessed(void)
     b = add_client(&r, n2, 1005, "GSD3", V2_ROLE_PILOT); /* somebody else */
     run_for(&r, 2 * SEC);
     T_ASSERT(a->online && b->online);
+
+    T_CASE("roles: a token says by itself whether it is good, however many passwords were guessed");
+    pwg_set_token_form(r.guard, is_token);
+    a = client_with(&r, n2, 1004, "token", "GSD4"); /* 10.0.1.4 */
+    guess(&r, 1004, "10.0.1.4");
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_AUTH_FAILED);
+
+    T_CASE("roles: at the core a wrong password is an attempt at the account, and one that nobody could look at is none");
+    T_EQ_INT(account_left(&r, 1009, "10.0.1.5"), PWG_FREE + PWG_BURST);
+    a = client_with(&r, n2, 1009, "paused", "GSD5");
+    run_for(&r, 8 * SEC);
+    T_EQ_INT(a->failed, 0);
+    T_ASSERT(busy_retries(a) >= 1);
+    T_EQ_INT(account_left(&r, 1009, "10.0.1.5"), PWG_FREE + PWG_BURST);
+    v2c_stop(a->c, sim_node_now(a->n));
+    T_EQ_INT(account_left(&r, 1010, "10.0.1.6"), PWG_FREE + PWG_BURST);
+    a = client_with(&r, n2, 1010, "wrong", "GSD6");
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_AUTH_FAILED);
+    T_EQ_INT(account_left(&r, 1010, "10.0.1.6"), PWG_FREE + PWG_BURST - 1);
+    a = add_client(&r, n2, 1004, "GSD2", V2_ROLE_PILOT);
 
     T_CASE("roles: after a restart the core learns from its edges where everybody is known");
     node_crash(n1);

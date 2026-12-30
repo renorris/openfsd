@@ -39,6 +39,7 @@ void fsd_config_defaults(fsd_config *c)
     c->write_threads = -1;
     c->write_batch_min = 64;
     c->login_timeout_ms = 15000;
+    c->auth_timeout_ms = 60000;
     c->idle_timeout_ms = 300000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
@@ -936,6 +937,7 @@ static void auth_go(pwg_try *t, int verdict)
     long long now = loop_now_ms();
     if (verdict == PWG_CHECK) {
         a->g.first = t->known;
+        jobgate_from(&a->g, s->ip);
         if (!auth_stale(&a->g) && jobgate_submit(srv->gate, &a->g) == JOBGATE_OK)
             return;
         pwg_done(srv->guard, t, PWG_UNCHECKED, now);
@@ -1043,6 +1045,7 @@ static void handle_add(session *s, const fsd_packet *p)
     memcpy(a->secret, token.p, token.n);
     a->secret_len = token.n;
     s->state = SESS_AUTH;
+    s->login_at_ms = loop_now_ms(); /* since when it waits for its check */
     s->pending_jobs++;
     a->guard.cid = s->cid;
     a->guard.lane = PWG_LANE_FSD;
@@ -1405,9 +1408,12 @@ void fsd_server_tick(fsd_server *srv)
         }
         switch (s->state) {
         case SESS_IDENT:
-        case SESS_AUTH:
             if (now - s->login_at_ms > srv->cfg.login_timeout_ms)
                 sess_close(s, TE(server_fsd_log_closed_login_timeout));
+            break;
+        case SESS_AUTH:
+            if (now - s->login_at_ms > srv->cfg.auth_timeout_ms)
+                login_busy(s);
             break;
         case SESS_ONLINE:
             if (!s->is_peer && now - s->last_rx_ms > srv->cfg.idle_timeout_ms)
