@@ -67,6 +67,7 @@ static const sbx_cmd table[] = {
     {"fas", "rfas", "", TR(sweatbox_cmd_fas), "fas", SBX_G_AIR, AC | EXT},
 
     /* ---- navigation ---- */
+    {"clr", "clearance", "[sid SID] [cvia|cm ALTITUDE] [sq CODE] [MORE]", TR(sweatbox_cmd_clr), "clr sid lumix1a cvia 10000 sq 4321", SBX_G_NAV, AC | EXT},
     {"rte", "route reroute", "[ROUTE]", TR(sweatbox_cmd_rte), "rte lumix x7 dub", SBX_G_NAV, AC | EXT},
     {"then", "", "[after FIX] ROUTE", TR(sweatbox_cmd_then), "then x7 banor", SBX_G_NAV, AC | EXT},
     {"via", "", "AIRWAY FIX", TR(sweatbox_cmd_via), "via x7 banor", SBX_G_NAV, AC | EXT},

@@ -114,6 +114,7 @@
     X(sbx_waits)         \
     X(sbx_holds)         \
     X(sbx_top)           \
+    X(sbx_clearance)     \
     X(sbx_push)          \
     X(sbx_yield)         \
     X(sbx_number)        \

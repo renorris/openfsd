@@ -62,6 +62,9 @@ typedef struct {
     /* The plaintext controller `by` amended the plan of a peer (a v2 pilot):
      * the $AM fields after the aircraft, as they were relayed. */
     void (*plan)(void *ud, void *user, uint64_t by, slice fields);
+    /* A plaintext controller told the others something about a peer: its squawk code (what: 'B'), its temporary ('T') or final
+     * ('F') altitude, the value as they wrote it. */
+    void (*entry)(void *ud, void *user, uint64_t by, char what, slice value);
     /* A plaintext client sent text on a frequency, or to a callsign nobody
      * has: to is the recipient as it wrote it ("@22800", "@22800&@99997"),
      * text Latin-1. 1: the owner took it, and nobody else gets it from FSD. */

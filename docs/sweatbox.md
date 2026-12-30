@@ -113,7 +113,7 @@ group, and `help COMMAND` explains one with an example.
 | `ground` | `push F 280` (back from the stand), `taxi F B4 28L` (it holds short of every runway on the way), `cross 34`, `hs F` (hold short of F), `hold`, `res`, `pass`, `tspd 15` (this one taxies at 15 kt at most) |
 | `takeoff` | `pos`, `cto 280`, `ctomlt` (left closed traffic), `ctoc` |
 | `air` | `fh 120`, `cm 14000`, `spd 210`, `dct 28r` |
-| `navigation` | `dct dub`, `on course`, `return 28l` (back to this airport), `rte dub x7 banor`, `star banor2r 28l`, `dvia`, `hfix dub 280 l`, `at dub fh 120`: by [fixes and procedures](sweatbox-commands.md#navigation) |
+| `navigation` | `clr sid lumix1a cvia 10000 sq 4321` (the [IFR clearance](sweatbox-commands.md#the-ifr-clearance)), `dct dub`, `on course`, `return 28l` (back to this airport), `rte dub x7 banor`, `star banor2r 28l`, `dvia`, `hfix dub 280 l`, `at dub fh 120`: by [fixes and procedures](sweatbox-commands.md#navigation) |
 | `approaches` | `app ils28l`, `expect 28l`, `ptac 250 3000 28l`, `circle 34`, `missed` |
 | `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `cl 28l`, `lahso 34`, `exit e6` (leave the runway at E6) |
 | `radio` | `sq 3401`, `id`, `contact tower 118.6`, `say 118.600 ready for departure` |
@@ -125,7 +125,8 @@ group, and `help COMMAND` explains one with an example.
 With navigation data an aircraft follows its whole flight plan by itself. A heading, a hold or the traffic circuit interrupts
 the plan, and it does not forget it: `on course` or `resume own navigation` sends it back, always ahead of where it is. `dct lumix` leads
 to LUMIX and from there on along the route, also when LUMIX is not on it. `cleared as filed` gives everything back to the pilot, altitudes and
-speeds too. `return` brings an aircraft back to this airport, wherever it is on its way to. [Follow the flight plan, and back onto it](sweatbox-commands.md#follow-the-flight-plan-and-back-onto-it) has the
+speeds too. `clr` gives a departure its whole IFR clearance, and it flies that: the SID, the altitude with or without the restrictions, the squawk code
+([more about it](sweatbox-commands.md#the-ifr-clearance)). `return` brings an aircraft back to this airport, wherever it is on its way to. [Follow the flight plan, and back onto it](sweatbox-commands.md#follow-the-flight-plan-and-back-onto-it) has the
 rest.
 
 ### Speed limits
@@ -350,7 +351,8 @@ Aircraft like all others. They have a callsign, a type, a flight plan and a tran
 flaps, on every client.
 
 - **Assigning a squawk** changes nothing by itself, as with a real pilot who has not been told yet. The operators get a
-  notice, and one of them sets it: `EIN123, sq 3401`.
+  notice, and one of them sets it: `EIN123, sq 3401`. The code, a temporary altitude and a cruising level that a student assigns are also what the
+  [form for the IFR clearance](client.md#the-ifr-clearance) begins with. With several servers in one network this works for students on the server that has the session.
 - **Changing the flight plan** changes it, and the operators get a notice.
 - **A private message to an aircraft** reaches the operators as a notice, with the student's callsign. The aircraft itself does not answer:
   that is for the instructor, with `say`.

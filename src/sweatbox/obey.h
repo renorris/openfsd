@@ -38,6 +38,11 @@ void obey_break_off(call *k);                 /* leaves the pattern or a final, 
  * 0, or -1 and it is refused. */
 int obey_for_later(call *k, const char *line, const sbx_cmd **cmd);
 
+/* ---- simclear.c --------------------------------------------------------------------- */
+
+int clr_obey(call *k);                        /* the command `clr` */
+void clr_in_step(const call *k, ac *c);       /* another command was obeyed that says a part of its clearance anew */
+
 /* ---- simwind.c ---------------------------------------------------------------------- */
 
 int wind_obey(call *k);                       /* the command `wind` */
@@ -64,6 +69,7 @@ void nav_took(call *k);                       /* how a number was understood */
 /* cto: runway heading 1: that was said, and no departure. The flight plan it has filed is one it can fly from now on. */
 void nav_departs(call *k, int runway_heading);
 void nav_filed(call *k);                      /* after fp */
+void nav_fit_departure(call *k, const char *runway, sbx_out_fn out, void *ctx); /* none is in its route: one from there to where that begins, if there is one */
 void nav_watch(sbx_sim *s);                   /* every step: what `at` waits for */
 void nav_says(sbx_sim *s, const ac *c, const waitfor *on); /* what was asked for with `report` */
 

@@ -27,10 +27,13 @@
  *   x code           v callsign            e where it is established, or nothing       A pressure, time      W wind
  *   i any words, as few as there can be, up to a comma, and none that an instruction has, and no number but a frequency: that would be no news
  *   z one more instruction, and nothing behind it
+ * and in an IFR clearance:
+ *   D name of an airport, in front of that word   E the same without it       Q SID with its number, "LUMI one alfa"
+ *   H frequency      N who is called
  * & is no word: there was a "then" in front of the next one. ^ is that too, at the beginning of what was said.
  * What two phrases of the same kind say cannot both be meant for now: 'L' where to fly, 'V' how high, 'S' how fast. */
 typedef struct {
-    char kind;            /* L V S, 0: may be there with any other; N: news, there is nothing to do */
+    char kind;            /* L V S, 0: may be there with any other; N: news, there is nothing to do; C: a part of an IFR clearance */
     char first;           /* 1: counts before a longer one */
     const char *said, *command;
     char ask;             /* ASK_: it can mean two things; command: what it is about */
@@ -39,6 +42,7 @@ typedef struct {
 #define P(kind, said, command) {kind, 0, said, command, 0}
 #define PF(kind, said, command) {kind, 1, said, command, 0}
 #define NEWS(said) {'N', 0, said, "", 0}
+#define CLR(said, part) {'C', 0, said, part, 0}
 #define ASK(said, about, key) {0, 1, said, about, key}
 
 #define TURN "turn|come|make|bring|continue"
@@ -402,6 +406,56 @@ static const phrase phrases[] = {
     NEWS("<m> mile|miles|nm from|north|south|east|west|northeast|northwest|southeast|southwest (of) <r>"),
     NEWS("spacing|traffic|separation|sequence|sequencing"), /* "... for spacing" */
     NEWS("traffic no (longer) (a) factor"),
+
+    /* ---- an IFR clearance, from "cleared to" on: all of it is one command, `clr` with these parts. In the words and the order of the FAA
+     * and of ICAO. What its route is comes last. */
+    CLR(CLEARED " to <D> airport|aerodrome|airfield|field", "to off"), /* which airport that is, nobody can look up: its destination */
+    CLR(CLEARED " to <E>", "to off"),
+    CLR(CLEARED " to <f>", "to $f"),
+    CLR("hold (at|over) (<f>) (as) published", ""),
+    CLR("expect further clearance (at) <A> (z|zulu)", "efc $A"),
+    CLR("(from|departing|departure|takeoff) <r>", "rwy $r"),
+    CLR("(" CLEARED ") (via) <Q> (departure|sid)", "sid $Q"),
+    CLR("(" CLEARED ") (via) <Q> (departure|sid) <f> transition", "sid $Q.$f"),
+    CLR("(" CLEARED ") (via|rest) (of) (route) as filed", "filed"),
+    CLR("(" CLEARED ") (via) flightplan (route)", "filed"),
+    CLR("rest (of) route unchanged", "filed"),
+    CLR("(" CLEARED ") via <F>", "rte $F"),
+    CLR("(" CLEARED ") via <F> as filed", "rte $F filed"),
+    CLR("(" CLEARED ") via <F> flightplan (route)", "rte $F filed"),
+    CLR("(" CLEARED ") (via|proceed) direct (to) <f>", "direct $f"),
+    CLR("(" CLEARED ") (via|proceed) direct (to) <f> as filed", "direct $f filed"),
+    CLR("(" CLEARED ") (via|proceed) direct (to) <f> flightplan (route)", "direct $f filed"),
+    CLR("(" CLEARED ") (via|proceed) direct (to) <F> as filed", "rte $F filed"),
+    CLR("(via|expect) (radar) vectors|vector", "vectors"),
+    CLR("(via|expect) (radar) vectors|vector (to) <f> (as) (filed)", "vectors rte $f filed"),
+    CLR("(after) (departure|takeoff) (" FLY ") runway heading (expect) (radar) (vectors|vector)", "rh"),
+    CLR("(after) (departure|takeoff) (" FLY ") runway heading (expect) (radar) vectors|vector (to) <f> (as) (filed)", "rh rte $f filed"),
+    CLR("(after) (departure|takeoff) (turn|" FLY ") (<s>) (turn) (to) heading <h> (expect) (radar) (vectors|vector)", "hdg $h{ $s}"),
+    CLR("(after) (departure|takeoff) (turn|" FLY ") (<s>) (turn) (to) heading <h> (expect) (radar) vectors|vector (to) <f> (as) (filed)", "hdg $h{ $s} rte $f filed"),
+    CLR("climb via (sid|departure)", "cvia"),
+    CLR("climb via (sid|departure) (except) maintain|to (maintain) (altitude) <a> (initially)", "cvia $a"),
+    CLR("climb via (sid|departure) top altitude <a>", "cvia $a"),
+    CLR("(initially) (climb) (initially) maintain (initially) (altitude) <a> (initially)", "cm $a"),
+    CLR("(initially) climb (initially) to (altitude) <a> (initially)", "climb $a"), /* that is not the same everywhere: simclear.c */
+    CLR("initial (climb) (to) (altitude|level) <a>", "climb $a"),
+    CLR("climb unrestricted (to) (maintain) (altitude) <a>", "unr $a"),
+    CLR("unrestricted climb (to) (maintain) (altitude) <a>", "unr $a"),
+    CLR(DELETE " (all) (sid) level|altitude restrictions|restriction (at <F>)", "xalt{ $F}"),
+    CLR("(all) (sid) level|altitude restrictions|restriction cancelled|canceled (at <F>)", "xalt{ $F}"),
+    CLR(DELETE " (all) (sid) speed restrictions|restriction (at <F>)", "xspd{ $F}"),
+    CLR("(all) (sid) speed restrictions|restriction cancelled|canceled (at <F>)", "xspd{ $F}"),
+    CLR(DELETE " (all) (sid) level|altitude speed restrictions|restriction (at <F>)", "xalt{ $F} xspd{ $F}"),
+    CLR("(all) (sid) level|altitude speed restrictions|restriction cancelled|canceled (at <F>)", "xalt{ $F} xspd{ $F}"),
+    CLR("expect (altitude) <a>", "expect $a"),
+    CLR("expect (altitude) <a> (within) <m> minutes|minute after departure|takeoff", "expect $a $m"),
+    CLR("<m> minutes|minute after departure|takeoff expect (altitude) <a>", "expect $a $m"),
+    CLR("(departure) frequency (is) (on) <H>", "freq $H"),
+    CLR("departure (is) (on) <H>", "freq $H"),
+    CLR("(when|once|after) (airborne|departure) contact|monitor <N> (on|at) <H>", "freq $H"),
+    CLR("squawk (code) <x>", "sq $x"),
+    CLR("qnh|altimeter <A> (hectopascals|hpa|inches)", ""),
+    CLR("information <t>", ""),
 };
 enum { PHRASES = sizeof phrases / sizeof phrases[0] };
 
@@ -435,6 +489,7 @@ typedef struct {
     char state[WORDS + 1];    /* from there to the end: 0 not looked at, 1 a chain of phrases, 2 not */
     piece best[WORDS + 1];
     int far;                  /* where the first word is that belongs to nothing */
+    char cleared;             /* it is an IFR clearance: only its phrases count, and else all others */
 } text;
 
 static char small(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
@@ -702,6 +757,20 @@ static void even_out(text *t)
             t->v[i + 1].comma = t->v[i + 2].comma;
             take_out(t, i + 2, 1);
         }
+    for (i = 0; i + 1 < t->n; i++) { /* "flight level three five zero one zero minutes" is 350 and 10 */
+        const char *z = t->v[i].w;
+        int fl = i > 0 && strcmp(t->v[i - 1].w, "level") == 0;
+        size_t n = figures(z);
+        if (fl && t->v[i].spelled && (n == 4u || n == 5u) && z[n] == '\0' && in("minutes minute", &t->v[i + 1]) && t->n < WORDS) {
+            int j2;
+            for (j2 = t->n; j2 > i + 1; j2--)
+                t->v[j2] = t->v[j2 - 1];
+            t->n++;
+            t->v[i + 1] = t->v[i];
+            set_word(&t->v[i + 1], z + 3);
+            t->v[i].w[3] = t->v[i].as[3] = '\0';
+        }
+    }
     for (i = 0; i < t->n; i++) { /* "flight level 120", "fl 120", "point seven eight", "118 point 6" */
         int two = i + 1 < t->n && strcmp(t->v[i].w, "flight") == 0 && strcmp(t->v[i + 1].w, "level") == 0;
         if ((two || strcmp(t->v[i].w, "fl") == 0) && i + 1 + two < t->n && number_of(t->v[i + 1 + two].w) > 0) {
@@ -919,6 +988,48 @@ static int is_wind(const text *t, int i, int n)
     return 1;
 }
 
+/* ---- what is only in a clearance ---- */
+
+static const char alphabet[] = "alfa alpha bravo charlie delta echo foxtrot golf hotel india juliett juliet kilo lima mike november oscar papa quebec romeo sierra tango "
+                               "uniform victor whiskey xray x-ray yankee zulu";
+
+static int only_letters(const char *z)
+{
+    size_t i;
+    for (i = 0; letter(z[i]) || (i > 0 && strchr("'.-", z[i]) != NULL && z[i] != '\0'); i++) {
+    }
+    return i > 0 && z[i] == '\0';
+}
+
+/* So many words in letters one behind the other, up to a comma. names: and none that an instruction has */
+static int letter_words(const text *t, int i, int names)
+{
+    int n = 0;
+    while (i + n < t->n && n < 4 && !(n > 0 && t->v[i + n - 1].comma) && only_letters(t->v[i + n].w) && !(names && in(reserved, &t->v[i + n])))
+        n++;
+    return n;
+}
+
+/* "LUMIX three", "LUMI1A", "WICKEN 3 delta" */
+static int sid_words(const text *t, int i)
+{
+    const char *z = t->v[i].w;
+    size_t n = strcspn(z, "0123456789");
+    int k = 1;
+    if (n < 3u || !is_name(z, 3) || strspn(z, "abcdefghijklmnopqrstuvwxyz") != n)
+        return 0;
+    if (z[n] == '\0') { /* its number is the next word */
+        if (i + 1 >= t->n || t->v[i].comma || !digit(t->v[i + 1].w[0]))
+            return 0;
+        z = t->v[i + 1].w;
+        n = 0;
+        k = 2;
+    }
+    if (z[n + 1u] != '\0')
+        return letter(z[n + 1u]) && z[n + 2u] == '\0' ? k : 0;
+    return k + (i + k < t->n && !t->v[i + k - 1].comma && (in(alphabet, &t->v[i + k]) || (letter(t->v[i + k].w[0]) && t->v[i + k].w[1] == '\0')));
+}
+
 /* How many words from i can be a value of this kind. more: 0 the most, 1, 2.. fewer; 0: no (more) way */
 static int value_words(const text *t, int i, char kind, int more)
 {
@@ -972,6 +1083,18 @@ static int value_words(const text *t, int i, char kind, int more)
     case 'x': n = strlen(w->w) == 4u && strspn(w->w, "01234567") == 4u; break;
     case 'i': return i + more < t->n && is_news(t, i, more + 1) ? more + 1 : 0;
     case 'W': return i + more < t->n && is_wind(t, i, more + 1) ? more + 1 : 0;
+    case 'D':
+        n = letter_words(t, i, 1);
+        return n > more ? n - more : 0;
+    case 'E': /* one word alone could be a fix */
+        n = letter_words(t, i, 1);
+        n = n > 1 || strlen(w->w) > 5u ? n : 0;
+        break;
+    case 'Q': n = sid_words(t, i); break;
+    case 'H': n = figures(w->w) == 3u && w->w[0] == '1' && w->w[3] == '.'; break;
+    case 'N':
+        n = letter_words(t, i, 0);
+        return n > more ? n - more : 0;
     case 'A': n = figures(w->w) >= 2 && (v >= 0 || strchr(".z", w->w[figures(w->w)]) != NULL); break;
     default: break;
     }
@@ -1080,7 +1203,7 @@ static void match(search *s, const char *p, int i)
             in_it.from = i;
             in_it.only = 1;
             for (in_it.row = 0; in_it.row < PHRASES; in_it.row++)
-                if (phrases[in_it.row].ask == 0 && phrases[in_it.row].kind != 'N' && strstr(phrases[in_it.row].said, "<z>") == NULL) {
+                if (phrases[in_it.row].ask == 0 && phrases[in_it.row].kind != 'N' && phrases[in_it.row].kind != 'C' && strstr(phrases[in_it.row].said, "<z>") == NULL) {
                     in_it.now.nv = 0;
                     match(&in_it, phrases[in_it.row].said, i);
                 }
@@ -1124,6 +1247,8 @@ static int chain(text *t, int i)
         s.t = t;
         s.from = i;
         for (s.row = 0; s.row < PHRASES; s.row++) {
+            if ((phrases[s.row].kind == 'C') != t->cleared)
+                continue;
             s.now.nv = 0;
             match(&s, phrases[s.row].said, i);
         }
@@ -1166,7 +1291,7 @@ static void put_value(text *t, const value *v, line *o)
         s.from = v->at;
         s.only = 1;
         for (s.row = 0; s.row < PHRASES; s.row++)
-            if (phrases[s.row].ask == 0 && phrases[s.row].kind != 'N' && strstr(phrases[s.row].said, "<z>") == NULL) {
+            if (phrases[s.row].ask == 0 && phrases[s.row].kind != 'N' && phrases[s.row].kind != 'C' && strstr(phrases[s.row].said, "<z>") == NULL) {
                 s.now.nv = 0;
                 match(&s, phrases[s.row].said, v->at);
             }
@@ -1185,6 +1310,10 @@ static void put_value(text *t, const value *v, line *o)
         const word *w = &t->v[v->at + i];
         if (in("runway taxiway feet knots", w) && v->n > 1 && !(i > 0 && w->w[1] == 'e' && figures(w[-1].w) == 3u)) /* "350 feet" is no level */
             continue;
+        if (v->kind == 'Q' && i > 0 && letter(w->w[0])) { /* "alfa" */
+            put(o, w->as, 1);
+            continue;
+        }
         if (v->kind == 'U') {
             put(o, w->w[0] == 'c' ? "climb" : "descend", w->w[0] == 'c' ? 5 : 7);
             continue;
@@ -1199,7 +1328,7 @@ static void put_value(text *t, const value *v, line *o)
         else if (strchr("kujyJ", v->kind) != NULL)
             put(o, w->w, figures(w->w));
         else {
-            if (o->n > 0 && i > 0 && o->p[o->n - 1u] != ' ')
+            if (o->n > 0 && i > 0 && o->p[o->n - 1u] != ' ' && v->kind != 'Q')
                 put(o, w->tight ? "-" : " ", 1);
             put(o, w->as, strlen(w->as));
         }
@@ -1262,11 +1391,41 @@ static int together_or_not(text *t, const piece *a, const piece *b, line *o)
     return ASK_TWO;
 }
 
+/* "cleared to ... airport, ... departure, ..., squawk 4321": all of it as one `clr`. 1, or 0: it is none, but up to word *far it sounds
+ * like one (0: no). */
+static int whole_clearance(text *t, line *o, int *far)
+{
+    int i, last;
+    if (!in(CLEARED, &t->v[0]))
+        return 0;
+    t->cleared = 1;
+    t->far = 0;
+    memset(t->state, 0, sizeof t->state);
+    if (!chain(t, 0)) {
+        *far = t->n > 1 && in("to", &t->v[1]) ? t->far : 0;
+        t->cleared = 0;
+        t->far = 0;
+        memset(t->state, 0, sizeof t->state);
+        return 0;
+    }
+    put(o, "clr", 3);
+    for (last = 0; last < 2; last++) /* a route without an end behind all others */
+        for (i = 0; i < t->n; i = t->best[i].end) {
+            const char *c = phrases[t->best[i].row].command;
+            int open = strncmp(c, "rte ", 4) == 0 && strstr(c, "filed") == NULL;
+            if (c[0] == '\0' || open != last)
+                continue;
+            put(o, " ", 1);
+            put_piece(t, &t->best[i], o);
+        }
+    return 1;
+}
+
 int phrase_first(const char *p, const char *end, char *out, size_t cap, const char **next, int *ask)
 {
     text t;
     line o;
-    int i, j, k, found = SAID_NEWS;
+    int i, j, k, far = 0, found = SAID_NEWS;
     size_t n;
     memset(&t, 0, sizeof t);
     o.p = out;
@@ -1282,6 +1441,10 @@ int phrase_first(const char *p, const char *end, char *out, size_t cap, const ch
     one_way(&t);
     if (t.n == 0)
         return SAID_NOT;
+    for (i = 0; i < t.n && !in("squawk", &t.v[i]); i++) {
+    }
+    if ((i < t.n || !chain(&t, 0)) && whole_clearance(&t, &o, &far))
+        return SAID_ONE;
     while (t.n > 1 && in("now", &t.v[t.n - 1]) && !chain(&t, 0)) { /* "turn left heading 250 now" */
         t.n--;
         memset(t.state, 0, sizeof t.state);
@@ -1292,6 +1455,11 @@ int phrase_first(const char *p, const char *end, char *out, size_t cap, const ch
             memset(t.state, 0, sizeof t.state);
             if (chain(&t, 0))
                 break;
+        }
+        if (t.n <= 0 && far > 0) {
+            *next = t.v[far].from;
+            put(&o, "clr", 3);
+            return SAID_PART;
         }
         if (t.n <= 0)
             return SAID_NOT;

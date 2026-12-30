@@ -862,6 +862,9 @@ int fms_airborne(sbx_sim *s, ac *c)
     c->fms.level = c->hold_alt;
     c->fms.around = 0;
     c->nav = NAV_FMS;
+    if (c->dep_alt >= 0.0)
+        fms_over_top(s, c, c->dep_alt);
+    clr_airborne(s, c);
     return 1;
 }
 

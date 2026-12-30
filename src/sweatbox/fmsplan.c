@@ -1066,6 +1066,8 @@ int fms_via(sbx_sim *s, ac *c, int up, double alt, fms_answer *a)
     c->fms.top = top;
     c->hold_alt = end;
     c->fms.unable = 0;
+    if (up && alt >= 0.0)
+        fms_over_top(s, c, alt);
     fms_goal(s, c);
     return 0;
 }

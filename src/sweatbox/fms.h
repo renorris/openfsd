@@ -43,6 +43,7 @@ typedef struct {
     char err[300];
     char note[300];
     char joins[12];          /* the fix at which it goes on along its plan, "BANOR": of what takes it onto it. "": nothing is ahead */
+    char left[80];           /* of a whole route: the words of it that nobody knows, "" none (fms_route only) */
 } fms_answer;
 
 /* ---- what an instructor can ask for: the route ----------------------------------- */
@@ -179,6 +180,9 @@ int fms_mach(sbx_sim *s, ac *c, double mach, fms_answer *a);
 void fms_normal_speed(ac *c);                              /* the published ones and its own again */
 /* The older commands call these: `cm` and `spd` give an altitude and a speed that count from now on. */
 void fms_told_altitude(ac *c, double alt);
+/* It was told to climb via its SID to that altitude, which is above where the path of the SID ends: that end is the SID's top altitude,
+ * for which it has another one now, and no restriction. */
+void fms_over_top(sbx_sim *s, ac *c, double alt);
 int fms_on_glide(sbx_sim *s, const ac *c);                             /* on the way down the last part of its approach */
 void fms_told_and_cross(sbx_sim *s, ac *c, double alt);                /* the same, but what `cfix` said about fixes on the way counts */
 

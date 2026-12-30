@@ -1153,6 +1153,11 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     r->way = p->route_chg != 0 ? ac->way : 0;
     r->way_ft = r->way != 0 ? (uint32_t)clamp(ac->way_ft + 0.5, 1e9) : 0;
     r->way_held = r->way != 0 ? ac->way_held : 0;
+    r->clearance = ac->clearance == SBX_CLR_NEEDS_NONE ? V2_SBX_CLR_NONE : ac->clearance == SBX_CLR_WAITS ? V2_SBX_CLR_WAITS : V2_SBX_CLR_GIVEN;
+    v2s_strcpy(r->clr, sizeof r->clr, ac->clr);
+    r->atc_squawk = p->atc.squawk;
+    r->atc_temp_ft = p->atc.temp_ft;
+    r->atc_cruise_ft = p->atc.cruise_ft;
     if (p->last.have)
         v2_sbx_motion_put(r, &p->m);
     r->fms_leg = r->next_nm10 = r->next_s = -1;
@@ -1569,6 +1574,31 @@ static void amended(sb_plane *p, const v2_flight_plan *fp)
     sb_sync(p->ss);
 }
 
+/* What a controller enters about an aircraft in their own client is for the other controllers. Its operators see it as well: it
+ * is what the student means to clear it for. */
+static void entered(sb_plane *p, uint8_t op, slice value)
+{
+    char t[16];
+    const char *z = field(t, sizeof t, value);
+    int fl = low(z[0]) == 'f' && low(z[1]) == 'l', n = 0;
+    if (slice_to_int(slice_cstr(fl ? z + 2 : z), 0, 99999, &n) != 0)
+        n = 0;
+    if (op == V2_ATC_BEACON)
+        p->atc.squawk = !fl && n <= 7777 && strspn(z, "01234567") == strlen(z) ? (uint32_t)n : 0;
+    else if (op == V2_ATC_TEMP_ALT)
+        p->atc.temp_ft = (uint32_t)(fl || n < 1000 ? n * 100 : n);
+    else if (op == V2_ATC_FINAL_ALT)
+        p->atc.cruise_ft = (uint32_t)(fl || n < 1000 ? n * 100 : n);
+}
+
+void v2s_sbx_entered(v2srv *v, const v2_msg *m)
+{
+    const v2_atc_data *a = &m->u.atc_data;
+    v2s_sess *t = v2s_find(v, a->target);
+    if (t != NULL && t->virt == &plane_ops && a->argc > 0)
+        entered(t->owner, a->op, a->argv[0]);
+}
+
 static void on_message(v2s_sess *s, const v2_msg *m)
 {
     sb_plane *p = s->owner;
@@ -1643,6 +1673,7 @@ static void on_message(v2s_sess *s, const v2_msg *m)
         code[2] = (char)('0' + (c >> 3 & 7u));
         code[3] = (char)('0' + (c & 7u));
         code[4] = '\0';
+        entered(p, V2_ATC_BEACON, slice_cstr(code));
         done_to(b, &x, SB_N_SQUAWK, m->u.squawk.from, s, &who);
         x.text = code;
         notice(ss, V2_SBX_R_NOTICE, p->id, &x);

@@ -22,6 +22,7 @@
 #include "core/text.h"
 #include "sweatbox/air.h"
 #include "sweatbox/apt.h"
+#include "sweatbox/clearance.h"
 #include "sweatbox/types.h"
 
 #define SBX_STEP_MS 200u
@@ -58,6 +59,10 @@ enum { SBX_WAITS_NO = 0,
        SBX_WAITS_BEHIND,     /* it stands behind another one, and goes on when that does */
        SBX_WAITS_YOU,        /* nothing happens until the instructor gives an instruction */
        SBX_WAITS_HELD        /* it stands because it was told to hold position */ };
+
+enum { SBX_CLR_NEEDS_NONE = 0, /* it flies VFR, or in the circuit, or has landed, or took off without one */
+       SBX_CLR_WAITS,        /* it is going to leave by instruments, and has no clearance yet */
+       SBX_CLR_GIVEN };
 
 /* An aircraft as others see it. */
 typedef struct {
@@ -127,6 +132,9 @@ typedef struct {
     int cleared_land;        /* 1: `cl`, and it still comes down to that runway */
     char contact[24];        /* `contact`: who the pilot talks to now, "TOWER 118.6"; "": nobody has said */
     uint32_t contact_khz;    /* the frequency in it, 0: none */
+    /* its IFR clearance (clearance.h) */
+    int clearance;           /* SBX_CLR_NEEDS_NONE.. */
+    char clr[SBX_CLR_MAX + 1u]; /* the words of `clr`, "": none. Also in the air, until it has landed */
 } sbx_ac;
 
 /* Lines for the operators that no command asked for. */

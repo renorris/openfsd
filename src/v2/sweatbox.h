@@ -151,7 +151,17 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     uint32_t sid_top;            /* feet: where its climb on the departure in its plan ends, until it has flown that; 0: none ahead */
     uint8_t sid_top_by;          /* V2_SBX_TOP_* */
     uint32_t ias_kt;             /* indicated airspeed; 0: on the ground, or an older server */
+    uint8_t clearance;           /* V2_SBX_CLR_*: its IFR clearance */
+    char clr[320];               /* what it is cleared for, as the command `clr` takes it: "sid LUMI1A cvia 10000 sq 4321" */
+    /* what a controller entered about it last, in their own client: suggestions for the clearance; 0: nothing */
+    uint32_t atc_squawk;         /* digits as a decimal number */
+    uint32_t atc_temp_ft, atc_cruise_ft; /* temporary and final altitude */
 } v2_sbx_aircraft;
+
+enum { V2_SBX_CLR_OLD = 0,       /* an older server, which has no IFR clearances */
+       V2_SBX_CLR_NONE = 1,      /* it needs none, or none any more */
+       V2_SBX_CLR_WAITS = 2,     /* under IFR, before its departure, without one */
+       V2_SBX_CLR_GIVEN = 3      /* clr says which */ };
 
 enum { V2_SBX_TOP_NONE = 0,      /* no departure ahead, or an older server */
        V2_SBX_TOP_TOLD = 1,      /* the altitude that it was given itself */

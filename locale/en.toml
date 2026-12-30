@@ -3657,6 +3657,10 @@ procs = "The departures, arrivals and approaches of the airport, all or of one r
 # max 120
 chart = "The legs of a departure, arrival or approach, with altitudes and speeds."
 
+# SID, ALTITUDE and CODE are the parameters of the command, which has more of them. IFR: flying by instruments.
+# max 120
+clr = "Give the whole IFR clearance: clr sid lumix1a cvia 10000 sq 4321. Without anything behind it: show it."
+
 # ALTITUDE is the parameter of the command. "climb via" is a phrase of controllers.
 # max 120
 cvia = "Climb via the departure: keep all its altitudes. ALTITUDE: where the climb ends."
@@ -5189,6 +5193,131 @@ ask_one = "Only one instruction can wait. Give each one a line of its own."
 # {words}: the part of the line that is not clear
 part = "It is not clear what \"{words}\" means, so nothing of that line was done."
 
+# An IFR clearance: the command "clr", the form for it in the instructor's window, and what the pilot reads back.
+[sweatbox.clearance]
+# Altitudes and levels, as they stand in the other texts here.
+feet = "{feet:d} ft"
+level = "FL{level:03d}"
+metres = "{metres:d} m"
+# Puts the parts of a clearance one behind the other: "cleared to EGLL, LUMI1A departure". It is used again for each part.
+join = "{first}, {second}"
+
+# The clearance as the pilot reads it back, part by part. These are the words of the radio: FAA order JO 7110.65 (us) and ICAO Doc
+# 4444 (icao). In a language with phraseology of its own, use that; else leave them English.
+# {place}: an airport or a fix: EGLL, LUMIX
+say_limit = "cleared to {place}"
+# {time}: 1432, UTC
+say_further = "expect further clearance at {time:04d}"
+# {sid}: LUMI1A. {transition}: the fix where it leads to
+say_sid = "{sid} departure"
+say_sid_transition = "{sid} departure, {transition} transition"
+say_runway = "runway {runway}"
+say_vectors = "radar vectors"
+say_us_runway_heading = "fly runway heading"
+say_icao_runway_heading = "continue runway heading"
+say_heading = "fly heading {heading:03d}"
+say_heading_left = "turn left heading {heading:03d}"
+say_heading_right = "turn right heading {heading:03d}"
+say_direct = "direct {fix}"
+say_own = "own navigation"
+say_us_filed = "then as filed"
+say_icao_filed = "flight planned route"
+# {route}: LUMIX UX14 BANOR
+say_route = "via {route}"
+say_us_route_filed = "via {route}, then as filed"
+say_icao_route_filed = "via {route}, then flight planned route"
+say_via = "climb via SID"
+say_us_via_to = "climb via SID except maintain {altitude}"
+say_icao_via_to = "climb via SID to {altitude}"
+say_us_maintain = "maintain {altitude}"
+say_icao_maintain = "climb to {altitude}"
+say_unrestricted = "climb unrestricted to {altitude}"
+say_us_no_altitudes = "altitude restrictions cancelled"
+say_icao_no_altitudes = "level restrictions cancelled"
+# {fixes}: LUMIX, BANOR
+say_no_altitudes_at = "level restriction cancelled at {fixes}"
+say_no_speeds = "speed restrictions cancelled"
+say_no_speeds_at = "speed restriction cancelled at {fixes}"
+say_expect = "expect {altitude}"
+say_expect_minutes = { one = "expect {altitude} {minutes:d} minute after departure", other = "expect {altitude} {minutes:d} minutes after departure" }
+say_squawk = "squawk {code:04d}"
+# {mhz}.{khz}: 124.300
+say_us_frequency = "departure frequency {mhz:d}.{khz:03d}"
+say_icao_frequency = "when airborne contact departure on {mhz:d}.{khz:03d}"
+
+# The same in a few words, for one line in the window: "LUMI1A, via SID to 10000 ft, 4321"
+short_limit = "to {fix}"
+short_filed = "as filed"
+short_vectors = "vectors"
+short_runway_heading = "runway heading"
+short_heading = "heading {heading:03d}"
+short_direct = "direct {fix}"
+short_own = "own navigation"
+short_via = "via SID"
+short_via_to = "via SID to {altitude}"
+short_maintain = "maintain {altitude}"
+short_unrestricted = "unrestricted to {altitude}"
+
+# What was typed behind "clr" is no clearance. Nothing was changed. {word}: what was typed. What stands behind "for example" is typed
+# like that.
+bad_word = "\"{word}\" is no part of a clearance. For example: clr sid lumi1a cvia 10000 sq 4321"
+bad_twice = "\"{word}\": the clearance has this part already."
+bad_limit = "The clearance limit is an airport or a fix, for example: to lumix"
+bad_time = "The time of a further clearance is UTC with four digits, for example: efc 1432"
+bad_runway = "A departure runway is for example: rwy 28R"
+bad_sid = "A SID is written with its number, for example: sid lumi1a, or with its transition: sid lumi1a.lumix"
+bad_heading = "A heading is 0 to 360, for example: hdg 120 left"
+bad_direct = "Direct to which fix? For example: direct lumix"
+bad_altitude = "\"{word}\" is no altitude. For example: 5000, 050, FL80, 900m"
+bad_altitude_odd = "\"{word}\" is no altitude: those are in steps of 100 ft. For a squawk code, type: sq 4321"
+bad_altitude_missing = "The altitude is missing. For example: cm 5000"
+bad_fix = "\"{word}\" is no fix. For example: xalt lumix"
+bad_fixes = "Name at most {most:d} fixes, or none: then all restrictions of that kind are cancelled."
+bad_expect = "The altitude to expect is for example: expect FL350 10"
+bad_minutes = "The minutes after departure are 1 to 60, for example: expect FL350 10"
+bad_squawk = "A squawk code has four digits, each of them 0 to 7, for example: sq 4321"
+# 7500, 7600, 7700
+bad_emergency = "The code {code} is for emergencies: only a pilot sets it. Use another one."
+bad_frequency = "A frequency is 118 to 136.99 MHz, for example: freq 124.3"
+bad_route = "The route stands at the end, for example: rte lumix ux14 banor, or: rte lumix filed"
+bad_long = "The route of a clearance can have {most:d} characters. File a longer one with the flight plan."
+
+# Why an aircraft does not take a clearance: nothing of it was done. {why}: a whole sentence. In front of it, which part it is about.
+no_limit = "Clearance limit: {why}"
+no_runway = "Departure runway: {why}"
+no_departure = "Departure: {why}"
+no_route = "Route: {why}"
+no_altitude = "Altitude: {why}"
+no_squawk = "Squawk code: {why}"
+no_frequency = "Departure frequency: {why}"
+not_ifr = "It flies VFR, so it needs no IFR clearance. To file an IFR flight plan, use fp."
+none = "It has no IFR clearance yet. For example: clr sid lumi1a cvia 10000 sq 4321"
+off = "Its IFR clearance was taken back."
+# {words}: the clearance: "LUMI1A departure, climb via SID, squawk 4321"
+is = "Its IFR clearance: {words}"
+reads_back = "Reads back: {words}"
+unknown = "The navigation data does not have {words}. Correct it, or file the route with the flight plan."
+# {fix}: where the route that was given ends. {route}: the filed one
+not_filed = "{fix} is not on the filed route, which is: {route}"
+not_in_route = "{fix} is not on its route. Give it with the route, for example: rte lumix ux14 banor"
+# Both are airports. {arrival}: the destination in its flight plan
+other_destination = "Its flight plan goes to {arrival}. Give the route to {place} too."
+# {taxi}, {runway}: 28R
+other_runway = "It was told to taxi to runway {taxi}, not {runway}."
+# Nobody had named a runway. {procedure}: LUMI1A, {runway}: 28R
+runway_of_sid = "{procedure} is for runway {runway}, so it plans to depart from there."
+runway_airborne = "It has taken off already."
+heading_airborne = "It is in the air already. Give it a heading instead, for example: fh 270"
+via_what = "There is no SID in its route to climb by. Give one, or an altitude to maintain: cm 5000"
+no_restriction = "The SID has no altitude restriction at {fix}."
+no_speed_restriction = "The SID has no speed restriction at {fix}."
+further_what = "A time for a further clearance needs a limit before the destination, for example: to lumix efc 1432"
+# Said once more for each of the parts that it is about: there is no navigation data, so nothing knows the SID or the route.
+no_data = "There is no navigation data, so the SID and the route are only noted. It flies runway heading."
+code_vfr = "The code {code:04d} is for VFR flights. It is set all the same."
+code_taken = "{callsign} has the code {code:04d} too."
+
+
 # The answer when an instructor wants an aircraft to fly faster than the law allows there. One of the first five says what the
 # law is, and one of the others follows as a line of its own.
 [sweatbox.law]
@@ -5434,6 +5563,8 @@ on_course = "No vectors received. On course, joins at {fix}."
 
 # What the simulation says by itself to all who use the session. {callsign}: the aircraft.
 [sweatbox.notice]
+# A controller has changed the flight plan. The SID or the altitude that it was cleared for do not fit it.
+clearance_gone = "{callsign} needs a new IFR clearance: the one it has does not fit its new flight plan."
 # It arrived, and arrivals are deleted then (the switch "autodel").
 deleted_parked = "Deleted: it has parked at {stand}."
 deleted_far = "Deleted: it was more than 600 NM from the airport."

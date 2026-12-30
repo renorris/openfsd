@@ -1640,7 +1640,7 @@ static void test_parameters(void)
  * the table, with the same syntax, names and example, and no other. */
 static void test_docs(void)
 {
-    static char doc[60000];
+    static char doc[90000];
     FILE *f = fopen("docs/sweatbox-commands.md", "rb");
     const char *p = doc, *q;
     size_t i, k, n;

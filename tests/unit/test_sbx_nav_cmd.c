@@ -833,9 +833,13 @@ static void test_departures(void)
     T_EQ_INT(sbx_sim_fms(s, id, &f), 1);
     T_EQ_STR(f.sid_trans, "TEVKA");
     OK(id, "cvia 7000");
+    OK(id, "clr sid lumi1a.lumix cvia 8000 sq 4321"); /* test_sbx_clearance.c has more of it */
+    OK(id, "clearance cm a050");
+    NO(id, "clr sid nowhere", "");
     NO(id, "dvia", TE(sweatbox_refused_not_airborne));
     NO(id, "sid", "");
     NO(id, "sid nowhere", "");
+    OK(id, "clr off");
     OK(id, "fp b738 340 xxdb dct kugan eidw");
     NO(id, "cvia", TE(sweatbox_navcmd_no_sid));
     NO(id, "rejoin", TE(sweatbox_refused_not_airborne));

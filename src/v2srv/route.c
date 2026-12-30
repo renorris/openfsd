@@ -1039,8 +1039,8 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, TL(s->lang, server_v2_error_controllers_only));
             break;
         }
-        if (fix_from(s, &m.u.atc_data.from, m.type))
-            (void)route_dest(s, &m.u.atc_data.to, &m);
+        if (fix_from(s, &m.u.atc_data.from, m.type) && route_dest(s, &m.u.atc_data.to, &m) == 0)
+            v2s_sbx_entered(v, &m);
         break;
     case V2_MSG_FLIGHT_PLAN: on_flight_plan(s, &m); break;
     case V2_MSG_FLIGHT_PLAN_QUERY: on_fp_query(s, &m); break;

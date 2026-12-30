@@ -532,6 +532,8 @@ int v2s_sbx_piece(const v2s_sess *s, const v2_msg *m);
 /* Text on frequencies, from a client of either protocol: 1 if it was a
  * command, and nobody else is to get it. Queues only. */
 int v2s_sbx_radio(v2srv *v, uint64_t from, const uint32_t *khz, size_t n, slice text);
+/* A controller of either protocol told the others something about an aircraft (ATC_DATA). */
+void v2s_sbx_entered(v2srv *v, const v2_msg *m);
 /* Someone looks for this callsign, or writes to it (text, may be empty) and
  * nobody has it. The desk of a sweatbox that is off comes for an
  * administrator. 1: it was for the desk. Queues only. */

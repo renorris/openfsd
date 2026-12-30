@@ -24,7 +24,7 @@ static const sb_hint_row rows[] = {
     {"delete remove kill despawn erase", "del", TR(server_sweatbox_hint_delete)},
     {"new create spawn insert", "add", TR(server_sweatbox_hint_add)},
     {"takeoff departure cleared", "cto", TR(server_sweatbox_hint_takeoff)},
-    {"clear clearance", "app", TR(server_sweatbox_hint_clear)},
+    {"clear", "app", TR(server_sweatbox_hint_clear)},
     {"landing", "app", TR(server_sweatbox_hint_land)},
     {"lineup line", "pos", TR(server_sweatbox_hint_line_up)},
     {"goaround go-around abort", "ga", TR(server_sweatbox_hint_go_around)},

@@ -661,6 +661,9 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_str(f, "expects", c->expects, sizeof c->expects);
     f_str(f, "contact", c->pub.contact, sizeof c->pub.contact);
     f_u32(f, "contact.khz", &c->pub.contact_khz, 200000u);
+    f_str(f, "clr", c->pub.clr, sizeof c->pub.clr);
+    if (f->out == NULL)
+        clr_loaded(c);
     f_dbl(f, "dep.alt", &c->dep_alt, -5000.0, 100000.0);
     f_int(f, "exit", &c->exit_side, SBX_TURNOFF_NONE, SBX_TURNOFF_RIGHT);
     c->exit_to++; /* 0, or not there: none */

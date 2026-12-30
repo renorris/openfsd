@@ -888,6 +888,7 @@ static fplan *plan_of(sbx_sim *s, const ac *c, const char *route, const char *de
         (void)no_room(s, &d, a);
         return NULL;
     }
+    copy_str(a->left, sizeof a->left, r.left);
     if (r.left[0] != '\0')
         fms_note(a, TL(l, sweatbox_fms_left_out), r.left);
     return p;
@@ -983,6 +984,7 @@ int fms_route(sbx_sim *s, ac *c, const char *route, const char *dep, const char 
 {
     fplan *p;
     int filed = c->fms.filed;
+    a->left[0] = '\0';
     if (fms_has_data(s, a) != 0)
         return -1;
     if (!c->pub.on_ground && fms_flying(s, c, a) != 0)
