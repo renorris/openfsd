@@ -860,7 +860,7 @@ static void fuzz_link(const char *data, size_t n)
         CHECK(r == -1 && jl.port == 0 && jl.host[0] == '\0');
     } else {
         g_accept[T_LINK]++;
-        CHECK(jl.port > 0 && strlen(jl.host) > 0 && strlen(jl.host) <= JOINLINK_HOST_MAX);
+        CHECK(strlen(jl.host) > 0 && strlen(jl.host) <= JOINLINK_HOST_MAX); /* port 0: it has none */
         m = joinlink_format(text, sizeof text, jl.host, jl.port, jl.pub);
         CHECK(m > 0 && (size_t)m <= JOINLINK_MAX && (size_t)m <= n);
         CHECK(joinlink_parse(slice_make(text, (size_t)m), &back) == 0);
@@ -2863,7 +2863,7 @@ static void raft_seeds(void)
 
 /* ---- v2 transport ------------------------------------------------------------ */
 
-static const tp_addr FZ_SRV = {4, {10, 0, 0, 1}, 1, 0}, FZ_CLI = {4, {10, 0, 0, 2}, 2, 0};
+static const tp_addr FZ_SRV = {4, {10, 0, 0, 1}, 1, 0, 0}, FZ_CLI = {4, {10, 0, 0, 2}, 2, 0, 0};
 static tp_endpoint *g_fsrv, *g_fcli;
 static tp_conn *g_fconn[2]; /* [0] server side, [1] client side */
 static uint64_t g_fnow, g_frng = 1;
@@ -3025,7 +3025,10 @@ static void fuzz_v2packet(const char *data, size_t n)
     int guard = 0, rc;
     if (v2_parse_header(p, n, &h) == 0) {
         g_accept[T_V2PKT]++;
-        CHECK(v2_peek_dcid(p, n, &dcid) == 0 && dcid == h.dcid);
+        if (h.type == V2_PKT_UNKNOWN) /* the connection it names is the other side's: it is for nobody by that */
+            CHECK(v2_peek_dcid(p, n, &dcid) == -1);
+        else
+            CHECK(v2_peek_dcid(p, n, &dcid) == 0 && dcid == h.dcid);
         CHECK(h.token_len <= V2_MAX_TOKEN && h.nversions <= V2_MAX_VERSIONS);
         if (h.type == V2_PKT_SHORT)
             CHECK(h.pn_len >= 1 && h.pn_len <= 4 && h.header_len + V2_TAG_LEN < n);
