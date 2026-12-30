@@ -809,6 +809,23 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
     return done;
 }
 
+static long send_plain(udp_sock *u, const udp_msg *m)
+{
+    struct sockaddr_storage ss;
+    struct msghdr h;
+    struct iovec iov;
+    udp_cbuf cb;
+    memset(&h, 0, sizeof h);
+    iov.iov_base = m->buf;
+    iov.iov_len = m->len;
+    h.msg_name = &ss;
+    h.msg_namelen = to_sockaddr(u, &m->addr, &ss);
+    h.msg_iov = &iov;
+    h.msg_iovlen = 1;
+    add_local(u, &m->addr, &h, &cb);
+    return (long)sendmsg(u->fd, &h, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
 static int kernel_send_batch(udp_sock *u, const udp_msg *m, int n)
 {
     struct mmsghdr mh[UDP_BATCH];
@@ -862,6 +879,21 @@ static int kernel_send_batch(udp_sock *u, const udp_msg *m, int n)
             continue;
         if (sent < 0 && WOULD_BLOCK(errno))
             return done;
+        if (sent < 0 && runs[0] > 1 && errno == EINVAL && m[done].addr.local != 0) {
+            /* Either the kernel refuses the offload, or this host does not
+             * have the address any more from which the peer expects the answer.
+             * One datagram without the offload tells. */
+            if (send_plain(u, &m[done]) < 0) {
+                if (WOULD_BLOCK(errno))
+                    return done;
+                done += runs[0];
+                continue;
+            }
+            done++;
+            log_debug(TE(common_net_log_no_segmentation), EINVAL);
+            u->feat &= ~UDP_FEAT_GSO;
+            continue;
+        }
         if (sent < 0 && runs[0] > 1 && (errno == EIO || errno == EINVAL || errno == ENOPROTOOPT ||
                                         errno == EOPNOTSUPP || errno == ENOTSUP)) {
             /* The kernel or device refuses segmentation offload (EIO: no
