@@ -2353,9 +2353,14 @@ int v2srv_atc_of(v2srv *v, uint64_t id, uint8_t *facility, uint32_t *range_nm, u
 
 void v2srv_open(v2srv *v, slice killed)
 {
+    v2s_sess *s;
     v->cfg.hold = 0;
-    if (v2s_killed_read(v, killed) > 0)
-        v2s_killed_save(v);
+    if (v2s_killed_read(v, killed) == 0)
+        return;
+    v2s_killed_save(v);
+    for (s = v->all; s; s = s->all_next) /* closing only marks them */
+        if (s->state == VS_ONLINE && s->conn != NULL && v2s_was_killed(v, s->id))
+            (void)v2srv_kick(v, s->id, "");
 }
 
 void v2srv_save(v2srv *v) { v2s_sbx_put_away(v); }

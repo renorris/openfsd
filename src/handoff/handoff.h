@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/buf.h"
 #include "core/slice.h"
 #include "core/text.h"
 #include "crypto/noise.h"
@@ -51,13 +52,21 @@ void handoff_giver_step(handoff_giver *g, long long now_ms);
 /* How long the loop may wait, at most `wait`: that, unless something is going
  * on (then a few ms). */
 int handoff_giver_wait_ms(const handoff_giver *g, int wait);
+/* 1: it is decided, and the other one has not heard it yet: this server says
+ * from now on that it is not ready. */
+int handoff_giver_committed(const handoff_giver *g);
 /* 1: the other one is the server now, and the clients know. This one should
  * end soon, and then redirect (handoff_redirect_main). */
 int handoff_giver_moved(const handoff_giver *g);
+/* 1: the other one has heard everything. */
+int handoff_giver_settled(const handoff_giver *g);
 /* This server ends: no handoff begins any more, and one that is not decided
  * yet is called off. Whoever waits for the store can go on when it returns. */
 void handoff_giver_stop(handoff_giver *g);
-/* Before v2srv_stop: what is not decided yet is called off. NULL: nothing. */
+/* Before v2srv_stop: what is not decided yet is called off, and the
+ * connections are closed. NULL: nothing. */
+void handoff_giver_close(handoff_giver *g);
+/* After v2srv_stop, which can still call the hooks. NULL: nothing. */
 void handoff_giver_free(handoff_giver *g);
 
 /* ---- the server that takes over ---- */
@@ -74,17 +83,21 @@ typedef struct handoff_taker handoff_taker;
 /* Whether `as` is an address that clients can be sent to: 1 or 0. */
 int handoff_address_ok(const char *as);
 /* A thread of its own does the talking. NULL (logged): not with this
- * database, or no memory. *done: nothing to do, this server took over
- * earlier (then NULL too). */
+ * database, or no memory. *done, then NULL too: nothing to take over. TAKEN:
+ * this server did so earlier, and is the one. MOVED: it did, and has handed
+ * over since (as handoff_check says 1). */
+enum { HANDOFF_TAKEN = 1, HANDOFF_MOVED };
 handoff_taker *handoff_taker_new(const handoff_taker_config *cfg, int *done);
 /* Waits until the database is there, and nobody has opened it yet. 0; -1: it
  * will not come (logged), or *stop. */
 int handoff_taker_fetch(handoff_taker *t, volatile sig_atomic_t *stop);
 /* The server runs on it, with v2srv_config.hold. */
 void handoff_taker_ready(handoff_taker *t);
-/* Each turn of the loop. 1, once: this is the server now; *killed (until
- * _free) is for v2srv_open, then call handoff_taker_opened. -1: the other one
- * went on: stop, and begin anew with a new taker. 0: neither, yet. */
+/* Each turn of the loop. 1, once: this is the server now; *killed (until the
+ * next call) is for v2srv_open, then call handoff_taker_opened. 2, after that:
+ * the other one threw out somebody whom it had sent here; *killed is for
+ * v2srv_open again. -1: the other one went on: stop, and begin anew with a new
+ * taker. 0: nothing. */
 int handoff_taker_poll(handoff_taker *t, slice *killed);
 void handoff_taker_opened(handoff_taker *t);
 int handoff_taker_wait_ms(const handoff_taker *t, int wait);
@@ -94,9 +107,16 @@ void handoff_taker_free(handoff_taker *t);
 
 /* ---- afterwards ---- */
 
-/* 1: this database was handed over, and its server only redirects; 0: no;
- * -1: nobody can tell (logged). */
-int handoff_was_moved(const char *db_path);
+/* Whether a server may serve from this database, before it is opened and
+ * whatever kind of server it is. 0: yes. 1: it was handed over, and its server
+ * only redirects. -1 (logged): it is a copy of which nobody knows yet whether
+ * it counts, or nobody can tell. */
+int handoff_check(const char *db_path);
+/* The sessions that were thrown out before this server took over, if it did:
+ * for v2srv_open, at every start. It may have ended before its store had them. */
+void handoff_killed(const char *db_path, buf *out);
+/* 1 was the answer, and this kind of server cannot redirect: says so. */
+void handoff_cannot_redirect(const char *db_path);
 /* Until *stop. 0, or 1 (logged). */
 int handoff_redirect_main(const char *db_path, const char *listen, const noise_keypair *key, unsigned edge_id,
                           volatile sig_atomic_t *stop);

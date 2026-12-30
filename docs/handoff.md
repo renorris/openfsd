@@ -45,7 +45,11 @@ openfsd --db /var/lib/openfsd/openfsd.db --handoff on \
 
 That is all. The new server logs `handoff: this is the server now`, its `/readyz` answers 200, and the old one logs
 `handoff: this server was handed over`. Then point the DNS name of the join link at the new address. Both options can
-stay: once it has taken over, the server knows, and starts as usual.
+stay: once it has taken over, the server knows, and starts as usual. When it has handed over itself later, it only sends
+clients on, and does not take the server back because of an option that is still there.
+
+Until it is the server, the new one answers nobody: no client can log in, `/readyz` says 503, and its website and API
+refuse every change with 503.
 
 **Leave the old server running until the DNS change is everywhere**, for the time to live (TTL) of the record and a few
 minutes more. It has no doors and no website any more, but whoever still comes to the old address is sent on.
@@ -77,7 +81,8 @@ and all clients. The key alone is enough to pose as the server in any case, so k
    serves this database again, also after a crash.
 6. The new server opens. The old one tells its clients where to go, with the message that networks of
    several servers use ([`EDGE_LIST`](protocol-v2.md#0x0a-edge_list)), and after three seconds closes the connections
-   that are left. Whoever was thrown out in the last minutes stays out: that list goes over as well.
+   that are left. Whoever was thrown out in the last minutes stays out, also if that happens in these three seconds: the
+   list goes over as well.
 
 ## When something goes wrong
 
@@ -91,17 +96,29 @@ when it starts.
 |---|---|
 | `handoff: cannot take over from …: …` | It says why: `--handoff` is off there, that server is of a kind that cannot, or it is newer than this one |
 | It stays at `connecting to …` | The address, the firewall (UDP), or another key: a server does not answer a client that has the wrong key for it |
-| `there is a database at … already` | This machine has a database of its own, which is not overwritten. Move it away |
-| The old machine is gone for good in the middle of it, and the new one keeps asking | If `openfsd.db` is there, it is the whole database, as it was at step 4. Delete `openfsd.db.handoff` and start without `--take-over` |
+| `there is a database at … already` | If it is this server's own database, start without `--take-over`. If not, move it away, together with the files beside it that have its name and `-wal` or `-journal` at the end: they can hold its last changes |
+| `…-wal is still here from an earlier database` | The database was moved away without this file. Put it where the database is now |
+| `this server already took over from …` | `--take-over` names another address than it did when the server took over. Its database is the current one: leave it where it is, and take the option out |
+| `it is not known here whether that server has handed over` | The server was started without `--take-over` while the copy was still waiting for the decision. Start it with that option again |
+| `this server was about to take over from …` | The same, and there is no copy yet |
+| `the database … was handed over to the server at …` | It was started as another kind of server (a role, a cluster, edge keys, v2 off). This database is not the server's any more |
+| `could not read ….handoff` | The file is damaged. Find out which of the two servers has the newest accounts, and that no other one runs with them. Then delete the file on that machine, and start it without `--take-over` |
+| The old machine is gone for good in the middle of it, and the new one keeps asking | If `openfsd.db` is there, it is the whole database, at least as it was at step 4. Delete `openfsd.db.handoff` and start without `--take-over` |
 
 ### Going back
 
 Move the server again, the other way: start openfsd on the first machine with `--take-over` and the second one's
 address. The database that is still there from before is kept as `openfsd.db.moved`.
 
-To use the old copy instead, without what was written since: stop the new server, delete `openfsd.db.handoff` beside
-the old database, and start the old server. **Never do that while the new one runs**: then there are two servers, each
-with half of the changes.
+To move it to a machine that has been the new one before, and still has the same `--take-over`, first move its
+`openfsd.db` and `openfsd.db.handoff` away. Otherwise it only sends clients on, as it did.
+
+To use the old copy instead, without what was written since:
+
+1. Stop the new server. **Never have both running**: then there are two servers, each with half of the changes.
+2. On the old machine, look for the database. If there is no `openfsd.db`, it is `openfsd.db.moved`: give it its name
+   back, and the same to `openfsd.db.moved-wal` and `openfsd.db.moved-journal`, if they are there.
+3. Delete `openfsd.db.handoff`, and start the old server without `--take-over`.
 
 ## Files
 
@@ -112,13 +129,13 @@ Beside the database, with its name in front:
 | `.handoff` | what became of a handoff: handed over (and to where), waiting for the decision, or taken over |
 | `.incoming` | the copy, while it comes in |
 | `.handoff-1`, `.handoff-2` | copies that the old server makes to send them; gone afterwards |
-| `.moved` | the database of a server that handed over once and took over again |
+| `.moved` | the database of a server that handed over once and took over again, or tried to |
 
 The old server needs free space for two copies of its database.
 
 ## Tests
 
 `make handoff-check` runs the drill (`tests/handoff/drill.py`): servers that move while accounts are created without a
-pause, where either server or both are killed at random moments. Every confirmed account must be on the new server,
-and the two may never be ready at the same time. The unit tests (`handoff`) move clients between two servers on real
+pause, where either server or both are killed at random moments, and servers that move back. Every confirmed account must
+be on the server in the end, and the two may never be ready at the same time. The unit tests (`handoff`) move clients between two servers on real
 sockets, with IPv4 and IPv6, and go through every way in which it can fail.

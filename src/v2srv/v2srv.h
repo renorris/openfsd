@@ -604,8 +604,11 @@ int v2srv_split_listen(const char *listen, char *host, size_t cap, uint16_t *por
 
 /* A server that takes over starts with cfg.hold: nobody can connect, and
  * clients that try are not answered, so they try again. open: they can now.
- * killed: the list of the server before (v2srv_killed_list there). */
+ * killed: the list of the server before (v2srv_killed_list there). Again, if
+ * that list has grown: who is on it and came here already is thrown out. */
 void v2srv_open(v2srv *v, slice killed);
+/* How many sessions were killed here: another number, another list. */
+uint32_t v2srv_kills(const v2srv *v);
 /* The sessions that were killed, as text, the newest that fit into max bytes. */
 void v2srv_killed_list(const v2srv *v, buf *out, size_t max);
 /* Writes what is only in memory (the sweatbox's sessions) to the store, while

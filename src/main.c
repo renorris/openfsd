@@ -577,7 +577,10 @@ typedef struct {
     handoff_giver *giver;
     handoff_taker *taker;
     long long leave_at;
+    int committed;
     int moved, again;            /* why the server ends: it is elsewhere now; it was not its turn after all */
+    int file;                    /* the store is a SQLite file, whoever serves from it */
+    store *db;                   /* on hold until this is the server */
 } handing;
 
 /* Where clients reach this server, if --take-over-as does not say. */
@@ -604,16 +607,19 @@ static int handing_begin(handing *h, const char *db_path, const char *v2_listen,
         log_error(TE(server_handoff_log_bad_option), h->opt);
         return -1;
     }
-    if (!h->can) {
-        if (h->from[0] == '\0' && strcmp(h->opt, "on") != 0)
-            return 0;
+    if (!h->can && (h->from[0] != '\0' || strcmp(h->opt, "on") == 0)) {
         log_error(TE(server_handoff_log_needs));
         return -1;
     }
     if (h->from[0] == '\0') {
-        moved = handoff_was_moved(db_path);
-        if (moved == 1)
-            h->moved = 1;
+        /* Also for a server that cannot hand over: it must not serve from a
+         * database that belongs to another one now. */
+        moved = h->file ? handoff_check(db_path) : 0;
+        if (moved == 1 && !h->can) {
+            handoff_cannot_redirect(db_path);
+            return -1;
+        }
+        h->moved = moved == 1;
         return moved;
     }
     own_address(h, v2_host, v2_listen);
@@ -629,8 +635,9 @@ static int handing_begin(handing *h, const char *db_path, const char *v2_listen,
     tc.as = h->as;
     h->taker = handoff_taker_new(&tc, &done);
     crypto_wipe_mem(&tc.key, sizeof tc.key);
+    h->moved = done == HANDOFF_MOVED;
     if (h->taker == NULL)
-        return done ? 0 : -1;
+        return h->moved ? 1 : done == HANDOFF_TAKEN ? 0 : -1;
     svc_ready(T(server_cli_service_taking_over));
     return handoff_taker_fetch(h->taker, &stop_requested);
 }
@@ -643,20 +650,27 @@ static int handing_turn(handing *h, v2srv *v2, fsd_server *fsd, health *hl, long
     if (h->giver != NULL && stop_requested && h->leave_at == 0)
         handoff_giver_stop(h->giver);
     handoff_giver_step(h->giver, now);
+    if (handoff_giver_committed(h->giver) && !h->committed) {
+        h->committed = 1;
+        health_set_draining(hl, 1); /* before what the step had to say goes out */
+    }
     if (handoff_giver_moved(h->giver)) {
         if (h->leave_at == 0) {
             h->leave_at = now + LEAVE_MS;
-            health_set_draining(hl, 1);
             fsd_drain(fsd, TR(server_notice_moved));
         }
-        h->moved = (v2srv_clients(v2) == 0 && fsd_connections(fsd) == 0) || now >= h->leave_at;
+        h->moved = (v2srv_clients(v2) == 0 && fsd_connections(fsd) == 0 && handoff_giver_settled(h->giver)) ||
+                   now >= h->leave_at;
         return h->moved;
     }
     r = handoff_taker_poll(h->taker, &killed);
-    if (r > 0) {
+    if (r == 1) {
+        store_unhold(h->db);
         v2srv_open(v2, killed);
         fsd_set_login_shed(fsd, 0);
         handoff_taker_opened(h->taker);
+    } else if (r == 2) {
+        v2srv_open(v2, killed);
     }
     h->again = r < 0;
     return h->again;
@@ -1341,6 +1355,7 @@ static int server_main(int argc, char **argv)
 
     ho.can = ro.role == ROLE_ALL && ro.edge_keys[0] == '\0' && !cluster_enabled(&cf) && !store_spec_is_pg(db_path) &&
              strcmp(db_path, ":memory:") != 0 && v2_listen[0] && strcmp(v2_listen, "off") != 0;
+    ho.file = !cluster_enabled(&cf) && !store_spec_is_pg(db_path) && strcmp(db_path, ":memory:") != 0;
     if ((i = handing_begin(&ho, db_path, v2_listen, v2_host, v2_key_opt)) != 0) {
         rc = i > 0 ? 0 : stop_requested ? 0 : 1;
         goto out;
@@ -1375,8 +1390,9 @@ static int server_main(int argc, char **argv)
         so.pool = n_workers + 2; /* every worker, plus startup */
         d = store_open_ex(&so);
     }
-    if (d == NULL)
+    if (d == NULL || (ho.taker != NULL && store_freeze_prepare(d) != 0))
         goto out;
+    ho.db = d;
     log_info(TE(server_log_store), store_backend(d));
     st = settings_load(d);
     if (st == NULL || bootstrap_admin(d) != 0)
@@ -1675,6 +1691,13 @@ static int server_main(int argc, char **argv)
             goto out;
         if (ho.giver != NULL)
             handoff_giver_attach(ho.giver, v2);
+        if (ho.file && ho.taker == NULL) {
+            buf killed;
+            buf_init(&killed, 1u << 16);
+            handoff_killed(db_path, &killed);
+            v2srv_open(v2, buf_slice(&killed));
+            buf_free(&killed);
+        }
         if (ho.taker != NULL)
             fsd_set_login_shed(fsd, 1);
         /* The join link is what users paste into their client: always shown. */
@@ -1729,6 +1752,10 @@ static int server_main(int argc, char **argv)
         log_info(TE(server_log_backups), interval_s, backup_dir, keep);
     }
 
+    /* What this server writes to begin with is written. Until it is the server,
+     * the website must not confirm anything: it would be lost with this copy. */
+    if (ho.taker != NULL && store_hold(d) != 0)
+        goto out;
     if (http_addr[0]) {
         web_deps deps;
         http_config hc;
@@ -1879,8 +1906,9 @@ out:
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
-    handoff_giver_free(ho.giver); /* and so does this one's */
+    handoff_giver_close(ho.giver); /* and so do this one's */
     v2srv_stop(v2); /* after the workers: their completions may still use it */
+    handoff_giver_free(ho.giver);
     roles_free(rl);
     health_free(hl);
     backup_free(bk);

@@ -898,7 +898,7 @@ clients_sent = "handoff: clients sent to {to}: {count:lu}"
 handed_over = "handoff: handed over to {to}; the database accepted no changes for {ms:lld} ms"
 came_to_nothing = "handoff: {to} did not take over; this server goes on"
 came_to_nothing_frozen = "handoff: {to} did not take over; this server goes on; the database accepted no changes for {ms:lld} ms"
-state_unreadable = "handoff: could not read {path}, which says whether this database still belongs to this server"
+state_unreadable = "handoff: could not read {path}, which says whether this database still belongs to this server. If no other server runs with its data, delete that file"
 state_not_written = "handoff: could not write {path}"
 cannot_write = "handoff: could not write {path}"
 bad_copy = "handoff: the copy of the database is not the same as the original; it starts over"
@@ -910,7 +910,23 @@ needs = "handoff: --handoff on and --take-over are only for a server that runs a
 needs_key = "handoff: --take-over needs the v2 key of the server that runs now, and there is no {path}"
 bad_from = "handoff: --take-over needs HOST:PORT, the v2 address of the server that runs now, not \"{text}\""
 bad_as = "handoff: --take-over-as needs the address and port where clients reach this server, such as 203.0.113.7:6810 or [2001:db8::7]:6810, or one of each with a comma between them, not \"{text}\""
-database_there = "handoff: there is a database at {path} already; to take over, start without one"
+database_there = "handoff: there is a database at {path} already. If it is this server's own, start without --take-over; to take over another server's, move it away"
+
+# {path}: a file with changes that SQLite has not put into the database yet (-wal, -journal).
+left_over = "handoff: {path} is still here from an earlier database, and can hold changes of it; to take over, move it away too"
+
+# {path}: the database. {from}, {again}: the address that --take-over had, twice the same. {file}: {path} again.
+undecided = "handoff: the database {path} is a copy from the server at {from}, and it is not known here whether that server has handed over; start with --take-over {again} to ask it. If it is gone for good, delete {file}.handoff"
+
+# {from}, {again}: the address that --take-over had, twice the same. {file}: the database, which is not there.
+unfinished = "handoff: this server was about to take over from {from} and has no database yet; start with --take-over {again} to go on. To start with an empty database instead, delete {file}.handoff"
+
+# {from}: the address that --take-over had. {path}: the database.
+is_the_server = "handoff: this server already took over from {from}, and {path} is its database now. Start without --take-over, or with the address it had"
+
+# {path}, {file}: the database, twice the same.
+not_again = "handoff: this server took over from {from} earlier, and has handed over to {to} since; it only sends clients on. To take over again, first move {path} and {file}.handoff away"
+belongs_elsewhere = "handoff: the database {path} was handed over to the server at {to}. This server may not use it any more. It could send clients on, but only with v2 on, and without a cluster, a role or edge keys"
 moved_elsewhere = "handoff: the server at {from} has already handed over to {to}"
 not_from = "handoff: cannot take over from {from}: {why}"
 once_more = "handoff: the server at {from} goes on for now; trying again"
@@ -1354,6 +1370,7 @@ image_not_migrated = "db: cannot move the cluster's copy of the database to this
 # Shown on the website in place of an answer, for the few seconds until it is reached on the other machine.
 [server.store]
 moved_away = "This server has moved to another machine. Please try again in a moment."
+held = "This server is about to take the place of another one. Please try again in a moment."
 
 [server.store.log]
 none_given = "store: no database is set; use --db PATH"

@@ -312,6 +312,7 @@ struct v2srv {
      * refused until the last of them has expired (until, Unix s). */
     struct { uint64_t id; long long until; } *killed;
     size_t nkilled, capkilled;
+    uint32_t kills; /* added here, ever */
     int killed_saving, killed_dirty; /* killed.c: the list goes to the store */
     v2s_addr *addrs;
     size_t naddrs, capaddrs;

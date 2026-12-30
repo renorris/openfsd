@@ -82,7 +82,7 @@ const size_t store_n_tables = sizeof store_tables / sizeof store_tables[0];
 
 /* ---- handing the store over ---- */
 
-enum { GATE_OPEN = 0, GATE_FROZEN, GATE_GONE };
+enum { GATE_OPEN = 0, GATE_FROZEN, GATE_GONE, GATE_HELD };
 
 struct store_gate {
     mutex_t mu;
@@ -150,6 +150,20 @@ int store_freeze(store *s)
     return 0;
 }
 
+int store_hold(store *s)
+{
+    struct store_gate *g = s->gate;
+    int ok;
+    if (g == NULL)
+        return -1;
+    mutex_lock(&g->mu);
+    ok = g->state == GATE_OPEN;
+    if (ok)
+        g->state = GATE_HELD;
+    mutex_unlock(&g->mu);
+    return ok ? 0 : -1;
+}
+
 static void unfreeze(store *s, int state)
 {
     struct store_gate *g = s->gate;
@@ -166,16 +180,27 @@ static void unfreeze(store *s, int state)
 void store_thaw(store *s) { unfreeze(s, GATE_OPEN); }
 void store_moved_away(store *s) { unfreeze(s, GATE_GONE); }
 
-static int moved_away(store *s)
+void store_unhold(store *s)
 {
     struct store_gate *g = s->gate;
-    int gone;
     if (g == NULL)
-        return 0;
+        return;
     mutex_lock(&g->mu);
-    gone = g->state == GATE_GONE;
+    if (g->state == GATE_HELD)
+        g->state = GATE_OPEN;
     mutex_unlock(&g->mu);
-    return gone;
+}
+
+static int gate_state(store *s)
+{
+    struct store_gate *g = s->gate;
+    int state;
+    if (g == NULL)
+        return GATE_OPEN;
+    mutex_lock(&g->mu);
+    state = g->state;
+    mutex_unlock(&g->mu);
+    return state;
 }
 
 /* ---- opening ---- */
@@ -242,8 +267,11 @@ int store_ping(store *s) { return s->ops->ping(s); }
 
 const char *store_unavailable(store *s)
 {
-    if (s != NULL && moved_away(s))
+    int state = s != NULL ? gate_state(s) : GATE_OPEN;
+    if (state == GATE_GONE)
         return TE(server_store_moved_away);
+    if (state == GATE_HELD)
+        return TE(server_store_held);
     return s && s->ops->unavailable ? s->ops->unavailable(s) : NULL;
 }
 

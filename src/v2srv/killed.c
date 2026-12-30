@@ -134,9 +134,12 @@ int v2s_killed_add(v2srv *v, uint64_t id)
     if (v2s_was_killed(v, id) ||
         !add(v, id, v2s_unix_ms(v) / 1000 + (long long)v->cfg.resume_lifetime_s + V2S_TOKEN_REFRESH_MS / 1000 + 60))
         return 0;
+    v->kills++;
     v2s_killed_save(v);
     return 1;
 }
+
+uint32_t v2srv_kills(const v2srv *v) { return v->kills; }
 
 /* What comes before the next c, which goes too. */
 static slice take(slice *rest, char c)

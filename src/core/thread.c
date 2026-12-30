@@ -147,6 +147,10 @@ int file_replace(const char *from, const char *to)
     return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
 }
 
+int file_erase(const char *path) { return remove(path) == 0 || errno == ENOENT ? 0 : -1; }
+
+int file_seek(FILE *f, uint64_t at) { return at <= INT64_MAX && _fseeki64(f, (__int64)at, SEEK_SET) == 0 ? 0 : -1; }
+
 void thread_sleep_ms(unsigned ms) { Sleep(ms); }
 
 #else
@@ -217,14 +221,13 @@ int file_sync(FILE *f)
     return fsync(fileno(f)) == 0 ? 0 : -1;
 }
 
-int file_replace(const char *from, const char *to)
+/* What changed in the folder that `path` is in, onto the disk. */
+static int sync_folder(const char *path)
 {
     char dir[1024];
-    const char *slash = strrchr(to, '/');
-    size_t n = slash ? (size_t)(slash - to) : 0;
+    const char *slash = strrchr(path, '/');
+    size_t n = slash ? (size_t)(slash - path) : 0;
     int fd, rc;
-    if (rename(from, to) != 0)
-        return -1;
     if (slash == NULL) {
         dir[0] = '.';
         n = 1;
@@ -234,7 +237,7 @@ int file_replace(const char *from, const char *to)
     } else if (n >= sizeof dir) {
         return -1;
     } else {
-        memcpy(dir, to, n);
+        memcpy(dir, path, n);
     }
     dir[n] = '\0';
     fd = open(dir, O_RDONLY);
@@ -243,6 +246,21 @@ int file_replace(const char *from, const char *to)
     rc = fsync(fd);
     close(fd);
     return rc == 0 ? 0 : -1;
+}
+
+int file_replace(const char *from, const char *to) { return rename(from, to) == 0 ? sync_folder(to) : -1; }
+
+int file_erase(const char *path)
+{
+    if (remove(path) == 0)
+        return sync_folder(path);
+    return errno == ENOENT ? 0 : -1;
+}
+
+int file_seek(FILE *f, uint64_t at)
+{
+    off_t to = (off_t)at;
+    return to >= 0 && (uint64_t)to == at && fseeko(f, to, SEEK_SET) == 0 ? 0 : -1;
 }
 
 void thread_sleep_ms(unsigned ms)

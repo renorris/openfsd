@@ -99,7 +99,13 @@ const char *store_unavailable(store *s);
  * writes wait from now on, and none is under way when it returns; reads go
  * on. 0, or -1 (not prepared, or frozen already). Whoever froze it must soon
  * call one of the others, also when the program ends: thaw, and the writes go
- * on; moved_away, and they fail, those that waited too, for good. */
+ * on; moved_away, and they fail, those that waited too, for good.
+ *
+ * hold: this server is not the one that serves yet. Every write that begins
+ * now fails at once, until unhold, and it cannot be frozen. 0, or -1 as for
+ * freeze. */
+int store_hold(store *s);
+void store_unhold(store *s);
 int store_freeze_prepare(store *s);
 int store_freeze(store *s);
 void store_thaw(store *s);

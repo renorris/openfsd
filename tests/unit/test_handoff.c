@@ -22,9 +22,17 @@
 #include "net/loop.h"
 #include "net/workers.h"
 #include "suites.h"
+#include "text/server.h"
 #include "transport/driver.h"
 #include "v2srv/v2srv.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+
+#ifdef _WIN32
+#include <direct.h>
+#define rmdir _rmdir
+#else
+#include <unistd.h>
+#endif
 
 #define DIR "build/handoff-test"
 
@@ -163,17 +171,19 @@ static void test_state(void)
         st.id[i] = (uint8_t)(i * 17u);
     snprintf(st.peer, sizeof st.peer, "203.0.113.7:6810");
     snprintf(st.killed, sizeof st.killed, "1000000000001:1800000000,2:3");
+    snprintf(st.before, sizeof st.before, "old.example.org:6810");
     st.serial = 4000000000u;
     T_EQ_INT(ho_state_write(db, &st), 0);
     T_EQ_INT(ho_state_read(db, &r), 0);
     T_ASSERT(memcmp(&st, &r, sizeof st) == 0);
-    T_EQ_INT(handoff_was_moved(db), 1);
+    T_EQ_INT(handoff_check(db), 1);
     st.state = HO_ST_TAKEN;
     memset(st.killed, 0, sizeof st.killed);
+    memset(st.before, 0, sizeof st.before);
     T_EQ_INT(ho_state_write(db, &st), 0);
     T_EQ_INT(ho_state_read(db, &r), 0);
     T_ASSERT(memcmp(&st, &r, sizeof st) == 0);
-    T_EQ_INT(handoff_was_moved(db), 0);
+    T_EQ_INT(handoff_check(db), 0);
     /* Half a file, or another one, says nothing: nobody serves from that. */
     buf_init(&b, 4096);
     T_EQ_INT(ho_state_format(&b, &st), 0);
@@ -182,12 +192,17 @@ static void test_state(void)
     log_set_level(LOG_ERROR + 1);
     put_file(DIR "/state.db.handoff", b.p, b.len / 2u);
     T_EQ_INT(ho_state_read(db, &r), -1);
-    T_EQ_INT(handoff_was_moved(db), -1);
+    T_EQ_INT(handoff_check(db), -1);
     put_file(DIR "/state.db.handoff", "", 0);
-    T_EQ_INT(handoff_was_moved(db), -1);
+    T_EQ_INT(handoff_check(db), -1);
+    /* A copy that may never count is not to be served from either. */
+    st.state = HO_ST_PENDING;
+    T_EQ_INT(ho_state_write(db, &st), 0);
+    T_EQ_INT(handoff_check(db), -1);
     log_set_level(LOG_WARN);
-    ho_state_remove(db);
-    T_EQ_INT(handoff_was_moved(db), 0);
+    T_EQ_INT(ho_state_remove(db), 0);
+    T_EQ_INT(ho_state_remove(db), 0);
+    T_EQ_INT(handoff_check(db), 0);
     buf_free(&b);
 }
 
@@ -279,6 +294,7 @@ typedef struct {
     const char *host;  /* where it listens, NULL: 127.0.0.1 */
     const char *place; /* --take-over-as, % is the port; NULL: 127.0.0.1:% */
     store *d;
+    workers *w;
     v2srv *v;
     handoff_giver *g;
     handoff_taker *t;
@@ -287,7 +303,6 @@ typedef struct {
 
 typedef struct {
     loop *l;
-    workers *w;
     noise_keypair key;
     srv a, b;
     cl c[MAXCL];
@@ -333,7 +348,7 @@ static void on_cev(void *ud, v2c *client, const v2c_event *ev)
 
 static void remove_all(const char *db)
 {
-    static const char *const x[] = {"", "-wal", "-shm", ".handoff", ".handoff.tmp", ".incoming", ".moved",
+    static const char *const x[] = {"", "-wal", "-shm", "-journal", ".handoff", ".handoff.tmp", ".incoming", ".moved",
                                     ".moved-wal", ".handoff-1", ".handoff-2"};
     char p[256];
     size_t i;
@@ -351,7 +366,8 @@ static void srv_start(duo *u, srv *s, int on)
     char listen[64];
     int i;
     s->d = store_open(s->db);
-    T_ASSERT(s->d != NULL);
+    s->w = workers_start(u->l, 2);
+    T_ASSERT(s->d != NULL && s->w != NULL);
     memset(&gc, 0, sizeof gc);
     gc.on = on;
     gc.can = 1;
@@ -373,7 +389,7 @@ static void srv_start(duo *u, srv *s, int on)
     vc.hold = s->t != NULL;
     handoff_giver_hooks(s->g, &vc.handoff);
     for (i = 0; i < 50 && s->v == NULL; i++) { /* the one before has just closed the port */
-        s->v = v2srv_start(&vc, u->l, u->w, NULL);
+        s->v = v2srv_start(&vc, u->l, s->w, NULL);
         if (s->v == NULL)
             thread_sleep_ms(20);
     }
@@ -385,11 +401,15 @@ static void srv_start(duo *u, srv *s, int on)
 static void srv_stop(srv *s)
 {
     if (s->g != NULL)
-        handoff_giver_free(s->g);
+        handoff_giver_stop(s->g); /* in the order of main.c */
+    workers_stop(s->w);
+    handoff_giver_close(s->g);
     if (s->v != NULL)
         v2srv_stop(s->v);
+    handoff_giver_free(s->g);
     if (s->d != NULL)
         store_close(s->d);
+    s->w = NULL;
     s->g = NULL;
     s->v = NULL;
     s->d = NULL;
@@ -404,8 +424,9 @@ static void srv_turn(srv *s)
     v2srv_service(s->v);
     handoff_giver_step(s->g, loop_now_ms());
     r = handoff_taker_poll(s->t, &killed);
-    if (r > 0) {
+    if (r > 0)
         v2srv_open(s->v, killed);
+    if (r == 1) {
         handoff_taker_opened(s->t);
         s->opened++;
     }
@@ -498,8 +519,7 @@ static void duo_begin_on(duo *u, const char *name, int on, const char *host)
     int i;
     memset(u, 0, sizeof *u);
     u->l = loop_new();
-    u->w = workers_start(u->l, 3);
-    T_ASSERT(u->l != NULL && u->w != NULL);
+    T_ASSERT(u->l != NULL);
     for (i = 0; i < 32; i++)
         priv[i] = (uint8_t)(i * 5 + 3);
     noise_keypair_from_private(&u->key, priv);
@@ -518,8 +538,6 @@ static void duo_end(duo *u)
     int i;
     for (i = 0; i < u->nc; i++)
         v2c_free(u->c[i].c);
-    handoff_giver_stop(u->a.g != NULL ? u->a.g : u->b.g); /* as main.c: before the workers */
-    workers_stop(u->w);
     srv_stop(&u->a);
     srv_stop(&u->b);
     handoff_taker_free(u->a.t);
@@ -682,8 +700,8 @@ static void test_moves(void)
     snprintf(left.listen, sizeof left.listen, "127.0.0.1:%d", u.a.port);
     left.key = u.key;
     srv_stop(&u.a);
-    T_EQ_INT(handoff_was_moved(u.a.db), 1);
-    T_EQ_INT(handoff_was_moved(u.b.db), 0);
+    T_EQ_INT(handoff_check(u.a.db), 1);
+    T_EQ_INT(handoff_check(u.b.db), 0);
     T_EQ_INT(thread_start(&left.th, left_run, &left), 0);
     late = client(&u, &u.a, "EIN2", 1004, NULL, "pw");
     UNTIL(&u, late->online == 1, 5000);
@@ -741,7 +759,7 @@ static void test_dies(void)
         T_EQ_INT(account(u.a.d, 1020), 0); /* writes go on */
         T_ASSERT(loop_now_ms() - t0 < 2500);
         T_ASSERT(store_unavailable(u.a.d) == NULL);
-        T_EQ_INT(handoff_was_moved(u.a.db), 0);
+        T_EQ_INT(handoff_check(u.a.db), 0);
         T_ASSERT(p->online == 1 && p->offline + p->failovers == 0);
         /* The next attempt works, on whatever the first one left. */
         T_EQ_INT(taker_begin(&u, &u.b, u.a.port, NULL), 0);
@@ -805,6 +823,14 @@ static void test_unsure(void)
     T_EQ_INT(fetch_it(&u, &u.b, 5000), 0);
     T_EQ_INT(handoff_taker_poll(u.b.t, &killed), 1);
     T_ASSERT(slice_eq_cstr(killed, "1f:99999999999"));
+    {
+        /* If it ends now, it finds them at its next start. */
+        buf b;
+        buf_init(&b, HO_KILLED_MAX);
+        handoff_killed(u.b.db, &b);
+        T_ASSERT(slice_eq_cstr(buf_slice(&b), "1f:99999999999"));
+        buf_free(&b);
+    }
     handoff_taker_opened(u.b.t);
     handoff_taker_free(u.b.t);
     T_EQ_INT(ho_state_read(u.b.db, &st), 0);
@@ -852,7 +878,7 @@ static void test_refused(void)
     T_EQ_INT(fetch_it(&u, &u.b, 5000), -1); /* it is off */
     handoff_taker_free(u.b.t);
     u.b.t = NULL;
-    T_EQ_INT(handoff_was_moved(u.b.db), 0);
+    T_EQ_INT(handoff_check(u.b.db), 0);
     duo_end(&u);
 
     duo_begin(&u, "refused", 1);
@@ -912,6 +938,249 @@ static void test_back(void)
             fclose(f);
     }
     handoff_giver_stop(u.b.g);
+    duo_end(&u);
+}
+
+/* ---- what may go wrong before and after -------------------------------------------------- */
+
+static int there(const char *db, const char *part)
+{
+    char path[256];
+    FILE *f;
+    snprintf(path, sizeof path, "%s%s", db, part);
+    f = fopen(path, "rb");
+    if (f != NULL)
+        fclose(f);
+    return f != NULL;
+}
+
+/* What a server does that is started with --take-over, by the files it finds. */
+static void test_starts(void)
+{
+    static duo u;
+    static ho_state st;
+    static const char *const left[] = {"-wal", "-journal"};
+    char path[256];
+    size_t i;
+    T_CASE("handoff: a server that starts looks at what is there");
+    log_set_level(LOG_ERROR + 1);
+    duo_begin(&u, "starts", 1);
+    /* Files of a database that somebody moved away without them. SQLite would
+     * put what is in them into the copy. */
+    for (i = 0; i < 2; i++) {
+        snprintf(path, sizeof path, "%s%s", u.b.db, left[i]);
+        put_file(path, "changes", 7);
+        T_EQ_INT(taker_begin(&u, &u.b, u.a.port, NULL), 0);
+        T_ASSERT(u.b.t == NULL);
+        T_ASSERT(there(u.b.db, left[i])); /* not ours to remove */
+        (void)remove(path);
+    }
+    /* It took over earlier with the same option, and handed over since. */
+    memset(&st, 0, sizeof st);
+    st.state = HO_ST_MOVED;
+    snprintf(st.peer, sizeof st.peer, "203.0.113.9:6810");
+    snprintf(st.before, sizeof st.before, "127.0.0.1:%d", u.a.port);
+    T_EQ_INT(ho_state_write(u.b.db, &st), 0);
+    T_EQ_INT(taker_begin(&u, &u.b, u.a.port, NULL), HANDOFF_MOVED);
+    T_ASSERT(u.b.t == NULL);
+    /* A copy from one server, and the option names another. */
+    st.state = HO_ST_PENDING;
+    snprintf(st.peer, sizeof st.peer, "203.0.113.9:6810");
+    st.before[0] = '\0';
+    T_EQ_INT(ho_state_write(u.b.db, &st), 0);
+    put_file(u.b.db, "a copy", 6);
+    T_EQ_INT(taker_begin(&u, &u.b, u.a.port, NULL), 0);
+    T_ASSERT(u.b.t == NULL);
+    T_ASSERT(there(u.b.db, "") && there(u.b.db, ".handoff"));
+    /* It is the server since it took over, and the option says something else now. */
+    st.state = HO_ST_TAKEN;
+    T_EQ_INT(ho_state_write(u.b.db, &st), 0);
+    T_EQ_INT(taker_begin(&u, &u.b, u.a.port, NULL), 0);
+    T_ASSERT(u.b.t == NULL);
+    T_ASSERT(there(u.b.db, "") && handoff_check(u.b.db) == 0);
+    /* It handed over once, and the copy that was to bring the server back came
+     * to nothing: it sends clients on, as before. (The other one says so, and
+     * then that it hands over no more.) */
+    srv_stop(&u.a);
+    srv_start(&u, &u.a, 0);
+    st.state = HO_ST_PENDING;
+    snprintf(st.peer, sizeof st.peer, "127.0.0.1:%d", u.a.port);
+    snprintf(st.before, sizeof st.before, "203.0.113.9:6810");
+    T_EQ_INT(ho_state_write(u.b.db, &st), 0);
+    snprintf(path, sizeof path, "%s-wal", u.b.db);
+    put_file(path, "of the copy", 11);
+    T_EQ_INT(taker_begin(&u, &u.b, u.a.port, NULL), 0);
+    T_EQ_INT(fetch_it(&u, &u.b, 5000), -1);
+    handoff_taker_free(u.b.t);
+    u.b.t = NULL;
+    T_ASSERT(!there(u.b.db, "") && !there(u.b.db, "-wal"));
+    T_EQ_INT(ho_state_read(u.b.db, &st), 0);
+    T_EQ_INT(st.state, HO_ST_MOVED);
+    T_EQ_STR(st.peer, "203.0.113.9:6810");
+    log_set_level(LOG_WARN);
+    duo_end(&u);
+}
+
+/* A server that is not the one yet confirms nothing. */
+static void test_held(void)
+{
+    static const char db[] = DIR "/held.db";
+    store *d;
+    T_CASE("handoff: nothing is written before it is this server's turn");
+    remove_all(db);
+    d = store_open(db);
+    T_ASSERT(d != NULL);
+    T_EQ_INT(store_hold(d), -1); /* not prepared */
+    T_EQ_INT(store_freeze_prepare(d), 0);
+    T_EQ_INT(store_hold(d), 0);
+    T_EQ_INT(account(d, 1100), -1);
+    T_EQ_STR(store_unavailable(d), TE(server_store_held));
+    T_EQ_INT(store_ping(d), 0);
+    T_EQ_INT(store_freeze(d), -1); /* and it hands nothing on */
+    T_EQ_INT(store_hold(d), -1);
+    store_unhold(d);
+    T_ASSERT(store_unavailable(d) == NULL);
+    T_EQ_INT(account(d, 1100), 0);
+    T_EQ_INT(store_freeze(d), 0);
+    store_unhold(d); /* that is something else */
+    T_EQ_INT(store_hold(d), -1);
+    store_thaw(d);
+    T_EQ_INT(account(d, 1101), 0);
+    store_close(d);
+    remove_all(db);
+}
+
+/* A server that took over is to hand over, and its state file cannot be
+ * written: it stays the server, also when it is started again. */
+static void test_undo(void)
+{
+    static duo u;
+    static ho_state st;
+    char tmp[256], from[64];
+    srv c;
+    int port;
+    T_CASE("handoff: a decision that cannot be written down is none");
+    duo_begin(&u, "undo", 1);
+    port = u.a.port;
+    T_EQ_INT(taker_begin(&u, &u.b, port, NULL), 0);
+    T_EQ_INT(fetch_it(&u, &u.b, 5000), 0);
+    srv_start(&u, &u.b, 1);
+    /* The new one cannot write down at first that it is the server. It is, and
+     * tries again until it can. */
+    log_set_level(LOG_ERROR + 1);
+    snprintf(tmp, sizeof tmp, "%s.handoff.tmp", u.b.db);
+    T_EQ_INT(fs_mkdir(tmp), 0); /* as good as a full disk */
+    handoff_taker_ready(u.b.t);
+    UNTIL(&u, u.b.opened && handoff_giver_moved(u.a.g), 5000);
+    T_EQ_INT(ho_state_read(u.b.db, &st), 0);
+    T_EQ_INT(st.state, HO_ST_PENDING);
+    T_EQ_INT(rmdir(tmp), 0);
+    UNTIL(&u, ho_state_read(u.b.db, &st) == 0 && st.state == HO_ST_TAKEN, 5000);
+    log_set_level(LOG_WARN);
+    srv_stop(&u.a);
+    handoff_taker_free(u.b.t);
+    u.b.t = NULL;
+    T_EQ_INT(ho_state_read(u.b.db, &st), 0);
+    T_EQ_INT(st.state, HO_ST_TAKEN);
+
+    log_set_level(LOG_ERROR + 1);
+    T_EQ_INT(fs_mkdir(tmp), 0);
+    memset(&c, 0, sizeof c);
+    snprintf(c.db, sizeof c.db, DIR "/undo-c.db");
+    remove_all(c.db);
+    T_EQ_INT(taker_begin(&u, &c, u.b.port, NULL), 0);
+    T_EQ_INT(fetch_it(&u, &c, 5000), 0);
+    handoff_taker_ready(c.t);
+    {
+        slice killed;
+        long long t0 = loop_now_ms();
+        int r = 0;
+        while (r == 0 && loop_now_ms() - t0 < 5000) {
+            turn(&u);
+            r = handoff_taker_poll(c.t, &killed);
+        }
+        T_EQ_INT(r, -1); /* the other one goes on */
+    }
+    handoff_taker_free(c.t);
+    remove_all(c.db);
+    log_set_level(LOG_WARN);
+    T_EQ_INT(account(u.b.d, 1110), 0);
+    T_EQ_INT(ho_state_read(u.b.db, &st), 0);
+    T_EQ_INT(st.state, HO_ST_TAKEN);
+    snprintf(from, sizeof from, "127.0.0.1:%d", port);
+    T_EQ_STR(st.peer, from);
+    T_EQ_INT(rmdir(tmp), 0);
+    srv_stop(&u.b);
+    T_EQ_INT(taker_begin(&u, &u.b, port, NULL), HANDOFF_TAKEN);
+    /* Now it hands over, and remembers whose place it once took. */
+    srv_start(&u, &u.b, 1);
+    T_EQ_INT(taker_begin(&u, &c, u.b.port, NULL), 0);
+    T_EQ_INT(fetch_it(&u, &c, 5000), 0);
+    handoff_taker_ready(c.t);
+    UNTIL(&u, handoff_giver_moved(u.b.g), 8000);
+    T_EQ_INT(ho_state_read(u.b.db, &st), 0);
+    T_EQ_INT(st.state, HO_ST_MOVED);
+    T_EQ_STR(st.before, from);
+    srv_stop(&u.b);
+    T_EQ_INT(taker_begin(&u, &u.b, port, NULL), HANDOFF_MOVED);
+    handoff_taker_free(c.t);
+    remove_all(c.db);
+    srv_start(&u, &u.a, 0);
+    duo_end(&u);
+}
+
+/* Somebody is thrown out while the clients leave. */
+static void test_late_kill(void)
+{
+    static duo u;
+    cl *here, *gone;
+    v2c_resume tok;
+    uint64_t was;
+    v2srv_handoff hooks;
+    tp_accept_info info;
+    uint8_t hello[HO_HELLO_LEN], reply[8];
+    size_t n = 0;
+    void *user = NULL;
+    T_CASE("handoff: thrown out by the old server at the last moment");
+    duo_begin(&u, "late", 1);
+    here = client(&u, &u.a, "EIN1", 1001, NULL, "pw");
+    gone = client(&u, &u.a, "EIN2", 1002, NULL, "pw");
+    UNTIL(&u, here->online && gone->online, 5000);
+    UNTIL(&u, v2c_resume_get(gone->c, tp_driver_now(), now_s(), &tok) == 0, 5000);
+    was = gone->session;
+    T_EQ_INT(taker_begin(&u, &u.b, u.a.port, NULL), 0);
+    T_EQ_INT(fetch_it(&u, &u.b, 5000), 0);
+    srv_start(&u, &u.b, 1);
+    handoff_taker_ready(u.b.t);
+    UNTIL(&u, u.b.opened, 5000);
+    /* The other server has had the list. */
+    T_EQ_INT(v2srv_kick(u.a.v, was, "Out"), 0);
+    T_ASSERT(!handoff_giver_settled(u.a.g)); /* so the old one does not end yet */
+    UNTIL(&u, v2srv_killed_at(u.b.v, 0) == was, 3000);
+    UNTIL(&u, handoff_giver_settled(u.a.g), 3000);
+    gone = client(&u, &u.b, "EIN2", 1002, &tok, "no");
+    UNTIL(&u, here->online == 2, 5000);
+    go_on(&u, 500);
+    T_EQ_INT(gone->online, 0);
+    T_ASSERT(here->online == 2 && here->resumed == 1);
+    /* And one that came with its token before that was known. */
+    {
+        char list[64];
+        snprintf(list, sizeof list, "%llx:99999999999", (unsigned long long)here->session);
+        v2srv_open(u.b.v, slice_cstr(list));
+        UNTIL(&u, here->killed == 1, 3000);
+    }
+    /* A server that stops takes nobody in any more, whatever still comes. */
+    memset(&hooks, 0, sizeof hooks);
+    memset(&info, 0, sizeof info);
+    ho_hello(hello);
+    info.payload = hello;
+    info.len = sizeof hello;
+    info.remote_static = u.key.pub;
+    handoff_giver_hooks(u.b.g, &hooks);
+    handoff_giver_close(u.b.g);
+    T_EQ_INT(hooks.accept(hooks.ud, &info, reply, sizeof reply, &n, &user), -1);
+    T_ASSERT(user == NULL);
     duo_end(&u);
 }
 
@@ -1002,5 +1271,9 @@ void suite_handoff(void)
     run_case("refused", test_refused);
     run_case("back", test_back);
     run_case("six", test_six);
+    run_case("starts", test_starts);
+    run_case("held", test_held);
+    run_case("undo", test_undo);
+    run_case("late", test_late_kill);
     log_set_level(LOG_INFO);
 }

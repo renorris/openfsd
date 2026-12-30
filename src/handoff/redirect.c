@@ -147,12 +147,32 @@ static int see_off(redirect *r)
     return q != NULL ? (int)((q->until > now ? q->until - now : 0) / 1000u) + 1 : -1;
 }
 
-int handoff_was_moved(const char *db_path)
+int handoff_check(const char *db_path)
 {
     ho_state *st = calloc(1, sizeof *st);
     int rc = st == NULL || ho_state_read(db_path, st) != 0 ? -1 : st->state == HO_ST_MOVED;
+    if (rc == 0 && st->state == HO_ST_PENDING) {
+        handoff_undecided(db_path, st);
+        rc = -1;
+    }
     free(st);
     return rc;
+}
+
+void handoff_killed(const char *db_path, buf *out)
+{
+    ho_state *st = calloc(1, sizeof *st);
+    if (st != NULL && ho_state_read(db_path, st) == 0 && st->state == HO_ST_TAKEN)
+        buf_puts(out, st->killed);
+    free(st);
+}
+
+void handoff_cannot_redirect(const char *db_path)
+{
+    ho_state *st = calloc(1, sizeof *st);
+    if (st != NULL && ho_state_read(db_path, st) == 0)
+        log_error(TE(server_handoff_log_belongs_elsewhere), db_path, st->peer);
+    free(st);
 }
 
 int handoff_redirect_main(const char *db_path, const char *listen, const noise_keypair *key, unsigned edge_id,

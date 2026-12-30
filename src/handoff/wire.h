@@ -118,12 +118,19 @@ int ho_file_hash(FILE *f, uint64_t *size, uint8_t hash[32]);
 
 /* <database>.handoff. MOVED: this server handed over, clients go to peer.
  * PENDING: this one has the copy, but nobody has said yet that it is the
- * server now. TAKEN: it is. */
+ * server now, and nobody was served from it: it may be thrown away. TAKEN: it
+ * is the server. killed: the sessions thrown out before that, for its store.
+ *
+ * before: what was so before that, "" if nothing. In MOVED, what --take-over
+ * said when this server took over itself: with the same option it is not to do
+ * that again. In PENDING, where its clients went when it had handed over: so it
+ * is again if the copy comes to nothing. */
 enum { HO_ST_NONE = 0, HO_ST_MOVED, HO_ST_PENDING, HO_ST_TAKEN };
 typedef struct {
     int state;
     uint8_t id[HO_ID_LEN];
     char peer[HO_PLACES_MAX + 256]; /* MOVED: its places; else what --take-over said */
+    char before[HO_PLACES_MAX + 256];
     uint32_t serial;
     char killed[HO_KILLED_MAX + 1];
 } ho_state;
@@ -132,9 +139,11 @@ typedef struct {
 int ho_state_read(const char *db, ho_state *st);
 /* On the disk when it returns. 0, or -1 (logged). */
 int ho_state_write(const char *db, const ho_state *st);
-void ho_state_remove(const char *db);
+int ho_state_remove(const char *db); /* the same */
 /* db and what comes after it, e.g. "-wal". 0, or -1: too long. */
 int ho_path(char *out, size_t cap, const char *db, const char *suffix);
+/* Says in the log what a PENDING copy needs. */
+void handoff_undecided(const char *db, const ho_state *st);
 /* Text form, for tests. parse: 0 or -1. */
 int ho_state_format(buf *b, const ho_state *st);
 int ho_state_parse(slice text, ho_state *st);

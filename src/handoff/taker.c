@@ -23,7 +23,9 @@
 #define RETRY_MIN_MS 500
 #define RETRY_MAX_MS 15000
 #define SILENT_MS 20000 /* it says WAIT every few seconds */
-#define LINGER_MS 3000
+#define LINGER_MS 10000 /* as long as the other one is there: it may still throw somebody out */
+#define QUIT_MS 1000
+#define NOTE_MS 1000    /* the state file could not be written: once more after this */
 #define TICK_MS 2       /* while the main thread could want something */
 
 enum {
@@ -41,6 +43,7 @@ struct handoff_taker {
     handoff_taker_config cfg;
     char db[1024], incoming[1024], from[HO_ADDR_MAX + 256], as[HO_PLACES_MAX];
     int aside;      /* the database there was handed over once: it makes way */
+    char was[HO_PLACES_MAX + 256]; /* and to whom, "": there was none */
     thread_t th;
     int started;
     /* the thread's */
@@ -56,12 +59,17 @@ struct handoff_taker {
     FILE *f;
     uint64_t want, got, last;
     long long heard, retry_at, retry_ms, linger;
+    int noted;      /* the state file says TAKEN */
+    long long note_at;
 
     mutex_t mu;     /* ---- from here on ---- */
     int shown;      /* s, for the main thread */
     int fetched;    /* the main thread has the database now */
     int quit, ready, open_done;
+    int news;       /* killed came, or came anew, and the main thread has not seen it */
     char killed[HO_KILLED_MAX + 1];
+    /* the main thread's */
+    char killed_seen[HO_KILLED_MAX + 1];
 };
 
 static void show(handoff_taker *t, int s)
@@ -94,14 +102,47 @@ static int flag(handoff_taker *t, const int *f)
 
 /* ---- files ---------------------------------------------------------------------------- */
 
-static void remove_db(const char *db)
+static int exists(const char *path)
 {
-    static const char *const parts[] = {"", "-wal", "-shm"};
+    FILE *f = fopen(path, "rb");
+    if (f != NULL)
+        (void)fclose(f);
+    return f != NULL;
+}
+
+/* SQLite takes these for a part of whatever database is beside them. */
+static const char *const parts[] = {"-wal", "-journal", "-shm"};
+#define PARTS (sizeof parts / sizeof parts[0])
+
+static int remove_parts(const char *db)
+{
     char path[1040];
     size_t i;
-    for (i = 0; i < 3; i++)
-        if (ho_path(path, sizeof path, db, parts[i]) == 0)
-            (void)remove(path);
+    int rc = 0;
+    for (i = 0; i < PARTS; i++)
+        if (ho_path(path, sizeof path, db, parts[i]) != 0 || file_erase(path) != 0)
+            rc = -1;
+    return rc;
+}
+
+/* The database last: while it is there, the state file still means it. */
+static int remove_db(const char *db) { return remove_parts(db) == 0 && file_erase(db) == 0 ? 0 : -1; }
+
+/* A database that was handed over makes way. After a crash in the middle of
+ * this it goes on where it was. */
+static int move_aside(const char *db)
+{
+    char to[1040], from[1040], part[1048];
+    size_t i;
+    if (ho_path(to, sizeof to, db, ".moved") != 0)
+        return -1;
+    if (exists(db) && (remove_db(to) != 0 || file_replace(db, to) != 0))
+        return -1;
+    for (i = 0; i < PARTS; i++)
+        if (ho_path(from, sizeof from, db, parts[i]) != 0 || ho_path(part, sizeof part, to, parts[i]) != 0 ||
+            (exists(from) && file_replace(from, part) != 0))
+            return -1;
+    return 0;
 }
 
 static void drop_copy(handoff_taker *t)
@@ -112,13 +153,6 @@ static void drop_copy(handoff_taker *t)
     (void)remove(t->incoming);
 }
 
-/* A copy that is ours to throw away: the state file says that it never served. */
-static void discard(handoff_taker *t)
-{
-    remove_db(t->db);
-    ho_state_remove(t->db);
-}
-
 static int write_state(handoff_taker *t, int state)
 {
     ho_state *st = calloc(1, sizeof *st);
@@ -126,11 +160,32 @@ static int write_state(handoff_taker *t, int state)
     if (st != NULL) {
         st->state = state;
         memcpy(st->id, t->id, sizeof st->id);
-        memcpy(st->peer, t->from, strlen(t->from) + 1u);
+        if (state == HO_ST_MOVED) {
+            memcpy(st->peer, t->was, sizeof st->peer);
+        } else {
+            memcpy(st->peer, t->from, strlen(t->from) + 1u);
+            if (state == HO_ST_PENDING)
+                memcpy(st->before, t->was, sizeof st->before);
+            if (state == HO_ST_TAKEN) /* only this thread writes killed */
+                memcpy(st->killed, t->killed, sizeof st->killed);
+        }
         rc = ho_state_write(t->db, st);
     }
     free(st);
     return rc;
+}
+
+/* A copy that is ours to throw away: the state file says that it never served.
+ * Then everything is as it was before the copy came. */
+static void discard(handoff_taker *t)
+{
+    if (remove_db(t->db) != 0)
+        log_error(TE(server_handoff_log_cannot_write), t->db);
+    else if (t->was[0] != '\0')
+        (void)write_state(t, HO_ST_MOVED);
+    else
+        (void)ho_state_remove(t->db);
+    t->aside = t->was[0] != '\0';
 }
 
 /* The whole copy is there: check it and put it where the server looks. */
@@ -149,19 +204,11 @@ static int place(handoff_taker *t, slice sum)
     ok = file_sync(t->f) == 0;
     ok = fclose(t->f) == 0 && ok;
     t->f = NULL;
-    if (ok && t->aside) {
-        char to[1040], from[1040];
-        if (ho_path(to, sizeof to, t->db, ".moved") != 0)
-            return -1;
-        remove_db(to);
-        (void)rename(t->db, to);
-        if (ho_path(from, sizeof from, t->db, "-wal") == 0 && ho_path(to, sizeof to, t->db, ".moved-wal") == 0)
-            (void)rename(from, to);
-        if (ho_path(from, sizeof from, t->db, "-shm") == 0)
-            (void)remove(from);
-        t->aside = 0;
-    }
-    if (!ok || write_state(t, HO_ST_PENDING) != 0 || file_replace(t->incoming, t->db) != 0) {
+    if (ok && t->aside)
+        ok = move_aside(t->db) == 0;
+    /* What is beside it now would become a part of the copy. */
+    if (!ok || remove_parts(t->db) != 0 || write_state(t, HO_ST_PENDING) != 0 ||
+        file_replace(t->incoming, t->db) != 0) {
         log_error(TE(server_handoff_log_cannot_write), t->db);
         return -1;
     }
@@ -241,7 +288,7 @@ static void on_pages(handoff_taker *t, const ho_msg *m)
     uint64_t at = (uint64_t)m->block * HO_BLOCK;
     /* Beyond the end nothing can be, also not after a gap: blocks come in order. */
     if (t->f == NULL || t->s != S_COPY || at + m->data.n > t->last || at > t->got ||
-        fseek(t->f, (long)at, SEEK_SET) != 0 || fwrite(m->data.p, 1, m->data.n, t->f) != m->data.n) {
+        file_seek(t->f, at) != 0 || fwrite(m->data.p, 1, m->data.n, t->f) != m->data.n) {
         t->got = 0; /* the sum will tell */
         return;
     }
@@ -299,16 +346,23 @@ static void on_message(handoff_taker *t, const uint8_t *p, size_t n)
         }
         show(t, S_PLACED);
         break;
-    case HO_COMMIT:
-        if (t->s != S_UNSURE && t->s != S_PLACED && t->s != S_ASKED)
+    case HO_COMMIT: /* and once more, when somebody was thrown out there since */
+        if (t->s != S_UNSURE && t->s != S_PLACED && t->s != S_ASKED && t->s != S_OURS)
             break;
         mutex_lock(&t->mu);
-        if (m.data.n < sizeof t->killed && memchr(m.data.p, '\0', m.data.n) == NULL) {
-            memcpy(t->killed, m.data.p, m.data.n);
+        if (m.data.n < sizeof t->killed && (m.data.n == 0 || memchr(m.data.p, '\0', m.data.n) == NULL)) {
+            if (m.data.n > 0)
+                memcpy(t->killed, m.data.p, m.data.n);
             t->killed[m.data.n] = '\0';
+            t->news = 1;
         }
         mutex_unlock(&t->mu);
-        show(t, S_OURS);
+        if (t->s != S_OURS) {
+            /* Before anybody is served: a copy that was is never thrown away. */
+            t->noted = write_state(t, HO_ST_TAKEN) == 0;
+            t->note_at = now + NOTE_MS;
+            show(t, S_OURS);
+        }
         break;
     case HO_BACK:
     case HO_NO:
@@ -316,7 +370,7 @@ static void on_message(handoff_taker *t, const uint8_t *p, size_t n)
             break;
         if (m.type == HO_NO && m.code == HO_NO_MOVED) {
             char to[HO_PLACES_MAX] = "";
-            if (m.as.n < sizeof to)
+            if (m.as.n > 0 && m.as.n < sizeof to)
                 memcpy(to, m.as.p, m.as.n);
             to[m.as.n < sizeof to ? m.as.n : 0] = '\0';
             log_error(TE(server_handoff_log_moved_elsewhere), t->from, to);
@@ -427,7 +481,10 @@ static void step(handoff_taker *t, long long now)
     if (t->s == S_OURS && t->linger == 0 && flag(t, &t->open_done)) {
         say_type(t, HO_OPEN);
         t->linger = now + LINGER_MS;
-        (void)write_state(t, HO_ST_TAKEN); /* else it is asked once more after a restart, and says the same */
+    }
+    if (t->s == S_OURS && !t->noted && now >= t->note_at) {
+        t->noted = write_state(t, HO_ST_TAKEN) == 0;
+        t->note_at = now + NOTE_MS;
     }
     if (t->s == S_PLACED && t->up && flag(t, &t->ready)) {
         say_type(t, HO_READY);
@@ -450,22 +507,28 @@ static void taker_run(void *arg)
         log_error(TE(server_handoff_log_no_socket));
         show(t, S_FAILED);
     }
-    while (!flag(t, &t->quit) && t->s != S_FAILED) {
+    while (t->s != S_FAILED) {
         long long now = loop_now_ms();
-        int wait;
+        int wait, quit = flag(t, &t->quit);
         step(t, now);
         tp_driver_flush(t->drv);
-        if (t->linger != 0 && (now >= t->linger || t->conn == NULL || tp_conn_stream_pending(t->conn) == 0))
+        if (quit && t->linger > now + QUIT_MS)
+            t->linger = now + QUIT_MS;
+        if (t->linger != 0 ? (now >= t->linger || t->conn == NULL || (quit && tp_conn_stream_pending(t->conn) == 0)) &&
+                                 (t->noted || quit)
+                           : quit)
             break;
         wait = tp_driver_timeout_ms(t->drv);
         if (wait < 0 || wait > 100)
             wait = 100;
-        if (t->s >= S_PLACED && wait > TICK_MS)
+        if (t->s >= S_PLACED && t->linger == 0 && wait > TICK_MS)
             wait = TICK_MS;
         if (loop_run_once(t->l, wait) < 0)
             thread_sleep_ms(TICK_MS);
         tp_driver_service(t->drv);
     }
+    if (t->s == S_OURS && !t->noted)
+        (void)write_state(t, HO_ST_TAKEN);
     if (t->conn != NULL) {
         tp_conn *c = t->conn;
         t->conn = NULL;
@@ -490,12 +553,18 @@ int handoff_address_ok(const char *as)
     return ho_places_parse(slice_cstr(as), &p) == 0;
 }
 
-static int exists(const char *path)
+/* A part of a database that is not there: it may have changes that are nowhere
+ * else, so it is not ours to remove. */
+static int left_over(const char *db)
 {
-    FILE *f = fopen(path, "rb");
-    if (f != NULL)
-        (void)fclose(f);
-    return f != NULL;
+    char path[1040];
+    size_t i;
+    for (i = 0; i < 2; i++) /* the third holds nothing */
+        if (ho_path(path, sizeof path, db, parts[i]) == 0 && exists(path)) {
+            log_error(TE(server_handoff_log_left_over), path);
+            return 1;
+        }
+    return 0;
 }
 
 handoff_taker *handoff_taker_new(const handoff_taker_config *cfg, int *done)
@@ -525,24 +594,42 @@ handoff_taker *handoff_taker_new(const handoff_taker_config *cfg, int *done)
         goto out;
     there = exists(cfg->db_path);
     if (st->state == HO_ST_TAKEN && strcmp(st->peer, cfg->from) == 0 && there) {
-        *done = 1;
+        *done = HANDOFF_TAKEN;
         goto out;
     }
+    if (st->state == HO_ST_TAKEN && there) { /* the option says something else now */
+        log_error(TE(server_handoff_log_is_the_server), st->peer, cfg->db_path);
+        goto out;
+    }
+    if (st->state == HO_ST_MOVED && strcmp(st->before, cfg->from) == 0) {
+        /* The option is still there from when it took over. It has handed over
+         * since, and nobody asked for the server to come back. */
+        log_warn(TE(server_handoff_log_not_again), st->before, st->peer, cfg->db_path, cfg->db_path);
+        *done = HANDOFF_MOVED;
+        goto out;
+    }
+    memcpy(t->from, cfg->from, strlen(cfg->from) + 1u);
     if (st->state == HO_ST_PENDING && strcmp(st->peer, cfg->from) == 0) {
         memcpy(t->id, st->id, sizeof t->id);
+        memcpy(t->was, st->before, sizeof t->was);
         t->s = t->shown = S_UNSURE;
         if (!there) { /* it never got to its place, so nobody was told that it is ready */
-            ho_state_remove(cfg->db_path);
+            discard(t);
             t->s = t->shown = S_NONE;
         }
+    } else if (st->state == HO_ST_PENDING && there) { /* from another server */
+        handoff_undecided(cfg->db_path, st);
+        goto out;
     } else if (st->state == HO_ST_MOVED) {
+        memcpy(t->was, st->peer, sizeof t->was);
         t->aside = 1;
     } else if (there) {
         log_error(TE(server_handoff_log_database_there), cfg->db_path);
         goto out;
+    } else if (left_over(cfg->db_path)) {
+        goto out;
     }
     t->cfg = *cfg;
-    memcpy(t->from, cfg->from, strlen(cfg->from) + 1u);
     memcpy(t->as, cfg->as, strlen(cfg->as) + 1u);
     t->retry_ms = RETRY_MIN_MS;
     mutex_init(&t->mu);
@@ -591,11 +678,16 @@ int handoff_taker_poll(handoff_taker *t, slice *killed)
     if (t == NULL)
         return 0;
     mutex_lock(&t->mu);
-    s = t->open_done ? S_NONE : t->shown;
+    s = t->shown;
+    if (s == S_OURS && t->open_done && !t->news)
+        s = S_NONE;
+    if (s == S_OURS) {
+        memcpy(t->killed_seen, t->killed, sizeof t->killed_seen);
+        t->news = 0;
+    }
     mutex_unlock(&t->mu);
-    if (s == S_OURS)
-        *killed = slice_cstr(t->killed); /* does not change any more */
-    return s == S_OURS ? 1 : s == S_BACK || s == S_FAILED ? -1 : 0;
+    *killed = slice_cstr(t->killed_seen);
+    return s == S_OURS ? (t->open_done ? 2 : 1) : (s == S_BACK || s == S_FAILED) && !t->open_done ? -1 : 0;
 }
 
 void handoff_taker_opened(handoff_taker *t)
@@ -626,12 +718,9 @@ void handoff_taker_free(handoff_taker *t)
     if (t == NULL)
         return;
     if (t->started) {
-        /* What it still has to say (OPEN) takes a moment, and it ends by itself then. */
-        if (!t->open_done) {
-            mutex_lock(&t->mu);
-            t->quit = 1;
-            mutex_unlock(&t->mu);
-        }
+        mutex_lock(&t->mu);
+        t->quit = 1; /* it says what it still has to say (OPEN) */
+        mutex_unlock(&t->mu);
         thread_join(t->th);
     }
     mutex_destroy(&t->mu);

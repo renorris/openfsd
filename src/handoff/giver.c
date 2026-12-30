@@ -46,7 +46,7 @@ struct handoff_giver {
     v2srv *v;
     link *links;    /* those that were accepted; cur is the one that counts */
     link *cur;
-    int stopping;
+    int stopping, closed;
     int asked;      /* cur has asked: `ask` waits until the thread before is gone */
     ho_msg ask;
     char ask_as[HO_PLACES_MAX], ask_at[HO_ADDR_MAX];
@@ -62,6 +62,7 @@ struct handoff_giver {
     /* it is decided */
     int committed, opened, told;
     long long committed_at;
+    uint32_t killed_told; /* v2srv_kills when the other one last heard the list */
 
     mutex_t mu;     /* ---- from here on ---- */
     note q[QUEUE_MAX];
@@ -241,19 +242,40 @@ static void set_at(handoff_giver *g, int at)
     mutex_unlock(&g->mu);
 }
 
+/* The state file could not be written, or not for sure: what it said before
+ * has to hold, whatever it says now. */
+static void undo_state(handoff_giver *g, const ho_state *before)
+{
+    ho_state *st;
+    if (before->state != HO_ST_NONE && ho_state_write(g->cfg.db_path, before) == 0)
+        return;
+    /* A write that fails mostly leaves the file as it was. Only one that says
+     * that the server is elsewhere must not stay. */
+    st = calloc(1, sizeof *st);
+    if (st == NULL || ho_state_read(g->cfg.db_path, st) != 0 || st->state == HO_ST_MOVED)
+        (void)ho_state_remove(g->cfg.db_path);
+    free(st);
+}
+
 /* From here on the store stands still. 1: handed over. */
 static int decide(handoff_giver *g, const char *base, const char *last, uint64_t base_size, long long t0)
 {
-    ho_state *st;
+    ho_state *st, *before;
     int ok = 0;
     if (copy_db(g, last) != 0 || say_last(g, base, last, base_size) != 0)
         return 0;
     if (wait_for(g, &g->ready, t0 + (g->cfg.ready_ms ? g->cfg.ready_ms : READY_MS)) != 0)
         return 0;
     st = calloc(1, sizeof *st);
-    if (st == NULL)
+    before = calloc(1, sizeof *before);
+    if (st == NULL || before == NULL || ho_state_read(g->cfg.db_path, before) != 0) {
+        free(st);
+        free(before);
         return 0;
+    }
     st->state = HO_ST_MOVED;
+    if (before->state == HO_ST_TAKEN || before->state == HO_ST_PENDING)
+        memcpy(st->before, before->peer, sizeof st->before);
     memcpy(st->id, g->id, sizeof st->id);
     ho_places_text(&g->there, st->peer);
     st->serial = g->serial;
@@ -263,10 +285,11 @@ static int decide(handoff_giver *g, const char *base, const char *last, uint64_t
         ok = g->decided = 1;
     mutex_unlock(&g->mu);
     if (ok && ho_state_write(g->cfg.db_path, st) != 0) {
-        ho_state_remove(g->cfg.db_path);
+        undo_state(g, before);
         ok = 0;
     }
     free(st);
+    free(before);
     return ok;
 }
 
@@ -354,8 +377,10 @@ static void send_commit(handoff_giver *g)
     ho_msg m;
     buf b;
     buf_init(&b, HO_KILLED_MAX);
-    if (g->v != NULL)
+    if (g->v != NULL) {
         v2srv_killed_list(g->v, &b, HO_KILLED_MAX);
+        g->killed_told = v2srv_kills(g->v);
+    }
     memset(&m, 0, sizeof m);
     m.type = HO_COMMIT;
     m.data = buf_slice(&b);
@@ -423,7 +448,8 @@ static void take_text(char *out, size_t cap, slice s)
 {
     if (s.n >= cap)
         s.n = 0;
-    memcpy(out, s.p, s.n);
+    if (s.n > 0) /* an empty one may have no address */
+        memcpy(out, s.p, s.n);
     out[s.n] = '\0';
 }
 
@@ -473,6 +499,8 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     (void)reply, (void)cap, (void)reply_len;
     if (ho_is_hello(info->payload, info->len) == 0)
         return -2;
+    if (g->closed)
+        return -1;
     if (!crypto_ct_equal(info->remote_static, g->cfg.pub, 32)) {
         log_warn(TE(server_handoff_log_wrong_key));
         return -1;
@@ -603,6 +631,8 @@ void handoff_giver_step(handoff_giver *g, long long now)
         answer(g);
     if (g->committed && !g->told && (g->opened || now - g->committed_at >= OPEN_MS))
         tell_clients(g);
+    if (g->committed && g->cur != NULL && v2srv_kills(g->v) != g->killed_told)
+        send_commit(g); /* thrown out here while the clients leave: not to come back there */
 }
 
 int handoff_giver_wait_ms(const handoff_giver *g, int wait)
@@ -612,7 +642,14 @@ int handoff_giver_wait_ms(const handoff_giver *g, int wait)
     return wait < 0 || wait > BUSY_WAIT_MS ? BUSY_WAIT_MS : wait;
 }
 
+int handoff_giver_committed(const handoff_giver *g) { return g != NULL && g->committed; }
 int handoff_giver_moved(const handoff_giver *g) { return g != NULL && g->told; }
+
+int handoff_giver_settled(const handoff_giver *g)
+{
+    return g->cur == NULL || g->cur->conn == NULL ||
+           (tp_conn_stream_pending(g->cur->conn) == 0 && v2srv_kills(g->v) == g->killed_told);
+}
 
 /* ---- its life ------------------------------------------------------------------------- */
 
@@ -649,19 +686,29 @@ void handoff_giver_stop(handoff_giver *g)
         finished(g, loop_now_ms()); /* if it was decided, it is: the file says so */
 }
 
-void handoff_giver_free(handoff_giver *g)
+void handoff_giver_close(handoff_giver *g)
 {
     link *k, *next;
-    if (g == NULL)
+    if (g == NULL || g->closed)
         return;
     handoff_giver_stop(g);
-    drop_queue(g);
+    g->closed = 1;
     for (k = g->links; k != NULL; k = next) {
         next = k->next;
         if (k->conn != NULL)
             tp_conn_close(k->conn, TP_CLOSE_NORMAL, ""); /* takes it out of the list */
     }
-    while ((k = g->links) != NULL) {
+    g->v = NULL;
+}
+
+void handoff_giver_free(handoff_giver *g)
+{
+    link *k;
+    if (g == NULL)
+        return;
+    handoff_giver_close(g);
+    drop_queue(g);
+    while ((k = g->links) != NULL) { /* they were still half open */
         g->links = k->next;
         free(k);
     }

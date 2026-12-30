@@ -10,11 +10,12 @@ then, by the round's kind,
   plain  does nothing more;
   new    kills B (SIGKILL) at a random moment, and starts it again;
   old    kills A, and starts it again;
-  both   kills both.
-In the end B has to be the server and A may only send clients on. The round fails if
-  * an account that either of them confirmed (201) is not in B's database, or that is damaged;
-  * A ever said it was ready after B had;
-  * B is not ready 30 s after the last kill.
+  both   kills both;
+  back   has A take over from B again, and then kills B, which starts with the options it had: --take-over A.
+In the end B (after "back": A) has to be the server and the other may only send clients on. The round fails if
+  * an account that either of them confirmed (201) is not in that server's database, or that is damaged;
+  * A ever said it was ready after B had (after "back": both were ready at once);
+  * the server is not ready 30 s after the last kill.
 For a plain round it also says for how long nothing could be written. Rounds run side by side. Standard library only.
 
 usage: python3 tests/handoff/drill.py ./openfsd [rounds of each kind] [seed]
@@ -98,6 +99,7 @@ def run(binary, kind, seed):
     acked, stop, wrong = [], threading.Event(), []
     ready_since, began = {}, 0  # b: when it was first seen ready
     a_ready_last = [0.0]
+    server, other = b, a  # in the end
     threads = []
 
     def write(tag):
@@ -119,7 +121,11 @@ def run(binary, kind, seed):
     def watch():
         while not stop.is_set():
             asked = time.monotonic()
-            if a.ready():
+            if kind == "back":
+                if a.ready() and b.ready() and a.ready():
+                    wrong.append("both were ready")
+                    return
+            elif a.ready():
                 a_ready_last[0] = asked
                 if "b" in ready_since and asked > ready_since["b"]:
                     wrong.append("both were ready")
@@ -165,19 +171,31 @@ def run(binary, kind, seed):
         sup = threading.Thread(target=supervise)
         sup.start()
         threads.append(sup)
-        for who in {"plain": [], "new": [b], "old": [a], "both": [a, b]}[kind]:
+        for who in {"plain": [], "new": [b], "old": [a], "both": [a, b], "back": []}[kind]:
             wait = rnd.uniform(0.0, KILL_WITHIN)
             time.sleep(wait)
             who.kill()
             kills.append(f"{who.name} after {wait * 1000:.0f} ms")
-        limit = time.monotonic() + 30
-        while not b.ready() and time.monotonic() < limit:
-            time.sleep(0.02)
-        if not b.ready():
-            wrong.append("the new server is not ready")
+        def wait_ready(s):
+            limit = time.monotonic() + 30
+            while not s.ready() and time.monotonic() < limit:
+                time.sleep(0.02)
+            if not s.ready():
+                wrong.append(f"{s.name} is not ready")
+
+        wait_ready(b)
         time.sleep(0.5)  # a few more writes, on the new one
-        if not wrong and a.ready():
-            wrong.append("the old server is still ready")
+        if kind == "back":
+            a.more += ["--take-over", f"127.0.0.1:{b.v2}", "--take-over-as", f"127.0.0.1:{a.v2}"]
+            a.kill()
+            wait_ready(a)
+            time.sleep(rnd.uniform(0.0, 4.0))  # B leaves, or only sends clients on by now
+            b.kill()
+            time.sleep(2.0)
+            wait_ready(a)
+            server, other = a, b
+        if not wrong and other.ready():
+            wrong.append(f"{other.name} is still ready")
     except Exception as e:  # the round counts as failed, the others go on
         wrong.append(repr(e))
     finally:
@@ -195,8 +213,8 @@ def run(binary, kind, seed):
                 rc = s.proc.wait()
             if rc != 0:
                 wrong.append(f"{s.name} ended with {rc}")
-    if os.path.exists(b.db):
-        con = sqlite3.connect(b.db)
+    if os.path.exists(server.db):
+        con = sqlite3.connect(server.db)
         have = dict(con.execute("SELECT cid, first_name FROM users"))
         if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             wrong.append("the database is damaged")
@@ -223,7 +241,7 @@ def main():
     binary = os.path.abspath(sys.argv[1])
     each = int(sys.argv[2]) if len(sys.argv) > 2 else 6
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else int(time.time())
-    rounds = [(k, seed + 4 * i + j) for i in range(each) for j, k in enumerate(("plain", "new", "old", "both"))]
+    rounds = [(k, seed + 5 * i + j) for i in range(each) for j, k in enumerate(("plain", "new", "old", "both", "back"))]
     bad, gaps = 0, []
     with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
         for line, ok, kind, gap in pool.map(lambda r: run(binary, *r), rounds):

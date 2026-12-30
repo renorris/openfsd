@@ -45,6 +45,10 @@ int ho_state_format(buf *b, const ho_state *st)
     }
     buf_puts(b, "\npeer ");
     buf_puts(b, st->peer);
+    if (st->before[0] != '\0') {
+        buf_puts(b, "\nbefore ");
+        buf_puts(b, st->before);
+    }
     buf_puts(b, "\nserial ");
     buf_put_u64(b, st->serial);
     buf_puts(b, "\nkilled ");
@@ -55,9 +59,10 @@ int ho_state_format(buf *b, const ho_state *st)
 
 static int copy_text(char *out, size_t cap, slice s)
 {
-    if (s.n >= cap || memchr(s.p, '\0', s.n) != NULL)
+    if (s.n >= cap || (s.n > 0 && memchr(s.p, '\0', s.n) != NULL))
         return -1;
-    memcpy(out, s.p, s.n);
+    if (s.n > 0)
+        memcpy(out, s.p, s.n);
     out[s.n] = '\0';
     return 0;
 }
@@ -94,6 +99,9 @@ int ho_state_parse(slice text, ho_state *st)
             have_id = read_id(slice_drop(line, 3), st->id) == 0;
         } else if (slice_has_prefix(line, "peer ")) {
             if (copy_text(st->peer, sizeof st->peer, slice_drop(line, 5)) != 0)
+                return -1;
+        } else if (slice_has_prefix(line, "before ")) {
+            if (copy_text(st->before, sizeof st->before, slice_drop(line, 7)) != 0)
                 return -1;
         } else if (slice_has_prefix(line, "serial ")) {
             if (slice_to_u64(slice_drop(line, 7), 10, &v) != 0 || v > UINT32_MAX)
@@ -159,9 +167,19 @@ int ho_state_write(const char *db, const ho_state *st)
     return rc;
 }
 
-void ho_state_remove(const char *db)
+void handoff_undecided(const char *db, const ho_state *st)
+{
+    FILE *f = fopen(db, "rb");
+    if (f != NULL) {
+        fclose(f);
+        log_error(TE(server_handoff_log_undecided), db, st->peer, st->peer, db);
+    } else { /* it ended before the copy was in its place */
+        log_error(TE(server_handoff_log_unfinished), st->peer, st->peer, db);
+    }
+}
+
+int ho_state_remove(const char *db)
 {
     char path[1024];
-    if (ho_path(path, sizeof path, db, SUFFIX) == 0)
-        (void)remove(path);
+    return ho_path(path, sizeof path, db, SUFFIX) == 0 ? file_erase(path) : -1;
 }

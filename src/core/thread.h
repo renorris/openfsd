@@ -7,6 +7,7 @@
 #ifndef OPENFSD_CORE_THREAD_H
 #define OPENFSD_CORE_THREAD_H
 
+#include <stdint.h>
 #include <stdio.h>
 
 #ifdef _WIN32
@@ -78,6 +79,11 @@ int file_sync(FILE *f);
  * make the rename itself durable (POSIX: fsync the containing directory).
  * `from` must already be synced. Paths as fopen takes them. 0 ok, -1 on error. */
 int file_replace(const char *from, const char *to);
+/* Remove a file, and make that durable too. 0: it is gone, or was not there. */
+int file_erase(const char *path);
+/* fseek from the start of the file, for files of any size (a long has 32 bits
+ * on Windows). 0 or -1. */
+int file_seek(FILE *f, uint64_t at);
 
 /* Block the calling thread for about ms milliseconds (worker threads only:
  * the storage backends back off with it between retries). */
