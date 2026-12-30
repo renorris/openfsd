@@ -127,9 +127,11 @@ GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o) $(call text_obj,gui)
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
                   $(BUILD)/adapters/native/sweatbox_view.o $(BUILD)/adapters/coreclr/il.o $(call text_obj,adapters)
 
+UNAME_S := $(shell uname -s)
+
 # DNS records (src/net/srv.c): part of the C library, but not in glibc before 2.34. musl has an empty one.
-# Not when this Linux builds for Windows or macOS.
-ifeq ($(shell uname -s),Linux)
+# Not when this Linux builds for Windows or macOS (the client's build says GUI_OS, an adapter's UNAME_S).
+ifeq ($(UNAME_S),Linux)
 ifeq ($(findstring mingw,$(CC))$(filter macos,$(GUI_OS)),)
 LDLIBS += -lresolv
 endif
@@ -382,8 +384,6 @@ windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32 -liphlpapi -ldnsapi" openfsd.exe
 	tools/win64-vectors.sh x86_64-w64-mingw32-objdump openfsd.exe
-
-UNAME_S := $(shell uname -s)
 
 # What a v2 client is made of: the client core and what it stands on, without
 # the server. The adapter library and the GUI client link it.
