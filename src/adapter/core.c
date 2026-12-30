@@ -1346,8 +1346,11 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
 {
     acore *a = ud;
     const char *text = ev->text != NULL ? ev->text : "";
-    if (c != a->c)
-        return; /* logged off, on its way out */
+    if (c != a->c) { /* logged off, on its way out */
+        if (ev->type == V2C_EV_UNBIND)
+            free_rec(NULL, ev->ac);
+        return;
+    }
     switch (ev->type) {
     case V2C_EV_ONLINE: on_online(a, ev); break;
     case V2C_EV_LOGIN_FAILED:
