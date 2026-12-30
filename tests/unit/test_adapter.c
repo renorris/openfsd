@@ -1075,7 +1075,7 @@ static void test_restart(void)
     h_run(&h, 15 * SEC);
     back = find(a, mark, OA_EV_ONLINE, NULL, 0)->t;
     r = find(a, mark, OA_EV_PEER_LEAVE, "BAW1", 0);
-    T_ASSERT(r != NULL && r->t >= back + 4u * SEC && r->t <= back + 6u * SEC);
+    T_ASSERT(r != NULL && r->t >= back + 7u * SEC && r->t <= back + 9u * SEC);
     T_EQ_INT(count(a, mark, OA_EV_PEER_LEAVE, NULL), 1);
     T_EQ_INT(count(a, mark, OA_EV_PEER_APPEAR, NULL), 0);
 

@@ -205,6 +205,7 @@ typedef struct {
     tp_peer peer;
     tp_conn *cc;
     tp_addr saddr, caddr;
+    uint64_t chat_at;
 } pair;
 
 static void key_from(noise_keypair *kp, uint8_t tag)
@@ -2271,6 +2272,183 @@ static void test_away(void)
     pair_free(&p);
 }
 
+/* ---- a server that no longer knows the connection --------------------------------------- */
+
+/* As a pilot's client: something to say five times a second. */
+static uint64_t chatter(sim *s, sim_node *n, uint64_t now)
+{
+    pair *p = n->ud;
+    static const uint8_t body[8];
+    (void)s;
+    if (p->s.now >= p->chat_at) {
+        p->chat_at = p->s.now + 200 * MS;
+        (void)now;
+        (void)tp_conn_queue_datagram(p->cc, 1, body, sizeof body, 0, 0);
+    }
+    return p->chat_at;
+}
+
+static int up_again(void *ud)
+{
+    pair *p = ud;
+    return p->ca.established >= 2;
+}
+
+/* A connection in use whose server is replaced by one that has just started. */
+static void restart_pair(pair *p, uint64_t seed, double unknown_per_s, uint64_t gone_us)
+{
+    pair_init(p, seed);
+    p->scfg.unknown_per_s = unknown_per_s;
+    pair_start(p, 0);
+    p->ns->out.delay_us = p->nc->out.delay_us = 20 * MS;
+    pair_connect(p);
+    sim_run(&p->s, p->s.now + 2 * SEC, both_up, p);
+    p->nc->pump = chatter;
+    p->nc->ud = p;
+    sim_run(&p->s, p->s.now + 3 * SEC, NULL, NULL);
+    p->ns->ep = NULL;
+    tp_endpoint_free(p->srv);
+    memset(&p->sa, 0, sizeof p->sa);
+    p->sa.s = &p->s;
+    sim_run(&p->s, p->s.now + gone_us, NULL, NULL);
+    T_EQ_INT(p->ca.failovers, 0);
+    p->srv = tp_endpoint_new(&p->scfg, sim_node_now(p->ns));
+    p->ns->ep = p->srv;
+}
+
+static uint64_t learn_cid(pair *p)
+{
+    uint8_t real[V2_MAX_PACKET];
+    uint64_t cid = 0;
+    tp_packet pk;
+    tp_addr to;
+    size_t n;
+    T_EQ_INT(tp_conn_packet_begin(p->cc, sim_node_now(p->nc), &pk), 0);
+    tp_packet_add_datagram(&pk, 1, "x", 1, 999);
+    n = tp_conn_packet_finish(&pk, real, sizeof real, &to);
+    T_EQ_INT(v2_peek_dcid(real, n, &cid), 0);
+    return cid;
+}
+
+static void test_unknown(void)
+{
+    static pair p;
+    tp_endpoint_stats st;
+    uint8_t pkt[64];
+    uint64_t t0, cid;
+    size_t n;
+    int i;
+    tp_addr other = sim_addr4(66, 6, 6, 6, 666);
+
+    T_CASE("a server that was restarted says it does not know the connection: a new one at once");
+    restart_pair(&p, 760, 20000.0, 50 * MS);
+    t0 = p.s.now;
+    sim_run(&p.s, t0 + 6 * SEC, up_again, &p);
+    T_EQ_INT(p.ca.established, 2);
+    T_EQ_INT(p.ca.failovers, 1);
+    T_EQ_INT(p.ca.closed, 0);
+    T_ASSERT(p.s.now - t0 >= 50 * MS && p.s.now - t0 <= 600 * MS);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_ASSERT(st.unknown_sent >= 2);
+    tp_endpoint_get_stats(p.cli, &st);
+    T_EQ_INT(st.unknown_moves, 1);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    T_EQ_INT(p.ca.failovers, 1); /* what was still on its way about the old one changes nothing */
+    pair_free(&p);
+
+    T_CASE("the same while half of all packets are lost");
+    for (i = 0; i < 20; i++) {
+        restart_pair(&p, 770 + (uint64_t)i, 20000.0, 50 * MS);
+        p.ns->out.loss = p.nc->out.loss = 0.5;
+        t0 = p.s.now;
+        sim_run(&p.s, t0 + 60 * SEC, up_again, &p);
+        T_EQ_INT(p.ca.established, 2);
+        pair_free(&p);
+    }
+
+    T_CASE("a server that says nothing about it (before 2.0): after 3 s, as always");
+    restart_pair(&p, 761, 0.0, 50 * MS);
+    t0 = p.s.now;
+    sim_run(&p.s, t0 + 6 * SEC, up_again, &p);
+    T_EQ_INT(p.ca.established, 2);
+    T_ASSERT(p.s.now - t0 >= 2500 * MS);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(st.unknown_sent, 0);
+    pair_free(&p);
+
+    T_CASE("the new connection goes to the same server, which is there, not to the next one");
+    pair_init(&p, 762);
+    pair_start(&p, 0);
+    {
+        tp_peer two[2];
+        two[0] = p.peer;
+        two[1] = p.peer;
+        two[1].addr = sim_addr4(10, 0, 0, 9, 4000); /* nobody */
+        p.cc = tp_endpoint_connect(p.cli, sim_node_now(p.nc), two, 2, "hello", 5, NULL, 0, &p.ca);
+        sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+        p.nc->pump = chatter;
+        p.nc->ud = &p;
+        p.ns->ep = NULL;
+        tp_endpoint_free(p.srv);
+        p.srv = tp_endpoint_new(&p.scfg, sim_node_now(p.ns));
+        p.ns->ep = p.srv;
+        t0 = p.s.now;
+        sim_run(&p.s, t0 + 6 * SEC, up_again, &p);
+        T_ASSERT(p.s.now - t0 <= 600 * MS);
+        T_EQ_INT(p.ca.server_index, 0);
+    }
+    pair_free(&p);
+
+    T_CASE("forged: the server's own answers count more, with every ID and address right");
+    pair_init(&p, 763);
+    pair_start(&p, 0);
+    p.ns->out.delay_us = p.nc->out.delay_us = 20 * MS;
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    cid = learn_cid(&p);
+    n = v2_write_unknown(pkt, sizeof pkt, cid);
+    for (i = 0; i < 1000; i++) {
+        sim_inject(&p.s, &p.saddr, &p.caddr, pkt, n, 0);
+        sim_run(&p.s, p.s.now + 10 * MS, NULL, NULL);
+    }
+    T_EQ_INT(p.ca.failovers + p.ca.closed + p.sa.closed, 0);
+    /* another address, another connection, one alone: nothing at all */
+    tp_endpoint_get_stats(p.cli, &st);
+    t0 = st.tx_packets;
+    sim_inject(&p.s, &other, &p.caddr, pkt, n, 0);
+    n = v2_write_unknown(pkt, sizeof pkt, cid + 1u);
+    sim_inject(&p.s, &p.saddr, &p.caddr, pkt, n, 0);
+    sim_run(&p.s, p.s.now + 1 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.cli, &st);
+    T_ASSERT(st.tx_packets - t0 <= 1);
+    T_EQ_INT(st.unknown_moves, 0);
+
+    T_CASE("no answer to an answer, and only so many a second");
+    tp_endpoint_get_stats(p.srv, &st);
+    t0 = st.tx_packets;
+    sim_inject(&p.s, &other, &p.saddr, pkt, n, 0);
+    sim_run(&p.s, p.s.now + 1 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_ASSERT(st.tx_packets - t0 <= 1);
+    T_EQ_INT(st.unknown_sent, 0);
+    pair_free(&p);
+    pair_init(&p, 764);
+    p.scfg.unknown_per_s = 100.0;
+    pair_start(&p, 0);
+    memset(pkt, 0, sizeof pkt);
+    pkt[0] = 0x40;
+    for (i = 0; i < 1000; i++) { /* 10 s */
+        pkt[8] = (uint8_t)(1 + i % 200);
+        sim_inject(&p.s, &other, &p.saddr, pkt, sizeof pkt, 0);
+        sim_inject(&p.s, &other, &p.saddr, pkt, sizeof pkt, 0);
+        sim_run(&p.s, p.s.now + 10 * MS, NULL, NULL);
+    }
+    tp_endpoint_get_stats(p.srv, &st);
+    T_ASSERT(st.unknown_sent >= 900 && st.unknown_sent <= 1030);
+    T_EQ_INT((long long)st.tx_bytes, (long long)st.unknown_sent * (long long)V2_UNKNOWN_LEN);
+    pair_free(&p);
+}
+
 /* A server and its clients on one machine that slept. */
 static void test_away_server(void)
 {
@@ -4287,6 +4465,7 @@ void suite_transport(void)
     test_idle_far_clock();
     test_clock_jump();
     test_away();
+    test_unknown();
     test_away_server();
     test_time_sync();
     test_failover();

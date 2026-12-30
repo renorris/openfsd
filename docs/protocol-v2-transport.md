@@ -49,8 +49,8 @@ that will receive packets carrying it; 0 is never a valid CID.
 
 ## Packets
 
-The two high bits of the first byte give the form: `10` long header, `01` short header. Anything
-else is not a v2 packet and is dropped.
+The two high bits of the first byte give the form: `10` long header, `01` short header, `11` the
+[UNKNOWN](#unknown) packet. Anything else is not a v2 packet and is dropped.
 
 ### Long header
 
@@ -131,6 +131,33 @@ two bytes) and `short-header-pn1` (packet number 7 in one byte):
 41 0a 0b 0c 0d 0e 0f 10 11 12 34
 40 0a 0b 0c 0d 0e 0f 10 11 07
 ```
+
+### UNKNOWN
+
+A server's answer to a short-header packet whose destination CID it does not have: it was restarted,
+or gave the client up while that was away.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | `0xc0` |
+| 1 | 8 | the destination CID of the packet it answers |
+
+It is exactly 9 bytes, so always shorter than what it answers. Fixture `unknown`:
+
+```
+c0 0a 0b 0c 0d 0e 0f 10 11
+```
+
+It is not protected: the server has no key for it, and anybody who saw one packet of the connection can
+make it. So it proves nothing, and a client MUST NOT end a connection because of it. It only makes the
+client look ([Silence](#liveness)).
+
+A server MUST NOT answer an UNKNOWN packet, and SHOULD limit how many it sends (openfsd: 20,000 a
+second, and none while it is overloaded). Only servers send it: a client drops packets of connections it
+does not have without a word. An older endpoint that does not know this packet drops it, and notices a
+restart by the silence.
+
+### Packet numbers
 
 **Packet numbers.** Each direction numbers its packets 0, 1, 2, … and never reuses a number under a
 key. The sender truncates the number to the fewest bytes that represent at least twice the distance
@@ -493,6 +520,13 @@ application and never sent.
 - **Silence.** A client that has heard nothing for more than 1 s probes every 200 ms; after **3 s**
   of silence it fails over (below). A server closes a connection after 10 s of silence (IDLE,
   reported locally, nothing sent).
+- **UNKNOWN.** When a client receives an [UNKNOWN](#unknown) packet from its server's address with the
+  server's CID of an established connection, it sends a `PING` at once. If a second one comes, and
+  nothing that authenticates arrives until one PTO after the first (at least 50 ms), the server really
+  does not know the connection: the client connects anew, as in a failover, but to the same server
+  first, which is there. Anything that authenticates in between makes it forget the UNKNOWN packets. So
+  a server that was restarted has its clients back in a few round trips, not after 3 s, and forged
+  packets cost a connection nothing but a `PING` now and then.
 - **Absence.** Silence counts only if somebody was there to hear it. When an endpoint's clock goes on
   by more than 1.5 s at once (the thread waited for a slow disk, the process was stopped, the
   computer slept), what the peer sent meanwhile is unread or never arrived. openfsd then gives nobody
@@ -529,7 +563,7 @@ decryption.
 ## Failover and resume tokens
 
 A client is configured with an ordered list of servers (address and static key). After 3 s of
-silence, or when a handshake cannot complete, it moves to the next server in the list (wrapping
+silence (or [sooner](#liveness), when the server says that it does not know the connection), or when a handshake cannot complete, it moves to the next server in the list (wrapping
 around), with a new CID and a full handshake, and presents its newest resume token in message 1. The
 reliable stream starts over and every outstanding datagram is reported lost; the application decides
 what to send again.

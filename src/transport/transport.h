@@ -104,7 +104,8 @@ typedef enum {
     TP_EV_TIME_SAMPLE,    /* client: offset_us (server clock - ours, min-RTT filtered), rtt_us; raw sample.
                              The offset is wrong by at most rtt_us / 2 */
     TP_EV_RESUME_TOKEN,   /* client: data = token the server issued (also kept for failover) */
-    TP_EV_FAILOVER,       /* client: silence or failed handshake; now trying server_index.
+    TP_EV_FAILOVER,       /* client: silence, failed handshake, or a server that no longer knows the
+                             connection; now trying server_index (in the last case the same one again).
                              The reliable stream and datagram state were reset. */
     TP_EV_CLOSED          /* code, remote (1 if the peer closed), data = reason */
 } tp_event_type;
@@ -178,6 +179,11 @@ typedef struct {
      * cannot starve the connections already up. */
     double handshakes_per_s;
     double handshakes_burst;
+    /* Server: UNKNOWN replies per second to packets of connections it does
+     * not have (this server was restarted, or gave the client up), to
+     * everyone together, so that a client need not wait until failover_us of
+     * silence are over. Default 20000; 0: none, they are dropped. */
+    double unknown_per_s;
     /* After more than 1.5 s in which nobody called the endpoint (the process
      * was away), no peer is given up for its silence for another second. */
     uint64_t idle_timeout_us;     /* server: close after this much silence (default 10 s) */
@@ -232,6 +238,8 @@ void tp_config_default(tp_config *c);
 
 typedef struct {
     uint64_t rx_packets, rx_bytes, tx_packets, tx_bytes;
+    uint64_t unknown_sent;        /* UNKNOWN replies (unknown_per_s) */
+    uint64_t unknown_moves;       /* client: connections made anew because of such replies */
     uint64_t rx_malformed, rx_unknown_cid, rx_auth_failed, rx_replayed, rx_bad_version;
     uint64_t rx_bad_cookie, rx_rate_limited, rx_refused, aead_opens;
     uint64_t rx_shed;             /* INITIALs dropped: handshakes_per_s, offload queue full, or busy */

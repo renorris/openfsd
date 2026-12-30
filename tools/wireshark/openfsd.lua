@@ -1425,6 +1425,15 @@ local function dissect_long(tvb, pinfo, tree)
     return info
 end
 
+-- The server has no connection with this ID (its own: the one that the
+-- client's packet named).
+local function dissect_unknown(tvb, _, tree)
+    if tvb:len() ~= 9 or tvb:range(0, 1):uint() ~= 0xc0 then error("not an UNKNOWN packet") end
+    tree:add(F.form, tvb:range(0, 1), "unknown connection")
+    tree:add(F.dcid, tvb:range(1, 8))
+    return "UNKNOWN connection " .. tohex(tvb:range(1, 8):raw())
+end
+
 local function dissect_short(tvb, pinfo, tree, dir)
     local s = tvb:raw()
     local n = #s
@@ -1583,7 +1592,7 @@ function openfsd.dissector(tvb, pinfo, tree)
     if n < 1 then return 0 end
     local b0 = tvb:range(0, 1):uint()
     local form = b0 >> 6
-    if form ~= 2 and form ~= 1 then return 0 end
+    if form == 0 then return 0 end
     pinfo.cols.protocol = "openfsd"
     local t = tree:add(openfsd, tvb:range(0, n))
     local dir
@@ -1591,6 +1600,8 @@ function openfsd.dissector(tvb, pinfo, tree)
     if form == 2 then
         dir = (b0 & 3) == 0 and "C→S" or ((b0 & 3) == 3 and "VERSION" or "S→C")
         if dir == "VERSION" then dir = pinfo.dst_port == openfsd.prefs.port and "C→S" or "S→C" end
+    elseif form == 3 then
+        dir = "S→C"
     elseif side == "server" then
         dir = "C→S"
     elseif side == "client" then
@@ -1603,7 +1614,8 @@ function openfsd.dissector(tvb, pinfo, tree)
         dir = "peer"
     end
     t:add(F.conn, tvb:range(0, 0), dir)
-    local ok, info = pcall(form == 2 and dissect_long or dissect_short, tvb, pinfo, t, dir)
+    local how = form == 2 and dissect_long or form == 3 and dissect_unknown or dissect_short
+    local ok, info = pcall(how, tvb, pinfo, t, dir)
     if not ok then
         t:add_proto_expert_info(E.malformed, tostring(info))
         info = "malformed: " .. tostring(info)
@@ -1613,13 +1625,19 @@ function openfsd.dissector(tvb, pinfo, tree)
     return n
 end
 
--- Heuristic: long headers with the exact sizes the spec gives, or short
--- headers whose destination CID is in the key log or was seen in a handshake.
+-- Heuristic: long headers with the exact sizes the spec gives, short
+-- headers whose destination CID is in the key log or was seen in a handshake,
+-- and UNKNOWN about a CID that was.
 local function heuristic(tvb, pinfo, tree)
     if not openfsd.prefs.heuristic then return false end
     local n = tvb:len()
-    if n < 26 then return false end
+    if n < 26 and n ~= 9 then return false end
     local b0 = tvb:range(0, 1):uint()
+    if n == 9 then
+        if b0 ~= 0xc0 or cid_side[tohex(tvb:range(1, 8):raw())] == nil then return false end
+        openfsd.dissector(tvb, pinfo, tree)
+        return true
+    end
     local form = b0 >> 6
     if form == 2 then
         if b0 & 0x3c ~= 0 then return false end

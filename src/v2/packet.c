@@ -129,7 +129,7 @@ void v2_put_u8(v2_writer *w, unsigned v)
 
 int v2_peek_dcid(const uint8_t *p, size_t n, uint64_t *dcid)
 {
-    if (n < 1)
+    if (n < 1 || (p[0] & 0xC0u) == V2_FORM_UNKNOWN) /* that one names the other side's */
         return -1;
     if (p[0] & V2_FORM_LONG) {
         if (n < V2_LONG_HEADER_LEN)
@@ -161,6 +161,13 @@ int v2_parse_header(const uint8_t *p, size_t n, v2_header *h)
             return -1;
         h->dcid = get_be(p + 1, 8);
         h->pn_truncated = get_be(p + 1 + V2_CID_LEN, pn_len);
+        return 0;
+    }
+    if (p[0] == V2_FORM_UNKNOWN) {
+        if (n != V2_UNKNOWN_LEN)
+            return -1;
+        h->type = V2_PKT_UNKNOWN;
+        h->dcid = get_be(p + 1, 8);
         return 0;
     }
     if (!(p[0] & V2_FORM_LONG) || (p[0] & 0x7Cu) || n < V2_LONG_HEADER_LEN)
@@ -222,6 +229,15 @@ int v2_parse_header(const uint8_t *p, size_t n, v2_header *h)
     default:
         return -1;
     }
+}
+
+size_t v2_write_unknown(uint8_t *out, size_t cap, uint64_t cid)
+{
+    if (cap < V2_UNKNOWN_LEN)
+        return 0;
+    out[0] = V2_FORM_UNKNOWN;
+    put_be(out + 1, cid, 8);
+    return V2_UNKNOWN_LEN;
 }
 
 static size_t write_long(uint8_t *out, size_t cap, v2_packet_type type, uint32_t version, uint64_t dcid,

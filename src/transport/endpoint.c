@@ -76,6 +76,7 @@ void tp_config_default(tp_config *c)
     c->max_conns = 4096;
     c->max_half_open = 1024;
     c->handshake_rate = 10.0;
+    c->unknown_per_s = 20000.0;
     c->handshake_burst = 20.0;
     c->idle_timeout_us = 10u * TP_US;
     c->handshake_timeout_us = 5u * TP_US;
@@ -379,6 +380,12 @@ void ep_kill(tp_conn *c)
     tw_unlink(ep, c);
     c->deadline = UINT64_MAX;
     ready_remove(c);
+    if (c->initiator) {
+        *(c->iprev != NULL ? &c->iprev->inext : &ep->begun) = c->inext;
+        if (c->inext != NULL)
+            c->inext->iprev = c->iprev;
+        c->inext = c->iprev = NULL;
+    }
     tab_remove(ep, ep->cid_tab, key_cid, c);
     if (c->in_eph_tab) {
         tab_remove(ep, ep->eph_tab, key_eph, c);
@@ -662,7 +669,8 @@ size_t ep_client_initial(tp_conn *c, uint64_t now, uint8_t *out, size_t cap)
     return n;
 }
 
-void ep_client_failover(tp_conn *c, uint64_t now)
+/* The connection starts over, with servers[idx]. */
+static void client_move(tp_conn *c, uint64_t now, size_t idx)
 {
     tp_endpoint *ep = c->ep;
     tp_event ev;
@@ -672,7 +680,7 @@ void ep_client_failover(tp_conn *c, uint64_t now)
         return; /* closed by a callback */
     tab_remove(ep, ep->cid_tab, key_cid, c);
     conn_reset_transport(c, now);
-    c->server_idx = (c->server_idx + 1u) % c->nservers;
+    c->server_idx = idx < c->nservers ? idx : 0;
     c->local_cid = ep_new_cid(ep);
     tab_insert(ep, ep->cid_tab, key_cid, c);
     if (client_begin_handshake(c, now) != 0) {
@@ -685,6 +693,16 @@ void ep_client_failover(tp_conn *c, uint64_t now)
     ev.addr = c->addr;
     ep_emit(c, &ev);
     ep_update(c);
+}
+
+void ep_client_failover(tp_conn *c, uint64_t now) { client_move(c, now, (c->server_idx + 1u) % c->nservers); }
+
+/* Another list may have come meanwhile without this server in it: then its
+ * place is the one before the first, and that one is next. */
+void ep_client_again(tp_conn *c, uint64_t now)
+{
+    c->ep->st.unknown_moves++;
+    client_move(c, now, tp_addr_eq(&c->addr, &c->servers[c->server_idx].addr) ? c->server_idx : c->server_idx + 1u);
 }
 
 int tp_conn_set_servers(tp_conn *c, const tp_peer *servers, size_t nservers)
@@ -761,6 +779,10 @@ tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *serve
         return NULL;
     }
     tab_insert(ep, ep->cid_tab, key_cid, c);
+    c->inext = ep->begun;
+    if (c->inext != NULL)
+        c->inext->iprev = c;
+    ep->begun = c;
     ep->nconns++;
     ep->st.handshakes_started++;
     ep_update(c);
@@ -851,6 +873,44 @@ static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const
         stateless_push(ep, from, pkt, n);
         ep->st.retries_sent++;
     }
+}
+
+/* A packet of a connection that is not here: the server was restarted, or gave
+ * the client up. Say so, shorter than what was asked, and never more than
+ * unknown_per_s and part of the queue, which RETRY needs too. */
+static void send_unknown(tp_endpoint *ep, uint64_t now, const tp_addr *from, uint64_t cid)
+{
+    uint8_t pkt[V2_UNKNOWN_LEN];
+    double rate = ep->cfg.unknown_per_s, burst = rate / 4.0 > 1.0 ? rate / 4.0 : 1.0;
+    size_t n;
+    if (!ep->cfg.accept_incoming || rate <= 0.0 || now < ep->busy_until || ep->stl_n >= TP_STATELESS_Q / 2u)
+        return;
+    if (ep->unk_refill == 0)
+        ep->unk_tokens = burst;
+    else if (now > ep->unk_refill)
+        ep->unk_tokens += (double)(now - ep->unk_refill) / 1e6 * rate;
+    if (ep->unk_tokens > burst)
+        ep->unk_tokens = burst;
+    ep->unk_refill = now;
+    if (ep->unk_tokens < 1.0)
+        return;
+    ep->unk_tokens -= 1.0;
+    n = v2_write_unknown(pkt, sizeof pkt, cid);
+    stateless_push(ep, from, pkt, n);
+    ep->st.unknown_sent++;
+}
+
+/* The answer to it. The ID in it is the server's, so only the few
+ * connections that this side began are looked through. */
+static void on_unknown(tp_endpoint *ep, uint64_t now, const tp_addr *from, uint64_t cid)
+{
+    tp_conn *c;
+    for (c = ep->begun; c != NULL; c = c->inext)
+        if (c->state == CS_ESTABLISHED && c->remote_cid == cid && tp_addr_eq(&c->addr, from)) {
+            conn_unknown(c, now);
+            ep_update(c);
+            return;
+        }
 }
 
 /* ---- the key work, on any thread ---------------------------------------------------------- */
@@ -1125,6 +1185,7 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
         c = find_cid(ep, dcid); /* before any parsing or crypto */
         if (c == NULL) {
             ep->st.rx_unknown_cid++;
+            send_unknown(ep, now, from, dcid);
             return;
         }
         if (v2_parse_header(data, len, &h) != 0) {
@@ -1137,6 +1198,11 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
     }
     if (v2_parse_header(data, len, &h) != 0) {
         ep->st.rx_malformed++;
+        return;
+    }
+    if (h.type == V2_PKT_UNKNOWN) {
+        on_unknown(ep, now, from, h.dcid);
+        ep_gc(ep);
         return;
     }
     if (h.type == V2_PKT_VERSION) {

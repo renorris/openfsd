@@ -84,6 +84,7 @@ def items():
     dcid = bytes(range(0x0a, 0x12))
     yield 'short-header', short_header(dcid, 0x1234, 2), 'SHORT header dcid=0a0b0c0d0e0f1011 pn=0x1234 (2 bytes)'
     yield 'short-header-pn1', short_header(dcid, 7, 1), 'SHORT header pn=7 (1 byte)'
+    yield 'unknown', b'\xc0' + dcid, 'UNKNOWN cid=0a0b0c0d0e0f1011'
 
     yield 'frame-padding', bytes(3), 'PADDING x3'
     yield 'frame-ping', b'\x01', 'PING'

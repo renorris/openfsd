@@ -19,7 +19,8 @@
 #define TICK_US 50000u
 #define ANSWER_US 30000000u      /* no answer to the login by then: UNREACHABLE */
 #define ANSWER_BUSY_US 60000000u /* the server is there but busy: this much more */
-#define SWEEP_US 5000000u        /* after a reconnect, who was not bound again has left */
+#define SWEEP_US 8000000u        /* after a reconnect, who was not bound again has left. Of a server that was
+                                    restarted some know at once, others after 3 s of silence */
 #define OWN_REFRESH_US 1000000u  /* the own state goes through the filter at least this often */
 #define OWN_STALE_US 2000000u    /* a frame older than this says where, no longer how fast */
 #define OWN_GONE_US 15000000u    /* no frames for this long: the aircraft stands still */

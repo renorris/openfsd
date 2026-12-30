@@ -117,6 +117,7 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->time_offset = 0;
     c->time_valid = 0;
     c->last_rx = c->last_tx = c->last_probe = now;
+    c->unk_n = 0;
 }
 
 tp_conn *conn_new(tp_endpoint *ep, int initiator, uint64_t now)
@@ -1030,6 +1031,7 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
         c->largest_rx_time = now;
     }
     c->last_rx = now;
+    c->unk_n = 0;
     c->st_recv++;
     c->st_bytes_recv += wire_len;
 
@@ -1693,6 +1695,24 @@ static uint64_t silent_until(const tp_conn *c)
     return given_up_at(c, c->last_rx, c->initiator ? cfg->failover_us : cfg->idle_timeout_us);
 }
 
+/* When the server's word that it does not know the connection counts: twice
+ * said, and nothing from the server itself for as long as its answer to our
+ * PING could take. Until then it may be anybody's. */
+static uint64_t unknown_at(const tp_conn *c)
+{
+    return c->unk_n < 2u ? UINT64_MAX : c->unk_at + (conn_pto(c) > TP_UNKNOWN_US ? conn_pto(c) : TP_UNKNOWN_US);
+}
+
+void conn_unknown(tp_conn *c, uint64_t now)
+{
+    if (c->unk_n == 0) {
+        c->unk_at = now;
+        c->ping_pending = 1; /* a server that is there answers this */
+    }
+    if (c->unk_n < 2u)
+        c->unk_n++; /* and conn_on_timer does the rest */
+}
+
 uint64_t conn_deadline(tp_conn *c, uint64_t now)
 {
     const tp_config *cfg = &c->ep->cfg;
@@ -1724,7 +1744,7 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
     if (c->eliciting_in_flight)
         d = min64(d, c->last_eliciting_sent + (conn_pto(c) << min64(c->pto_count, PTO_MAX_SHIFT)));
     d = min64(d, keepalive_due(c, now));
-    d = min64(d, silent_until(c));
+    d = min64(d, min64(silent_until(c), unknown_at(c)));
     if (c->initiator && c->time_reqs < TIME_BURST)
         d = min64(d, c->time_next_req);
     if (c->nlive) {
@@ -1771,6 +1791,10 @@ void conn_on_timer(tp_conn *c, uint64_t now)
             ep_client_failover(c, now);
         else
             conn_close_why(c, now, TP_CLOSE_IDLE, TR(common_transport_idle_timeout));
+        return;
+    }
+    if (now >= unknown_at(c)) {
+        ep_client_again(c, now);
         return;
     }
     if (c->loss_time && now >= c->loss_time)

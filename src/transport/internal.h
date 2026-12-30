@@ -148,6 +148,7 @@ enum {
 #define TP_PATH_MIN 64u
 /* Without room to note what a packet carried, data tries again after this. */
 #define TP_REC_RETRY_US 10000u
+#define TP_UNKNOWN_US 50000u /* UNKNOWN counts after this long at the earliest */
 #define TP_ACK_THRESHOLD_DEFAULT 2u /* eliciting packets per immediate ACK until the peer asks otherwise */
 
 typedef struct {
@@ -249,6 +250,8 @@ struct tp_conn {
 
     /* liveness */
     uint64_t last_rx, last_tx, last_probe;
+    uint64_t unk_at;        /* client: the first UNKNOWN since last_rx ... */
+    unsigned unk_n;         /* ... and how many there were */
 
     /* bookkeeping */
     uint64_t deadline;          /* when the timer is due (UINT64_MAX: none) */
@@ -353,6 +356,7 @@ struct tp_conn {
     size_t est_payload_len, est_resume_len;
 
     /* client */
+    tp_conn *inext, *iprev; /* the endpoint's connections that this side began */
     tp_peer *servers;
     size_t nservers, server_idx;
     uint8_t *hello;
@@ -436,11 +440,14 @@ struct tp_endpoint {
     uint64_t tw_cursor;                         /* first millisecond not yet passed */
     size_t ntimers;
     tp_conn *ready_head, *ready_tail;
+    tp_conn *begun;       /* connections this side began: a client's, a server's links to others */
     tp_conn *graveyard;
     tp_stateless stl[TP_STATELESS_Q];
     size_t stl_head, stl_n;
     double hs_tokens;     /* handshakes_per_s bucket */
     uint64_t hs_refill;
+    double unk_tokens;    /* unknown_per_s bucket */
+    uint64_t unk_refill;
     uint8_t ck_secret[2][32];
     uint8_t ck_kid[2];
     uint64_t ck_rotated;
@@ -480,6 +487,9 @@ int ep_rekey_cid(tp_conn *c, uint64_t new_cid);
 tp_conn *conn_new(tp_endpoint *ep, int initiator, uint64_t now);
 void conn_free(tp_conn *c);
 void conn_reset_transport(tp_conn *c, uint64_t now); /* fresh pn spaces, stream, cc */
+/* UNKNOWN came from c's server. Anybody could have sent it, so it only makes
+ * c look: if nothing from the server itself follows, c connects anew. */
+void conn_unknown(tp_conn *c, uint64_t now);
 void conn_receive_short(tp_conn *c, uint64_t now, const tp_addr *from, const uint8_t *pkt, size_t len,
                         const v2_header *h);
 int conn_wants_send(tp_conn *c, uint64_t now);
@@ -518,5 +528,7 @@ static inline void voice_slot_clear(tp_conn *c, uint64_t pn)
 /* client handshake, in endpoint.c */
 size_t ep_client_initial(tp_conn *c, uint64_t now, uint8_t *out, size_t cap);
 void ep_client_failover(tp_conn *c, uint64_t now);
+/* The server no longer knows the connection: a new one, with the same server first. */
+void ep_client_again(tp_conn *c, uint64_t now);
 
 #endif

@@ -19,6 +19,7 @@
 #define V2_CID_LEN 8u
 #define V2_LONG_HEADER_LEN 21u  /* form/type, version, DCID, SCID */
 #define V2_SHORT_HEADER_MIN 10u /* form, DCID, 1-byte packet number */
+#define V2_UNKNOWN_LEN 9u       /* an UNKNOWN packet: form, CID */
 #define V2_TAG_LEN 16u
 #define V2_MAX_TOKEN 64u          /* RETRY / INITIAL token */
 #define V2_MAX_VERSIONS 16u       /* entries in a VERSION packet */
@@ -32,22 +33,26 @@
 
 /* First byte. Long headers have bit 7 set and the type in the low bits;
  * short headers have 0b01 in the top two bits and the packet number length
- * minus one in the low two bits; bits 2..5 must be zero. */
+ * minus one in the low two bits; bits 2..5 must be zero. UNKNOWN has a form of
+ * its own, 0b11 with the rest zero: every version before it dropped that. */
 #define V2_FORM_LONG 0x80u
 #define V2_FORM_SHORT 0x40u
+#define V2_FORM_UNKNOWN 0xC0u
 
 typedef enum {
     V2_PKT_INITIAL = 0,
     V2_PKT_RETRY = 1,
     V2_PKT_HANDSHAKE = 2,
     V2_PKT_VERSION = 3,
-    V2_PKT_SHORT = 16
+    V2_PKT_SHORT = 16,
+    V2_PKT_UNKNOWN = 17
 } v2_packet_type;
 
 typedef struct {
     v2_packet_type type;
     uint32_t version;   /* long headers; 0 in VERSION packets */
-    uint64_t dcid;      /* destination connection ID (big-endian on the wire) */
+    uint64_t dcid;      /* destination connection ID (big-endian on the wire); UNKNOWN: the one that nobody
+                           has here, as the packet that brought it had it */
     uint64_t scid;      /* long headers only */
     /* INITIAL and RETRY */
     const uint8_t *token;
@@ -85,6 +90,7 @@ size_t v2_write_handshake(uint8_t *out, size_t cap, uint32_t version, uint64_t d
 size_t v2_write_version(uint8_t *out, size_t cap, uint64_t dcid, uint64_t scid, const uint32_t *versions,
                         size_t n);
 size_t v2_write_short_header(uint8_t *out, size_t cap, uint64_t dcid, uint64_t pn, unsigned pn_len);
+size_t v2_write_unknown(uint8_t *out, size_t cap, uint64_t cid);
 
 /* Bytes needed to send pn when the peer has acknowledged up to largest_acked
  * (UINT64_MAX: nothing yet): 1, 2, 3 or 4. */

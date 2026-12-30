@@ -193,6 +193,16 @@ static void test_headers(void)
         out[0] = 0x00;
         T_EQ_INT(v2_peek_dcid(out, n, &d), -1);
     }
+    n = v2_write_unknown(out, sizeof out, 0x0a0b0c0d0e0f1011ull);
+    expect("unknown", out, n);
+    T_EQ_INT(v2_parse_header(out, n, &h), 0);
+    T_EQ_INT(h.type, V2_PKT_UNKNOWN);
+    T_ASSERT(h.dcid == 0x0a0b0c0d0e0f1011ull);
+    T_EQ_INT(v2_parse_header(out, n - 1, &h), -1);
+    T_EQ_INT(v2_parse_header(out, n + 1, &h), -1);
+    out[0] = 0xc1;
+    T_EQ_INT(v2_parse_header(out, n, &h), -1);
+    T_EQ_INT(v2_write_unknown(out, 8, 1), 0);
     /* unknown version: type and CIDs only */
     n = v2_write_initial(out, sizeof out, 0x7a7a7a7a, 0, 9, NULL, 0, NULL, 0);
     T_EQ_INT(v2_parse_header(out, 40, &h), 0);
