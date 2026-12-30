@@ -43,6 +43,7 @@
     X(v2)           \
     X(transport)    \
     X(udp)          \
+    X(srv)          \
     X(v2_motion)    \
     X(v2_filter)    \
     X(v2_state)     \

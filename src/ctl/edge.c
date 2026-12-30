@@ -104,7 +104,7 @@ static int link_to_peer(const char *link, tp_peer *p)
 {
     joinlink jl;
     udp_addr ua;
-    if (joinlink_parse(slice_cstr(link), &jl) != 0 || udp_addr_parse(&ua, jl.host, jl.port) != 0)
+    if (joinlink_parse(slice_cstr(link), &jl) != 0 || udp_addr_parse(&ua, jl.host, jl.port != 0 ? jl.port : JOINLINK_PORT) != 0)
         return -1;
     memset(p, 0, sizeof *p);
     tp_addr_from_udp(&p->addr, &ua);

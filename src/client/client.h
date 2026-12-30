@@ -181,9 +181,12 @@ typedef void (*v2c_out_fn)(void *ud, const tp_addr *to, const uint8_t *p, size_t
 
 /* A server that is named by a host name. It may move to another address: the
  * name says where, the key that it is the same one. */
+#define V2C_HOME_ADDRS 4 /* two hosts, or one with IPv4 and IPv6 twice over */
 typedef struct {
-    joinlink link;
-    tp_addr addr; /* what the name stood for when it was last looked up */
+    joinlink link; /* port 0: the name's SRV records say it (net/srv.h) */
+    tp_addr addr[V2C_HOME_ADDRS]; /* what the name stood for when it was last looked up, the best first */
+    uint8_t n;
+    uint8_t guess; /* only a guess: its SRV records could not be asked for */
 } v2c_home;
 
 typedef struct {
@@ -275,13 +278,16 @@ void v2c_dispatch(void *ud, const tp_event *ev);
  * the first time after a second, then less and less often: v2c_attach does
  * that, on a thread of its own. Without it the owner does: when v2c_home_due
  * says so, call v2c_home_asked, look the names up, and v2c_home_found for each.
- * The client goes to an address it did not have at once; the others stay in
- * the list, for a name may still say where the server was. */
+ * The client goes to an address it did not have at once, and forgets those the
+ * name does not stand for any more. What servers have told stays in the list,
+ * for a name may still say where the server was. */
 int v2c_home_due(const v2c *c, uint64_t now);
 /* When it will be due, UINT64_MAX: not now. */
 uint64_t v2c_home_next(const v2c *c);
 void v2c_home_asked(v2c *c, uint64_t now);
-void v2c_home_found(v2c *c, size_t i, const tp_addr *a, uint64_t now);
+void v2c_home_found(v2c *c, size_t i, const tp_addr *a, size_t n, uint64_t now);
+/* Looks a home up: fills in addr, n and guess. n 0: no answer. Blocks. */
+void v2c_home_look(v2c_home *h);
 
 /* Real socket: open a UDP socket and a tp_driver on loop l for the own
  * endpoint. Then call v2c_service after every loop pass, and wait at most

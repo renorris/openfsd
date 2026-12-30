@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/text.h"
 #include "crypto/crypto.h"
+#include "net/srv.h"
 #include "text/server.h"
 #include "v2srv/internal.h"
 #include "v2srv/p2p.h"
@@ -2085,7 +2086,16 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v2s_strcpy(jh, sizeof jh, host);
         else if (udp_guess_local_ip(jh, sizeof jh) != 0)
             v2s_strcpy(jh, sizeof jh, "127.0.0.1");
-        if (joinlink_format(v->join, sizeof v->join, jh, v->port, v->cfg.key.pub) < 0)
+        if (v->cfg.join_no_port && v->port != JOINLINK_PORT) {
+            udp_addr literal;
+            if (udp_addr_parse(&literal, jh, 0) == 0) {
+                log_warn(TE(server_v2_log_link_keeps_port), jh, (unsigned)v->port);
+                v->cfg.join_no_port = 0;
+            } else {
+                log_info(TE(server_v2_log_link_record), SRV_SERVICE, jh, (unsigned)v->port, jh);
+            }
+        }
+        if (joinlink_format(v->join, sizeof v->join, jh, v->cfg.join_no_port ? 0 : v->port, v->cfg.key.pub) < 0)
             v->join[0] = '\0';
     }
     if (v2s_voice_start(v) != 0) {

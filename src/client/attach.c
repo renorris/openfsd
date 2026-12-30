@@ -177,7 +177,7 @@ struct home_lookup {
     mutex_t mu;
     int refs, done;
     size_t n;
-    v2c_home h[V2C_MAX_SERVERS]; /* addr: the answer, family 0: none */
+    v2c_home h[V2C_MAX_SERVERS]; /* with the answers, when it is done */
 };
 
 static void home_unref(struct home_lookup *k)
@@ -196,12 +196,8 @@ static void home_run(void *arg)
 {
     struct home_lookup *k = arg;
     size_t i;
-    for (i = 0; i < k->n; i++) { /* the names never change, the answers are read when done is set */
-        udp_addr ua;
-        memset(&k->h[i].addr, 0, sizeof k->h[i].addr);
-        if (udp_resolve(&ua, k->h[i].link.host, k->h[i].link.port) == 0)
-            tp_addr_from_udp(&k->h[i].addr, &ua);
-    }
+    for (i = 0; i < k->n; i++) /* read by the owner only when done is set */
+        v2c_home_look(&k->h[i]);
     mutex_lock(&k->mu);
     k->done = 1;
     mutex_unlock(&k->mu);
@@ -239,8 +235,11 @@ static uint64_t home_poll(v2c *c, uint64_t now)
         mutex_unlock(&n->home->mu);
         if (!done)
             return now + LOOKUP_POLL_US;
-        for (i = 0; i < n->home->n; i++)
-            v2c_home_found(c, i, &n->home->h[i].addr, now);
+        for (i = 0; i < n->home->n; i++) {
+            if (n->home->h[i].n > 0)
+                c->cfg.homes[i].guess = n->home->h[i].guess;
+            v2c_home_found(c, i, n->home->h[i].addr, n->home->h[i].n, now);
+        }
         home_unref(n->home);
         n->home = NULL;
     }
@@ -488,8 +487,15 @@ int v2c_attach(v2c *c, loop *l)
         return -1;
     c->net->l = l;
     c->net->next = UINT64_MAX;
-    c->net->family = c->cfg.servers[0].addr.family;
-    if (udp_open(&s, c->net->family == 6 ? "::" : "0.0.0.0", 0, 0) != 0) {
+    for (i = 0; i < c->cfg.nservers; i++) { /* of the first server's kind, if this host has that */
+        c->net->family = c->cfg.servers[i].addr.family;
+        if (udp_open(&s, c->net->family == 6 ? "::" : "0.0.0.0", 0, 0) != 0)
+            continue;
+        if (c->net->family != 6 || s.v6)
+            break;
+        udp_close(&s); /* no IPv6 here */
+    }
+    if (i == c->cfg.nservers) {
         v2c_net_free(c);
         return -1;
     }
@@ -500,7 +506,7 @@ int v2c_attach(v2c *c, loop *l)
         return -1;
     }
     c->net->port[c->net->family == 6] = udp_local_port(tp_driver_socket(c->drv));
-    for (i = 0; i < c->cfg.nservers; i++) { /* the first one always stays: the socket is of its kind */
+    for (i = 0; i < c->cfg.nservers; i++) { /* one stays for sure: the socket is of its kind */
         tp_peer p = c->cfg.servers[i];
         int via = v2c_net_via(c, p.addr.family);
         p.addr.via = (uint16_t)(via > 0 ? via : 0);

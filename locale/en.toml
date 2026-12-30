@@ -318,6 +318,11 @@ v2_public_host = """
 The host name or IP address in the join link.
 Default: the address of --v2-listen, or this machine's.
 Env: OPENFSD_V2_PUBLIC_HOST"""
+# SRV: a kind of entry in the DNS that says at which host and port a service is.
+v2_link_port = """
+off: the join link has no port. For another port than 6810
+the DNS needs an SRV record, which the log then shows.
+Default: on. Env: OPENFSD_V2_LINK_PORT"""
 update_notice = """
 A file that names a newer openfsd release. openfsdctl writes
 it, and administrators are told when they connect. off: they
@@ -792,6 +797,7 @@ bad_v2_logins = "--v2-logins-per-min: \"{value}\" is not a whole number from 0 t
 bad_v2_max_sessions = "--v2-max-sessions: \"{value}\" is not a whole number from 0 to 10000000"
 bad_v2_max_per_ip = "--v2-max-per-ip: \"{value}\" is not a whole number from 0 to 1000000"
 bad_v2_handshakes = "--v2-handshakes-per-s: \"{value}\" is not a whole number from 0 to 1000000"
+bad_link_port = "--v2-link-port: \"{value}\" is not on or off"
 bad_p2p = "--p2p: \"{value}\" is not on or off"
 bad_p2p_range = "--p2p-range-nm: \"{value}\" is not a number from 0.5 to 50"
 bad_p2p_peers = "--p2p-peers: \"{value}\" is not a whole number from 1 to 16"
@@ -1701,6 +1707,10 @@ mute_sweatbox = "Aircraft of the sweatbox have no voice, so they cannot be muted
 [server.v2.log]
 
 listening = "v2: listening on UDP port {port:u} as edge server {edge:u}; snapshot threads: {snapshot:u}, handshake threads: {handshake:u}, receive sockets: {sockets:u}"
+
+# The join link without its port (--v2-link-port off). The record is what the owner of the name enters in the DNS.
+link_record = "v2: the join link has no port. It works when the DNS has this record: {service}.{name}. SRV 0 0 {port:u} {target}."
+link_keeps_port = "v2: --v2-link-port off: {address} is an IP address, which has no SRV record; the join link keeps the port {port:u}"
 bad_listen_address = "v2: \"{address}\" is not an address to listen on: it has to be IP:PORT"
 no_endpoint = "v2: could not create the transport endpoint"
 no_demo = "v2: could not start the demo traffic"
@@ -13994,6 +14004,10 @@ step_intro = "On a server that has the terrain file, hills block radio."
 v2_public_host_label = "Public address"
 v2_public_host_help = "The name or IP address that people connect to. It is part of the join link: after a change, send everybody the new link."
 v2_public_host_default = "this machine's address"
+
+# off is a value to type. SRV: a kind of entry in the DNS that says at which host and port a service is.
+v2_link_port_label = "Port in the join link"
+v2_link_port_help = "off: the join link has only the name of the server. If the client port is not 6810, the DNS needs an SRV record: the server's log shows it after the restart. Old clients cannot open a link without a port."
 
 # off is a value to type. The port of it is part of the join link.
 v2_listen_label = "Client port (encrypted)"

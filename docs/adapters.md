@@ -234,7 +234,7 @@ openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
 
 | Option | Meaning |
 |---|---|
-| `--join LINK` | the network, as `openfsd://host:port#key` |
+| `--join LINK` | the network, as `openfsd://host:port#key` or `openfsd://host#key` |
 | `--cid N`, `--name NAME` | the account, and the real name shown to others |
 | `--password-stdin` | the password is the first line of standard input, never on the command line. An empty line: none, the adapter's device key signs in |
 | `--p2p`, `--p2p-group` | the [peer-to-peer](p2p.md) choice |

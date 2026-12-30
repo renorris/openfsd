@@ -107,7 +107,6 @@ static void test_keytext(void)
     T_EQ_INT(joinlink_format(link, sizeof link, "-a.example", 6809, k), -1);
     T_EQ_INT(joinlink_format(link, sizeof link, "a..example", 6809, k), -1);
     T_EQ_INT(joinlink_format(link, sizeof link, "", 6809, k), -1);
-    T_EQ_INT(joinlink_format(link, sizeof link, "x.org", 0, k), -1);
     T_EQ_INT(joinlink_format(link, 20, "x.org", 1, k), -1);
     n = joinlink_format(link, sizeof link, "x.org", 1, k);
     T_EQ_INT(joinlink_format(link, (size_t)n, "x.org", 1, k), -1); /* no room for the NUL */
@@ -132,6 +131,11 @@ static void test_keytext(void)
             "openfsd://x.org:06809#K",
             "openfsd://x.org:+6809#K",
             "openfsd://:6809#K",
+            "openfsd://#K",
+            "openfsd:///#K",
+            "openfsd://x.org//#K",
+            "openfsd://[::1]:#K",
+            "openfsd://[::1#K",
             "openfsd://user@x.org:6809#K",
             "openfsd://x.org:6809/path#K",
             "openfsd://x.org:6809?q=1#K",
@@ -169,6 +173,40 @@ static void test_keytext(void)
             t_checks++;
         }
         T_EQ_INT(joinlink_parse(slice_cstr(ok1), &jl), 0);
+    }
+    T_CASE("a join link without a port");
+    {
+        static const char *const host[] = {"fsd.example.org", "2001:db8::1", "192.0.2.10"};
+        static const char *const head[] = {"openfsd://fsd.example.org#", "openfsd://[2001:db8::1]#", "openfsd://192.0.2.10#"};
+        joinlink a, b;
+        char slash[192];
+        for (i = 0; i < 3; i++) {
+            n = joinlink_format(link, sizeof link, host[i], 0, k);
+            T_EQ_INT(n, (long long)strlen(head[i]) + KEY_TEXT_LEN);
+            T_ASSERT(strncmp(link, head[i], strlen(head[i])) == 0);
+            T_EQ_INT(joinlink_format(link, (size_t)n, host[i], 0, k), -1);
+            T_EQ_INT(joinlink_format(link, (size_t)n + 1, host[i], 0, k), n);
+            T_EQ_INT(joinlink_parse(slice_cstr(link), &a), 0);
+            T_ASSERT(a.port == 0 && strcmp(a.host, host[i]) == 0 && memcmp(a.pub, k, 32) == 0);
+            memcpy(slash, link, strlen(head[i]) - 1);
+            memcpy(slash + strlen(head[i]) - 1, "/#", 2);
+            memcpy(slash + strlen(head[i]) + 1, link + strlen(head[i]), KEY_TEXT_LEN + 1);
+            T_EQ_INT(joinlink_parse(slice_cstr(slash), &b), 0);
+            T_ASSERT(joinlink_same(&a, &b));
+        }
+        (void)joinlink_format(link, sizeof link, "FSD.example.org", 6810, k);
+        T_EQ_INT(joinlink_parse(slice_cstr(link), &a), 0);
+        (void)joinlink_format(link, sizeof link, "fsd.example.org", 0, k);
+        T_EQ_INT(joinlink_parse(slice_cstr(link), &b), 0);
+        T_ASSERT(joinlink_same(&a, &b) && joinlink_same(&b, &a));
+        a.port = 6811;
+        T_ASSERT(!joinlink_same(&a, &b));
+        a.port = 0;
+        a.pub[31] ^= 1;
+        T_ASSERT(!joinlink_same(&a, &b));
+        a.pub[31] ^= 1;
+        a.host[3] = '\0';
+        T_ASSERT(!joinlink_same(&a, &b) && !joinlink_same(&b, &a));
     }
 }
 

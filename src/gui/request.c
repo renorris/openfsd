@@ -102,15 +102,6 @@ int greq_parse(greq *r, const char *text, size_t n)
     return 0;
 }
 
-static int same_host(const char *a, const char *b)
-{
-    while (*a && lower(*a) == lower(*b)) {
-        a++;
-        b++;
-    }
-    return *a == *b;
-}
-
 int greq_match(const gset *s, const char *link, int *index)
 {
     joinlink want, have;
@@ -122,7 +113,7 @@ int greq_match(const gset *s, const char *link, int *index)
     for (i = 0; i < s->nnet; i++) {
         if (joinlink_parse(slice_cstr(s->net[i].link), &have) != 0 || memcmp(have.pub, want.pub, 32) != 0)
             continue;
-        if (have.port == want.port && same_host(have.host, want.host)) {
+        if (joinlink_same(&have, &want)) {
             *index = (int)i;
             return GREQ_NET_SAVED;
         }

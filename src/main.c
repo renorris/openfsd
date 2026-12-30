@@ -928,6 +928,7 @@ static int server_main(int argc, char **argv)
     const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
     const char *v2_max = env_or("OPENFSD_V2_MAX_SESSIONS", "");
     const char *v2_per_ip = env_or("OPENFSD_V2_MAX_PER_IP", "");
+    const char *link_port_opt = env_or("OPENFSD_V2_LINK_PORT", "on");
     const char *p2p_opt = env_or("OPENFSD_P2P", "off");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
@@ -1040,6 +1041,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-public-host") == 0) {
             v2_host = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-link-port") == 0) {
+            link_port_opt = val;
             i++;
         } else if (val && strcmp(arg, "--update-notice") == 0) {
             notice_opt = val;
@@ -1233,14 +1237,14 @@ static int server_main(int argc, char **argv)
         return 2;
     if (roles_check(&ro) != 0)
         return 2;
-    if (ro.role != ROLE_ALL && (!v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
-        log_error(TE(server_log_role_needs_v2), ro.role_text);
-        return 2;
-    }
     if (v2_host[0] == '[' && strlen(v2_host) - 1u <= sizeof v2_host6 && v2_host[strlen(v2_host) - 1u] == ']') {
         memcpy(v2_host6, v2_host + 1, strlen(v2_host) - 2u); /* an IPv6 address as it stands in a link */
         v2_host6[strlen(v2_host) - 2u] = '\0';
         v2_host = v2_host6;
+    }
+    if (ro.role != ROLE_ALL && (!v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
+        log_error(TE(server_log_role_needs_v2), ro.role_text);
+        return 2;
     }
     if (parse_demo(demo_n, demo_at, &demo_pilots, &demo_lat, &demo_lon) != 0)
         return 2;
@@ -1517,6 +1521,12 @@ static int server_main(int argc, char **argv)
             log_info(TE(server_log_v2_created_key), key_path);
         vc.listen = v2_listen;
         vc.join_host = v2_host[0] ? v2_host : NULL;
+        vc.join_no_port = strcmp(link_port_opt, "off") == 0;
+        if (!vc.join_no_port && strcmp(link_port_opt, "on") != 0) {
+            log_error(TE(server_log_bad_link_port), link_port_opt);
+            crypto_wipe_mem(&vc.key, sizeof vc.key);
+            goto out;
+        }
         vc.edge_id = (unsigned)edge_id;
         if (grp) {
             /* Sessions are unique across the group (each node is an edge,

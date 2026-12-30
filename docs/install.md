@@ -241,6 +241,16 @@ are open to the internet. Until then the website stays on plain `http://ADDRESS:
 missing. Caddy goes on trying by itself. Once `https://DOMAIN` opens, run `sudo openfsdctl setup` and choose
 **Apply**: the website then listens on `127.0.0.1` only, and the firewall closes port 8000.
 
+### IPv6, and a join link without a port
+
+The server listens on IPv4 and IPv6. When you give it a domain, the DNS can have an A record (IPv4), an AAAA record
+(IPv6) or both; the setup shows the record for the address it found. A machine that has only IPv6 works as well, for
+people whose network has IPv6 too.
+
+**Port in the join link** (console: Settings, Network) set to `off` makes the link `openfsd://fsd.example.org#…`. For another
+client port than 6810 the DNS then needs one more record, which the server's log shows
+([details](v2-server.md#a-join-link-without-a-port)).
+
 ### Behind your own web server
 
 When nginx, Apache or another web server has ports 80 and 443 already, let it pass the website on. Choose

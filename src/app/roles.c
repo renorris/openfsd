@@ -14,6 +14,7 @@
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "net/svc.h"
+#include "net/srv.h"
 #include "net/udp.h"
 #include "text/server.h"
 #include "transport/driver.h"
@@ -164,11 +165,12 @@ static int link_peer(const char *link, tp_peer *p)
 {
     joinlink jl;
     udp_addr ua;
+    int guess = 1;
     if (joinlink_parse(slice_cstr(link), &jl) != 0) {
         log_error(TE(server_roles_log_bad_core_link), link);
         return -1;
     }
-    if (udp_resolve(&ua, jl.host, jl.port) != 0) {
+    if (srv_resolve(&ua, 1, jl.host, jl.port, JOINLINK_PORT, &guess) != 1) {
         log_error(TE(server_roles_log_cannot_resolve), jl.host);
         return -1;
     }

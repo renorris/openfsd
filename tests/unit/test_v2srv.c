@@ -401,7 +401,8 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
         snprintf(cc.homes[0].link.host, sizeof cc.homes[0].link.host, "%s", client_home);
         cc.homes[0].link.port = h->saddr.port;
         memcpy(cc.homes[0].link.pub, pub, 32);
-        cc.homes[0].addr = h->saddr;
+        cc.homes[0].addr[0] = h->saddr;
+        cc.homes[0].n = 1;
         cc.nhomes = 1;
     }
     cc.cid = (uint32_t)cid;
@@ -1980,7 +1981,7 @@ static void name_says(tcl *p, const tp_addr *a)
     T_ASSERT(v2c_home_due(p->c, sim_node_now(p->n)));
     v2c_home_asked(p->c, sim_node_now(p->n));
     T_ASSERT(!v2c_home_due(p->c, sim_node_now(p->n)));
-    v2c_home_found(p->c, 0, a, sim_node_now(p->n));
+    v2c_home_found(p->c, 0, a, 1, sim_node_now(p->n));
 }
 
 static void test_name_moves(void)
@@ -2000,7 +2001,7 @@ static void test_name_moves(void)
     run_for(&h, 5 * SEC);
     T_ASSERT(v2c_online(p->c) && v2c_online(q->c));
     T_ASSERT(v2c_home_next(p->c) == UINT64_MAX); /* nothing to ask while a server answers */
-    v2c_home_found(p->c, 0, &next, sim_node_now(p->n)); /* and no reason to go */
+    v2c_home_found(p->c, 0, &next, 1, sim_node_now(p->n)); /* and no reason to go */
     run_for(&h, 5 * SEC);
     T_ASSERT(v2c_online(p->c) && p->failovers + p->offline == 0);
     ps = p->session;
@@ -2033,6 +2034,63 @@ static void test_name_moves(void)
     }
     run_for(&h, 20 * SEC);
     T_ASSERT(v2c_online(q->c)); /* its address counts again */
+    h_free(&h);
+}
+
+static void server_gone(h2 *h)
+{
+    h->sn->ep = NULL;
+    v2srv_stop(h->v);
+    h->v = NULL;
+}
+
+static void server_at(h2 *h, const tp_addr *a)
+{
+    h->sn->addr = *a;
+    h_server(h);
+}
+
+/* A name with several addresses. */
+static void test_name_of_many(void)
+{
+    h2 h;
+    tcl *p;
+    uint64_t was;
+    tp_addr a[3];
+    T_CASE("v2 client: a name stands for several addresses");
+    h_init(&h, 22);
+    a[0] = sim_addr4(10, 0, 0, 71, 6811); /* nobody there */
+    a[1] = sim_addr4(10, 0, 0, 72, 6812);
+    a[2] = h.saddr;
+    client_home = "fsd.example";
+    p = h_client(&h, 1004, "pw", "AFR22", V2_ROLE_PILOT, 1);
+    client_home = NULL;
+    run_for(&h, 5 * SEC);
+    T_ASSERT(v2c_online(p->c));
+    server_gone(&h);
+    (void)name_wait(&h, p, 20 * SEC);
+    server_at(&h, &a[1]);
+    v2c_home_asked(p->c, sim_node_now(p->n));
+    v2c_home_found(p->c, 0, a, 0, sim_node_now(p->n)); /* no answer: nothing changes */
+    v2c_home_found(p->c, 0, a, 3, sim_node_now(p->n)); /* two new ones before the old one */
+    was = h.sm.now;
+    while (!v2c_online(p->c) && h.sm.now - was < 20 * SEC)
+        run_for(&h, 50 * MS);
+    /* the first is silent, and then it is the second's turn, not the old one's */
+    T_ASSERT(h.sm.now - was >= 2 * SEC && h.sm.now - was <= 4500 * MS);
+    T_EQ_INT(p->resumed, 1);
+
+    /* It is gone, and the name has fewer: what it no longer says is not tried again. */
+    server_gone(&h);
+    (void)name_wait(&h, p, 20 * SEC);
+    name_says(p, &a[0]);
+    server_at(&h, &a[1]);
+    run_for(&h, 20 * SEC);
+    T_ASSERT(!v2c_online(p->c));
+    server_gone(&h);
+    server_at(&h, &a[0]);
+    run_for(&h, 20 * SEC);
+    T_ASSERT(v2c_online(p->c)); /* where it did look all the time */
     h_free(&h);
 }
 
@@ -2510,6 +2568,7 @@ static void test_name_lookup(void)
     const char *key;
     tcl *t = &f.t[0];
     v2c *c;
+    size_t i;
     T_CASE("v2 client: nobody at the address it had, so the server's name is looked up again");
     if (fx_begin(&f) != 0)
         return;
@@ -2522,7 +2581,9 @@ static void test_name_lookup(void)
     v2c_config_defaults(&cc);
     T_EQ_INT(v2c_config_link(&cc, link), 0);
     T_EQ_INT((long long)cc.nhomes, 1);
-    cc.servers[0].addr.port = cc.homes[0].addr.port = 1; /* as if it had been there */
+    T_EQ_INT((long long)cc.nservers, cc.homes[0].n);
+    for (i = 0; i < cc.nservers; i++) /* as if it had been there */
+        cc.servers[i].addr.port = cc.homes[0].addr[i].port = 1;
     cc.cid = 1001;
     cc.secret = "pw";
     cc.label = "EIN1";
@@ -4083,6 +4144,7 @@ void suite_v2srv(void)
     run_case("node_switch", test_node_switch);
     run_case("split_listen", test_split_listen);
     run_case("name_moves", test_name_moves);
+    run_case("name_of_many", test_name_of_many);
     log_set_level(LOG_INFO);
 }
 

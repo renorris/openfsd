@@ -46,17 +46,68 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 - **Give the link a host name if you can.** Then the server can move to another address: when nobody
   answers for a second, the client looks the name up again (and then after 2 s, 4 s, up to every 30 s),
   and goes to the new address with its session. A link with an address in it only leads there.
+- A link can [do without the port](#a-join-link-without-a-port).
 - The host in the link comes from `--v2-public-host`. Without it, the server uses the listen
   address, or this machine's own address when it listens on all interfaces. In containers and
   behind NAT, set `--v2-public-host` to the name clients use.
+
+### A join link without a port
+
+```
+openfsd://fsd.example.org#qPnKiWkKfxvWZkcwaHbsYGzhBabVM___Udy7B-QixnE
+```
+
+`--v2-link-port off` (`OPENFSD_V2_LINK_PORT=off`, in openfsdctl *Port in the join link*) takes the port out of the
+link. The client then asks the DNS where the server is:
+
+1. It looks for **SRV records** of `_openfsd._udp.` and the name in the link. Each one names a host and a port.
+2. Without any, it is the host in the link itself, at UDP port 6810.
+
+So a server on port 6810 needs nothing more than the setting. For another port, add this record where you manage the
+domain. The server writes it to its log at every start, ready to copy:
+
+```
+_openfsd._udp.fsd.example.org.  300  IN  SRV  0 0 7000 fsd.example.org.
+```
+
+- The four values are the priority, the weight, the port and the host. The host needs an address record (A, AAAA or
+  both) and must not be a CNAME. It can be another one than the name in the link, so the name in the link need not
+  lead to your server at all: `openfsd://example.org#…` works while `example.org` is your website.
+- With several records, clients try the one with the lowest priority first. Among equal priorities they choose by lot,
+  by the weights. **Every host must have the key in the link**, because clients accept no other: the same server at two
+  addresses, or the machine that takes over in a [handoff](handoff.md).
+- A client that loses its server asks for the records again, as for an address. Change the record when the server moves,
+  and give it a short lifetime (the 300 seconds above).
+- A record with the host `.` says that there is no server at this name.
+- IP addresses have no records: a link with an address keeps its port, unless that is 6810. Names of a local network
+  (`box`, `box.local`) are not asked for records either.
+- Clients older than this option refuse a link without a port. Links with one go on working in every client, so the
+  setting is `on` until you change it.
+
+## IPv4 and IPv6
+
+The server listens on every address the computer has, IPv4 and IPv6, on one port: UDP 6810 for clients and TCP 8000 for
+the website. On a computer without IPv6 it uses IPv4 alone.
+
+- **A name with both** (an A and an AAAA record): the client begins with IPv4, or with IPv6 if the user's network has
+  no IPv4, and goes on to the other when nobody answers for 3 seconds.
+- **An IPv6 address in a link or an option** stands in brackets when a port follows: `[2001:db8::7]:6810`.
+- **One kind only:** `--v2-listen 0.0.0.0:6810` is IPv4 alone. Setups of older versions wrote it when they changed the
+  port. `sudo openfsdctl set OPENFSD_V2_LISTEN=:7000` listens on both.
+- A computer often has several IPv6 addresses. The server answers from the one the client wrote to.
+- Limits for one address count an IPv6 `/64` as one, which is what a household gets.
+- [Edges](deployment.md) and a [handoff](handoff.md) work over either, and clients can be sent from one kind to the
+  other. Members of a [core group](clustering.md) can have IPv6 addresses too.
+- In Docker, publish the port for both (`-p 6810:6810/udp` does, when Docker has IPv6 turned on).
 
 ## Options
 
 | Flag | Environment | Default | |
 |---|---|---|---|
-| `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | UDP listen address; `off` disables v2 |
+| `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `:6810` | UDP listen address, by default every IPv4 and IPv6 address; `off` disables v2 |
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database; on a cluster member in `--cluster-dir` ([clustering](clustering.md)) | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
+| `--v2-link-port on\|off` | `OPENFSD_V2_LINK_PORT` | `on` | `off`: the join link has no port ([below](#a-join-link-without-a-port)) |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` per handshake thread (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
 | `--p2p on\|off` | `OPENFSD_P2P` | `off` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |

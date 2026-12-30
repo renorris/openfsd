@@ -153,10 +153,13 @@ A join link names a server and pins its Noise static key:
 
 ```
 openfsd://<host>:<port>#<server public key>
+openfsd://<host>#<server public key>
 ```
 
 - `host` is a DNS name, an IPv4 address, or an IPv6 address in brackets (`[2001:db8::1]`).
-- `port` (1-65535, no leading zeros) is required.
+- `port` is 1-65535, without leading zeros. Without one, the SRV records of the host say where the server is, and
+  without those it is port 6810 ([v2-server.md](v2-server.md#a-join-link-without-a-port)). `openfsd://host#key` and
+  `openfsd://host:6810#key` count as links to the same server.
 - One `/` may come before the `#`; the scheme is case-insensitive. User info, paths, queries and
   anything after the key are rejected.
 

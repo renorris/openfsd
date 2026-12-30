@@ -14,6 +14,7 @@
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
+#include "net/srv.h"
 #include "net/udp.h"
 #include "text/client.h"
 #include "transport/driver.h"
@@ -45,37 +46,37 @@ static void copy_str(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
-static int add_server(v2c_config *cfg, const char *host, uint16_t port, const uint8_t pub[32])
+void v2c_home_look(v2c_home *h)
 {
-    udp_addr ua;
-    tp_peer *p;
-    if (cfg->nservers >= V2C_MAX_SERVERS || udp_resolve(&ua, host, port) != 0)
-        return -1;
-    p = &cfg->servers[cfg->nservers++];
-    memset(p, 0, sizeof *p);
-    tp_addr_from_udp(&p->addr, &ua);
-    memcpy(p->pub, pub, 32);
-    return 0;
-}
-
-static int is_numeric(const joinlink *jl)
-{
-    udp_addr ua;
-    return udp_addr_parse(&ua, jl->host, jl->port) == 0;
+    udp_addr ua[V2C_HOME_ADDRS];
+    int guess = h->guess, n, i;
+    n = srv_resolve(ua, V2C_HOME_ADDRS, h->link.host, h->link.port, JOINLINK_PORT, &guess);
+    for (i = 0; i < n; i++)
+        tp_addr_from_udp(&h->addr[i], &ua[i]);
+    h->n = (uint8_t)n;
+    h->guess = guess != 0;
 }
 
 int v2c_config_link(v2c_config *cfg, const char *link)
 {
-    joinlink jl;
-    if (link == NULL || joinlink_parse(slice_cstr(link), &jl) != 0)
+    v2c_home h;
+    udp_addr literal;
+    size_t i;
+    memset(&h, 0, sizeof h);
+    if (link == NULL || joinlink_parse(slice_cstr(link), &h.link) != 0)
         return -1;
-    if (add_server(cfg, jl.host, jl.port, jl.pub) != 0)
+    h.guess = 1; /* will do, there is nothing better yet */
+    v2c_home_look(&h);
+    if (h.n == 0 || cfg->nservers == V2C_MAX_SERVERS)
         return -1;
-    if (cfg->nhomes < V2C_MAX_SERVERS && !is_numeric(&jl)) {
-        cfg->homes[cfg->nhomes].link = jl;
-        cfg->homes[cfg->nhomes].addr = cfg->servers[cfg->nservers - 1u].addr;
-        cfg->nhomes++;
+    for (i = 0; i < h.n && cfg->nservers < V2C_MAX_SERVERS; i++) {
+        tp_peer *p = &cfg->servers[cfg->nservers++];
+        memset(p, 0, sizeof *p);
+        p->addr = h.addr[i];
+        memcpy(p->pub, h.link.pub, 32);
     }
+    if (cfg->nhomes < V2C_MAX_SERVERS && udp_addr_parse(&literal, h.link.host, 0) != 0)
+        cfg->homes[cfg->nhomes++] = h;
     return 0;
 }
 
@@ -704,54 +705,80 @@ static int place(v2c *c, tp_addr *a)
     return via < 0 ? -1 : 0;
 }
 
-static size_t find_server(const v2c *c, const tp_addr *a, const uint8_t pub[32])
+/* Whichever of our sockets it is reached by. */
+static int same_place(const tp_addr *a, const tp_addr *b)
+{
+    return a->family == b->family && a->port == b->port && memcmp(a->ip, b->ip, sizeof a->ip) == 0;
+}
+
+static int among(const tp_addr *a, const tp_addr *l, size_t n)
+{
+    while (n > 0)
+        if (same_place(a, &l[--n]))
+            return 1;
+    return 0;
+}
+
+/* Takes a server out of the list. Whether it was there. */
+static int drop_server(v2c *c, const tp_addr *a, const uint8_t pub[32])
 {
     size_t i;
-    for (i = 0; i < c->cfg.nservers; i++)
-        if (tp_addr_eq(&c->cfg.servers[i].addr, a) && memcmp(c->cfg.servers[i].pub, pub, 32) == 0)
-            return i;
-    return SIZE_MAX;
+    for (i = 0; i < c->cfg.nservers; i++) {
+        if (!same_place(&c->cfg.servers[i].addr, a) || memcmp(c->cfg.servers[i].pub, pub, 32) != 0)
+            continue;
+        c->cfg.nservers--;
+        memmove(&c->cfg.servers[i], &c->cfg.servers[i + 1u], (c->cfg.nservers - i) * sizeof c->cfg.servers[0]);
+        return 1;
+    }
+    return 0;
 }
 
-static void drop_server(v2c *c, size_t i)
-{
-    c->cfg.nservers--;
-    memmove(&c->cfg.servers[i], &c->cfg.servers[i + 1u], (c->cfg.nservers - i) * sizeof c->cfg.servers[0]);
-}
-
-void v2c_home_found(v2c *c, size_t i, const tp_addr *a, uint64_t now)
+void v2c_home_found(v2c *c, size_t i, const tp_addr *a, size_t n, uint64_t now)
 {
     v2c_home *h;
-    tp_peer p;
-    size_t at;
-    if (i >= c->cfg.nhomes || a->family == 0 || v2c_home_next(c) == UINT64_MAX)
+    tp_peer fresh[V2C_HOME_ADDRS];
+    size_t k, nf = 0;
+    int less = 0;
+    if (i >= c->cfg.nhomes || n == 0 || v2c_home_next(c) == UINT64_MAX)
         return; /* a server answered meanwhile */
+    if (n > V2C_HOME_ADDRS)
+        n = V2C_HOME_ADDRS;
     h = &c->cfg.homes[i];
-    if (tp_addr_eq(a, &h->addr))
-        return;
+    for (k = 0; k < n; k++) {
+        if (among(&a[k], h->addr, h->n))
+            continue;
+        memset(&fresh[nf], 0, sizeof fresh[nf]);
+        fresh[nf].addr = a[k];
+        memcpy(fresh[nf].pub, h->link.pub, 32);
+        if (place(c, &fresh[nf].addr) == 0)
+            nf++;
+    }
     /* Where the name pointed before is out of date. */
-    at = find_server(c, &h->addr, h->link.pub);
-    h->addr = *a;
-    if (at != SIZE_MAX)
-        drop_server(c, at);
-    at = find_server(c, a, h->link.pub);
-    if (at != SIZE_MAX)
-        drop_server(c, at); /* a server had told us already: it only comes first now */
-    else if (c->cfg.nservers == V2C_MAX_SERVERS)
-        c->cfg.nservers--;
-    memset(&p, 0, sizeof p);
-    p.addr = *a;
-    memcpy(p.pub, h->link.pub, 32);
-    memmove(&c->cfg.servers[1], &c->cfg.servers[0], c->cfg.nservers * sizeof c->cfg.servers[0]);
-    c->cfg.servers[0] = p;
-    c->cfg.nservers++;
+    for (k = 0; k < h->n; k++)
+        if (!among(&h->addr[k], a, n) && (nf > 0 || c->cfg.nservers > 1u))
+            less |= drop_server(c, &h->addr[k], h->link.pub);
+    memcpy(h->addr, a, n * sizeof *a);
+    h->n = (uint8_t)n;
+    if (nf == 0) {
+        if (less && c->conn != NULL)
+            (void)tp_conn_set_servers(c->conn, c->cfg.servers, c->cfg.nservers);
+        return;
+    }
+    for (k = nf; k-- > 0;) { /* to the front, in their order */
+        (void)drop_server(c, &fresh[k].addr, h->link.pub); /* a server had told us already: it only comes first now */
+        if (c->cfg.nservers == V2C_MAX_SERVERS)
+            c->cfg.nservers--;
+        memmove(&c->cfg.servers[1], &c->cfg.servers[0], c->cfg.nservers * sizeof c->cfg.servers[0]);
+        c->cfg.servers[0] = fresh[k];
+        c->cfg.nservers++;
+    }
     log_info(TE(client_log_server_moved), h->link.host);
     c->retry_us = c->cfg.reconnect_min_us;
     if (c->state == C_WAIT) {
         c->retry_at = now;
     } else if (c->conn != NULL) {
         /* A list of one, and it is next whichever was tried so far. */
-        (void)tp_conn_set_servers(c->conn, &p, 1);
+        (void)tp_conn_set_servers(c->conn, &fresh[0], 1);
         tp_conn_migrate(c->conn, now);
         if (c->conn != NULL)
             (void)tp_conn_set_servers(c->conn, c->cfg.servers, c->cfg.nservers);

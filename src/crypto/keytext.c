@@ -166,19 +166,17 @@ int joinlink_format(char *out, size_t cap, const char *host, uint16_t port, cons
     size_t need, o = 0, pn = 0, i;
     unsigned p = port;
 
-    if (out == NULL || host == NULL || port == 0)
+    if (out == NULL || host == NULL)
         return -1;
     h = slice_cstr(host);
     v6 = memchr(h.p, ':', h.n) != NULL;
     if (v6 ? !host_v6_valid(h) : !host_name_valid(h))
         return -1;
-    do {
+    for (; p > 0; p /= 10u)
         portbuf[pn++] = (char)('0' + p % 10u);
-        p /= 10u;
-    } while (p > 0);
     key_text_format(key, pub);
 
-    need = strlen(JOINLINK_SCHEME) + (v6 ? 2u : 0u) + h.n + 1u + pn + 1u + KEY_TEXT_LEN;
+    need = strlen(JOINLINK_SCHEME) + (v6 ? 2u : 0u) + h.n + (pn > 0 ? 1u + pn : 0u) + 1u + KEY_TEXT_LEN;
     if (cap <= need)
         return -1;
     memcpy(out + o, JOINLINK_SCHEME, strlen(JOINLINK_SCHEME));
@@ -189,7 +187,8 @@ int joinlink_format(char *out, size_t cap, const char *host, uint16_t port, cons
     o += h.n;
     if (v6)
         out[o++] = ']';
-    out[o++] = ':';
+    if (pn > 0)
+        out[o++] = ':';
     for (i = 0; i < pn; i++)
         out[o++] = portbuf[pn - 1u - i];
     out[o++] = '#';
@@ -229,24 +228,34 @@ int joinlink_parse(slice link, joinlink *out)
         host = slice_make(rest.p + 1, (size_t)(close - rest.p - 1));
         if (!host_v6_valid(host))
             return -1;
-        rest = slice_drop(rest, (size_t)(close - rest.p) + 1u);
-        if (rest.n == 0 || rest.p[0] != ':')
-            return -1;
-        port = slice_drop(rest, 1);
+        port = slice_drop(rest, (size_t)(close - rest.p) + 1u);
     } else {
         colon = memchr(rest.p, ':', rest.n);
-        if (colon == NULL)
-            return -1;
-        host = slice_make(rest.p, (size_t)(colon - rest.p));
+        host = slice_make(rest.p, colon != NULL ? (size_t)(colon - rest.p) : rest.n);
         if (!host_name_valid(host))
             return -1;
-        port = slice_make(colon + 1, (size_t)(rest.p + rest.n - (colon + 1)));
+        port = slice_drop(rest, host.n);
     }
-    if (port_parse(port, &out->port) != 0 || key_text_parse(key, out->pub) != 0) {
+    if (port.n > 0 && (port.p[0] != ':' || port_parse(slice_drop(port, 1), &out->port) != 0)) {
+        memset(out, 0, sizeof *out);
+        return -1;
+    }
+    if (key_text_parse(key, out->pub) != 0) {
         memset(out, 0, sizeof *out);
         return -1;
     }
     memcpy(out->host, host.p, host.n);
     out->host[host.n] = '\0';
     return 0;
+}
+
+int joinlink_same(const joinlink *a, const joinlink *b)
+{
+    size_t i;
+    unsigned pa = a->port != 0 ? a->port : JOINLINK_PORT, pb = b->port != 0 ? b->port : JOINLINK_PORT;
+    if (pa != pb || memcmp(a->pub, b->pub, 32) != 0)
+        return 0;
+    for (i = 0; a->host[i] != '\0' && lower((unsigned char)a->host[i]) == lower((unsigned char)b->host[i]); i++)
+        ;
+    return a->host[i] == b->host[i];
 }

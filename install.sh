@@ -6951,7 +6951,8 @@ fleet_set_all() {
 catalog() {
     cat <<CATALOG
 OPENFSD_V2_PUBLIC_HOST|Network|host|${T_setting_v2_public_host_label}|${T_setting_v2_public_host_help}|${T_setting_v2_public_host_default}
-OPENFSD_V2_LISTEN|Network|addr|${T_setting_v2_listen_label}|${T_setting_v2_listen_help}|0.0.0.0:6810
+OPENFSD_V2_LINK_PORT|Network|onoff|${T_setting_v2_link_port_label}|${T_setting_v2_link_port_help}|on
+OPENFSD_V2_LISTEN|Network|addr|${T_setting_v2_listen_label}|${T_setting_v2_listen_help}|:6810
 OPENFSD_HTTP_ADDR|Network|addr|${T_setting_http_addr_label}|${T_setting_http_addr_help}|:8000
 OPENFSD_FSD_LEGACY|Network|addrs|${T_setting_fsd_legacy_label}|${T_setting_fsd_legacy_help}|127.0.0.1:6809
 OPENFSD_FSD_ADDR|Network|addr|${T_setting_fsd_addr_label}|${T_setting_fsd_addr_help}|
@@ -12842,8 +12843,8 @@ target_host() { # TARGET
 target_caddr() {
     local ip=${TF[primary_ip]:-} other
     other=$(fleet_nodes | awk -F'\t' '$9!="-" && $9!=""{print $9; exit}')
-    if is_private_ip "$ip" && ! is_private_ip "${other:-$(primary_ip)}" && [ -n "${TF[public_ip]:-}" ]; then ip=${TF[public_ip]}; fi
     other=$(no_brackets "${other%:*}")
+    if is_private_ip "$ip" && ! is_private_ip "${other:-$(primary_ip)}" && [ -n "${TF[public_ip]:-}" ]; then ip=${TF[public_ip]}; fi
     printf '%s:%s' "$(in_url "$ip")" "$CLUSTER_PORT"
 }
 cmd_fleet_add() { # USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G] [--cluster-addr IP:PORT] [--replace] [--yes]
@@ -13597,6 +13598,8 @@ texts_en() {
     T_setting_v2_public_host_label='Public address'
     T_setting_v2_public_host_help='The name or IP address that people connect to. It is part of the join link: after a change, send everybody the new link.'
     T_setting_v2_public_host_default='this machine'\''s address'
+    T_setting_v2_link_port_label='Port in the join link'
+    T_setting_v2_link_port_help='off: the join link has only the name of the server. If the client port is not 6810, the DNS needs an SRV record: the server'\''s log shows it after the restart. Old clients cannot open a link without a port.'
     T_setting_v2_listen_label='Client port (encrypted)'
     T_setting_v2_listen_help='Where the openfsd client connects (UDP). The port is part of the join link: after a change, send everybody the new link. off: the openfsd client cannot connect.'
     T_setting_http_addr_label='Website address and port'

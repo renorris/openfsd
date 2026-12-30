@@ -127,6 +127,13 @@ GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o) $(call text_obj,gui)
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
                   $(BUILD)/adapters/native/sweatbox_view.o $(BUILD)/adapters/coreclr/il.o $(call text_obj,adapters)
 
+# DNS records (src/net/srv.c): part of the C library, but not in glibc before 2.34. musl has an empty one.
+ifeq ($(shell uname -s),Linux)
+ifeq ($(findstring mingw,$(CC)),)
+LDLIBS += -lresolv
+endif
+endif
+
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
 ifneq ($(shell uname -s),Linux)
@@ -372,7 +379,7 @@ $(BUILD)/cluster-driver: $(CDRV_OBJ) $(SRV_OBJ)
 
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
-	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32 -liphlpapi" openfsd.exe
+	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32 -liphlpapi -ldnsapi" openfsd.exe
 	tools/win64-vectors.sh x86_64-w64-mingw32-objdump openfsd.exe
 
 UNAME_S := $(shell uname -s)
@@ -382,7 +389,7 @@ UNAME_S := $(shell uname -s)
 CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
                           $(BUILD)/src/sweatbox/% $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
                           $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
-                          $(BUILD)/src/net/netif.o $(BUILD)/src/net/portmap.o $(BUILD)/src/net/portmap_wire.o \
+                          $(BUILD)/src/net/srv.o $(BUILD)/src/net/netif.o $(BUILD)/src/net/portmap.o $(BUILD)/src/net/portmap_wire.o \
                           $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH)
 
 # The adapter library (src/adapter/adapter.h, docs/adapters.md). Only the oa_*
@@ -391,8 +398,8 @@ CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD
 ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/% $(BUILD)/gen/text/adapter.o $(BUILD)/src/sweatbox/cmd.o $(BUILD)/src/sweatbox/phrase.o,$(LIB_OBJ)) \
                   $(filter-out $(BUILD)/src/sweatbox/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ)) $(VOICE_LIB_OBJ)
 ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
-ADAPTER_LIBS ?= -lm -lpthread
-ADAPTER_WIN_LIBS = -lws2_32 -lbcrypt -ladvapi32 -liphlpapi
+ADAPTER_LIBS ?= -lm -lpthread $(filter -lresolv,$(LDLIBS))
+ADAPTER_WIN_LIBS = -lws2_32 -lbcrypt -ladvapi32 -liphlpapi -ldnsapi
 ifeq ($(UNAME_S),Darwin)
 ADAPTER_SHARED = libopenfsd_adapter.dylib
 ADAPTER_SHARED_FLAGS = -dynamiclib -install_name @rpath/libopenfsd_adapter.dylib
@@ -596,7 +603,7 @@ macos-check:
 
 client-windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc GUI_OS=windows CLIENT_BIN=openfsd-client.exe \
-	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32 -liphlpapi" LDFLAGS="-mwindows" openfsd-client.exe
+	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32 -liphlpapi -ldnsapi" LDFLAGS="-mwindows" openfsd-client.exe
 	tools/win64-vectors.sh x86_64-w64-mingw32-objdump openfsd-client.exe
 
 $(NK_OBJ): src/gui/nk_impl.c src/gui/nk.h Makefile

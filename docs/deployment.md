@@ -121,8 +121,8 @@ direct, within a second.
 Every move between levels and between storage backends, with the same binary. What clients see
 depends on three things:
 
-- **The join link** is `openfsd://HOST:PORT#KEY`: the v2 public host, the v2 port and the public
-  half of the v2 static key (`openfsd-v2.key`, or `--v2-key FILE`). A server that keeps all three
+- **The join link** is `openfsd://HOST:PORT#KEY` ([or without the port](v2-server.md#a-join-link-without-a-port)): the v2
+  public host, the v2 port and the public half of the v2 static key (`openfsd-v2.key`, or `--v2-key FILE`). A server that keeps all three
   keeps its link. Keep the key file with the database when a server moves.
 - **Resume tokens** last 2 minutes after a connection drops and each works once per server (the
   client that used one may use it again from the same transport key, if the answer was lost). A

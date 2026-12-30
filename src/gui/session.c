@@ -217,8 +217,10 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     } else {
         gm_str_puts(&srv, jl.host);
     }
-    gm_str_putc(&srv, ':');
-    gm_str_u64(&srv, jl.port);
+    if (jl.port != 0) {
+        gm_str_putc(&srv, ':');
+        gm_str_u64(&srv, jl.port);
+    }
     gm_connecting(m, server, s->label);
     m->st.p2p_mode = cfg->p2p_mode;
     m->st.p2p_offered = m->st.sweatbox = -1;
