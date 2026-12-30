@@ -509,9 +509,10 @@ static void given(sbx_apt *a, int what, int rc)
 int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
 {
     enum { FORMAT, VERSION, ICAO, NAME, ELEVATION, VARIATION, PATTERN, CLIMB, CALLSIGNS, FREQUENCIES, RUNWAYS, TAXIWAYS, HOLDS,
-           STANDS, PAVEMENT, NOTES, COUNT_ };
+           STANDS, PAVEMENT, NOTES, CREDITS, COUNT_ };
     static const char *const names[] = {"format", "version", "icao", "name", "elevation", "variation", "pattern", "climb",
-        "callsigns", "frequencies", "runways", "taxiways", "holds", "stands", "pavement", "notes"};
+        "callsigns", "frequencies", "runways", "taxiways", "holds", "stands", "pavement", "notes", "credits"};
+    static const char *const credit_names[] = {"source", "license", "authors"};
     static const char *const pattern_names[] = {"altitude", "size"}, *const climb_names[] = {"props", "jets"},
                             *const callsign_names[] = {"jets", "turboprops", "registration"};
     static const struct {
@@ -566,6 +567,13 @@ int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
         for (i = 0; a->registration[i] != '\0'; i++)
             a->registration[i] = sbxt_up(a->registration[i]);
         nj_nest(&x, "callsigns", &inner);
+    }
+    buf_reset(&inner);
+    if (at[CREDITS] >= 0 && nj_members(d, at[CREDITS], "credits", credit_names, 3, in, &inner) == 0) {
+        nj_text(d, in[0], "source", a->credits.source, sizeof a->credits.source);
+        nj_text(d, in[1], "license", a->credits.license, sizeof a->credits.license);
+        nj_text(d, in[2], "authors", a->credits.authors, sizeof a->credits.authors);
+        nj_nest(&x, "credits", &inner);
     }
     a->lead = nj_lines(d, at[NOTES], "notes");
     a->extra = nj_extra(&x);

@@ -48,6 +48,8 @@ typedef struct {
 } fs_id;
 /* 0, or -1 and all zero when path is no regular file that can be looked at. */
 int fs_identify(const char *path, fs_id *id);
+/* How many bytes this program can still write to the disk that dir is on. 0, or -1 if the system does not say. */
+int fs_free_bytes(const char *dir, unsigned long long *out);
 
 /* A lock between programs of one user: only one at a time holds path, which is
  * made if it is not there and stays. It is let go by fs_unlock and when the

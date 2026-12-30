@@ -75,6 +75,27 @@ static void more(uint16_t *v)
         (*v)++;
 }
 
+static int put_entry(aptdat_index *x, const aptdat_entry *a)
+{
+    if (x->n == x->cap) {
+        size_t c = x->cap ? 2u * x->cap : 1024u;
+        aptdat_entry *e = realloc(x->e, c * sizeof *e);
+        if (e == NULL)
+            return -1;
+        x->e = e;
+        x->cap = c;
+    }
+    x->e[x->n++] = *a;
+    return 0;
+}
+
+int aptdat_index_add(aptdat_index *x, const aptdat_entry *e)
+{
+    if (x->n >= MAX_ENTRIES || x->done)
+        return -1;
+    return put_entry(x, e);
+}
+
 /* One row, without its end. 0 or -1 (no memory). */
 static int row(aptdat_index *x, slice s)
 {
@@ -92,16 +113,9 @@ static int row(aptdat_index *x, slice s)
             x->full = 1;
             return 0;
         }
-        if (x->n == x->cap) {
-            size_t c = x->cap ? 2u * x->cap : 1024u;
-            e = realloc(x->e, c * sizeof *e);
-            if (e == NULL)
-                return -1;
-            x->e = e;
-            x->cap = c;
-        }
         a.off = x->line_at;
-        x->e[x->n++] = a;
+        if (put_entry(x, &a) != 0)
+            return -1;
         x->open = 1;
         x->have_place = 0;
         x->lat = 0;
@@ -365,6 +379,40 @@ size_t aptdat_index_search(const aptdat_index *x, const char *text, const aptdat
     for (i = 0; i < n; i++)
         out[i] = v[i].e;
     free(v);
+    return n;
+}
+
+#define NO_TOWER_NM 3.0      /* so much farther away an airport without a tower seems, */
+#define STRIP_NM 6.0         /* and one without taxiways */
+
+size_t aptdat_index_around(const aptdat_index *x, sbx_pt mid, double nm, const aptdat_entry **out, size_t cap)
+{
+    const double wide = nm / 60.0, across = cos(mid.lat * (3.14159265358979 / 180.0));
+    size_t i, k, n = 0;
+    double *far_off = cap > 0 && x != NULL ? malloc(cap * sizeof *far_off) : NULL;
+    if (far_off == NULL)
+        return 0;
+    for (i = 0; i < x->n; i++) {
+        const aptdat_entry *e = &x->e[i];
+        double d, east;
+        if (fabs((double)e->lat - mid.lat) > wide || e->kind != 1 || e->runways == 0 || strlen(e->icao[0] != '\0' ? e->icao : e->id) != 4)
+            continue;
+        east = (double)e->lon - mid.lon;
+        east -= 360.0 * floor((east + 180.0) / 360.0);
+        d = 60.0 * hypot(east * across, (double)e->lat - mid.lat);
+        if (d > nm)
+            continue;
+        d += e->towered ? 0.0 : e->taxi_edges > 0 ? NO_TOWER_NM : STRIP_NM;
+        if (n == cap && far_off[n - 1u] <= d)
+            continue;
+        for (k = n < cap ? n++ : cap - 1u; k > 0 && far_off[k - 1u] > d; k--) {
+            far_off[k] = far_off[k - 1u];
+            out[k] = out[k - 1u];
+        }
+        far_off[k] = d;
+        out[k] = e;
+    }
+    free(far_off);
     return n;
 }
 

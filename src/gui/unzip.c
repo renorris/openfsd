@@ -6,7 +6,7 @@
 
 #include <string.h>
 
-#include "gui/inflate.h"
+#include "core/inflate.h"
 #include "text/gui.h"
 
 #define SIG_LOCAL 0x04034b50u

@@ -15,6 +15,7 @@
 #include "sweatbox/aptdat.h"
 #include "sweatbox/geom.h"
 #include "sweatbox/nformat.h"
+#include "text/sweatbox.h"
 
 #define ISSUES_KEPT 500u
 
@@ -340,7 +341,8 @@ int sbx_apt_equal(const sbx_apt *a, const sbx_apt *b)
         !same_num(a->climb_jets_ft, b->climb_jets_ft, SBX_DEC_NUM) || strcmp(a->jets, b->jets) != 0 ||
         strcmp(a->turboprops, b->turboprops) != 0 || sbxt_icmp(a->registration, b->registration) != 0 ||
         !sbxt_same(a->lead, b->lead) || !sbxt_same(a->extra, b->extra) || strcmp(a->name, b->name) != 0 ||
-        a->nfreq != b->nfreq || a->nring != b->nring ||
+        strcmp(a->credits.source, b->credits.source) != 0 || strcmp(a->credits.license, b->credits.license) != 0 ||
+        strcmp(a->credits.authors, b->credits.authors) != 0 || a->nfreq != b->nfreq || a->nring != b->nring ||
         sbx_apt_unsaid(a, SBX_APT_UNSAID) != sbx_apt_unsaid(b, SBX_APT_UNSAID))
         return 0;
     for (i = 0; i < a->nfreq; i++)
@@ -352,6 +354,18 @@ int sbx_apt_equal(const sbx_apt *a, const sbx_apt *b)
             !same_points(a->ring[i].pt, a->ring[i].npt, b->ring[i].pt, b->ring[i].npt))
             return 0;
     return same_surfaces(a, b);
+}
+
+void sbx_credits_text(const sbx_credits *c, text_lang lang, char *out, size_t cap)
+{
+    if (c->source[0] == '\0' && c->authors[0] == '\0')
+        sbxt_copy(out, cap, slice_cstr(""));
+    else if (c->source[0] == '\0')
+        text_snprintf(out, cap, TL(lang, sweatbox_apt_credits_authors), c->authors);
+    else if (c->authors[0] == '\0')
+        text_snprintf(out, cap, TL(lang, sweatbox_apt_credits_source), c->source, c->license);
+    else
+        text_snprintf(out, cap, TL(lang, sweatbox_apt_credits_both), c->source, c->license, c->authors);
 }
 
 /* ---- names ----------------------------------------------------------------- */

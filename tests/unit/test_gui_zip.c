@@ -2,13 +2,13 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Zips that the user has (gui/unzip.h, by the list at the end) and what is
- * compressed in them (gui/inflate.h): also when they are cut off, lie about
+ * compressed in them (core/inflate.h): also when they are cut off, lie about
  * their sizes, or are made to grow without end. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "gui/inflate.h"
+#include "core/inflate.h"
 #include "gui/unzip.h"
 #include "harness.h"
 #include "suites.h"

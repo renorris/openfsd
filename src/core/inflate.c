@@ -3,7 +3,7 @@
 
 /* Deflate (inflate.h). Codes of up to FAST bits are looked up in a table, the
  * few that are longer bit by bit. */
-#include "gui/inflate.h"
+#include "core/inflate.h"
 
 #include <string.h>
 

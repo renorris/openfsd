@@ -624,6 +624,11 @@ static int one_row(parser *r, slice s, int *have)
         slice w[2];
         double v;
         aptrow_meta(s, &a->info);
+        if (aptrow_words(s, w, 1) == 1 && slice_eq_cstr(w[0], "gw_credits")) {
+            slice names = s;
+            (void)aptrow_word(&names, &w[0]);
+            aptrow_text(a->credits, sizeof a->credits, names);
+        }
         if (aptrow_words(s, w, 2) == 2 && slice_to_double(w[1], &v) == 0) {
             if (slice_eq_cstr(w[0], "datum_lat") && fabs(v) <= 90)
                 a->info.lat = (float)v;

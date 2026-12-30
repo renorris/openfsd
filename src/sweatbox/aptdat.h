@@ -37,6 +37,9 @@ aptdat_index *aptdat_index_new(void);
 void aptdat_index_free(aptdat_index *x);
 int aptdat_index_feed(aptdat_index *x, const char *p, size_t n);  /* in file order. 0, or -1 (no memory) */
 int aptdat_index_done(aptdat_index *x);                           /* the end: sorted. 0, or -1 not an apt.dat */
+/* Instead of feeding it: an airport whose entry somebody has already, in any order; then aptdat_index_done. 0, or -1 (no
+ * memory, or more airports than there are). */
+int aptdat_index_add(aptdat_index *x, const aptdat_entry *e);
 /* How far it is through the file, for a progress bar: bytes fed. */
 uint64_t aptdat_index_fed(const aptdat_index *x);
 size_t aptdat_index_count(const aptdat_index *x);
@@ -46,6 +49,9 @@ const aptdat_entry *aptdat_index_find(const aptdat_index *x, const char *id);
 /* Identifiers that begin with it, then names that contain it; best first. In
  * any case, accents do not count. Returns how many are in out. */
 size_t aptdat_index_search(const aptdat_index *x, const char *text, const aptdat_entry **out, size_t cap);
+/* Land airports with a four-letter code within so many miles of a place, first the one that somebody means who looks there: near, and
+ * with a tower before one without. x NULL: none. Returns how many are in out. */
+size_t aptdat_index_around(const aptdat_index *x, sbx_pt at, double nm, const aptdat_entry **out, size_t cap);
 /* To keep it on disk beside the settings, with the file's size and time. */
 int aptdat_index_save(const aptdat_index *x, uint64_t file_size, int64_t file_time, buf *out);
 aptdat_index *aptdat_index_load(slice in, uint64_t file_size, int64_t file_time); /* NULL: make it again */
@@ -98,6 +104,7 @@ typedef struct {
     aptdat_freq *freq; size_t nfreq;
     aptdat_holdline *hold; size_t nhold;
     float transition_alt_ft;
+    char credits[128];       /* who made it: gw_credits, "" */
 } aptdat_airport;
 /* From the airport's text (header row to the next). Rows that make no sense are
  * passed over. 0, or -1: no airport in it, more of it than any airport has, or
@@ -115,6 +122,7 @@ typedef struct {
     int ga_parking, gates, hangars; /* which ramp starts become stands (1 1 1) */
     int pavement;            /* outlines for the map (1) */
     double simplify_ft;      /* leave out points that change the line by less (3) */
+    const char *source, *license; /* for the airport's credits (NULL: not said) */
 } aptdat_options;
 void aptdat_options_init(aptdat_options *o);
 /* An airport that passes sbx_apt_check without errors, and fits in a file.

@@ -509,7 +509,16 @@ int nf_put_airport(const sbx_apt *a, buf *b)
         put_pavement(a, b);
     if (a->lead != NULL && a->lead[0] != '\0')
         nj_put_lines(b, "notes", a->lead);
-    nj_put_extra(b, a->extra, NULL, "pattern climb callsigns");
+    from = begin(b, "credits");
+    if (a->credits.source[0] != '\0')
+        nj_put_text(b, "source", a->credits.source);
+    if (a->credits.license[0] != '\0')
+        nj_put_text(b, "license", a->credits.license);
+    if (a->credits.authors[0] != '\0')
+        nj_put_text(b, "authors", a->credits.authors);
+    nj_put_extra(b, a->extra, "credits", NULL);
+    end(b, from);
+    nj_put_extra(b, a->extra, NULL, "pattern climb callsigns credits");
     buf_putc(b, '}');
     free(order);
     lean_free(&l);

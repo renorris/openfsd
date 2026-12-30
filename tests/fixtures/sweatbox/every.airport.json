@@ -42,5 +42,6 @@
       "holes": [[[10.005, 20.004], [10.006, 20.004], [10.006, 20.005]]]
     }
   ],
-  "notes": "Every member of the format, for tests."
+  "notes": "Every member of the format, for tests.",
+  "credits": {"source": "A made-up survey", "license": "CC0", "authors": "Ada Painter, Bo Surveyor"}
 }

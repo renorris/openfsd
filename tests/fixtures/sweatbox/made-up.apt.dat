@@ -5,6 +5,7 @@ I
 1302 city Merrow
 1302 icao_code ZZMA
 1302 faa_code MRW
+1302 gw_credits Ada Painter, Bo Surveyor
 1302 datum_lat 5.000000
 1302 datum_lon 88.000000
 1302 transition_alt 18000

@@ -157,7 +157,16 @@
         }
       }
     },
-    "notes": {"$ref": "#/$defs/notes"}
+    "notes": {"$ref": "#/$defs/notes"},
+    "credits": {
+      "description": "Who made the airport's data, and its licence. Keep this when you pass the airport on.",
+      "type": "object",
+      "properties": {
+        "source": {"description": "Where the data is from.", "type": "string", "maxLength": 47, "examples": ["X-Plane Scenery Gateway"]},
+        "license": {"type": "string", "maxLength": 23, "examples": ["GPL 2.0"]},
+        "authors": {"description": "Names, as the source has them.", "type": "string", "maxLength": 127}
+      }
+    }
   },
   "$defs": {
     "point": {

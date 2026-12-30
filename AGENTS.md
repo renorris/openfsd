@@ -80,6 +80,7 @@ overview page or its script, `make text-check` when it touches what people read)
 | `third_party/miniaudio/` | vendored miniaudio 0.11.26, sound devices only, for the same three (see its README). Include it as `audio/ma.h`, never directly: every file has to see the same settings; own flags, no `-Werror` | — |
 | `third_party/fonts/` | Inter 4.1 and JetBrains Mono 2.304 (SIL OFL 1.1) for the GUI client, embedded at build time (see its README) | — |
 | `third_party/naturalearth/` | Natural Earth 5.1.2 coastlines and land borders for the GUI client's map, packed by `tools/naturalearth.py` (see its README); public domain | — |
+| `third_party/xplane-airports/` | the licence of X-Plane's airport data (GPL 2.0), built into the server, which shows it before the data is downloaded; where the data is from (see its README). The data itself is never in this repository, nor in a bundle, an image or a test: tests have invented airports | — |
 | `docs/examples/sweatbox/` | the airport and scenario of the sweatbox's manual. The airport is X-Plane's, under the GPL (see its README): it stays a file of the documentation, never built into a program or put in a bundle | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites; `nav_world.h` is an invented world of navigation data; `sim.c` is the simulated network for the transport, `natsim.c` its NATs and STUN servers) | anything |
 | `tests/sim/` | deterministic Raft cluster simulation and linearizability checker (`make sim`) | anything |

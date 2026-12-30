@@ -6088,6 +6088,12 @@ left_tops = "The top altitudes of departures were left out."
 
 # An airport made from the airport data of the simulator X-Plane: what was changed or is missing. A "taxi route" is that data's
 # word for a piece of a taxiway.
+# Who made an airport's data. {source}: "X-Plane Scenery Gateway". {license}: "GPL 2.0". {authors}: names, as the source has them.
+[sweatbox.apt.credits]
+source = "Airport data: {source}, {license}."
+authors = "Airport data by {authors}."
+both = "Airport data: {source}, {license}. Authors: {authors}."
+
 [sweatbox.apt.import]
 
 # Written into the new airport's file, as a comment at its top. X-Plane is a product's name.

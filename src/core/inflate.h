@@ -1,11 +1,11 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Deflate (RFC 1951), as files in a zip are compressed: all of one in memory at
+/* Deflate (RFC 1951), as files in a zip and the airports of a pack are compressed: all of one in memory at
  * once, into room that the caller has made. Pure: no I/O, no allocation, and
  * never a byte outside of either, whatever the input says. */
-#ifndef OPENFSD_GUI_INFLATE_H
-#define OPENFSD_GUI_INFLATE_H
+#ifndef OPENFSD_CORE_INFLATE_H
+#define OPENFSD_CORE_INFLATE_H
 
 #include <stddef.h>
 #include <stdint.h>

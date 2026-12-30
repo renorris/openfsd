@@ -68,8 +68,17 @@ static const char *first(const aptdat_index *x, const char *text)
     return aptdat_index_search(x, text, e, 4) > 0 ? e[0]->id : "";
 }
 
+static sbx_pt there(double lat, double lon)
+{
+    sbx_pt p;
+    p.lat = lat;
+    p.lon = lon;
+    return p;
+}
+
 static void test_index(const char *text, size_t n)
 {
+    char line[400];
     static const size_t pieces[] = {1, 2, 7, 64, 1000};
     aptdat_index *x, *y;
     const aptdat_entry *e, *found[8];
@@ -102,6 +111,20 @@ static void test_index(const char *text, size_t n)
     e = aptdat_index_find(x, "ZZHP");
     T_ASSERT(e != NULL && e->kind == 17 && e->runways == 0);
     T_ASSERT(aptdat_index_find(x, "") == NULL && aptdat_index_find(x, "ZZ") == NULL && aptdat_index_find(x, "ZZMAZZMAZZMA") == NULL);
+
+    T_CASE("near a place");
+    T_ASSERT(aptdat_index_around(x, there(5.0, 88.0), 5, found, 8) == 1 && strcmp(found[0]->id, "ZZMA") == 0);
+    T_ASSERT(aptdat_index_around(x, there(5.0, 88.5), 5, found, 8) == 0 && aptdat_index_around(NULL, there(5.0, 88.0), 5, found, 8) == 0);
+    T_ASSERT(aptdat_index_around(x, there(5.0, 88.0), 5, found, 0) == 0);
+    m = (size_t)snprintf(line, sizeof line, "A\n1200 made up\n\n1 10 0 0 XXWA West\n100 30 1 0 0.25 0 2 0 9 5.0 179.98 0 0 2 0 0 0 27 5.0 179.99 0 0 2 0 0 0\n"
+        "\n1 10 0 0 XXWB East\n100 30 1 0 0.25 0 2 0 9 5.0 -179.99 0 0 2 0 0 0 27 5.0 -179.98 0 0 2 0 0 0\n\n99\n");
+    y = feed(line, m, m);
+    T_EQ_INT(aptdat_index_done(y), 0);
+    T_EQ_INT(aptdat_index_around(y, there(5.0, 179.995), 5, found, 8), 2); /* both sides of the date line */
+    T_EQ_STR(found[0]->id, "XXWB");
+    T_EQ_INT(aptdat_index_around(y, there(5.0, -179.995), 5, found, 1), 1);
+    T_EQ_STR(found[0]->id, "XXWB");
+    aptdat_index_free(y);
 
     T_CASE("searching");
     T_EQ_STR(first(x, "zzsm"), "ZZSM");
@@ -284,12 +307,15 @@ static void test_convert(slice text)
     sbx_apt a, b;
     sbx_issues notes, check;
     const sbx_surface *s;
+    char line[320], want[320];
     buf out;
     size_t i;
     T_CASE("an airport of it");
     sbx_issues_init(&notes);
     sbx_issues_init(&check);
     aptdat_options_init(&o);
+    o.source = "X-Plane Scenery Gateway";
+    o.license = "GPL 2.0";
     T_EQ_INT(aptdat_parse(text, &d), 0);
     T_EQ_INT(aptdat_convert(&d, &o, &a, &notes), 0);
     sbx_apt_check(&a, &check);
@@ -305,6 +331,13 @@ static void test_convert(slice text)
     T_EQ_STR(a.turboprops, "EGF");
     T_ASSERT(a.lead != NULL && strstr(a.lead, "GNU General Public License") != NULL); /* what the licence is called */
     T_EQ_STR(a.lead != NULL ? a.lead : "", T(sweatbox_apt_import_origin));
+
+    T_EQ_STR(a.credits.source, "X-Plane Scenery Gateway");
+    T_EQ_STR(a.credits.license, "GPL 2.0");
+    T_EQ_STR(a.credits.authors, "Ada Painter, Bo Surveyor");
+    sbx_credits_text(&a.credits, 0, line, sizeof line);
+    text_snprintf(want, sizeof want, TL(0, sweatbox_apt_credits_both), a.credits.source, a.credits.license, a.credits.authors);
+    T_EQ_STR(line, want);
 
     T_CASE("its runways");
     s = get(&a, SBX_RUNWAY, "9");
@@ -349,10 +382,14 @@ static void test_convert(slice text)
     T_EQ_INT(sbx_airport_write(&a, &out), 0);
     T_EQ_INT(sbx_airport_read(buf_slice(&out), &b, NULL, NULL), 0);
     T_ASSERT(sbx_apt_equal(&a, &b));
+    T_EQ_STR(b.credits.authors, a.credits.authors);
+    b.credits.authors[0] = 'E';
+    T_ASSERT(!sbx_apt_equal(&a, &b));
     sbx_apt_free(&b);
     buf_reset(&out);
     T_EQ_INT(sbx_apt_write(&a, &out, NULL), 0);
     T_EQ_INT(sbx_apt_read(buf_slice(&out), &b, NULL), 0);
+    T_ASSERT(b.lead != NULL && strstr(b.lead, "Ada Painter, Bo Surveyor") != NULL); /* there as a comment */
     sbx_issues_free(&check);
     sbx_issues_init(&check);
     sbx_apt_check(&b, &check);
@@ -365,6 +402,7 @@ static void test_convert(slice text)
     o.magvar_west = -7.26;
     T_EQ_INT(aptdat_convert(&d, &o, &a, NULL), 0);
     T_ASSERT(a.magvar == -7.3 && a.nring == 0);
+    T_ASSERT(a.credits.source[0] != '\0');
     T_ASSERT(sbx_apt_find(&a, SBX_TAXIWAY, "LINK1", NULL) < 0 && sbx_apt_find(&a, SBX_TAXIWAY, "EXIT1", NULL) < 0);
     for (i = 0; i < a.ns; i++)
         T_ASSERT(a.s[i].kind == SBX_RUNWAY || a.s[i].kind == SBX_TAXIWAY);

@@ -24,6 +24,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -256,6 +257,15 @@ int fs_identify(const char *path, fs_id *id)
     return 0;
 }
 
+int fs_free_bytes(const char *dir, unsigned long long *out)
+{
+    ULARGE_INTEGER n;
+    if (!GetDiskFreeSpaceExA(dir, &n, NULL, NULL))
+        return -1;
+    *out = n.QuadPart;
+    return 0;
+}
+
 #else
 
 /* Whoever makes a mapped file shorter takes its pages out of the mapping:
@@ -427,6 +437,15 @@ int fs_identify(const char *path, fs_id *id)
     id->mtime = (unsigned long long)st.st_mtim.tv_sec * 1000000000u + (unsigned long long)st.st_mtim.tv_nsec;
 #endif
     id->ino = (unsigned long long)st.st_ino;
+    return 0;
+}
+
+int fs_free_bytes(const char *dir, unsigned long long *out)
+{
+    struct statvfs st;
+    if (statvfs(dir, &st) != 0)
+        return -1;
+    *out = (unsigned long long)st.f_bavail * st.f_frsize;
     return 0;
 }
 

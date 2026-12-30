@@ -1655,6 +1655,9 @@ static int put_header(conv *c)
         f->khz = q->khz;
         a->nfreq++;
     }
+    sbxt_copy(a->credits.source, sizeof a->credits.source, slice_cstr(c->o->source != NULL ? c->o->source : ""));
+    sbxt_copy(a->credits.license, sizeof a->credits.license, slice_cstr(c->o->license != NULL ? c->o->license : ""));
+    sbxt_copy(a->credits.authors, sizeof a->credits.authors, slice_cstr(in->credits));
     a->lead = sbxt_dup(origin, strlen(origin));
     return a->lead != NULL ? 0 : -1;
 }

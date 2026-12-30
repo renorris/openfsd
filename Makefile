@@ -17,6 +17,7 @@
 #   make build/bench_radio build/bench_router build/bench_seal   speed of voice's parts
 #   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
 #   make build/aptdat-check  every airport of an X-Plane apt.dat through the converter (tests/bench/aptdat-check.c)
+#   make build/aptpack-check a pack of airports against the apt.dat it was made from (tests/bench/aptpack-check.c)
 #   make build/p2p_nat    peer-to-peer NAT drill (tests/bench/p2p_nat.c; run by tests/bench/p2p_nat.sh)
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
@@ -107,7 +108,7 @@ LIB_SRC  = $(filter-out src/gui/% src/voice/% src/audio/%,$(sort $(wildcard src/
 GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c src/gui/session.c src/gui/settings.c \
                src/gui/mapstat.c src/gui/lang.c src/gui/scope.c
 # updates, the pure half: version order, release choice, the signed manifest
-GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/inflate.c
+GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
 # the user's clients, the pure half: where each is, its row's words, requests from outside
 GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 # input between two frames, in order
@@ -329,10 +330,11 @@ $(VOICEB_OBJ): ALL_CFLAGS += -Itests/bench
 $(VOICEB:%=$(BUILD)/%): $(BUILD)/%: $(BUILD)/tests/bench/%.o $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-# The airports of an apt.dat of one's own, converted and checked: see tests/bench/aptdat-check.c.
-APTDAT_OBJ = $(BUILD)/tests/bench/aptdat-check.o
+# The airports of an apt.dat of one's own, converted and checked: see tests/bench/aptdat-check.c. And the server's pack of
+# them against that file: aptpack-check.c.
+APTDAT_OBJ = $(BUILD)/tests/bench/aptdat-check.o $(BUILD)/tests/bench/aptpack-check.o
 
-$(BUILD)/aptdat-check: $(APTDAT_OBJ) $(SRV_OBJ)
+$(BUILD)/aptdat-check $(BUILD)/aptpack-check: $(BUILD)/%: $(BUILD)/tests/bench/%.o $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # Peer-to-peer NAT drill: a server and single peers on real sockets (tests/bench/p2p_nat.c, p2p_nat.sh).
@@ -649,7 +651,7 @@ SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxact sbxadd sbxroute sbxpose \
-                                                  aptedit airedit airgen fetch unzip inflate sbxnav sbxtry sbxfiled sbxclear) $(BUILD)/src/app/keys.o \
+                                                  aptedit airedit airgen fetch unzip sbxnav sbxtry sbxfiled sbxclear) $(BUILD)/src/app/keys.o \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH) $(call text_obj,gui)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
@@ -713,13 +715,13 @@ FUZZ_SECONDS ?= 60
 # in the order in which they are read
 NAV_XP    = $(addprefix tests/fixtures/sweatbox/nav/xplane/,cycle_info.txt airspaces/airspace.txt earth_fix.dat earth_nav.dat earth_awy.dat earth_hold.dat \
                        earth_mora.dat earth_aptmeta.dat CIFP/XXDB.dat CIFP/XXNB.dat)
-FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(BUILD)/tests/unit/nav_world.o \
+FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(BUILD)/tests/unit/nav_world.o $(BUILD)/tests/unit/apt_pack.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
              $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
                        $(BUILD)/src/v2/% $(BUILD)/src/transport/% $(BUILD)/src/sweatbox/% \
                        $(BUILD)/src/cluster/raft_wire.o $(BUILD)/src/ctl/wire.o $(BUILD)/src/ctl/vwire.o,$(LIB_OBJ))) $(MONO_OBJ) \
            $(BUILD)/src/client/stun.o $(BUILD)/src/net/portmap_wire.o $(BUILD)/src/net/udp.o $(BUILD)/src/net/xdp.o \
-           $(BUILD)/src/net/sock.o $(BUILD)/src/gui/inflate.o $(BUILD)/src/gui/unzip.o $(TEXT_BOTH) $(call text_obj,gui)
+           $(BUILD)/src/net/sock.o $(BUILD)/src/gui/unzip.o $(TEXT_BOTH) $(call text_obj,gui)
 
 $(BUILD)/tests/fuzz/fuzz.o: ALL_CFLAGS += -Itests/unit
 $(BUILD)/fuzz: $(FUZZ_OBJ)

@@ -37,6 +37,7 @@
     X(sbx_native)   \
     X(sbx_members)  \
     X(sbx_aptdat)   \
+    X(sbx_aptpack)  \
     X(sbx_nav)      \
     X(sbx_navimport) \
     X(sbx_navwork)  \

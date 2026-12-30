@@ -187,6 +187,16 @@ enum {
     SBX_APT_UNSAID = 1023
 };
 
+/* Who made the airport's data, and under which licence it may be passed on: "" not known. It stays with the airport whatever is
+ * done to it. */
+typedef struct {
+    char source[48];               /* "X-Plane Scenery Gateway" */
+    char license[24];              /* "GPL 2.0" */
+    char authors[128];             /* names, as the source has them */
+} sbx_credits;
+/* "Airport data: X-Plane Scenery Gateway, GPL 2.0. Authors: …", "" when nothing is known. */
+void sbx_credits_text(const sbx_credits *c, text_lang lang, char *out, size_t cap);
+
 typedef struct {
     char icao[SBX_NAME_MAX + 1];   /* four characters in a file TWRTrainer reads */
     double magvar;                 /* west positive */
@@ -199,6 +209,7 @@ typedef struct {
     char *lead;                    /* notes: comments at the top, or NULL */
     /* only in openfsd's format */
     char name[64];                 /* "Dublin" */
+    sbx_credits credits;           /* in an .apt it is a comment */
     sbx_ring *ring;
     size_t nring;
     sbx_freq freq[24];

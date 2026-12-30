@@ -859,6 +859,7 @@ int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
 {
     sbx_apt a;
     name_buf *names;
+    char credits[320];
     size_t i, start = out->len;
     int n, rc = -1;
     if (refused(src, lost) || sbx_apt_copy(&a, src) != 0)
@@ -878,6 +879,9 @@ int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
         sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(sbx_issues_lang(lost), sweatbox_apt_write_points_added, n), n);
     if (a.lead != NULL)
         sbxt_put_comment(out, a.lead, EOL);
+    sbx_credits_text(&a.credits, sbx_issues_lang(lost), credits, sizeof credits);
+    if (credits[0] != '\0')
+        sbxt_put_comment(out, credits, EOL);
     put_header(&a, out, lost);
     for (i = 0; i < a.ns && !out->err; i++)
         put_surface(&a.s[i], out);
