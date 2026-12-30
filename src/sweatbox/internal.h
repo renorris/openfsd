@@ -606,6 +606,10 @@ struct sbx_sim {
     long work;            /* things that may still be looked at for the command or the step */
     long ahead;           /* the same for ground_ahead */
     long looks;           /* the same in the navigation data; < 0: it was too much, and nobody was told yet (nav_spend) */
+    struct {
+        char icao[5];
+        int country;
+    } law_of[SBX_SIM_FIELDS]; /* law.c: in which country each airport is, by its name. Not part of the state */
     struct law_square *law; /* law.c: what is near a place, only so that it is not looked for again and again. Not part of the state */
     int has_weather;      /* sbx_sim_wind_source */
     int no_forecast;      /* there is none, and it was said */

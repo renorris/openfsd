@@ -100,6 +100,21 @@ static const struct law_square *square_at(sbx_sim *s, sbx_pt at)
     return q;
 }
 
+/* Without navigation data: the country of the airport that it belongs to. Every aircraft asks several times a step, and an
+ * airport stays where it is. */
+static int country_here(sbx_sim *s)
+{
+    const char *icao = sim_have(s) ? s->f->apt.icao : "";
+    const size_t n = strlen(icao);
+    if (n == 0 || n >= sizeof s->law_of[0].icao)
+        return speedlaw_country(icao);
+    if (strcmp(s->law_of[s->at].icao, icao) != 0) {
+        s->law_of[s->at].country = speedlaw_country(icao);
+        memcpy(s->law_of[s->at].icao, icao, n + 1u);
+    }
+    return s->law_of[s->at].country;
+}
+
 /* A controller wants it to fly that fast. Where the law lets them, that is enough. */
 static int told_to(const ac *c)
 {
@@ -119,7 +134,7 @@ speedlaw_limit law_at(sbx_sim *s, const ac *c, sbx_pt at, double alt, int lifted
     h.piston = c->t->engine == 'P';
     h.lifted = lifted;
     if (q == NULL)
-        return speedlaw_at(speedlaw_country(sim_have(s) ? s->f->apt.icao : ""), &h); /* the airport it belongs to */
+        return speedlaw_at(country_here(s), &h);
     if (q->n > 0)
         (void)sbx_nav_spaces(s->nav, &a);
     for (i = 0; i < q->n; i++) {
