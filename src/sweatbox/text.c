@@ -66,7 +66,10 @@ void sbxt_fit(char *out, size_t cap, const char *text)
 {
     size_t n = strlen(text), k;
     if (cap < sizeof SBXT_MORE + 1u || n < cap) {
-        snprintf(out, cap, "%s", text);
+        if (n < cap)
+            memcpy(out, text, n + 1u);
+        else
+            snprintf(out, cap, "%s", text);
         sbxt_mend(out, cap);
         return;
     }

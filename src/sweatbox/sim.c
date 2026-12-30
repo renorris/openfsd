@@ -1310,27 +1310,33 @@ static void status_line(sbx_sim *s, const ac *c, wording *t)
         add_text(t, TL(l, sweatbox_remark_line_up));
 }
 
-int sbx_sim_off_route(const sbx_sim *s, uint32_t id, char fix[12])
+static int off_route(const sbx_sim *s, const ac *c, char fix[12])
 {
-    const ac *c = NULL;
-    size_t i;
     fix[0] = '\0';
-    for (i = 0; i < s->st.n && c == NULL; i++)
-        if (s->st.a[i].pub.id == id)
-            c = &s->st.a[i];
-    return c != NULL && !c->pub.on_ground && c->plan != NULL && c->nav != NAV_FMS && !c->fms.join &&
+    return !c->pub.on_ground && c->plan != NULL && c->nav != NAV_FMS && !c->fms.join &&
            /* on its way to land here: that is its plan too */
            (c->nav == NAV_HEADING || c->nav == NAV_DIRECT || !sbxt_ieq(slice_cstr(c->plan->arr), s->apt.icao)) &&
            fms_would_join(s, c, fix);
+}
+
+int sbx_sim_off_route(const sbx_sim *s, uint32_t id, char fix[12])
+{
+    size_t i;
+    for (i = 0; i < s->st.n; i++)
+        if (s->st.a[i].pub.id == id)
+            return off_route(s, &s->st.a[i], fix);
+    fix[0] = '\0';
+    return 0;
 }
 
 /* It has a flight plan, but flies something else that it was told: where it would go back onto it. Whole, or not at all. */
 static void off_plan(const sbx_sim *s, wording *t, const ac *c, size_t cap)
 {
     char fix[12];
-    wording w = *t;
-    if (!sbx_sim_off_route(s, c->pub.id, fix))
+    wording w;
+    if (!off_route(s, c, fix))
         return;
+    w = *t;
     add(&w, TL(t->lang, sweatbox_remark_own_navigation), fix);
     if (strlen(w.s) < cap)
         *t = w;
@@ -1574,6 +1580,7 @@ void ac_refresh(sbx_sim *s, ac *c)
         c->pub.alt_ft = sim_field(s);
         c->pub.vs_fpm = 0.0;
     }
+    air_know_ias(c);
     c->pub.ias_kt = c->pub.on_ground ? c->pub.gs_kt : air_ias(c);
     c->pub.track_dps = !c->pub.on_ground && air_blows(c) ? 2.0 * sbx_angle(c->pub.track, air_way(c)) / DT : c->pub.turn_dps;
     copy_str(c->pub.runway, sizeof c->pub.runway, c->rw_surf >= 0 ? rw_name(&s->g, c->rw_surf, c->rw_end) : "");
