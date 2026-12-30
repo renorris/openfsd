@@ -90,19 +90,68 @@ uint32_t sbx_nav_find(const sbx_nav *n, const char *name, sbx_pt near, const cha
     return i != SBX_NAV_NONE ? i : find(n, id, near, "", kinds);
 }
 
+typedef struct {
+    const sbx_nav *n;
+    sbx_pt near;
+    const char *apt;
+    uint32_t *out;
+    double far[64];
+    size_t m, max;
+} nearest;
+
+/* Point i, d away, into its place among those that are out: a name once, the nearest of it. */
+static void offer(nearest *q, uint32_t i, double d)
+{
+    size_t j, k;
+    if (q->m == q->max && !(d < q->far[q->m - 1u]))
+        return;
+    for (j = 0; j < q->m && strcmp(q->n->pt[q->out[j]].id, q->n->pt[i].id) != 0; j++)
+        ;
+    if (j < q->m && !(d < q->far[j]))
+        return;
+    k = j < q->m ? j : q->m < q->max ? q->m++ : q->m - 1u; /* the place that is free now */
+    for (; k > 0 && d < q->far[k - 1u]; k--) {
+        q->far[k] = q->far[k - 1u];
+        q->out[k] = q->out[k - 1u];
+    }
+    q->far[k] = d;
+    q->out[k] = i;
+}
+
+static int offer_near(void *ud, uint32_t i)
+{
+    nearest *q = ud;
+    const sbx_nav_pt *p = &q->n->pt[i];
+    if (p->apt[0] == '\0' || strcmp(p->apt, q->apt) == 0)
+        offer(q, i, sbx_dist_nm(q->near, p->pos));
+    return 0;
+}
+
 size_t sbx_nav_complete(const sbx_nav *n, const char *begin, sbx_pt near, const char *apt, unsigned kinds, uint32_t *out, size_t max)
 {
-    enum { MOST = 64 };
-    double far[MOST];
+    nearest q;
     char id[6], own[5] = "";
-    size_t len, i, j, m = 0, lo = 0, hi = n->npt;
-    max = max > MOST ? (size_t)MOST : max;
-    if (max == 0 || upper(id, sizeof id, begin) != 0)
+    size_t len, i, lo = 0, hi = n->npt;
+    double r;
+    q.n = n;
+    q.near = near;
+    q.apt = own;
+    q.out = out;
+    q.m = 0;
+    q.max = max > sizeof q.far / sizeof q.far[0] ? sizeof q.far / sizeof q.far[0] : max;
+    if (q.max == 0 || upper(id, sizeof id, begin) != 0)
         return 0;
     if (apt != NULL && upper(own, sizeof own, apt) != 0)
         own[0] = '\0';
     kinds = kinds != 0 ? kinds : USUAL;
     len = strlen(id);
+    for (r = 50.0; len == 0 && r < 11000.0; r *= 3.0) { /* any name: the whole world has very many, and these are around here */
+        q.m = 0;
+        sbx_nav_around(n, near, r, kinds, offer_near, &q);
+        if (q.m == q.max && q.far[q.m - 1u] <= r)
+            return q.m;
+    }
+    q.m = 0;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2u;
         if (strncmp(n->pt[mid].id, id, len) < 0)
@@ -110,31 +159,10 @@ size_t sbx_nav_complete(const sbx_nav *n, const char *begin, sbx_pt near, const 
         else
             hi = mid;
     }
-    for (i = lo; i < n->npt && strncmp(n->pt[i].id, id, len) == 0; i = j) {
-        uint32_t best = SBX_NAV_NONE;
-        double least = 0;
-        for (j = i; j < n->npt && strcmp(n->pt[j].id, n->pt[i].id) == 0; j++) { /* a name is offered once */
-            const sbx_nav_pt *p = &n->pt[j];
-            double d;
-            if (!(kinds >> p->kind & 1u) || (p->apt[0] != '\0' && strcmp(p->apt, own) != 0))
-                continue;
-            d = sbx_dist_nm(near, p->pos);
-            if (best == SBX_NAV_NONE || d < least) {
-                best = (uint32_t)j;
-                least = d;
-            }
-        }
-        if (best == SBX_NAV_NONE || (m == max && !(least < far[m - 1u])))
-            continue;
-        m += m < max;
-        for (lo = m - 1u; lo > 0 && least < far[lo - 1u]; lo--) {
-            far[lo] = far[lo - 1u];
-            out[lo] = out[lo - 1u];
-        }
-        far[lo] = least;
-        out[lo] = best;
-    }
-    return m;
+    for (i = lo; i < n->npt && strncmp(n->pt[i].id, id, len) == 0; i++)
+        if (kinds >> n->pt[i].kind & 1u)
+            (void)offer_near(&q, (uint32_t)i);
+    return q.m;
 }
 
 /* ---- by place ------------------------------------------------------------------- */

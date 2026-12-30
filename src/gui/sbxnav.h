@@ -38,8 +38,10 @@ typedef struct {
 } sbn_seg;
 
 typedef struct sbn sbn;
-/* Everything is put on the map's plane once: `to` does that. icao: the session's airport. Keeps a reference to n. NULL: no memory. */
-sbn *sbn_new(const sbx_nav *n, const char *icao, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud);
+/* What is within SBN_NM of the map's reference is put on its plane, once: the data can be that of the whole world. icao: the
+ * session's airport. Keeps a reference to n. NULL: no memory. */
+#define SBN_NM 2000.0
+sbn *sbn_new(const sbx_nav *n, const char *icao, const sbv_plane *on);
 void sbn_free(sbn *s);
 /* That plane, by its reference. When the map has another one by now, ask with a view of this one, and put what comes of it on the map
  * by where it is (sbx_nav_point). */

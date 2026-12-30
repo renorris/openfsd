@@ -17,8 +17,6 @@
 #include "text/gui.h"
 #include "suites.h"
 
-static sbv_xy on_plane(const void *ud, sbx_pt at) { return sbv_to(ud, at); }
-
 static sbx_pt middle(void)
 {
     sbx_pt p;
@@ -46,6 +44,81 @@ static int has(const sbn_pt *const *p, size_t n, uint32_t pt)
 
 /* ---- the map ---------------------------------------------------------------------------- */
 
+/* The data is that of the whole world: what is far away is left out, wherever the map is, the poles and the date line included. */
+static void test_whole_world(void)
+{
+    static const sbx_pt at[] = {{53.42, -6.27}, {-17.0, 179.5}, {89.0, 10.0}, {-88.0, -120.0}, {0.0, 0.0}, {-53.42, 173.73}};
+    sbx_navb *b = sbx_navb_new();
+    const sbx_nav *n = NULL;
+    sbx_navb_cut cut;
+    sbx_issues is;
+    char err[200] = "", id[8];
+    size_t i, j, k, all = 0;
+    int la, lo, no = 0;
+    T_ASSERT(b != NULL);
+    sbx_navb_cycle(b, "2601", "2026-01-22", "2026-02-19", "invented");
+    for (la = -88; la <= 88; la += 4)
+        for (lo = -180; lo < 180; lo += 4) {
+            sbx_nav_pt q;
+            memset(&q, 0, sizeof q);
+            snprintf(id, sizeof id, "%c%c%c%c%c", 'A' + no / 17576 % 26, 'A' + no / 676 % 26, 'A' + no / 26 % 26, 'A' + no % 26, 'X');
+            no++;
+            memcpy(q.id, id, sizeof q.id);
+            memcpy(q.region, "XX", 3);
+            q.kind = SBX_NV_VOR; /* those are there however wide the view is */
+            q.pos.lat = la;
+            q.pos.lon = lo;
+            T_EQ_INT(sbx_navb_point(b, &q), 0);
+        }
+    memset(&cut, 0, sizeof cut);
+    cut.icao = "";
+    sbx_issues_init(&is);
+    if (sbx_navb_make(b, &cut, &n, &is, TEXT_ENGLISH, err, sizeof err) != 0)
+        t_fail(__FILE__, __LINE__, "no data: %s", err);
+    sbx_issues_free(&is);
+    sbx_navb_free(b);
+    if (n == NULL)
+        return;
+    T_EQ_INT(sbx_nav_points(n), no);
+    for (i = 0; i < sizeof at / sizeof at[0]; i++) {
+        const sbn_pt *const *p;
+        sbv_plane pl;
+        sbv_view v;
+        sbn *s;
+        size_t around = 0;
+        sbv_plane_at(&pl, at[i]);
+        s = sbn_new(n, "", &pl);
+        T_ASSERT(s != NULL);
+        if (s == NULL)
+            break;
+        look(&v, 1.0); /* as wide as it gets, in a window larger than any: all of what it has */
+        v.w = v.h = 3200.0f;
+        v.ppf = SBV_PPF_MIN;
+        k = sbn_points(s, &v, SBN_NAVAIDS, &p);
+        T_ASSERT(k > 0);
+        for (j = 0; j < k; j++) {
+            const sbx_nav_pt *q = sbx_nav_point(n, p[j]->pt);
+            sbv_xy is_at = sbv_to(&pl, q->pos);
+            T_ASSERT(sbx_dist_nm(at[i], q->pos) <= SBN_NM * 1.01);
+            T_ASSERT(hypot((double)p[j]->x - is_at.x, (double)p[j]->y - is_at.y) < 5.0);
+        }
+        look(&v, 600.0); /* and near its middle nothing is missing: they are far enough apart to be shown, but at a pole */
+        k = sbn_points(s, &v, SBN_NAVAIDS, &p);
+        for (j = 0; j < sbx_nav_points(n); j++) {
+            const sbx_nav_pt *q = sbx_nav_point(n, (uint32_t)j);
+            if (fabs(at[i].lat) > 80.0 || sbx_dist_nm(at[i], q->pos) > 200.0)
+                continue;
+            around++;
+            T_ASSERT(has(p, k, (uint32_t)j));
+        }
+        T_ASSERT(around > 0 || fabs(at[i].lat) > 80.0);
+        all += around;
+        sbn_free(s);
+    }
+    T_ASSERT(all > 10u);
+    sbx_nav_drop(n);
+}
+
 static void test_points(void)
 {
     const sbx_nav *n = nav_world();
@@ -59,7 +132,7 @@ static void test_points(void)
     double nm;
     T_ASSERT(n != NULL);
     sbv_plane_at(&pl, middle());
-    s = sbn_new(n, "XXDB", on_plane, &pl);
+    s = sbn_new(n, "XXDB", &pl);
     T_ASSERT(s != NULL && sbn_data(s) == n);
     T_ASSERT(hypot(sbv_to(&pl, middle()).x - sbv_to(sbn_plane(s), middle()).x, sbv_to(&pl, middle()).y - sbv_to(sbn_plane(s), middle()).y) < 0.01);
     look(&v, 200.0);
@@ -659,7 +732,7 @@ static void test_many(void)
     T_ASSERT(routes > 10000u && sbx_nav_points(n) > 15000u);
     sbv_plane_at(&pl, middle());
     t = clock();
-    s = sbn_new(n, "XAAA", on_plane, &pl);
+    s = sbn_new(n, "XAAA", &pl);
     index = ms_since(t);
     T_ASSERT(s != NULL);
     for (i = 0; i < 200u; i++) { /* from the whole of it to one airport, moving */
@@ -921,6 +994,8 @@ void suite_gui_sbxnav(void)
     test_signs();
     T_CASE("sbxnav: what the map shows");
     test_points();
+    T_CASE("sbxnav: a map of a piece of the whole world");
+    test_whole_world();
     T_CASE("sbxnav: procedures");
     test_procs();
     T_CASE("sbxnav: words");

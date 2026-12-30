@@ -506,22 +506,16 @@ static void test_bands(void)
     T_ASSERT(sbv_band_meets(120, 106, 120, 106, 1, r)); /* no length */
 }
 
-static sbv_xy on_that(const void *ud, sbx_pt at) { return sbv_to(ud, at); }
-
 /* A plane that goes along with the view: what has another place on it, and what does not move in the window. */
 static void test_moving_plane(void)
 {
     static const double far_nm[] = {0.0, 0.5, 40.0, 200.0, 600.0};
-    sbv_plane was, is, found;
+    sbv_plane was, is, first;
     sbv_view v, old;
     size_t i;
     int k, on = 0, planes = 0;
     double most = 0.0, north = 0.0;
     sbv_plane_at(&was, pt(53.42, -6.27));
-    for (i = 0; i < sizeof far_nm / sizeof far_nm[0]; i++) { /* found by what it does to a place */
-        sbv_plane_of(&found, on_that, &was, sbv_from(&was, xy(far_nm[i] * 0.6 * SBV_FT_PER_NM, far_nm[i] * -0.8 * SBV_FT_PER_NM)));
-        T_ASSERT(hypot(sbv_to(&was, pt(found.lat0, found.lon0)).x, sbv_to(&was, pt(found.lat0, found.lon0)).y) < 0.01);
-    }
     for (i = 0; i < sizeof far_nm / sizeof far_nm[0]; i++) { /* what is about the one reference, shifted and turned, is where the other plane has it */
         sbv_turn t;
         sbv_plane_at(&is, sbv_from(&was, xy(far_nm[i] * 0.8 * SBV_FT_PER_NM, far_nm[i] * 0.6 * SBV_FT_PER_NM)));
@@ -563,7 +557,7 @@ static void test_moving_plane(void)
     T_ASSERT(v.cx == old.cx && v.cy == old.cy);
     /* and one that is moved about one airport does too */
     sbv_plane_at(&is, pt(53.42, -6.27));
-    found = is;
+    first = is;
     v.cx = v.cy = 0.0;
     v.ppf = 800.0 / (3.0 * SBV_FT_PER_NM);
     for (on = 0, k = 0; k < 400; k++) {
@@ -571,7 +565,7 @@ static void test_moving_plane(void)
         v.cx += (k / 100 % 2 ? -8.0 : 8.0) / v.ppf;
         T_EQ_INT(sbv_follow(&is, &v, sbv_moved(&old, &v), 650.0, 400.0, &on), 0);
     }
-    T_ASSERT(is.lat0 == found.lat0 && is.lon0 == found.lon0);
+    T_ASSERT(is.lat0 == first.lat0 && is.lon0 == first.lon0);
 }
 
 void suite_gui_sbxview(void)

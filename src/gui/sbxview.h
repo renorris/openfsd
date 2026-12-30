@@ -74,8 +74,6 @@ sbv_bar sbv_scale_bar(double ppf, double most);
 
 /* ---- a plane that moves on ------------------------------------------------------------- */
 
-/* The plane that `to` puts places on, whichever that is. near: a place on it, not on the other side of the globe. */
-void sbv_plane_of(sbv_plane *p, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud, sbx_pt near_it);
 /* The same place on another plane, for what is within three miles of the reference of `was`, as an airport about its middle: shifted and
  * turned. Off by less than a foot when the other reference is 600 nm away. */
 typedef struct {

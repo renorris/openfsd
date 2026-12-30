@@ -151,21 +151,6 @@ sbv_bar sbv_scale_bar(double ppf, double most)
 
 /* ---- a plane that moves on ------------------------------------------------------------- */
 
-void sbv_plane_of(sbv_plane *p, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud, sbx_pt near_it)
-{
-    int i;
-    sbv_plane_at(p, near_it);
-    for (i = 0; i < 40; i++) { /* from here the reference is that way: nearly, as north is turned a little */
-        sbv_xy at = to(ud, near_it);
-        if (hypot(at.x, at.y) < 1e-4)
-            return;
-        at.x = -at.x;
-        at.y = -at.y;
-        near_it = sbv_from(p, at);
-        sbv_plane_at(p, near_it);
-    }
-}
-
 #define TURN_FT 10000.0
 sbv_turn sbv_turn_of(const sbv_plane *was, const sbv_plane *is)
 {

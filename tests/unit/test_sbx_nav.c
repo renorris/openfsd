@@ -455,6 +455,16 @@ static void test_complete(const sbx_nav *n)
     T_EQ_INT(sbx_nav_complete(n, "ROSDI", here(), "XXDB", 0, v, 100), 1); /* a name once, and the nearest */
     T_EQ_STR(sbx_nav_point(n, v[0])->region, "XX");
     T_EQ_INT(sbx_nav_complete(n, "", here(), "XXDB", 0, v, 5), 5);
+    for (i = 0; i < 5; i++) { /* any name: the nearest five, in order */
+        size_t j, nearer = 0;
+        double d = sbx_dist_nm(here(), sbx_nav_point(n, v[i])->pos);
+        for (j = 0; j < sbx_nav_points(n); j++) {
+            const sbx_nav_pt *p = sbx_nav_point(n, (uint32_t)j);
+            nearer += p->kind <= SBX_NV_NDB && (p->apt[0] == '\0' || strcmp(p->apt, "XXDB") == 0) && sbx_dist_nm(here(), p->pos) < d &&
+                      strcmp(p->id, sbx_nav_point(n, v[i])->id) != 0;
+        }
+        T_ASSERT(nearer >= i && nearer <= i + 2u); /* a navaid can be there twice */
+    }
     T_EQ_STR(id_of(n, v[0]), "XDB");
     T_EQ_INT(sbx_nav_complete(n, "", here(), "XXDB", 0, v, 0), 0);
     T_EQ_INT(sbx_nav_complete(n, "2", here(), "XXDB", 1u << SBX_NV_RUNWAY, v, 9), 2);

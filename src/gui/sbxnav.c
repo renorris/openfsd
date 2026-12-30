@@ -31,7 +31,7 @@ static void copy(char *dst, size_t cap, const char *src)
 
 struct sbn {
     const sbx_nav *n;
-    sbv_plane on;            /* what `to` of sbn_new did */
+    sbv_plane on;
     sbn_pt *p;               /* those of the widest step first */
     size_t np, upto[STEPS + 1]; /* how many have step s or a wider one; [STEPS]: internal */
     const sbn_pt **seen;
@@ -128,7 +128,25 @@ static int by_ends(const void *x, const void *y)
     return a->a != b->a ? (a->a < b->a ? -1 : 1) : a->b != b->b ? (a->b < b->b ? -1 : 1) : a->awy < b->awy ? -1 : a->awy > b->awy;
 }
 
-static int lines(sbn *s, unsigned char *rank, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud)
+/* What matters more has a smaller rank; NOT_HERE: it is not on this map. */
+#define NOT_HERE 255u
+typedef struct {
+    const sbx_nav *n;
+    sbx_pt ref;
+    unsigned char *rank;
+} ranks;
+
+static int is_near(void *ud, uint32_t i)
+{
+    const ranks *r = ud;
+    const sbx_nav_pt *p = sbx_nav_point(r->n, i);
+    if (sbx_dist_nm(r->ref, p->pos) > SBN_NM) /* it goes by latitude and longitude: at a pole that is far more */
+        return 0;
+    r->rank[i] = p->apt[0] != '\0' ? 3u : p->kind == SBX_NV_VOR || p->kind == SBX_NV_NDB ? 1u : 2u;
+    return 0;
+}
+
+static int lines(sbn *s, unsigned char *rank)
 {
     size_t i, k, n = 0, m = sbx_nav_airways(s->n);
     for (i = 0; i < m; i++)
@@ -145,12 +163,12 @@ static int lines(sbn *s, unsigned char *rank, sbv_xy (*to)(const void *ud, sbx_p
             sbn_seg *g = &s->g[s->ng];
             int back = a->pt > b->pt;
             sbv_xy x, y;
-            if (a->end || p == NULL || q == NULL || a->pt == b->pt)
+            if (a->end || p == NULL || q == NULL || a->pt == b->pt || rank[a->pt] == NOT_HERE || rank[b->pt] == NOT_HERE)
                 continue;
             rank[a->pt] = rank[a->pt] > 1u ? 1u : rank[a->pt];
             rank[b->pt] = rank[b->pt] > 1u ? 1u : rank[b->pt];
-            x = to(ud, back ? q->pos : p->pos);
-            y = to(ud, back ? p->pos : q->pos);
+            x = sbv_to(&s->on, back ? q->pos : p->pos);
+            y = sbv_to(&s->on, back ? p->pos : q->pos);
             g->x0 = (float)x.x;
             g->y0 = (float)x.y;
             g->x1 = (float)y.x;
@@ -170,57 +188,59 @@ static int lines(sbn *s, unsigned char *rank, sbv_xy (*to)(const void *ud, sbx_p
     return 0;
 }
 
-sbn *sbn_new(const sbx_nav *n, const char *icao, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud)
+sbn *sbn_new(const sbx_nav *n, const char *icao, const sbv_plane *on)
 {
+    const unsigned kinds = 1u << SBX_NV_FIX | 1u << SBX_NV_VOR | 1u << SBX_NV_DME | 1u << SBX_NV_NDB;
     sbn *s = calloc(1, sizeof *s);
     size_t i, k, np = sbx_nav_points(n), nr;
-    unsigned char *rank = malloc(np + 1u);
+    ranks here;
     const sbx_nav_route *r;
-    if (s == NULL || rank == NULL) {
+    here.n = n;
+    here.ref.lat = on->lat0;
+    here.ref.lon = on->lon0;
+    here.rank = malloc(np + 1u);
+    if (s == NULL || here.rank == NULL) {
         free(s);
-        free(rank);
+        free(here.rank);
         return NULL;
     }
     s->n = sbx_nav_keep(n);
-    {
-        sbx_pt some = {0.0, 0.0};
-        some = np > 0 ? sbx_nav_point(n, 0)->pos : some;
-        sbv_plane_of(&s->on, to, ud, some);
-    }
-    s->p = malloc((np + 1u) * sizeof *s->p);
-    s->seen = malloc((np + 1u) * sizeof *s->seen);
-    for (i = 0; i < np; i++) {
-        const sbx_nav_pt *p = sbx_nav_point(n, (uint32_t)i);
-        rank[i] = (p->kind == SBX_NV_VOR || p->kind == SBX_NV_NDB) && p->apt[0] == '\0' ? 1u : p->apt[0] == '\0' ? 2u : 3u;
-    }
-    if (s->p == NULL || s->seen == NULL || lines(s, rank, to, ud) != 0) {
-        free(rank);
+    s->on = *on;
+    memset(here.rank, (int)NOT_HERE, np + 1u);
+    sbx_nav_around(n, here.ref, SBN_NM, kinds, is_near, &here);
+    for (i = k = 0; i < np; i++)
+        k += here.rank[i] != NOT_HERE;
+    s->p = malloc((k + 1u) * sizeof *s->p);
+    s->seen = malloc((k + 1u) * sizeof *s->seen);
+    if (s->p == NULL || s->seen == NULL || lines(s, here.rank) != 0) {
+        free(here.rank);
         sbn_free(s);
         return NULL;
     }
     nr = sbx_nav_routes(n, icao, &r);
     for (i = 0; i < nr; i++)
         for (k = 0; k < r[i].nleg; k++) {
-            if (r[i].leg[k].fix != SBX_NAV_NONE)
-                rank[r[i].leg[k].fix] = 0;
-            if (r[i].leg[k].rec != SBX_NAV_NONE)
-                rank[r[i].leg[k].rec] = 0;
+            const uint32_t of[2] = {r[i].leg[k].fix, r[i].leg[k].rec};
+            int j;
+            for (j = 0; j < 2; j++)
+                if (of[j] != SBX_NAV_NONE && here.rank[of[j]] != NOT_HERE)
+                    here.rank[of[j]] = 0;
         }
     for (i = 0; i < np; i++) {
-        const sbx_nav_pt *p = sbx_nav_point(n, (uint32_t)i);
+        const sbx_nav_pt *p = here.rank[i] != NOT_HERE ? sbx_nav_point(n, (uint32_t)i) : NULL;
         sbn_pt *q = &s->p[s->np];
         sbv_xy at;
-        if (p->kind != SBX_NV_FIX && p->kind != SBX_NV_VOR && p->kind != SBX_NV_DME && p->kind != SBX_NV_NDB)
+        if (p == NULL)
             continue;
-        at = to(ud, p->pos);
+        at = sbv_to(on, p->pos);
         q->x = (float)at.x;
         q->y = (float)at.y;
         q->pt = (uint32_t)i;
         q->kind = p->kind;
-        q->rank = rank[i];
+        q->rank = here.rank[i];
         s->np++;
     }
-    free(rank);
+    free(here.rank);
     qsort(s->p, s->np, sizeof *s->p, by_rank);
     if (spread(s) != 0) {
         sbn_free(s);

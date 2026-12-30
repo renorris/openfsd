@@ -375,7 +375,29 @@ void ctl_nav_close(ctl *t)
     t->nav = NULL;
 }
 
-static sbv_xy on_plane(const void *ud, sbx_pt at) { return sbc_xy(ud, at); }
+#define MOVED_NM 300.0 /* so far from where they were laid the layers are laid again, long before their end */
+
+/* The layers of the session's data, about the place that the map is about. */
+static void lay(ctl *t)
+{
+    static const sbv_xy zero = {0.0, 0.0};
+    ctl_nav *n = t->nav;
+    sbv_plane on;
+    sbv_xy now = zero;
+    sbv_plane_at(&on, sbc_pt(t->c, zero));
+    if (n->map != NULL) {
+        sbx_pt ref;
+        ref.lat = on.lat0;
+        ref.lon = on.lon0;
+        now = sbv_to(sbn_plane(n->map), ref);
+    }
+    if (n->map != NULL && n->map_apt == t->apt_gen && hypot(now.x, now.y) < MOVED_NM * SBV_FT_PER_NM)
+        return;
+    sbn_free(n->map);
+    n->map = sbn_new(n->set, t->s->icao, &on);
+    n->map_apt = t->apt_gen;
+    n->npt = 0;
+}
 
 void ctl_nav_frame(ctl *t)
 {
@@ -388,12 +410,7 @@ void ctl_nav_frame(ctl *t)
     choose_set(t);
     if (n->set == NULL)
         return;
-    if (n->map == NULL || n->map_apt != t->apt_gen) { /* the plane is about the airport */
-        sbn_free(n->map);
-        n->map = sbn_new(n->set, t->s->icao, on_plane, t->c);
-        n->map_apt = t->apt_gen;
-        n->npt = 0;
-    }
+    lay(t);
     if (n->try_set != n->set || n->try_apt != t->apt_gen) {
         sbt_world(n->tries, t->apt, n->set);
         n->try_set = n->set;
