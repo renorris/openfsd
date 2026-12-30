@@ -605,6 +605,8 @@ void v2s_tick(v2srv *v)
     v2s_voice_served(v);
     v2s_virtual_run(v);
     v2s_demo_step(v);
+    (void)loop_look(v->l); /* after work in the part that t0 began in: else it is counted to the next one */
+    (void)loop_part(v->l, LOOP_T_SWEATBOX);
     v2s_sbx_step(v);
     v2s_voice_serve(v);
     (void)loop_part(v->l, LOOP_T_INTEREST);

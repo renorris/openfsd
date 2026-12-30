@@ -1107,8 +1107,8 @@ paths:
               example: |
                 openfsd_ready 1
                 now_us 1215489098674
-                tick_parts other wait receive interest snapshot send voice fsd web
-                tick 625 1215488949353 33198 382 111 23 9 1642 74 27411 144 57 31 97 5366 18 0
+                tick_parts other wait receive interest snapshot send voice fsd web sweatbox
+                tick 625 1215488949353 33198 382 111 23 9 1642 74 27411 144 57 31 97 5366 18 0 0
         "400": { description: "`after` is not a number." }
         "401": { description: A token is configured and the request did not carry it. }
         "403": { description: No token is configured and the client is not on loopback (or came through a proxy). }

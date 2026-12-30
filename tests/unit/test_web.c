@@ -798,7 +798,7 @@ static void live_metrics(void)
     T_ASSERT(strstr(r, "\nopenfsd_loop_seconds_total{part=\"wait\"} ") != NULL);
     T_ASSERT(strstr(r, "\nopenfsd_v2_tick_period_seconds 0.03") != NULL);
     T_ASSERT(strstr(r, "\nnow_us ") != NULL);
-    T_ASSERT(strstr(r, "\ntick_parts other wait receive interest snapshot send voice fsd web\n") != NULL);
+    T_ASSERT(strstr(r, "\ntick_parts other wait receive interest snapshot send voice fsd web sweatbox\n") != NULL);
     for (n = 1, p = r; (p = strstr(p, "\ntick ")) != NULL; n++) {
         p += 6;
         T_EQ_INT(strtoull(p, NULL, 10), n);

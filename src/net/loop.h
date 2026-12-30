@@ -77,6 +77,7 @@ enum {
     LOOP_T_VOICE,
     LOOP_T_FSD,      /* plaintext FSD, and the bridge to it */
     LOOP_T_WEB,      /* the HTTP server */
+    LOOP_T_SWEATBOX, /* training aircraft: simulating them, and what their operators see */
     LOOP_T_N
 };
 typedef struct {

@@ -12178,9 +12178,9 @@ BEGIN {
     for (i = 1; i <= PN; i++) { PC[i] = PARTS ? "\033[38;5;" a[i] "m" : CA; PB[i] = PARTS ? "\033[48;5;" a[i] "m" : "" }
     CP = PARTS ? "\033[38;5;67m" : CD; BGP = PARTS ? "\033[48;5;67m" : ""
     if (!PARTS && C0 == "") CP = ""
-    NP = split("receive interest snapshot send voice fsd web other", PK, " ")
-    split("T_perf_part_receive T_perf_part_interest T_perf_part_snapshot T_perf_part_send T_perf_part_voice T_perf_part_fsd T_perf_part_web T_perf_part_other", PT, " ")
-    split("T_perf_part_receive_is T_perf_part_interest_is T_perf_part_snapshot_is T_perf_part_send_is T_perf_part_voice_is T_perf_part_fsd_is T_perf_part_web_is T_perf_part_other_is", PW, " ")
+    NP = split("receive interest snapshot send voice fsd web sweatbox other", PK, " ")
+    split("T_perf_part_receive T_perf_part_interest T_perf_part_snapshot T_perf_part_send T_perf_part_voice T_perf_part_fsd T_perf_part_web T_perf_part_sweatbox T_perf_part_other", PT, " ")
+    split("T_perf_part_receive_is T_perf_part_interest_is T_perf_part_snapshot_is T_perf_part_send_is T_perf_part_voice_is T_perf_part_fsd_is T_perf_part_web_is T_perf_part_sweatbox_is T_perf_part_other_is", PW, " ")
     for (i = 1; i <= NP; i++) { PT[i] = tx(PT[i]); PW[i] = tx(PW[i]) }
     for (i = 1; i <= PN; i++) PL[i] = PT[i < PN ? i : NP]
     for (i = 1; i <= NP; i++) TP2[i] = i > PN - 1 ? PN : i
@@ -14885,6 +14885,7 @@ password of version 0.1 no longer works'
     T_perf_part_voice='Voice'
     T_perf_part_fsd='FSD bridge'
     T_perf_part_web='Website'
+    T_perf_part_sweatbox='Sweatbox'
     T_perf_part_other='Everything else'
     T_perf_part_receive_is='packets read, decrypted and handled'
     T_perf_part_interest_is='which aircraft each client is told of'
@@ -14893,7 +14894,8 @@ password of version 0.1 no longer works'
     T_perf_part_voice_is='passing on what people say'
     T_perf_part_fsd_is='plaintext FSD, officially unsupported'
     T_perf_part_web_is='pages, and programs that ask'
-    T_perf_part_other_is='upkeep, demo traffic, training'
+    T_perf_part_sweatbox_is='flying the training aircraft'
+    T_perf_part_other_is='upkeep, and demo traffic'
     T_perf_lost_kernel_one='%s packet was lost in the last minute, before the server could read it.'
     T_perf_lost_kernel_other='%s packets were lost in the last minute, before the server could read them.'
     T_perf_lost_positions_one='%s position was refused in the last minute, because it was not possible.'

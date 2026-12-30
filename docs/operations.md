@@ -130,7 +130,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_overloaded` | gauge | 1 in the overload state |
 | `openfsd_overload_episodes_total` | counter | times it entered the overload state |
 | `openfsd_loop_lag_seconds` | histogram | event-loop timer lateness |
-| `openfsd_loop_seconds_total{part}` | counter | time of the event loop's thread by what it did: `wait` (idle), `receive` (v2 packets), `interest` (who sees whom), `snapshot`, `send` (other v2 packets), `voice`, `fsd` (plaintext FSD, officially unsupported, and the bridge to it), `web`, `other`. Together they are the time that passed, so `1 - rate(openfsd_loop_seconds_total{part="wait"}[1m])` is how busy it is |
+| `openfsd_loop_seconds_total{part}` | counter | time of the event loop's thread by what it did: `wait` (idle), `receive` (v2 packets), `interest` (who sees whom), `snapshot`, `send` (other v2 packets), `voice`, `fsd` (plaintext FSD, officially unsupported, and the bridge to it), `web`, `sweatbox` (flying the training aircraft), `other`. Together they are the time that passed, so `1 - rate(openfsd_loop_seconds_total{part="wait"}[1m])` is how busy it is |
 | `openfsd_loop_passes_total` | counter | times the event loop looked for work |
 | `openfsd_store_latency_seconds` | histogram | health probe query time on its worker |
 | `openfsd_store_probe_seconds` | gauge | last probe, submit to answer (−1 before the first) |
@@ -255,8 +255,8 @@ last tick, from before a restart, gives all of them.
 
 ```
 now_us 1215489098674
-tick_parts other wait receive interest snapshot send voice fsd web
-tick 625 1215488949353 33198 382 111 23 9 1642 74 27411 144 57 31 97 5366 18 0
+tick_parts other wait receive interest snapshot send voice fsd web sweatbox
+tick 625 1215488949353 33198 382 111 23 9 1642 74 27411 144 57 31 97 5366 18 0 0
 ```
 
 A `tick` line has the tick's number, when it began, the time until the next one began, how late it began, how long the

@@ -17424,6 +17424,9 @@ part_voice = "Voice"
 part_fsd = "FSD bridge"
 # max 15
 part_web = "Website"
+# Training aircraft, as in "sweatbox" elsewhere.
+# max 15
+part_sweatbox = "Sweatbox"
 # max 15
 part_other = "Everything else"
 # What each part is, beside its graph.
@@ -17442,7 +17445,9 @@ part_fsd_is = "plaintext FSD, officially unsupported"
 # max 38
 part_web_is = "pages, and programs that ask"
 # max 38
-part_other_is = "upkeep, demo traffic, training"
+part_sweatbox_is = "flying the training aircraft"
+# max 38
+part_other_is = "upkeep, and demo traffic"
 
 # The view Traffic, under the graphs: what was lost or refused.
 lost_kernel = { one = "{count} packet was lost in the last minute, before the server could read it.", other = "{count} packets were lost in the last minute, before the server could read them." }

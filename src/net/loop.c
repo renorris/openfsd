@@ -147,7 +147,7 @@ unsigned loop_busy_pct(loop *l)
 const char *loop_part_name(unsigned part)
 {
     static const char *const name[LOOP_T_N] = {"other", "wait", "receive", "interest", "snapshot",
-                                               "send", "voice", "fsd",     "web"};
+                                               "send", "voice", "fsd",     "web",      "sweatbox"};
     return part < LOOP_T_N ? name[part] : "";
 }
 

@@ -1186,6 +1186,25 @@ static void test_loop_look(void)
     T_EQ_INT(loop_part(l, LOOP_T_OTHER), LOOP_T_OTHER);
     loop_part_none(NULL, LOOP_T_OTHER);
 
+    T_CASE("loop time: a part that asks for the time and works on has to look before the next one, or that gets its work");
+    {
+        loop_times from, z;
+        (void)loop_look(l);
+        (void)loop_part(l, LOOP_T_OTHER);
+        loop_get_times(l, &from);
+        (void)loop_time_us(l);
+        busy_us(3000);
+        (void)loop_look(l);
+        (void)loop_part(l, LOOP_T_SWEATBOX);
+        busy_us(2000);
+        (void)loop_part(l, LOOP_T_INTEREST);
+        (void)loop_part(l, LOOP_T_OTHER);
+        loop_get_times(l, &z);
+        T_ASSERT(z.us[LOOP_T_OTHER] - from.us[LOOP_T_OTHER] >= 3000);
+        T_ASSERT(z.us[LOOP_T_SWEATBOX] - from.us[LOOP_T_SWEATBOX] >= 2000);
+        T_ASSERT(z.us[LOOP_T_INTEREST] - from.us[LOOP_T_INTEREST] < 2000);
+    }
+
     T_CASE("loop time: a wait ends with a look, which holds if nothing came");
     T_EQ_INT(sock_pair(p), 0);
     memset(&st, 0, sizeof st);

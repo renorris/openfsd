@@ -3312,8 +3312,8 @@ perf_samples() { # HOW COUNT: what perf_feed says, a sample every half second
             if (how == "old") { print "404 not found"; print "http 404"; print "end"; continue }
             t = s / 2; busy = how == "behind" ? 0.95 : 0.2
             print "process_start_time_seconds 1800000000"; print "openfsd_ready 1"; print "openfsd_overloaded 0"
-            split("other wait receive interest snapshot send voice fsd web", P, " ")
-            for (i = 1; i <= 9; i++) print "openfsd_loop_seconds_total{part=\"" P[i] "\"} " (P[i] == "wait" ? t * (1 - busy) : t * busy / 8)
+            np = split("other wait receive interest snapshot send voice fsd web" (how == "behind" ? "" : " sweatbox"), P, " ") # one of them is older
+            for (i = 1; i <= np; i++) print "openfsd_loop_seconds_total{part=\"" P[i] "\"} " (P[i] == "wait" ? t * (1 - busy) : t * busy / (np - 1))
             print "openfsd_loop_passes_total " t * 1000
             if (how != "core") {
                 print "openfsd_v2_connections 1234567"; print "openfsd_v2_sessions{role=\"pilot\"} 1234567"; print "openfsd_v2_sessions{role=\"atc\"} 40"
@@ -3323,10 +3323,10 @@ perf_samples() { # HOW COUNT: what perf_feed says, a sample every half second
                 print "openfsd_v2_voice_enabled 1"; print "openfsd_v2_voice_transmitting 12"; print "openfsd_v2_voice_dropped_total{reason=\"late\"} " s
                 print "openfsd_v2_receive_kernel_drops_total " s * 5
                 print "now_us " t * 1000000
-                print "tick_parts other wait receive interest snapshot send voice fsd web"
+                printf "tick_parts"; for (i = 1; i <= np; i++) printf " %s", P[i]; print ""
                 for (i = 1; i <= 15 && !(how == "asleep" && s > 3); i++) { # nobody is connected any more: no ticks
                     n = (s - 1) * 15 + i; k = how == "behind" || how == "asleep" ? 41000 : 900 + n % 7 * 100
-                    print "tick", n, n * 33333, 33333, 40, k, 100, 2000, 5000, 100, 33333 * (1 - busy), 700, 900, 1500, 300, 2000, 50, 20
+                    print "tick", n, n * 33333, 33333, 40, k, 100, 2000, 5000, 100, 33333 * (1 - busy), 700, 900, 1500, 300, 2000, 50, 20 (np > 9 ? " 400" : "")
                 }
             } else print "now_us " t * 1000000
             for (i = -1; i < 4; i++) print "cpu" (i < 0 ? "" : i), s * 60 * (i < 0 ? 4 : 1), 0, 0, s * 40 * (i < 0 ? 4 : 1), 0, 0, 0, 0
@@ -3374,6 +3374,7 @@ perf_has well.96/v1 "$T_perf_processor 120 %" # of one core, which has 100 ticks
 perf_has well.96/v2 "$(tf T_perf_limit "33.3 ms")"
 perf_has well.96/v2 "$T_perf_none_left_out"
 perf_has well.96/v3 "$T_perf_main_thread 20 %"
+perf_has well.96/v3 "$T_perf_part_sweatbox"
 perf_has well.96/v4 "${T_perf_lost_kernel_other#%s }" # how many depends on when it was drawn
 perf_has well.96/v5 "${T_perf_drop_late_other#%s }"
 perf_has well.96/v6 "$(tf T_perf_one_core 4)"
