@@ -2350,7 +2350,7 @@ static size_t below(const aed *e)
 /* Entries (copied) go in at `at` and are chosen; the first is current. */
 static int add_entries(aed *e, size_t at, const sbx_air_entry *v, size_t n)
 {
-    unsigned *id = malloc((n + 1u) * sizeof *id), *order = view_ids(e);
+    unsigned *id = calloc(n + 1u, sizeof *id), *order = view_ids(e);
     size_t i, shown = e->nview;
     int rc = -1;
     if (id == NULL || order == NULL || e->d.n + n > SBX_AIR_MAX_ENTRIES)
