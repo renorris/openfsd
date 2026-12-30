@@ -1147,8 +1147,52 @@ static void test_mutations(void)
     buf_free(&b);
 }
 
+static void test_edge_host(void)
+{
+    static const char *const same[][2] = {{"syd.example.net", "syd.example.net"},
+                                          {"203.0.113.7", "203.0.113.7"},
+                                          {"2001:db8::1", "[2001-db8--1]"},
+                                          {"::", "[--]"},
+                                          {"::ffff:203.0.113.7", "[--ffff-203.0.113.7]"},
+                                          {"a-b", "a-b"}};
+    static const char *const bad[] = {"", "[", "[]", "[-]", "[2001-db8--1", "[syd-1]", "[2001-db8--1%25en0]"};
+    char out[64], back[64];
+    v2_msg m, r;
+    uint8_t key[32];
+    buf b;
+    size_t i;
+    T_CASE("v2: the host of an EDGE_LIST entry");
+    memset(key, 5, sizeof key);
+    buf_init(&b, V2_MSG_MAX);
+    for (i = 0; i < sizeof same / sizeof same[0]; i++) {
+        size_t n = strlen(same[i][1]);
+        T_EQ_INT(v2_edge_host_put(out, sizeof out, same[i][0]), 0);
+        T_EQ_STR(out, same[i][1]);
+        T_EQ_INT(v2_edge_host_get(back, sizeof back, slice_cstr(out)), 0);
+        T_EQ_STR(back, same[i][0]);
+        T_EQ_INT(v2_edge_host_put(out, n, same[i][0]), -1); /* no room for the end */
+        T_EQ_INT(v2_edge_host_put(out, n + 1u, same[i][0]), 0);
+        v2_msg_init(&m, V2_MSG_EDGE_LIST);
+        m.u.edge_list.count = 1;
+        m.u.edge_list.sig = slice_make("", 0);
+        m.u.edge_list.e[0].host = slice_cstr(out);
+        m.u.edge_list.e[0].port = 6810;
+        m.u.edge_list.e[0].key = slice_make((const char *)key, 32);
+        buf_reset(&b);
+        T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+        T_EQ_INT(v2_msg_decode(buf_slice(&b), &r), V2_MSG_OK);
+        T_ASSERT(slice_eq_cstr(r.u.edge_list.e[0].host, same[i][1]));
+    }
+    T_EQ_INT(v2_edge_host_put(out, sizeof out, ""), -1);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        T_EQ_INT(v2_edge_host_get(back, sizeof back, slice_cstr(bad[i])), -1);
+    T_EQ_INT(v2_edge_host_get(back, 4, slice_cstr("abcd")), -1);
+    buf_free(&b);
+}
+
 void suite_v2_msg(void)
 {
+    test_edge_host();
     test_varint();
     test_catalog();
     test_fixtures();

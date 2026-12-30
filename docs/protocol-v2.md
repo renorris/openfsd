@@ -1038,7 +1038,7 @@ Join information: the nodes a client may connect or fail over to. Direction: Sâ†
 | 2 | `edges` | list, 0..16 | Entries: |
 | | `edges.edge` | u16 | Edge number. |
 | | `edges.flags` | flags8 | Bit 0 draining (do not connect), bit 1 relay. |
-| | `edges.host` | str TOKEN, 1..255 bytes | Host name or address literal. |
+| | `edges.host` | str TOKEN, 1..255 bytes | Host name or IPv4 address, or an IPv6 address in brackets with `-` for each colon: `[2001-db8--1]`. |
 | | `edges.port` | u16 | UDP port, 1..65535. |
 | | `edges.key` | fix[32] | Static public key of the edge (pinned by the client). |
 | 3 | `sig` | bytes, 0..64 | Empty, or an Ed25519 signature by the network key over the message bytes before this field. |

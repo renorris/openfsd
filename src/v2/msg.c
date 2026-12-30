@@ -1289,3 +1289,39 @@ int v2_msg_encode(buf *b, const v2_msg *m)
     }
     return V2_MSG_OK;
 }
+
+int v2_edge_host_put(char *out, size_t cap, const char *host)
+{
+    size_t n = strlen(host), i, six = memchr(host, ':', n) != NULL;
+    if (n == 0 || n + 2u * six >= cap)
+        return -1;
+    if (six)
+        *out++ = '[';
+    for (i = 0; i < n; i++)
+        *out++ = host[i] == ':' ? '-' : host[i];
+    if (six)
+        *out++ = ']';
+    *out = '\0';
+    return 0;
+}
+
+int v2_edge_host_get(char *out, size_t cap, slice host)
+{
+    size_t i;
+    int six = host.n > 0 && host.p[0] == '[';
+    if (six) {
+        if (host.n < 4u || host.p[host.n - 1u] != ']')
+            return -1;
+        host = slice_make(host.p + 1, host.n - 2u);
+    }
+    if (host.n == 0 || host.n >= cap)
+        return -1;
+    for (i = 0; i < host.n; i++) {
+        char c = host.p[i];
+        if (six && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-' || c == '.'))
+            return -1;
+        out[i] = six && c == '-' ? ':' : c;
+    }
+    out[i] = '\0';
+    return 0;
+}

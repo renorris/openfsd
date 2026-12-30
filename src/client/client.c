@@ -696,6 +696,14 @@ void v2c_home_asked(v2c *c, uint64_t now)
     c->home_wait = c->home_wait * 2u > HOME_WAIT_MAX_US ? HOME_WAIT_MAX_US : c->home_wait * 2u;
 }
 
+/* A server's address, as we reach it. 0, or -1: this host cannot. */
+static int place(v2c *c, tp_addr *a)
+{
+    int via = v2c_net_via(c, a->family);
+    a->via = (uint16_t)(via > 0 ? via : 0);
+    return via < 0 ? -1 : 0;
+}
+
 static size_t find_server(const v2c *c, const tp_addr *a, const uint8_t pub[32])
 {
     size_t i;
@@ -976,11 +984,8 @@ static void on_edge_list(v2c *c, const v2_edge_list *el)
         const v2_edge *e = &el->e[i];
         udp_addr ua;
         char host[256];
-        if (e->key.n != 32 || e->host.n == 0 || e->host.n >= sizeof host || (e->flags & V2_EDGE_RELAY))
-            continue;
-        memcpy(host, e->host.p, e->host.n);
-        host[e->host.n] = '\0';
-        if (udp_addr_parse(&ua, host, e->port) != 0)
+        if (e->key.n != 32 || (e->flags & V2_EDGE_RELAY) || v2_edge_host_get(host, sizeof host, e->host) != 0 ||
+            udp_addr_parse(&ua, host, e->port) != 0)
             continue;
         if (memcmp(e->key.p, c->cur.pub, 32) == 0 && (e->flags & V2_EDGE_DRAINING))
             cur_draining = 1;
@@ -989,6 +994,15 @@ static void on_edge_list(v2c *c, const v2_edge_list *el)
         memset(&ps[n], 0, sizeof ps[n]);
         tp_addr_from_udp(&ps[n].addr, &ua);
         memcpy(ps[n].pub, e->key.p, 32);
+        if (place(c, &ps[n].addr) != 0)
+            continue;
+        /* One server at two addresses: first the one of the kind that works for us now. */
+        if (n > 0 && memcmp(ps[n - 1u].pub, ps[n].pub, 32) == 0 && ps[n - 1u].addr.family != ps[n].addr.family &&
+            ps[n].addr.family == c->cur.addr.family) {
+            tp_peer p = ps[n];
+            ps[n] = ps[n - 1u];
+            ps[n - 1u] = p;
+        }
         n++;
     }
     c->edge_serial = el->serial;
@@ -1493,18 +1507,20 @@ int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *o
     from = c->lost_at != 0 && c->lost_at <= now ? c->lost_at : now;
     out->seq = c->seq;
     out->expires = unix_now - (long long)((now - from) / 1000000u) + (long long)c->token_life_s;
+    out->server.addr.via = 0; /* a socket of ours */
     return 0;
 }
 
 int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
 {
     size_t i, at = c->cfg.nservers;
+    tp_peer from = r->server;
     if (c->state != C_IDLE || r->len < 16u || r->len > sizeof c->token || r->expires <= unix_now ||
-        r->cid != c->cfg.cid || r->role != c->cfg.role || r->session == 0)
+        r->cid != c->cfg.cid || r->role != c->cfg.role || r->session == 0 || place(c, &from.addr) != 0)
         return -1;
     for (i = 0; i < c->cfg.nservers; i++)
-        if (crypto_ct_equal(c->cfg.servers[i].pub, r->server.pub, 32) &&
-            tp_addr_eq(&c->cfg.servers[i].addr, &r->server.addr)) {
+        if (crypto_ct_equal(c->cfg.servers[i].pub, from.pub, 32) &&
+            tp_addr_eq(&c->cfg.servers[i].addr, &from.addr)) {
             at = i;
             break;
         }
@@ -1516,7 +1532,7 @@ int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
             at = --c->cfg.nservers;
         else
             at = c->cfg.nservers;
-        c->cfg.servers[at] = r->server;
+        c->cfg.servers[at] = from;
         c->cfg.nservers++;
     }
     if (at > 0) {
@@ -1527,7 +1543,7 @@ int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
     memcpy(c->token, r->token, r->len);
     c->token_len = r->len;
     c->token_refused = 0;
-    c->token_peer = r->server;
+    c->token_peer = from;
     c->session = r->session;
     c->seq = (uint16_t)(r->seq + V2C_SEQ_SKIP);
     return 0;

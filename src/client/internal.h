@@ -125,6 +125,11 @@ struct v2c {
 
 /* attach.c */
 void v2c_net_free(v2c *c);
+/* The socket that reaches servers of this address family: a tp_addr's via, or
+ * -1: this host has none. Opens it if there is none yet. */
+int v2c_net_via(v2c *c, uint8_t family);
+/* The family of the main socket, 0 without real sockets. A 6 reaches IPv4 too. */
+uint8_t v2c_net_family(const v2c *c);
 
 /* client.c */
 int v2c_send_msg(v2c *c, const v2_msg *m);

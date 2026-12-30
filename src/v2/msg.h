@@ -891,6 +891,14 @@ int v2_label_valid(slice s);
  * without C0 controls or DEL. */
 int v2_text_valid(slice s);
 
+/* The host of an EDGE_LIST entry is a TOKEN, which has no colons. An IPv6
+ * address has a '-' for each and stands in brackets: "[2001-db8--1]". A client
+ * from before that takes it for a name, and leaves the entry out. put: host
+ * without brackets, as people write it, to the wire; get: back. 0, or -1:
+ * empty, too long, or brackets around something else. */
+int v2_edge_host_put(char *out, size_t cap, const char *host);
+int v2_edge_host_get(char *out, size_t cap, slice host);
+
 /* Varint primitives, exposed for tests and for other v2 modules. */
 size_t v2_msg_varint_len(uint64_t v);
 void v2_msg_put_varint(buf *b, uint64_t v);

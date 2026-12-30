@@ -44,6 +44,7 @@ struct v2c_net {
     loop *l;
     int on;                /* peer to peer has what it takes */
     int alt;               /* via of the socket for the other address family, 0: none */
+    int alt_stays;         /* a server is reached through it */
     uint8_t family;        /* of the main socket */
     uint16_t port[2];      /* IPv4's and IPv6's, 0: no socket */
     udp_addr v4;           /* the address towards the internet, family 0: none */
@@ -239,8 +240,7 @@ static uint64_t home_poll(v2c *c, uint64_t now)
         if (!done)
             return now + LOOKUP_POLL_US;
         for (i = 0; i < n->home->n; i++)
-            if (n->home->h[i].addr.family == 4 || n->family == 6) /* our socket reaches that one */
-                v2c_home_found(c, i, &n->home->h[i].addr, now);
+            v2c_home_found(c, i, &n->home->h[i].addr, now);
         home_unref(n->home);
         n->home = NULL;
     }
@@ -253,6 +253,35 @@ static uint64_t home_poll(v2c *c, uint64_t now)
 }
 
 /* ---- sockets ----------------------------------------------------------------------------------- */
+
+static void alt_open(v2c *c)
+{
+    struct v2c_net *n = c->net;
+    udp_sock s;
+    int six = n->family == 4, via;
+    uint16_t port;
+    if (udp_open(&s, six ? "::" : "0.0.0.0", 0, six ? UDP_V6ONLY : 0) != 0)
+        return;
+    port = udp_local_port(&s);
+    via = tp_driver_sock_add(c->drv, s);
+    n->alt = via > 0 ? via : 0;
+    n->port[six] = via > 0 ? port : 0;
+}
+
+uint8_t v2c_net_family(const v2c *c) { return c->net != NULL && c->drv != NULL ? c->net->family : 0; }
+
+int v2c_net_via(v2c *c, uint8_t family)
+{
+    struct v2c_net *n = c->net;
+    if (n == NULL || c->drv == NULL || family == n->family || n->family == 6)
+        return 0; /* before v2c_attach, which calls again, or on somebody else's sockets */
+    if (n->alt == 0)
+        alt_open(c);
+    if (n->alt == 0)
+        return -1;
+    n->alt_stays = 1;
+    return n->alt;
+}
 
 static int more_open(void *ud, uint8_t family)
 {
@@ -324,15 +353,8 @@ static void look_around(v2c *c, uint64_t now)
             v4 = ifs[i].addr;
             v4kind = ifs[i].flags;
         }
-        if (ifs[i].addr.family == other && n->alt == 0) {
-            udp_sock s;
-            if (udp_open(&s, other == 6 ? "::" : "0.0.0.0", 0, other == 6 ? UDP_V6ONLY : 0) == 0) {
-                uint16_t port = udp_local_port(&s);
-                int via = tp_driver_sock_add(c->drv, s);
-                n->alt = via > 0 ? via : 0;
-                n->port[other == 6] = via > 0 ? port : 0;
-            }
-        }
+        if (ifs[i].addr.family == other && n->alt == 0)
+            alt_open(c);
     }
     /* The best first: the IPv6 address our packets leave with (no NAT, only
      * firewalls), the local network's IPv4 address, then the others (more
@@ -396,10 +418,12 @@ static void net_off(v2c *c, uint64_t now)
     }
     (void)v2c_p2p_set_mapped(c, NULL);
     (void)v2c_p2p_set_local(c, NULL, 0);
-    if (n->alt != 0)
-        tp_driver_sock_drop(c->drv, n->alt);
-    n->port[n->family == 4] = 0;
-    n->alt = 0;
+    if (!n->alt_stays) {
+        if (n->alt != 0)
+            tp_driver_sock_drop(c->drv, n->alt);
+        n->port[n->family == 4] = 0;
+        n->alt = 0;
+    }
     memset(&n->v4, 0, sizeof n->v4);
     n->looked = 0;
 }
@@ -456,6 +480,7 @@ int v2c_attach(v2c *c, loop *l)
 {
     v2c_sockets so;
     udp_sock s;
+    size_t i, k = 0;
     if (!c->own_ep || c->drv != NULL || c->cfg.nservers == 0)
         return -1;
     c->net = calloc(1, sizeof *c->net);
@@ -475,6 +500,14 @@ int v2c_attach(v2c *c, loop *l)
         return -1;
     }
     c->net->port[c->net->family == 6] = udp_local_port(tp_driver_socket(c->drv));
+    for (i = 0; i < c->cfg.nservers; i++) { /* the first one always stays: the socket is of its kind */
+        tp_peer p = c->cfg.servers[i];
+        int via = v2c_net_via(c, p.addr.family);
+        p.addr.via = (uint16_t)(via > 0 ? via : 0);
+        if (via >= 0)
+            c->cfg.servers[k++] = p;
+    }
+    c->cfg.nservers = k;
     /* Strangers get no answer: only servers and ticketed peers get through. */
     tp_driver_set_filter(c->drv, v2c_filter, c);
     so.open = more_open;

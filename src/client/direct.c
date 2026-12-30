@@ -111,6 +111,8 @@ static int via_for(const v2c *c, uint8_t family)
     for (i = 0; i < pp->nlocal; i++)
         if (pp->local[i].family == family)
             return pp->local[i].via;
+    if (v2c_net_family(c) != 0)
+        return v2c_net_family(c) == family ? 0 : -1;
     return c->cfg.nservers > 0 && c->cfg.servers[0].addr.family == family ? 0 : -1;
 }
 
@@ -121,7 +123,7 @@ static int reach(const v2c *c, tp_addr *a)
 {
     static const uint8_t nat64[12] = {0x00, 0x64, 0xff, 0x9b};
     int via = via_for(c, a->family);
-    if (via < 0 && a->family == 4 && c->cfg.nservers > 0 && c->cfg.servers[0].addr.family == 6 &&
+    if (via < 0 && a->family == 4 && v2c_net_family(c) != 4 && c->cfg.nservers > 0 && c->cfg.servers[0].addr.family == 6 &&
         memcmp(c->cfg.servers[0].addr.ip, nat64, sizeof nat64) == 0) {
         memmove(a->ip + 12, a->ip, 4);
         memcpy(a->ip, nat64, sizeof nat64);

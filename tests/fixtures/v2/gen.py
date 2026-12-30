@@ -288,7 +288,7 @@ CATALOG = [
         S("edges", "list:0:16", "Entries:", [
             S("edge", "u16", "Edge number."),
             S("flags", "flags8", "Bit 0 draining (do not connect), bit 1 relay."),
-            S("host", K(1, 255), "Host name or address literal."),
+            S("host", K(1, 255), "Host name or IPv4 address, or an IPv6 address in brackets with `-` for each colon: `[2001-db8--1]`."),
             S("port", "u16", "UDP port, 1..65535."),
             S("key", "fix:32", "Static public key of the edge (pinned by the client)."),
         ]),
@@ -970,6 +970,10 @@ def build_fixtures():
     fx("EDGE_LIST", "edge-list", "Two edges, one a relay, signed.",
        dict(serial=7, edges=[dict(edge=1, flags=0, host="syd.example.net", port=6809, key=KEY_A),
                              dict(edge=2, flags=2, host="lon.example.net", port=6809, key=KEY_B)], sig=SIG))
+    fx("EDGE_LIST", "edge-list-ipv6", "One server at two addresses, for clients with IPv4 and with IPv6; a third entry says that it leaves its old place.",
+       dict(serial=8, edges=[dict(edge=1, flags=0, host="203.0.113.7", port=6810, key=KEY_A),
+                             dict(edge=1, flags=0, host="[2001-db8--7]", port=6810, key=KEY_A),
+                             dict(edge=1, flags=1, host="198.51.100.4", port=6810, key=KEY_A)], sig=b""))
     fx("LABEL_SET", "label-set", "Change label in flight.", dict(label="BAW123"))
     fx("LANGUAGE", "language-chosen", "The user chose Brazilian Portuguese in the program.", dict(tag="pt-BR", chosen=1))
     fx("LANGUAGE", "language-computer", "The user chose nothing; their computer speaks German.", dict(tag="de", chosen=0))

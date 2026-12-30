@@ -288,6 +288,7 @@ static size_t build_edge_list(ctl_core *k, uint8_t *out, size_t cap)
     buf b;
     size_t i, j, n = 0, len;
     core_edge *order[CORE_MAX_EDGES];
+    char host[V2_MAX_EDGES][sizeof order[0]->host + 2u];
     for (i = 0; i < k->ne; i++) {
         core_edge *e = &k->e[i];
         if (!e->used || !e->alive || e->role != CTL_ROLE_EDGE || e->host[0] == '\0' || e->port == 0 ||
@@ -319,7 +320,8 @@ static size_t build_edge_list(ctl_core *k, uint8_t *out, size_t cap)
         v2_edge *d = &m.u.edge_list.e[i];
         d->edge = order[i]->id;
         d->flags = (order[i]->flags & CTL_EF_DRAINING) ? V2_EDGE_DRAINING : 0u;
-        d->host = slice_cstr(order[i]->host);
+        (void)v2_edge_host_put(host[i], sizeof host[i], order[i]->host); /* not empty, and there is room */
+        d->host = slice_cstr(host[i]);
         d->port = order[i]->port;
         d->key = slice_make((const char *)order[i]->key, 32);
     }
