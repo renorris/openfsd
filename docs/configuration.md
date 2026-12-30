@@ -50,6 +50,7 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--backup-keep N` | `OPENFSD_BACKUP_KEEP` | `12` | newest backups kept |
 | `--shutdown-grace-ms N` | `OPENFSD_SHUTDOWN_GRACE_MS` | `5000` | on `SIGTERM`, how long to drain clients |
 | `--metar-url URL` | `OPENFSD_METAR_URL` | the US National Weather Service | where weather reports (METARs) come from, with `{station}` for the airport's code; `off` for none. Needs `curl` ([weather reports](operations.md#weather-reports)) |
+| `--winds-url URL` | `OPENFSD_WINDS_URL` | NOAA's GFS forecast | where the winds aloft for the [sweatbox](sweatbox.md#wind) come from, with `{date}`, `{hour}` and `{step}` for the forecast's; `off`: sessions have no real wind. Needs `curl` ([winds aloft](operations.md#winds-aloft)) |
 | `--overload-*` | `OPENFSD_OVERLOAD_*` |  | readiness and login-shedding thresholds (see [operations](operations.md)) |
 | `--cluster-id ID` | `OPENFSD_CLUSTER_ID` |  | run as a member of replicated group ID; the store is replicated and `--db` is not used ([clustering](clustering.md#operating-a-group)) |
 | `--node-id N` | `OPENFSD_CLUSTER_NODE_ID` |  | this member's id (1 or more, never reused) |

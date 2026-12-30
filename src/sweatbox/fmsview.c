@@ -8,6 +8,8 @@
 
 #include "sweatbox/fms.h"
 
+#define NO_CAP 1e9
+
 /* ---- the line ------------------------------------------------------------------------- */
 
 static void put_pt(sbx_fms *o, sbx_pt p)
@@ -82,18 +84,32 @@ static double kt_then(const ac *c, size_t leg, double run_nm, double now, double
     return k;
 }
 
-/* How its speed and altitude change while it flies ft feet towards the speed `to`, or until it is at the altitude `until`
- * (< 0: none). Feet that it took. */
-static double goes(const sbx_sim *s, const ac *c, double ft, double to, double until, double *kt, double *alt)
+/* ...and how high at the end of that leg, about: what its turns need depends on that. A climb goes on. */
+static double alt_then(const sbx_sim *s, const ac *c, size_t leg, double run_nm, double alt)
+{
+    const fmsstate *f = &c->fms;
+    const fleg *l = &c->plan->v[leg];
+    if (fms_climbing(l))
+        return NO_CAP;
+    if (f->vnav == VNAV_OFF && l->sec != FSEC_APPROACH)
+        return f->level > 0.0 ? f->level : c->hold_alt;
+    if (l->d.alt != SBX_ALT_NONE && l->d.alt != SBX_ALT_ABOVE)
+        alt = fmin(alt, (double)l->d.alt1);
+    return run_nm >= 0.0 ? fmin(alt, sim_field(s) + 318.0 * fmax(run_nm - (double)l->nm, 0.0)) : alt; /* 3 degrees */
+}
+
+/* How its speed and altitude change while it flies ft feet towards the speed `to` and the altitude `up`, or until it is at the
+ * altitude `until` (< 0: none). Feet that it took. */
+static double goes(const sbx_sim *s, const ac *c, double ft, double to, double up, double until, double *kt, double *alt)
 {
     const sbx_type *t = c->t;
     double gone = 0.0, low = fmin(t->climb_kt, fmax(t->rotate_kt * 1.15 + 5.0, t->final_kt * 1.05));
     double begins = sim_field(s) + (t->engine == 'J' ? 1200.0 : 500.0); /* after a take-off it gets faster from there */
     while (gone < ft && !(until >= 0.0 && *alt >= until)) {
-        double step = fmin(ft - gone, 1500.0), secs = step / fmax(*kt * KT, 60.0), next = c->pub.st <= SBX_ST_DEPARTING && *alt < begins ? low : to;
+        double step = fmin(ft - gone, 1500.0), secs = step / fmax((air_true_at(c, *kt, *alt) + air_tail(c)) * KT, 60.0), next = c->pub.st <= SBX_ST_DEPARTING && *alt < begins ? low : to;
         gone += step;
         *kt += clampd(next - *kt, -t->decel * secs, t->accel * secs);
-        *alt += fms_climb_fpm(c, *alt) * 0.92 / 60.0 * secs;
+        *alt += clampd(up - *alt, -air_descend_fpm(c, *alt) / 60.0 * secs, fms_climb_fpm(c, *alt) * 0.92 / 60.0 * secs);
     }
     return gone;
 }
@@ -113,7 +129,7 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
     const fmsstate *f = &c->fms;
     const fplan *p = c->plan;
     gpose at = fms_pose(c);
-    double kt = c->pub.gs_kt, alt = c->pub.alt_ft, run = -1.0;
+    double kt = air_ias(c), alt = c->pub.alt_ft, run = -1.0;
     size_t i = f->leg > 0 ? (size_t)f->leg : 0;
     int first = 1, how = f->how;
     if (i >= p->n)
@@ -134,7 +150,7 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
         double done = f->s, end;
         int k;
         gpose none = at;
-        fcond q = fms_cond(c, c->pub.gs_kt);
+        fcond q = fms_cond(c, air_tas(c));
         const fleg *l = &p->v[i];
         put_pt(o, at.p);
         for (k = 0; k < f->seg; k++)
@@ -143,10 +159,10 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
         if (f->way.end == FEND_NEVER)
             end = done + 20.0 * NM_FT;
         else if (f->way.end == FEND_ALT)
-            end = done + goes(s, c, 100.0 * NM_FT, kt_then(c, i, run, kt, alt), f->way.alt - 30.0, &kt, &alt);
+            end = done + goes(s, c, 100.0 * NM_FT, kt_then(c, i, run, kt, alt), NO_CAP, f->way.alt - 30.0, &kt, &alt);
         else if (!fleg_is_hold(l)) {
             end = fmax(done, end - fpath_lead(p, i, &f->way, &q));
-            goes(s, c, end - done, fms_climbing(l) ? kt_then(c, i, run, kt, alt) : kt, -1.0, &kt, &alt);
+            goes(s, c, end - done, fms_climbing(l) ? kt_then(c, i, run, kt, alt) : kt, alt_then(s, c, i, run, alt), -1.0, &kt, &alt);
         }
         put_way(o, &f->way, done, end, f->offset_ft);
         at = way_at_ft(&f->way, &none, end);
@@ -157,7 +173,7 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
             how = FHOW_PLAN;
         } else {
             fway w;
-            fpath_hold(p, i, &at, &q, &w);
+            fpath_hold(p, i, &at, &q, 0, &w);
             put_way(o, &w, 0.0, 1e9, 0.0);
             i++;
             how = FHOW_PLAN;
@@ -166,7 +182,7 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
     } else if (f->join) { /* from where it will meet the line */
         put_pt(o, at.p);
         if (!fms_will_join(c, &at)) { /* it does not: along its heading */
-            put_pt(o, sbx_offset(at.p, c->want, 20.0));
+            put_pt(o, sbx_offset(at.p, air_drift(c, c->want), 20.0));
             return;
         }
         put_pt(o, at.p);
@@ -176,6 +192,7 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
         const fleg *l = &p->v[i];
         fcond k;
         fway w;
+        sbx_air_now air;
         double len, end, to;
         int again;
         if (l->sec == FSEC_MISSED && !f->around)
@@ -188,16 +205,15 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
         } else
             run = -1.0;
         to = kt_then(c, i, run, kt, alt);
-        kt = fms_climbing(l) && c->pub.gs_kt < to ? kt : to; /* it gets faster on its way; slower it is in time */
-        k = fms_cond(c, kt);
-        k.alt_ft = alt;
+        kt = fms_climbing(l) && air_ias(c) < to ? kt : to; /* it gets faster on its way; slower it is in time */
+        (void)wind_here(s, at.p, alt, &air);
+        k = fms_cond_in(c, air_true_at(c, kt, alt), alt, air.w);
         for (again = 0; again < 2; again++) {
             fpath_leg(p, i, how, f->crs, &at, &k, &w);
             if (w.skip || w.n == 0)
                 break;
             if (to > kt + 5.0 && !w.before && turned(&w) > 110.0) { /* as it is flown then: wide enough for the end of the turn */
-                k = fms_cond(c, kt + 0.7 * fmin(to - kt, 60.0));
-                k.alt_ft = alt;
+                k = fms_cond_in(c, air_true_at(c, kt + 0.7 * fmin(to - kt, 60.0), alt), alt, air.w);
                 fpath_leg(p, i, how, f->crs, &at, &k, &w);
             }
             if (first)
@@ -207,10 +223,10 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
             if (w.end == FEND_NEVER)
                 end = 20.0 * NM_FT;
             else if (w.end == FEND_ALT)
-                end = goes(s, c, 100.0 * NM_FT, to, w.alt - 30.0, &kt, &alt);
+                end = goes(s, c, 100.0 * NM_FT, to, NO_CAP, w.alt - 30.0, &kt, &alt);
             else {
                 end = fmax(0.0, len - (w.before ? 0.0 : fpath_lead(p, i, &w, &k)));
-                goes(s, c, end, to, -1.0, &kt, &alt);
+                goes(s, c, end, to, alt_then(s, c, i, run, alt), -1.0, &kt, &alt);
             }
             put_way(o, &w, 0.0, fmin(end, len), fms_beside(c, i) ? f->offset_ft : 0.0);
             at = way_at_ft(&w, &at, fmin(end, len));

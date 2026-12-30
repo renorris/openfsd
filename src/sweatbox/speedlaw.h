@@ -7,8 +7,7 @@
  *
  * PURE: no I/O, clocks, threads or global state, and nothing that is read from outside.
  *
- * The simulation has no wind and no difference between the speeds of a pilot's instrument and through the air: its knots
- * are held against the numbers of the law, which are indicated airspeed. */
+ * All speeds are indicated airspeeds, as in the law. */
 #ifndef OPENFSD_SWEATBOX_SPEEDLAW_H
 #define OPENFSD_SWEATBOX_SPEEDLAW_H
 

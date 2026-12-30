@@ -69,6 +69,8 @@ int flight_fly(size_t i, flight *f)
     sbx_sim *s = c->nav ? fly_world() : play_start(3);
     size_t n = (size_t)(c->secs * 1000.0 / SBX_STEP_MS), k, next = 0;
     uint32_t id, jumps;
+    if (!c->nav && fly_weather != NULL)
+        fly_weather(s);
     memset(f, 0, sizeof *f);
     f->name = c->name;
     if ((f->v = calloc(n + 1u, sizeof *f->v)) == NULL) {

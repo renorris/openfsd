@@ -50,7 +50,7 @@ You can type what a controller says instead of a command. Capital letters, comma
 | "squawk 4301 and ident", "contact tower 118.6" | `sqi 4301`, `contact` |
 
 - Numbers can be words: `climb and maintain one zero thousand`, `turn left heading two seven zero`.
-- What only tells something, such as `radar contact`, `roger` or the wind, is taken and changes nothing. What follows it is read
+- What only tells something, such as `radar contact`, `roger` or "wind 270 at 15", is taken and changes nothing. What follows it is read
   like everything else: `radar contact 5 miles east of LUMIX, climb and maintain 5000`.
 - `climb and maintain 350` and `descend and maintain 240` are flight levels. An aircraft that is above the altitude it is told to
   climb to descends to it, and the answer says so. The same goes for `descend`.
@@ -239,7 +239,7 @@ These work at any time from taxiing on. The aircraft remembers them.
   leaves it, on the runway's heading. The altitudes of a departure or arrival that are in between do not count any more: for
   those there are `cvia` and `dvia`. `now`, `by` and `in` say how soon: `cm 6000 now` is as fast as it can, `cm 6000 by dub`
   is there when it passes DUB, `cm 6000 in 20` within 20 miles, `cm 6000 in 5 min` in five minutes. Example: `cm 14000`.
-- **`spd KNOTS|+20|-20|high [until FIX|MILES]`**, also `ds`, `is`, `slow`, `sl`, `speed`: fly this speed, faster or slower. What the
+- **`spd KNOTS|+20|-20|high [until FIX|MILES]`**, also `ds`, `is`, `slow`, `sl`, `speed`: fly this [indicated airspeed](sweatbox.md#speeds), faster or slower. What the
   type cannot do is answered with the nearest it can. On final a jet keeps it until 5 miles out, others until 2.5.
   `spd 250+` is 250 or more, `spd 210-` 210 or less, and `spd +20` or `spd -20` so much more or less than now. `spd present`
   keeps what it flies. `spd 180 until 5` ends 5 miles before the runway, and `until dub` at that fix. `spd normal` is `rns`.
@@ -383,9 +383,11 @@ named in front: `EIN123, resume own navigation`.
 - **`hfix FIX [published|INBOUND] [l|r] [MINUTES|MILESnm]`** (*new*): hold at a fix. `hfix dub` holds as it is published
   there. Otherwise say the inbound course, the turns, and the length of the legs: `1`, `1.5min` or `5nm`. Also `hfix north of
   dub`, and `hold dub` in the air. It flies the hold as the FAA's rules say (AIM 5-3-8), and finds by itself how to enter it:
-  direct, or one minute out for a parallel or teardrop entry. Without `MINUTES` or `MILES` the way in takes one minute, above
-  14,000 feet one and a half. Miles count from the fix. It holds with 200 knots at most up to 6000 feet, 230 up to 14,000 and 265 above,
-  or less if that is published, and slows down three minutes before the fix. Example: `hfix dub 280 l 1`.
+  direct, or one minute out for a parallel or teardrop entry. From there it turns back onto the inbound course, or right to the fix
+  when there is no room for that, as for a fast aircraft high up. Without `MINUTES` or `MILES` the way in takes one minute, above
+  14,000 feet one and a half. Miles count from the fix. When an approach begins with a hold, once round is enough. An aircraft that
+  comes back over the fix more than 30 degrees off the course flies one more round and says so (AIM 5-4-9). It holds with 200 knots at
+  most up to 6000 feet, 230 up to 14,000 and 265 above, or less if that is published, and slows down three minutes before the fix. Example: `hfix dub 280 l 1`.
 - **`hhere [l|r]`**, also `hpp` (*new*): hold where it is now, to the right if you do not say. Example: `hhere r`.
 - **`xhold`** (*new*): leave the hold: it flies to the fix once more and then on along its route. `dct` and `fh` leave it at
   once. For a hold that is still ahead: do not hold there. Example: `xhold`.
@@ -548,6 +550,23 @@ helps. Its status says *Right downwind 28L, follows EIN123*.
 - **`back SECONDS`** (*new*): go back in time and pause there, at most 15 minutes and in steps of 10 seconds. With
   several hundred aircraft it is less: a session keeps 32 MB of its past. Example: `back 60`.
 - **`skip SECONDS`** (*new*): go forward at once, at most 30 minutes. Example: `skip 120`.
+- **`wind [AIRPORT|ALTITUDE] [real|none|DIRECTION/KNOTS]`** (*new*): the wind of the session, [real or as you set it](sweatbox.md#wind).
+  Directions are magnetic, as a tower says them.
+  What you do not set stays real.
+  - `wind 270/15g25`: this wind on the ground at all airports, with gusts of 25 kt. Within 2000 ft above the ground it becomes the wind that
+    is aloft.
+  - `wind fl300 280/90`, `wind 5000 250/30 fl240 270/70`: the wind at an altitude, up to 12 of them. It changes evenly from there to
+    the forecast at the next standard altitudes above and below. `wind fl300 real`, also `wind fl300 off`, gives the real one back, and
+    `wind fl300 none` makes it calm there.
+  - `wind EIDW 270/15`: at this airport alone. `wind EIDW real`, also `wind EIDW off`, gives it its real wind back, `wind EIDW none` makes it
+    calm there.
+  - `wind real`: the real wind everywhere, and nothing by hand any more. `wind none`, also `wind calm`: no wind at all. What you set after
+    that is all there is, and `off` takes it away again.
+  - `wind` says what it is now, `wind EIDW` what it is there and which runway suits it best, and `EIN123, wind` what it is where this
+    aircraft is.
+  - `wind 270 at 15`, or a wind together with a clearance (`wind 270/15, cleared to land 28L`), is what a controller tells a pilot. It
+    changes nothing.
+  Example: `wind 270/15g25`.
 - **`spacing [on|off]`** (*new*): on at first: aircraft on the ground wait behind others by themselves. Without `on` or
   `off`, this command, `autodel` and `reports` say what is set. Example: `spacing off`.
 - **`taxispeed [KNOTS|normal]`** (*new*): how fast aircraft taxi at most, 5 to 40 kt, for all but those with a

@@ -43,6 +43,7 @@
 #define SAVE_HEAD "openfsd sweatbox session "
 #define SAVE_VERSION 2 /* 1 was never in a release */
 #define FAR_OUT 1e9 /* ft: more than all the way round. An airport's file can have a point anywhere */
+#define FELT_MOST 600.0 /* knots: more wind than there is */
 #define ID_MAX 1000000000u /* a session that is loaded goes on from half of it at most */
 
 typedef struct {
@@ -331,6 +332,157 @@ static void rec_top(io *f, sidtop *t)
     f_int(f, "ft", &t->ft, SBX_TOP_MIN, SBX_TOP_MAX);
 }
 
+/* The wind: a record for itself, and one for each altitude, airport and piece of a forecast. Older versions pass them over. */
+
+static void f_blow(io *f, const char *u, const char *v, const char *gust, const char *vrb, sbx_blow *b)
+{
+    f_dbl(f, u, &b->w.u, -500.0, 500.0);
+    f_dbl(f, v, &b->w.v, -500.0, 500.0);
+    f_dbl(f, gust, &b->gust, 0.0, 500.0);
+    f_int(f, vrb, &b->vrb, 0, 1);
+}
+
+static void rec_wind(io *f, sbx_wind *w)
+{
+    f_int(f, "real", &w->real, 0, 1);
+    f_i64(f, "t0", &w->t0, 0, INT64_C(1) << 40);
+    f_int(f, "all", &w->have_all, 0, 1);
+    f_blow(f, "u", "v", "gust", "vrb", &w->all);
+    f_dbl(f, "ft", &w->all_ft, -2000.0, 30000.0);
+}
+
+static void rec_wind_level(io *f, sbx_wind_level *l)
+{
+    f_dbl(f, "ft", &l->ft, 0.0, 100000.0);
+    f_dbl(f, "u", &l->w.u, -500.0, 500.0);
+    f_dbl(f, "v", &l->w.v, -500.0, 500.0);
+}
+
+static void rec_wind_at(io *f, sbx_wind_station *t)
+{
+    f_str(f, "icao", t->icao, sizeof t->icao);
+    f_pt(f, "lat", "lon", &t->pos);
+    f_dbl(f, "ft", &t->ft, -2000.0, 30000.0);
+    f_u8(f, "have", &t->have, SBX_BLOW_HAND | SBX_BLOW_REPORT | SBX_BLOW_FREE | SBX_BLOW_WAS);
+    f_blow(f, "u", "v", "gust", "vrb", &t->hand);
+    f_blow(f, "r.u", "r.v", "r.gust", "r.vrb", &t->report);
+    f_i64(f, "at", &t->at, 0, INT64_C(1) << 40);
+    if (t->have & SBX_BLOW_WAS) {
+        f_blow(f, "w.u", "w.v", "w.gust", "w.vrb", &t->was);
+        f_uns(f, "w.ms", &t->was_ms, UINT32_MAX);
+    }
+}
+
+static void write_wind(buf *out, const sbx_sim *s)
+{
+    io f;
+    sbx_wind w;
+    unsigned i, k, n, tile[WIND_TILES_MAX];
+    char text[SBX_WG_TILE_TEXT + 1u];
+    if (s->st.wind == NULL)
+        return;
+    w = s->st.wind->w;
+    memset(&f, 0, sizeof f);
+    f.out = out;
+    buf_puts(out, "\nwind");
+    rec_wind(&f, &w);
+    for (i = 0; i < w.nlevel; i++) {
+        buf_puts(out, "\nwind.level");
+        rec_wind_level(&f, &w.level[i]);
+    }
+    for (i = 0; i < w.nst; i++) {
+        buf_puts(out, "\nwind.at");
+        rec_wind_at(&f, &w.st[i]);
+    }
+    n = w.real ? wind_tiles(s, tile) : 0;
+    for (k = 0; k < 2u; k++)
+        for (i = 0; i < n && w.g[k] != NULL; i++) {
+            int64_t valid = sbx_windgrid_valid(w.g[k]), made = sbx_windgrid_made(w.g[k]);
+            buf_puts(out, "\nwind.map");
+            f_i64(&f, "for", &valid, 0, INT64_C(1) << 40);
+            f_i64(&f, "made", &made, 0, INT64_C(1) << 40);
+            f_uns(&f, "tile", &tile[i], SBX_WG_TILES - 1u);
+            sbx_windgrid_tile_write(w.g[k], tile[i], text);
+            put_text(&f, "is", text);
+        }
+}
+
+typedef struct {           /* the forecasts of a file, while it is read */
+    sbx_windgrid *g[2];
+    unsigned char have[2][SBX_WG_TILES];
+} forecasts;
+
+static void read_wind_level(sbx_sim *s, io *f)
+{
+    sbx_wind_level l;
+    sbx_wind *w = wind_edit(s);
+    memset(&l, 0, sizeof l);
+    rec_wind_level(f, &l);
+    if (w == NULL)
+        wrong_record(f, WHY_MEMORY);
+    else if (f->bad == NULL && sbx_wind_level_set(w, l.ft, l.w) != 0)
+        wrong_record(f, WHY_TOO_MANY);
+}
+
+static void read_wind_at(sbx_sim *s, io *f)
+{
+    sbx_wind_station t, *to;
+    sbx_wind *w = wind_edit(s);
+    memset(&t, 0, sizeof t);
+    rec_wind_at(f, &t);
+    if (f->bad == NULL && t.icao[0] == '\0')
+        wrong(f, "icao");
+    if (w == NULL)
+        wrong_record(f, WHY_MEMORY);
+    else if (f->bad == NULL && w->nst == SBX_WIND_STATIONS)
+        wrong_record(f, WHY_TOO_MANY);
+    else if (f->bad == NULL && (to = sbx_wind_station_at(w, t.icao, t.pos, t.ft)) != NULL)
+        *to = t;
+}
+
+static void read_wind_map(io *f, forecasts *g)
+{
+    int64_t valid = 0, made = 0;
+    unsigned tile = 0;
+    int k;
+    f_i64(f, "for", &valid, 1, INT64_C(1) << 40);
+    f_i64(f, "made", &made, 0, INT64_C(1) << 40);
+    f_uns(f, "tile", &tile, SBX_WG_TILES - 1u);
+    if (f->bad != NULL)
+        return;
+    for (k = 0; k < 2 && g->g[k] != NULL && sbx_windgrid_valid(g->g[k]) != valid; k++) {
+    }
+    if (k == 2) {
+        wrong_record(f, WHY_TOO_MANY);
+        return;
+    }
+    if (g->g[k] == NULL && (g->g[k] = sbx_windgrid_new(valid)) == NULL) {
+        wrong_record(f, WHY_MEMORY);
+        return;
+    }
+    sbx_windgrid_set_made(g->g[k], made);
+    if (sbx_windgrid_tile_read(g->g[k], tile, field(f, "is")) != 0)
+        wrong(f, "is");
+    g->have[k][tile] = 1;
+}
+
+/* All is read: the simulation has them. */
+static void use_forecasts(sbx_sim *s, forecasts *g)
+{
+    int k;
+    for (k = 0; k < 2 && g->g[k] != NULL; k++) {
+        sbx_windgrid_tiles_finish(g->g[k], g->have[k]);
+        sbx_sim_wind_grid(s, g->g[k]);
+    }
+    wind_edited(s);
+}
+
+static void forecasts_free(forecasts *g)
+{
+    sbx_windgrid_drop(g->g[0]);
+    sbx_windgrid_drop(g->g[1]);
+}
+
 static void rec_wait(io *f, waiting *w, sbx_acdef *d)
 {
     static const char *const cmd[SBX_AIR_MAX_DO] = {"do0", "do1", "do2",  "do3",  "do4",  "do5",  "do6",  "do7",
@@ -453,6 +605,12 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_dbl(f, "vs", &p->vs_fpm, -20000.0, 20000.0);
     f_dbl(f, "turn", &p->turn_dps, -180.0, 180.0);
     f_int(f, "ground", &p->on_ground, 0, 1);
+    f_dbl(f, "felt.u", &c->felt.u, -FELT_MOST, FELT_MOST);
+    f_dbl(f, "felt.v", &c->felt.v, -FELT_MOST, FELT_MOST);
+    f_dbl(f, "tas", &c->tas_kt, 0.0, 1000.0);
+    f_dbl(f, "slip", &c->slip, -180.0, 180.0);
+    f_dbl(f, "warm", &c->warm_c, -100.0, 100.0);
+    f_int(f, "winds", &c->winds, 0, 1);
 
     f_int(f, "st", &st, SBX_ST_PARKED, SBX_ST_COUNT - 1);
     p->st = (sbx_status)st;
@@ -1131,6 +1289,7 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         buf_puts(out, "\ntop");
         rec_top(&f, &t);
     }
+    write_wind(out, s);
     for (i = 0; i < s->st.nw; i++) {
         waiting w = s->st.w[i];
         buf_puts(out, w.def->d.at == SBX_AT_ROUTE || (w.def->d.at == SBX_AT_FIX && w.def->d.at_nm < 0.0) ? "\nwait.route"
@@ -1431,9 +1590,15 @@ static int read_ac(sbx_sim *s, io *f, const planning *g)
         wrong(f, why);
         return -1;
     }
-    if (!c->pub.on_ground && c->t->engine != 'H')
-        c->pub.gs_kt = fmax(c->pub.gs_kt, 0.6 * c->t->min_kt);
-    c->pub.gs_kt = fmin(c->pub.gs_kt, 1.5 * c->t->cruise_kt + 100.0);
+    if (c->pub.on_ground)
+        air_land(c);
+    if (air_blows(c))
+        air_set(c, clampd(c->tas_kt, c->t->engine != 'H' ? 0.6 * c->t->min_kt : 0.0, 1.5 * c->t->cruise_kt + 100.0), -1.0);
+    else {
+        if (!c->pub.on_ground && c->t->engine != 'H')
+            c->pub.gs_kt = fmax(c->pub.gs_kt, 0.6 * c->t->min_kt);
+        c->pub.gs_kt = fmin(c->pub.gs_kt, 1.5 * c->t->cruise_kt + 100.0);
+    }
     way_again(s, c, &r, len, holds);
     s->ahead = WAY_WORK_MAX;
     ac_refresh(s, c);
@@ -1532,7 +1697,7 @@ static void read_top(sbx_sim *t, io *f)
         wrong_record(f, WHY_TOO_MANY);
 }
 
-static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, char *err, size_t cap)
+static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecasts *w, char *err, size_t cap)
 {
     text_lang l = t->cfg.lang;
     slice line = {"", 0}, rest;
@@ -1577,6 +1742,7 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, char *e
         if (strcmp(name, "end") == 0) {
             if (!seen_state)
                 break;
+            use_forecasts(t, w);
             return 0;
         }
         memset(&f, 0, sizeof f);
@@ -1586,8 +1752,18 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, char *e
             if (t->st.ms % SBX_STEP_MS != 0)
                 wrong(&f, "ms");
             seen_state = 1;
-        } else if (strcmp(name, "top") == 0)
+        } else if (strcmp(name, "top") == 0) {
             read_top(t, &f);
+        } else if (strcmp(name, "wind") == 0) {
+            sbx_wind *x = wind_edit(t);
+            if (x != NULL)
+                rec_wind(&f, x);
+        } else if (strcmp(name, "wind.level") == 0)
+            read_wind_level(t, &f);
+        else if (strcmp(name, "wind.at") == 0)
+            read_wind_at(t, &f);
+        else if (strcmp(name, "wind.map") == 0)
+            read_wind_map(&f, w);
         else if (strcmp(name, "wait") == 0 || strcmp(name, "wait.fix") == 0 || strcmp(name, "wait.route") == 0)
             read_wait(t, &f);
         else if (strcmp(name, "aircraft") == 0)
@@ -1663,6 +1839,7 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     size_t i, k;
     state st;
     planning g;
+    forecasts w;
     char *whole = sbxt_is_text(text) ? NULL : mended(text);
     int rc;
     if (cap > 0)
@@ -1675,10 +1852,12 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         return -1;
     }
     memset(&g, 0, sizeof g);
+    memset(&w, 0, sizeof w);
     t->plans = s->plans; /* a number is not given again either */
-    rc = read_all(t, whole != NULL ? slice_make(whole, text.n) : text, &next, &g, err, cap);
+    rc = read_all(t, whole != NULL ? slice_make(whole, text.n) : text, &next, &g, &w, err, cap);
     free(whole);
     planning_free(&g);
+    forecasts_free(&w);
     if (rc != 0) {
         sbx_sim_free(t);
         return -1;

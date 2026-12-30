@@ -75,10 +75,12 @@ typedef struct {
     /* where and how, now */
     sbx_pt pos;
     double alt_ft;
-    double hdg, track;       /* true */
+    double hdg, track;       /* true; in a wind they differ */
     double pitch, bank;      /* nose up, right wing down */
     double gs_kt, vs_fpm;
+    double ias_kt;           /* indicated airspeed; on the ground the ground speed */
     double turn_dps;         /* change of heading, right positive */
+    double track_dps;        /* and of track */
     int on_ground;
     uint32_t jumps;          /* +1 whenever it was put somewhere else at once: do not glide */
     int gear_down, lights_landing, lights_strobe, engines_on;
@@ -136,6 +138,7 @@ typedef struct {
     uint64_t seed;
     unsigned max_aircraft;   /* 0: SBX_SIM_MAX_AIRCRAFT */
     size_t history_bytes;    /* what the past to go back to may take, the oldest goes first; 0: SBX_HISTORY_BYTES */
+    int real_wind;           /* 1: it has the real wind until somebody sets another, also when it was saved before there was any */
     text_lang lang;          /* what it says is in this language */
     void *ud;
     /* May the callsign be used (nobody else on the network has it)? NULL: yes. */
@@ -253,6 +256,55 @@ int sbx_sim_rewind(sbx_sim *s, int seconds);
  * sbx_sim_nav_name says which it wants (sbx_sim_set_nav). */
 int sbx_sim_save(const sbx_sim *s, buf *out);
 int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap);
+
+/* ---- the wind (wind.h) ---------------------------------------------------------- */
+
+/* A simulation asks nobody for the weather: whoever has it is told what is wanted, and gives it. What comes when decides how things
+ * fly, and nothing else does. Real is all that nobody has set by hand (sbx_sim_config.real_wind, the command `wind`); as long as
+ * there is no real weather that is calm. */
+struct sbx_windgrid;
+struct sbx_air_now;
+void sbx_sim_wind_source(sbx_sim *s, int there); /* 1: somebody gives real weather. 0 at first, and who asks for the wind is told so */
+void sbx_sim_wind_real(sbx_sim *s);              /* as the command `wind real` */
+void sbx_sim_wind_everywhere(sbx_sim *s, double dir_true, double kt); /* by hand, the same at every place and altitude */
+#define SBX_WIND_BEHIND_S 3600                   /* a session that was paused or put away for so long goes on with the weather of now */
+#define SBX_WIND_AHEAD_S (8 * 3600)              /* no forecast is asked for that is for so much later than now: `skip` can go there, */
+                                                 /* but nobody has it yet. The last one goes on */
+typedef struct {
+    int64_t at[2];           /* of these times (Unix seconds) it has no forecast; 0: none is missing */
+    char station[32][5];     /* airports whose weather reports it wants, now and then */
+    size_t nstation;
+} sbx_wind_need;
+/* now: Unix seconds. 1, or 0: nothing, because it has no real weather, or was paused long ago. */
+int sbx_sim_wind_need(sbx_sim *s, int64_t now, sbx_wind_need *out);
+void sbx_sim_wind_grid(sbx_sim *s, const struct sbx_windgrid *g); /* what it needed. It takes a reference of its own */
+void sbx_sim_wind_report(sbx_sim *s, const char *icao, slice metar, int64_t now);
+void sbx_sim_wind_missing(sbx_sim *s);           /* a forecast it needs cannot be had: said to the operators, once */
+/* What the air does there now: of a sbx_air_now. 1, or 0: nothing blows anywhere. */
+int sbx_sim_wind_at(const sbx_sim *s, sbx_pt p, double alt_ft, struct sbx_air_now *out);
+/* On the ground at the session's airport, magnetic, as `wind` says it: "270/15G25". "": calm, or no airport. */
+void sbx_sim_wind_text(const sbx_sim *s, char *out, size_t cap);
+/* The same for any place and altitude: how many knots it blows there. */
+double sbx_sim_wind_words(const sbx_sim *s, sbx_pt p, double alt_ft, char *out, size_t cap);
+/* All of it at the session's airport, for who shows it. */
+typedef struct {
+    int ft;                  /* the altitude */
+    int dir, kt;             /* magnetic, 1 .. 360, or 0: calm; real winds to ten degrees */
+    int hand;                /* 1: set by hand for this altitude */
+} sbx_wind_row;
+#define SBX_WIND_ROWS 21u    /* the standard altitudes and those set by hand, wind.h */
+enum { SBX_WIND_THERE = 0,   /* there is real weather, or none is wanted */
+       SBX_WIND_NO_SOURCE,   /* nobody gives it here */
+       SBX_WIND_COMING, SBX_WIND_LOST /* there is no forecast: yet, or at the moment */ };
+typedef struct {
+    int real;                /* 0: `wind none` */
+    int ground;              /* why it blows as it does on the ground, which sbx_sim_wind_text says: SBX_BLOW_* (wind.h), 0 nothing is known */
+    int lack;                /* SBX_WIND_*: why something real is missing */
+    int64_t made, report;    /* when the forecast and the airport's report were made, Unix seconds; 0: there is none */
+    sbx_wind_row row[SBX_WIND_ROWS]; /* aloft, from low to high */
+    size_t nrow;
+} sbx_wind_view;
+void sbx_sim_wind_view(const sbx_sim *s, sbx_wind_view *out);
 
 /* ---- the way that an aircraft drives along ---------------------------------- */
 

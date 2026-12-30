@@ -150,7 +150,7 @@ def enc(ftype, v, sub=None):
         out = varint(len(v))
         was = {}
         for item in v:
-            if len(args) > 2:  # numbers that are written as how far they are from the item before
+            if len(args) > 2 and args[2]:  # numbers that are written as how far they are from the item before
                 item = dict(item)
                 for name in args[2].split("+"):
                     item[name], was[name] = item[name] - was.get(name, 0), item[name]
@@ -674,6 +674,18 @@ SBX_RECORDS = [
         S("nav_cycle", T(0, 7), "The cycle of that, such as `2601`, or empty."),
         S("nav_to", T(0, 11), "The last day of that cycle, such as `2026-02-18`, or empty."),
         S("nav_private", FLAG, "1: the session flies by another account's file that is not shared. This client gets its cycle and last day, not its name or bytes, and only while it is in the session: before that all four fields are empty."),
+        S("wind", T(0, 23), "The wind on the ground at its airport, magnetic: `270/15G25` (from 270 degrees at 15 knots with gusts of 25), `VRB/3`. Empty: calm, or an older server."),
+        S("wind_base", "u8", "The wind that nobody has set by hand: 1 is the real one, 2 is none. 0: an older server, and the fields after it say nothing."),
+        S("wind_from", "u8", "Where `wind` is from: 1 set by hand, 2 the airport's weather report, 3 an estimate from the forecast. 0: none of them, and it is calm."),
+        S("wind_lack", "u8", "Why it is calm where the real wind should be: 1 this server gets no real weather, 2 the forecast is not there yet, 3 it cannot be had at the moment. 0: there is a forecast, or `wind_base` is 2."),
+        S("forecast_min", "svu", "Minutes since the forecast was made; -1: there is none."),
+        S("report_min", "svu", "Minutes since the airport's weather report was made; -1: there is none."),
+        S("winds", "list:0:24::sized", "The wind above its airport, from low to high: at the standard altitudes and at those set by hand. Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows.", [
+            S("ft", "vu", "The altitude, feet."),
+            S("dir", "vu", "Where it blows from, magnetic, 1 to 360; 0: calm."),
+            S("kt", "vu", "Knots."),
+            S("hand", FLAG, "1: set by hand for this altitude."),
+        ]),
     ]),
     Record(3, "CURRENT", "The session this operator is in now.", [
         S("id", "vu", "Its number, 0: none."),
@@ -755,6 +767,7 @@ SBX_RECORDS = [
         S("rerouted", FLAG, "1: an operator has given it another route since the one in `route` was filed."),
         S("sid_top", "vu", "With a departure in its flight plan, until it has flown that: the altitude its climb on it ends at, feet. 0: no departure ahead."),
         S("sid_top_by", "u8", "Where `sid_top` is from. 0: there is none, or an older server. 1: the altitude that this aircraft was given. 2: the top altitude an operator or the scenario set for that departure. 3: the path of the departure ends at it. 4: the airport's initial climb altitude."),
+        S("ias_kt", "vu", "Its indicated airspeed, knots, which is what `want_kt` is about; `gs_kt` is its speed over the ground. 0: on the ground, or an older server."),
     ]),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
@@ -1306,12 +1319,16 @@ def build_sweatbox_fixtures():
            id=1, name="Evening class", icao="EIDW", airport="EIDW", owner="EIDW_I_TWR", owner_cid=1000001, paused=0,
            mine=1, delete_parked=1, spacing=1, reports=0, elapsed_s=754, arrivals=3, departures=5, aircraft=12,
            waiting=4, next_s=46, freq_khz=136975, rewind_s=750, operators="EIDW_I_TWR ABC_SUP",
-           taxi_kt=15, navdata="EIDW 2601", nav_cycle="2601", nav_to="2026-02-18", nav_private=1))
+           taxi_kt=15, navdata="EIDW 2601", nav_cycle="2601", nav_to="2026-02-18", nav_private=1, wind="270/15G25",
+           wind_base=1, wind_from=2, wind_lack=0, forecast_min=430, report_min=17, winds=[
+               dict(ft=3000, dir=280, kt=24, hand=0), dict(ft=30000, dir=290, kt=90, hand=1),
+               dict(ft=39000, dir=0, kt=0, hand=0)]))
     sbx_fx("session-new", "Just opened, paused, no airport.", "SESSION", dict(
            id=300, name="x", icao="", airport="", owner="ABC_SUP", owner_cid=2147483647, paused=1, mine=0,
            delete_parked=1, spacing=1, reports=1, elapsed_s=0, arrivals=0, departures=0, aircraft=0, waiting=0,
            next_s=0, freq_khz=136975, rewind_s=0, operators="",
-           taxi_kt=0, navdata="", nav_cycle="", nav_to="", nav_private=0))
+           taxi_kt=0, navdata="", nav_cycle="", nav_to="", nav_private=0, wind="",
+           wind_base=1, wind_from=0, wind_lack=1, forecast_min=-1, report_min=-1, winds=[]))
     sbx_fx("current", "The operator is in session 1.", "CURRENT", dict(id=1))
     sbx_fx("current-none", "In none.", "CURRENT", dict(id=0))
     sbx_fx("session-gone", "Session 300 was closed.", "SESSION_GONE", dict(id=300))
@@ -1320,7 +1337,7 @@ def build_sweatbox_fixtures():
                      roll_rate=0, pitch_rate=0, acc_along=0, acc_vert=0)
     no_exit = dict(exit="", exit_side=0)
     no_wait = dict(waits=0, waits_s=-1, behind="")
-    no_rest = dict(route_rest="", rerouted=0, sid_top=0, sid_top_by=0)
+    no_rest = dict(route_rest="", rerouted=0, sid_top=0, sid_top_by=0, ias_kt=0)
     no_note = dict(cleared_land=0, contact="", **no_rest)
     sbx_fx("aircraft-holding", "Holding short at Dublin.", "AIRCRAFT", dict(
            session="AAL123", callsign="AAL123", type="H/B772/L", engine=ord("J"), weight=ord("H"), rules=ord("I"),
@@ -1346,7 +1363,7 @@ def build_sweatbox_fixtures():
            status="Arrival ALPHO1X", todo="", runway="28L", hold_short="", on="", want_hdg=-1, want_alt=-1,
            want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=0, way_ft=0, way_held=0,
            fms=12, fms_leg=1, lnav=1, vnav=1, next="BRAVI", next_nm10=74, next_s=92, approach="I28L", app_cleared=1, missed=0,
-           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1, sid_top=0, sid_top_by=0))
+           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1, sid_top=0, sid_top_by=0, ias_kt=253))
     sbx_fx("aircraft-departure", "It climbs on a departure with a made-up name, to the top altitude that was set for that.", "AIRCRAFT", dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
            dep="XXDB", arr="EGLL", cruise_ft=24000, route="ALPHO1X ALPHO", remarks="", squawk=2141, xpdr=1,
@@ -1354,7 +1371,7 @@ def build_sweatbox_fixtures():
            status="Climbing via ALPHO1X to BRAVI, top 14000", todo="", runway="", hold_short="", on="", want_hdg=-1, want_alt=14000,
            want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=0, way_ft=0, way_held=0,
            fms=13, fms_leg=1, lnav=1, vnav=1, next="BRAVI", next_nm10=74, next_s=92, approach="", app_cleared=0, missed=0,
-           **no_motion, **no_exit, **no_wait, cleared_land=0, contact="", route_rest="", rerouted=0, sid_top=14000, sid_top_by=2))
+           **no_motion, **no_exit, **no_wait, cleared_land=0, contact="", route_rest="", rerouted=0, sid_top=14000, sid_top_by=2, ias_kt=0))
     LONG_ROUTE = " ".join(["DCT", "ALPHO"] + ["DCT", "BRAVI", "DCT", "ALPHO"] * 13)
     sbx_fx("aircraft-behind", "It stands behind another one. Its route goes on in `route_rest`.", "AIRCRAFT", dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),

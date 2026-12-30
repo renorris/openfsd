@@ -13,6 +13,7 @@
 #include "app/cluster_cmd.h"
 #include "app/keys.h"
 #include "app/metar.h"
+#include "app/winds.h"
 #include "crypto/crypto.h"
 #include "app/migrate.h"
 #include "app/oldenv.h"
@@ -397,6 +398,27 @@ static void find_terrain(const char *opt, const char *db_path, char *out, size_t
             return;
         }
     }
+}
+
+/* The winds aloft for the sweatbox; what was fetched is kept in winds/ in the data directory, as find_terrain has it, or a node's. */
+static winds *start_winds(loop *l, const char *url, const char *db_path, const char *cluster_dir)
+{
+    static const char name[] = "/winds";
+    char dir[1000] = ".";
+    winds_config c;
+    size_t n;
+    memset(&c, 0, sizeof c);
+    c.url = url;
+    if (cluster_dir != NULL)
+        snprintf(dir, sizeof dir, "%s", cluster_dir);
+    else if (!store_spec_is_pg(db_path))
+        fs_dirname(db_path, dir, sizeof dir);
+    n = strlen(dir);
+    if (n + sizeof name <= sizeof dir) {
+        memcpy(dir + n, name, sizeof name);
+        c.dir = dir;
+    }
+    return winds_new(l, &c);
 }
 
 /* "90", "90s", "30m", "6h", "1d" -> seconds; "off" -> 0. */
@@ -801,6 +823,7 @@ static int server_main(int argc, char **argv)
     char terrain_path[1024] = "";
     const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
     const char *metar_url = env_or("OPENFSD_METAR_URL", "");
+    const char *winds_url = env_or("OPENFSD_WINDS_URL", "");
     const char *demo_n = env_or("OPENFSD_DEMO_PILOTS", "");
     const char *demo_at = env_or("OPENFSD_DEMO_CENTER", "");
     sweatbox_opts sbx_opt = {
@@ -851,6 +874,7 @@ static int server_main(int argc, char **argv)
     http_server *http = NULL;
     web *wb = NULL;
     metar *mt = NULL;
+    winds *wn = NULL;
     health *hl = NULL;
     backup_sched *bk = NULL;
     auth a;
@@ -951,6 +975,8 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--metar-url") == 0) {
             metar_url = val;
+        } else if (val && strcmp(arg, "--winds-url") == 0) {
+            winds_url = val;
             i++;
         } else if (val && strcmp(arg, "--demo-pilots") == 0) {
             demo_n = val;
@@ -1094,6 +1120,10 @@ static int server_main(int argc, char **argv)
         v2srv_config_defaults(&probe);
         if (parse_sweatbox(&sbx_opt, v2_listen[0] && strcmp(v2_listen, "off") != 0, ro.role == ROLE_ALL, &probe) != 0)
             return 2;
+    }
+    if (winds_url[0] && strcmp(winds_url, "off") != 0 && winds_url_problem(winds_url) != NULL) {
+        log_error(TE(server_log_bad_winds_url), winds_url_problem(winds_url), WINDS_URL_DEFAULT);
+        return 2;
     }
     if (metar_url[0] && strcmp(metar_url, "off") != 0 && metar_url_problem(metar_url) != NULL) {
         log_error(TE(server_log_bad_metar_url), metar_url_problem(metar_url), METAR_URL_DEFAULT);
@@ -1457,6 +1487,15 @@ static int server_main(int argc, char **argv)
             crypto_wipe_mem(&vc.key, sizeof vc.key);
             goto out;
         }
+        if ((vc.sweatbox == V2SRV_SBX_AUTO || vc.sweatbox == V2SRV_SBX_ON) && strcmp(winds_url, "off") != 0) {
+            wn = start_winds(l, winds_url, db_path, grp ? (cf.dir && cf.dir[0] ? cf.dir : "cluster") : NULL);
+            if (wn == NULL) {
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.winds = winds_get;
+            vc.winds_ctx = wn;
+        }
         rl = roles_new(&ro, &vc, d, w, grp, auth_fsd_callback, &a);
         if (rl == NULL) {
             crypto_wipe_mem(&vc.key, sizeof vc.key);
@@ -1545,6 +1584,10 @@ static int server_main(int argc, char **argv)
         if (mt) {
             deps.metar_metrics = metar_metrics_cb;
             deps.metar_ctx = mt;
+        }
+        if (wn) {
+            deps.winds_metrics = winds_metrics_cb;
+            deps.winds_ctx = wn;
         }
         deps.v2 = v2;
         deps.fsd_plaintext_public = fsd_public;
@@ -1650,6 +1693,7 @@ out:
     backup_cancel(bk);
     jobgate_stop(auth_gate); /* password checks not started yet are dropped, not run */
     metar_stop(mt); /* before the servers: whoever waits for weather is answered */
+    winds_stop(wn);
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
@@ -1661,6 +1705,7 @@ out:
     if (fsd)
         fsd_server_stop(fsd);
     metar_free(mt);
+    winds_free(wn);
     jobgate_free(auth_gate);
     if (l)
         loop_free(l);

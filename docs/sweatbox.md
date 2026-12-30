@@ -102,7 +102,7 @@ group, and `help COMMAND` explains one with an example.
   For one aircraft: info`.
 - You can also type what a controller says: `EIN123, turn left heading 200, descend and maintain 4000`. When it can mean two things,
   you are asked. [What it understands](sweatbox-commands.md#in-the-words-of-a-controller).
-- Headings are magnetic, altitudes are feet, speeds are knots.
+- Headings are magnetic, altitudes are feet. Speeds are knots of [indicated airspeed](#speeds).
 - `say 118.600 TEXT` is the pilot's voice in text. Without a frequency it goes out on the one of `contact tower 118.6`, or where a controller last called this aircraft by its
   callsign in text, else on the frequency of the only controller within 60 nautical miles. If neither tells, you are asked.
 - Commands of TWRTrainer mean the same here.
@@ -118,7 +118,7 @@ group, and `help COMMAND` explains one with an example.
 | `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `cl 28l`, `lahso 34`, `exit e6` (leave the runway at E6) |
 | `radio` | `sq 3401`, `id`, `contact tower 118.6`, `say 118.600 ready for departure` |
 | `plan` | `fp`, `vp`, `remarks`, `rename` |
-| `simulation` | `p`, `un`, `in 30 cto`, `back 60`, `skip 120`, `autodel on`, `taxispeed 15` (nobody taxies faster) |
+| `simulation` | `p`, `un`, `wind 270/15g25`, `in 30 cto`, `back 60`, `skip 120`, `autodel on`, `taxispeed 15` (nobody taxies faster) |
 | `session` | `list`, `info`, `stands free`, `sessions`, `join 2`, `allow EIDW_I_GND`, `who` |
 | `files` | `files`, `airport`, `scenario`, `save`, `resume`, `rm` |
 
@@ -165,6 +165,18 @@ airport is.
 - The airspaces come with [navigation data](sweatbox-files.md#navigation-data) from X-Plane's files. Without them, or with data that you imported before
   December 2026, the limits that depend on airspaces do not hold: import the data again.
 
+### Speeds
+
+Every speed that you give, that is published or that is the law is an indicated airspeed: what the pilot reads. How fast the aircraft
+is over the ground is another number, for two reasons:
+
+- **The air is thinner higher up.** 250 knots indicated are 254 over the ground at 1000 ft in calm air, 289 at 10,000 ft, and 270 are 458 at
+  FL350. A Mach number depends on the temperature outside.
+- **[The wind](#wind)** carries the aircraft along.
+
+The window shows both, and so does `info` when they are ten knots or more apart. Pilots who are asked for their airspeed say the
+indicated one.
+
 Aircraft with an autothrottle, as most airliner jets have, keep a speed exactly. With an autopilot alone (regional jets, turboprops, light
 aircraft on IFR flights) it drifts slowly by up to 3 knots, and by up to 5 when somebody flies by hand (VFR, helicopters, circuits; on final 3).
 Each pilot has habits of their own, and nobody is faster than a limit for that.
@@ -194,6 +206,66 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
   gone for good. One that cannot be brought back, because it is damaged or there are too many now, stays in the database,
   and the server's log names it and says why. It is tried again at each start, and each time the sweatbox is switched on.
   A file that is on its way to the server at that moment is given up, so that the sessions are safe in time. Send it again.
+
+## Wind
+
+Every session has the real wind, where its aircraft are, unless you set another. What you do not set stays real:
+
+- **On the ground** it is that of the airport's weather report (METAR), with its gusts. The server looks for a new one every ten
+  minutes, and the wind turns to that of the new one within five minutes.
+- **Above** it is a forecast for the whole world, NOAA's GFS, with one value for each 2 degrees of latitude and longitude at ten altitudes
+  between the ground and 45,000 ft. In between, the wind changes evenly, also over time. Around an airport, the lowest 2000 ft lead from one
+  to the other: near the ground the wind is weaker and comes from a little further left.
+- **Without a report or a forecast** there is only the other one, and with neither it is calm. `wind` and the window say why: the
+  forecast is not there yet, the server cannot get it at the moment, or the server
+  [does not get any](operations.md#winds-aloft).
+
+You can set the wind yourself, in [the window](client.md#the-sweatbox-window) or with [the command](sweatbox-commands.md#simulation).
+Directions are magnetic, as a tower says them; a report and a forecast count from true north, and are converted.
+
+- **On the ground**, at all airports (`wind 270/15g25`) or at one (`wind EIDW 270/15`). Above it, it stays real.
+- **At an altitude** (`wind fl300 280/90`): that altitude alone. From there the wind changes evenly to the forecast at the next of these
+  altitudes, above and below: 3000, 6000, 9000, 12,000, 18,000, 24,000, 30,000, 34,000 and 39,000 ft. Those are the altitudes of the
+  winds aloft forecasts that pilots get. When you set two next to each other, it changes evenly from the one to the other.
+- **None at all** (`wind none`). Then one thing that you set is that one, and the rest stays calm. A wind on the ground reaches up to the
+  circuit then, and is gone 2000 ft above the ground.
+- **`real` gives it back**: `wind fl300 real` at that altitude, `wind EIDW real` at that airport, `wind real` everywhere.
+
+What it does to aircraft:
+
+- **On a heading they drift.** An aircraft flies the heading that you give, and the wind takes it to the side of it. So a vector in a strong
+  wind needs a few degrees into the wind, as on the job. Orbits drift too. The parts of a departure that are published as a heading are
+  flown as one.
+- **On a route they do not.** To a fix, along an airway, a departure, an arrival, an arc or a final approach the aircraft points its
+  nose into the wind as far as it takes to stay on the line. The nose is lined up with the runway just before the touchdown.
+- **Holds** come out right: outbound the aircraft corrects for the wind and flies as long as it takes for an inbound leg of one minute, or a minute
+  and a half above 14,000 ft. A parallel or teardrop entry is one minute out in any wind.
+- **The circuit keeps its shape** on the ground. A fast aircraft with a strong wind behind it turns a little wider.
+- **Speed over the ground, times and descents** go by the wind: with the wind behind it an aircraft begins its descent farther out, and
+  behind another one it keeps the distance over the ground.
+- **Take-off and landing** are shorter into the wind and longer with it.
+- **Too much wind for the runway**, and the pilot goes around below 300 ft and says why: `EIN123: Going around, too much wind.` That
+  happens once to each aircraft. The next time it lands, whatever the wind is. These are the limits, with half of the gusts counted in:
+
+  | Aircraft | From the side | From behind |
+  |---|---|---|
+  | small, such as a C172, a BE58 or a C25A | 15 kt | 15 kt |
+  | medium business jets and small airliners with propellers, such as a C56X or a B190 | 25 kt | 15 kt |
+  | all larger ones, such as a DH8D, a B738 or a B77W | 35 kt | 15 kt |
+  | helicopters | any wind | any wind |
+
+- **Gusts** shake the speed a little and no more than that.
+
+You choose the runway. `wind EIDW` says which one suits the wind there best. Only when an aircraft has to choose by itself, as with
+`return` or a route that names no runway, does the wind count.
+
+`back` brings back the wind of that time too, and a saved session keeps what you set in it. One from before openfsd had wind gets the real one.
+A session that was paused or put away for more than an hour goes on with the weather of now: the wind changes to it within five
+minutes. What you set yourself stays.
+
+The winds aloft come from the National Oceanic and Atmospheric Administration (NOAA) of the United States, which gives them
+away for any use. openfsd makes them coarser; NOAA has nothing to do with openfsd. Where they come from, how often, and how
+to turn it off: [Winds aloft](operations.md#winds-aloft).
 
 ## Files
 
@@ -298,6 +370,7 @@ The aircraft are also on the website's map and in the lists of who is online, un
 | `--sweatbox-aircraft N` | `OPENFSD_SWEATBOX_AIRCRAFT` | `200` | aircraft in one session, 1–500 |
 | `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all sessions, 1–2000 |
 | `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | size of all files together, 1–1024 |
+| `--winds-url URL` | `OPENFSD_WINDS_URL` | NOAA's GFS forecast | where the [winds aloft](operations.md#winds-aloft) come from; `off`: no real [wind](#wind) |
 
 A file may be 1 MB, and navigation data 4 MB; most of it is 1 to 2.5 MB. An account may use an eighth of the library, and a
 quarter of its 1000 places; an administrator's may use all of it. Navigation data has 200 places of its own, shared out in the

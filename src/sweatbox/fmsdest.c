@@ -107,6 +107,11 @@ static landings all_landings(sbx_sim *s, const fplan *h)
             z->rwy = sbx_nav_point(s->nav, at);
         if (z->rwy != NULL && z->rwy->length_ft > 0.0f)
             z->x += z->rwy->length_ft < 5000.0f ? 100.0 : -8.0 * fmin((double)z->rwy->length_ft, 12000.0) / 1000.0;
+        if (z->rwy != NULL) {
+            air_rwy a;
+            air_runway_at(s, z->rwy->pos, (double)z->rwy->elev_ft, (double)z->rwy->course + (double)z->rwy->var, &a);
+            z->x += air_costs(&a);
+        }
         z->i = o.n++;
     }
     if (o.n > 1)
@@ -427,7 +432,7 @@ int fms_end_hold(const sbx_sim *s, const ac *c, size_t done, fleg *out)
     if (!s->have_apt || p->arr[0] == '\0' || !sbxt_ieq(slice_cstr(p->arr), s->apt.icao) || l->gap == FGAP_TOLD ||
         (l->gap == FGAP_NONE && done + 1u < p->n) || !fleg_ends_at_fix(l) || fleg_is_hold(l) || (c->fms.around ? l->sec != FSEC_MISSED : l->sec >= FSEC_APPROACH))
         return 0;
-    *out = fms_hold_at(s, &l->fix, NULL, l->ends >= 0.0f ? (double)l->ends : c->pub.hdg);
+    *out = fms_hold_at(s, &l->fix, NULL, l->ends >= 0.0f ? (double)l->ends : air_way(c));
     out->sec = l->sec;
     return 1;
 }

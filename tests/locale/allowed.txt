@@ -92,6 +92,7 @@ adapters/clients/xpilot/native/life\.c	test build: a fault	test builds only
 adapters/clients/xpilot/native/product\.c	Software	a name to look up
 src/gui/ui_sbxdesk\.c	sweatbox rating	a command that goes to the server
 src/gui/ui_sbxdesk\.c	sweatbox on	a command that goes to the server
+src/gui/ui_sbxwind\.c	wind 	a command that goes to the server
 src/gui/ui_sbxnavdata\.c	navdata off	a command that goes to the server
 src/gui/ui_sbxnavdata\.c	rm navdata 	a command that goes to the server
 src/gui/ui_sbxnavdata\.c	share navdata 	a command that goes to the server, and unshare

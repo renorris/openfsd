@@ -67,6 +67,9 @@
  * "zip" reads bytes as a zip with such files, "inflate" as what is compressed in
  * one: nothing is ever written beyond the room there is, and less room gives the
  * beginning of the same.
+ * "grib" reads bytes as a weather model's file of the winds aloft (seeds:
+ * tests/fixtures/sweatbox/wind/grib.tsv), "gribidx" as the list of what is in one,
+ * "metar" as a weather report: what is accepted is wind that can blow.
  *
  * The v2 transport targets: "v2packet" parses headers and frames (decoded
  * fields must re-encode and decode the same) and feeds the bytes as a
@@ -93,6 +96,7 @@
 #include "core/log.h"
 #include "core/slice.h"
 #include "crypto/aead.h"
+#include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "crypto/noise.h"
 #include "ctl/vwire.h"
@@ -110,6 +114,8 @@
 #include "sweatbox/navdata.h"
 #include "sweatbox/navxp.h"
 #include "sweatbox/sim.h"
+#include "sweatbox/wind.h"
+#include "sweatbox/windgrib.h"
 #include "v2/acconfig.h"
 #include "v2/fsdmap.h"
 #include "v2/msg.h"
@@ -137,13 +143,14 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
     T_V2DEMAND, T_RAFT, T_ACCONFIG, T_OPUS, T_V2VOICE, T_CTLVOICE, T_STUN, T_ROUTER, T_SWEATBOX, T_SESSION, T_APT, T_AIR,
-    T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_NAV, T_NAVXP, T_NAV424, T_ZIP, T_INFLATE, T_COUNT
+    T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_NAV, T_NAVXP, T_NAV424, T_ZIP, T_INFLATE, T_GRIB, T_GRIBIDX, T_METAR,
+    T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
                                                   "v2demand", "raft", "acconfig", "opus", "v2voice", "ctlvoice", "stun", "router", "sweatbox", "session",
                                                   "apt",   "air",   "airport",  "scenario", "aptdat",  "aptindex", "nav",
-                                                  "navxp", "nav424", "zip", "inflate"};
+                                                  "navxp", "nav424", "zip", "inflate", "grib", "gribidx", "metar"};
 
 typedef struct {
     char *p;
@@ -1499,6 +1506,7 @@ static sbx_sim *sweatbox_new(void)
     /* As the server does it: with the file, which a saved session then has as it is. */
     CHECK(s != NULL && sbx_sim_set_airport_file(s, slice_cstr(SWEATBOX_APT), err, sizeof err) == 0);
     sbx_sim_set_nav(s, sweatbox_nav(), "world");
+    sbx_sim_wind_source(s, 1);
     return s;
 }
 
@@ -1732,6 +1740,7 @@ static void fuzz_session(const char *data, size_t n)
     sbx_sim_config cfg;
     sbx_sim *s;
     char err[200] = "";
+    sbx_wind_need need;
     int i;
     memset(&cfg, 0, sizeof cfg);
     s = sbx_sim_new(&cfg);
@@ -1743,6 +1752,8 @@ static void fuzz_session(const char *data, size_t n)
     }
     g_accept[T_SESSION]++;
     sweatbox_same(s);
+    if (rnd(2) && sbx_sim_wind_need(s, 1767268800, &need) && need.nstation > 0)
+        sbx_sim_wind_report(s, need.station[0], slice_cstr("EITT 011200Z 27015G25KT"), 1767268800);
     sbx_sim_set_paused(s, 0);
     for (i = 0; i < 200; i++)
         sbx_sim_step(s);
@@ -3133,6 +3144,110 @@ static void load_v2_bodies(const char *path)
     fclose(fp);
 }
 
+/* ---- target: the wind ------------------------------------------------------------------------- */
+
+static void wind_sane(const sbx_windgrid *g)
+{
+    static const double alts[] = {-1000.0, 0.0, 5000.0, 33333.0, 70000.0};
+    sbx_wind w;
+    size_t i;
+    memset(&w, 0, sizeof w);
+    w.real = 1;
+    w.t0 = sbx_windgrid_valid(g);
+    w.g[0] = g;
+    for (i = 0; i < 20; i++) {
+        sbx_air_now a;
+        sbx_pt p;
+        p.lat = i < 2 ? (i ? 90.0 : -90.0) : (double)rnd(1801) / 10.0 - 90.0;
+        p.lon = i < 2 ? 180.0 : (double)rnd(3601) / 10.0 - 180.0;
+        sbx_wind_at(&w, p, alts[i % 5u], 0, &a);
+        CHECK(isfinite(a.w.u) && isfinite(a.w.v) && isfinite(a.temp_c) && isfinite(a.gust));
+        CHECK(fabs(a.w.u) < 700.0 && fabs(a.w.v) < 700.0 && fabs(a.temp_c) < 205.0 && a.gust >= 0.0);
+    }
+}
+
+static void fuzz_grib(const char *data, size_t n)
+{
+    static char t[SBX_WG_TILE_TEXT + 1u];
+    unsigned char have[SBX_WG_TILES];
+    sbx_windgrid *g = NULL, *part;
+    unsigned tile = (unsigned)rnd(SBX_WG_TILES), k = (unsigned)rnd(3);
+    int rc = sbx_grib_winds(slice_make(data, n), &g);
+    CHECK(rc >= SBX_GRIB_OK && rc <= SBX_GRIB_MEMORY && (rc == SBX_GRIB_OK) == (g != NULL));
+    if (g == NULL)
+        return;
+    g_accept[T_GRIB]++;
+    wind_sane(g);
+    sbx_windgrid_tile_write(g, tile, t);
+    CHECK(strlen(t) == SBX_WG_TILE_TEXT);
+    while (k-- > 0)
+        t[rnd(SBX_WG_TILE_TEXT)] = (char)rnd(256);
+    part = sbx_windgrid_new(sbx_windgrid_valid(g));
+    CHECK(part != NULL);
+    if (sbx_windgrid_tile_read(part, tile, slice_make(t, SBX_WG_TILE_TEXT - (rnd(8) == 0))) == 0) {
+        memset(have, 0, sizeof have);
+        have[tile] = 1;
+        sbx_windgrid_tiles_finish(part, have);
+        wind_sane(part);
+    }
+    sbx_windgrid_drop(part);
+    sbx_windgrid_drop(g);
+}
+
+static void fuzz_gribidx(const char *data, size_t n)
+{
+    sbx_grib_piece p[SBX_GRIB_PIECES_MAX];
+    size_t i, k = sbx_grib_pieces(slice_make(data, n), p);
+    CHECK(k <= SBX_GRIB_PIECES_MAX);
+    g_accept[T_GRIBIDX] += k > 0;
+    for (i = 0; i < k; i++)
+        CHECK(p[i].from <= p[i].to);
+}
+
+static void fuzz_metar(const char *data, size_t n)
+{
+    const int64_t now = 1767268800; /* 2026-01-01 12:00 */
+    int64_t at = sbx_wind_metar_time(slice_make(data, n), now);
+    sbx_wind_report r;
+    CHECK(at <= now + 3600 && at > now - 32 * 86400);
+    if (sbx_wind_metar(slice_make(data, n), &r) == 0) {
+        sbx_blow b = sbx_blow_of(&r);
+        g_accept[T_METAR]++;
+        CHECK(isfinite(b.w.u) && isfinite(b.w.v) && b.gust >= 0.0 && fabs(b.w.u) < 251.0 && fabs(b.w.v) < 251.0);
+    }
+    (void)sbx_wind_group(slice_make(data, n), &r);
+}
+
+/* "file NAME BASE64" */
+static void load_grib(const char *path)
+{
+    static char line[4u * MAX_INPUT];
+    static unsigned char f[4u * MAX_INPUT];
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "fuzz: cannot open %s\n", path);
+        exit(2);
+    }
+    while (fgets(line, sizeof line, fp) != NULL) {
+        const char *t = strchr(line, '\t'), *u = t != NULL ? strchr(t + 1, '\t') : NULL;
+        if (strncmp(line, "file\t", 5) == 0 && u != NULL)
+            add_seed(T_GRIB, (const char *)f, base64_decode(slice_make(u + 1, strcspn(u + 1, "\r\n")), f, sizeof f));
+    }
+    fclose(fp);
+}
+
+static void wind_seeds(void)
+{
+    add_seed_cstr(T_GRIBIDX, "355:22000000:d=2026122900:TMP:500 mb:12 hour fcst:\n356:22131193:d=2026122900:UGRD:500 mb:12 hour fcst:\n"
+                             "357:22231193:d=2026122900:VGRD:500 mb:12 hour fcst:\n358:22331193:d=2026122900:HGT:500 mb:12 hour fcst:\n");
+    add_seed_cstr(T_GRIBIDX, "1:0:d=2026122900:UGRD:1000 mb:12 hour fcst:\n2:99:d=2026122900:VGRD:850 mb:anl:");
+    add_seed_cstr(T_METAR, "EIDW 291730Z 27015G25KT 240V300 9999 FEW025 08/04 Q1011 NOSIG");
+    add_seed_cstr(T_METAR, "METAR UUEE 291730Z 27008G12MPS CAVOK");
+    add_seed_cstr(T_METAR, "KJFK 291751Z VRB03KT 10SM");
+    add_seed_cstr(T_METAR, "EIDW 291730Z /////KT 00000KT P199KT 360100KMH");
+    add_seed_cstr(T_METAR, "27015g25kt");
+}
+
 static void sweatbox_seeds(void)
 {
     static const char *const flights[] = {
@@ -3149,6 +3264,8 @@ static void sweatbox_seeds(void)
         "add i h j -90 20 6000\nint xdb 280\nradial xdb 100 out\nat 5nm from xdb at 3000 dct kugan\nreport 5000\ncm 9000 by xdb\nspd 210 until xdb\nwait 200",
         "expect 27\napp 27 straight\nptac 250 3000 27\nloc 27\nvisual 27\ncircle 19\nsidestep 09\ncapp\nmissed\nwait 100\nga 120 3000\nrejoin",
         "add v s h @3\nadd i h j 09 10\nwait 5\nrename EINAB\norbit l\ndct @2\nctopp 90\nwait 60\nland @2\nwait 100",
+        "wind 270/15g25\nadd i l j 27 6\nwind fl300 280/90 fl100 250/40\nwind xxdk 100/20\nwait 60\nwind\nwind fl100 off\nwind real\nwait 5",
+        "wind real\nwind eitt 030/10\nadd i l j 27 6\nwait 20\nwind eitt real\nwind none\nwind 5000 vrb/3",
     };
     size_t i;
     buf b;
@@ -3382,6 +3499,9 @@ static void run_target(int target, const char *p, size_t n)
     case T_NAV424: fuzz_nav424(p, n); break;
     case T_ZIP: fuzz_zip(p, n); break;
     case T_INFLATE: fuzz_inflate(p, n); break;
+    case T_GRIB: fuzz_grib(p, n); break;
+    case T_GRIBIDX: fuzz_gribidx(p, n); break;
+    case T_METAR: fuzz_metar(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -3405,7 +3525,7 @@ static int replay(const char *target, const char *path)
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
                         "v2state|v2demand|raft|acconfig|opus|v2voice|ctlvoice|stun|router|sweatbox|session|"
-                        "apt|air|airport|scenario|aptdat|aptindex|nav|navxp|nav424|zip|inflate <file>\n");
+                        "apt|air|airport|scenario|aptdat|aptindex|nav|navxp|nav424|zip|inflate|grib|gribidx|metar <file>\n");
         if (fp)
             fclose(fp);
         return 2;
@@ -3458,7 +3578,9 @@ int main(int argc, char **argv)
         }
         {
             size_t len = strlen(argv[i]);
-            if (strstr(argv[i], "/sweatbox/") != NULL)
+            if (strstr(argv[i], "/sweatbox/wind/") != NULL)
+                load_grib(argv[i]);
+            else if (strstr(argv[i], "/sweatbox/") != NULL)
                 load_sweatbox(argv[i]);
             else if (len > 4 && strcmp(argv[i] + len - 4, ".txt") == 0)
                 load_v2(argv[i]);
@@ -3470,6 +3592,7 @@ int main(int argc, char **argv)
         }
     }
     builtin_seeds();
+    wind_seeds();
 #ifdef FUZZ_SANITIZER
     __sanitizer_set_death_callback(save_crash);
 #endif

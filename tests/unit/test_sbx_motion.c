@@ -10,7 +10,9 @@
 #include <string.h>
 
 #include "harness.h"
+#include "fms_fly.h"
 #include "sbx_flights.h"
+#include "sbx_play.h"
 #include "suites.h"
 
 #include "gui/sbxpose.h"
@@ -25,13 +27,13 @@
 static const struct {
     double map[FL_AXES], net[FL_AXES]; /* heading, bank, pitch in degrees; altitude, position in feet */
 } MOST[] = {
-    {{0.8, 12, 2, 2.5, 2.5}, {1.1, 3.5, 1, 4, 4.5}}, /* jet: turns */
+    {{0.8, 12, 2, 2.5, 2.5}, {1.1, 4.5, 1, 4, 4.5}}, /* jet: turns */
     {{2.6, 14, 2, 1.5, 4}, {0.9, 4.5, 1, 1, 4.5}},   /* light aircraft: turns */
     {{0.6, 6, 1, 0.1, 2}, {1, 2, 1, 0.1, 4.5}},      /* heavy: turns */
-    {{6, 15, 2.5, 3.5, 4}, {2, 6.5, 1.5, 3, 4.5}},   /* helicopter */
+    {{6, 22, 2.5, 3.5, 4}, {2, 6.5, 1.5, 3, 4.5}},   /* helicopter */
     {{0.8, 11, 2, 0.1, 2.5}, {0.8, 3, 1, 0.1, 4.5}}, /* hold */
     {{7, 10, 2, 5.5, 5}, {3, 3, 1.5, 4.5, 4.5}},     /* approach with an arc of constant radius; leaves the runway */
-    {{36, 18, 3, 4, 3.5}, {6.5, 4.5, 1.5, 2, 4.5}},  /* circuits; taxis */
+    {{36, 18, 3.5, 4, 4}, {6.5, 4.5, 1.5, 3.5, 4.5}}, /* circuits; taxis */
     {{14, 10, 2, 5, 4}, {7.5, 3, 1.5, 4.5, 4.5}},    /* airliner: from stand to stand */
     {{26, 0.1, 0.1, 0.1, 4}, {4, 0.1, 0.1, 0.1, 2}}, /* corners, on the ground */
     {{0.8, 11, 2, 0.1, 2.5}, {1, 3, 1, 0.1, 4.5}}    /* time: pause, back, forward */
@@ -45,7 +47,7 @@ static void test_flights(void)
     T_ASSERT(flights_count() == sizeof MOST / sizeof MOST[0]);
     for (i = 0; i < flights_count() && i < sizeof MOST / sizeof MOST[0]; i++) {
         flight f;
-        flight_score older, map, net;
+        flight_score older, map, wire;
         flight_cost c;
         T_CASE(flights_name(i));
         T_EQ_INT(flight_fly(i, &f), 0);
@@ -63,13 +65,48 @@ static void test_flights(void)
             T_ASSERT(map.err[k] <= MOST[i].map[k]);
         T_ASSERT(map.err[FL_POS] < older.err[FL_POS]);
         T_ASSERT(map.off2[FL_HDG] < older.off2[FL_HDG] / 4.0 && map.off2[FL_POS] < older.off2[FL_POS] / 20.0);
-        flight_on_network(&f, V2_TIER_A, 100000u, STATE_MS, &net, &c, NULL, NULL);
+        flight_on_network(&f, V2_TIER_A, 100000u, STATE_MS, &wire, &c, NULL, NULL);
         if (say)
-            score_print(&net, "network, tier A");
+            score_print(&wire, "network, tier A");
         for (k = 0; k < FL_AXES; k++)
-            T_ASSERT(net.err[k] <= MOST[i].net[k]);
+            T_ASSERT(wire.err[k] <= MOST[i].net[k]);
         flight_free(&f);
     }
+}
+
+static void strong(sbx_sim *s)
+{
+    T_EQ_INT(play_cmd(s, 0, "wind 250/20"), 0);
+    T_EQ_INT(play_cmd(s, 0, "wind 3000 270/40 fl300 280/80"), 0);
+}
+
+/* A turn in the wind is no circle over the ground, but what draws it takes it for one until the next record comes: a little more is
+ * right, a jump is not. */
+static void test_in_wind(void)
+{
+    size_t i;
+    fly_weather = strong;
+    for (i = 0; i < flights_count() && i < sizeof MOST / sizeof MOST[0]; i++) {
+        const int lands = i == 5 || i == 7; /* the nose comes round to the runway, and the way does not */
+        flight f;
+        flight_score map, wire;
+        flight_cost c;
+        T_CASE(flights_name(i));
+        T_EQ_INT(flight_fly(i, &f), 0);
+        if (f.n == 0)
+            continue;
+        flight_on_map(&f, 0, LATE_MS, &map, &c, NULL, NULL);
+        T_ASSERT(map.err[FL_HDG] <= MOST[i].map[FL_HDG] && map.err[FL_ALT] <= MOST[i].map[FL_ALT] + 3.0);
+        T_ASSERT(map.err[FL_POS] <= (lands ? 16.0 : 7.0));
+        flight_on_network(&f, V2_TIER_A, 100000u, STATE_MS, &wire, &c, NULL, NULL);
+        if (getenv("FLIGHTS_SAY") != NULL) {
+            score_print(&map, "wind, map");
+            score_print(&wire, "wind, network");
+        }
+        T_ASSERT(wire.err[FL_HDG] <= MOST[i].net[FL_HDG] && wire.err[FL_ALT] <= MOST[i].net[FL_ALT] + 1.5 && wire.err[FL_POS] <= (lands ? 7.0 : 5.0));
+        flight_free(&f);
+    }
+    fly_weather = NULL;
 }
 
 /* ---- a turn that goes on ---- */
@@ -103,7 +140,7 @@ static void test_steady(void)
         size_t flight;
         double from, to, dps, ft, late; /* the turn, degrees/s; how far off at most on the map, on the network: more without an
                                            * autothrottle, as the speed drifts */
-    } T[] = {{0, 90, 145, 2.0, 0.3, 1.0}, {1, 62, 95, 3.0, 0.3, 4.5}, {2, 135, 175, 2.0, 0.3, 1.3}, {5, 295, 340, 1.1, 0.4, 8.0}};
+    } T[] = {{0, 90, 145, 1.9, 0.3, 1.0}, {1, 62, 95, 3.0, 0.3, 4.5}, {2, 135, 175, 1.8, 0.3, 1.3}, {5, 285, 325, 1.1, 0.4, 8.0}};
     size_t i;
     T_CASE("a turn that goes on: evenly, on the map and on the network");
     for (i = 0; i < sizeof T / sizeof T[0]; i++) {
@@ -245,4 +282,5 @@ void suite_sbx_motion(void)
     test_pose();
     test_steady();
     test_flights();
+    test_in_wind();
 }

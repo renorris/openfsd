@@ -369,15 +369,28 @@ One of the training sessions running: new, or changed.
 | 23 | `nav_cycle` | str TEXT, 0..7 bytes | The cycle of that, such as `2601`, or empty. |
 | 24 | `nav_to` | str TEXT, 0..11 bytes | The last day of that cycle, such as `2026-02-18`, or empty. |
 | 25 | `nav_private` | u8 | 1: the session flies by another account's file that is not shared. This client gets its cycle and last day, not its name or bytes, and only while it is in the session: before that all four fields are empty. |
+| 26 | `wind` | str TEXT, 0..23 bytes | The wind on the ground at its airport, magnetic: `270/15G25` (from 270 degrees at 15 knots with gusts of 25), `VRB/3`. Empty: calm, or an older server. |
+| 27 | `wind_base` | u8 | The wind that nobody has set by hand: 1 is the real one, 2 is none. 0: an older server, and the fields after it say nothing. |
+| 28 | `wind_from` | u8 | Where `wind` is from: 1 set by hand, 2 the airport's weather report, 3 an estimate from the forecast. 0: none of them, and it is calm. |
+| 29 | `wind_lack` | u8 | Why it is calm where the real wind should be: 1 this server gets no real weather, 2 the forecast is not there yet, 3 it cannot be had at the moment. 0: there is a forecast, or `wind_base` is 2. |
+| 30 | `forecast_min` | svu | Minutes since the forecast was made; -1: there is none. |
+| 31 | `report_min` | svu | Minutes since the airport's weather report was made; -1: there is none. |
+| 32 | `winds` | list, 0..24 | The wind above its airport, from low to high: at the standard altitudes and at those set by hand. Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows. |
+| | `winds[].ft` | vu | The altitude, feet. |
+| | `winds[].dir` | vu | Where it blows from, magnetic, 1 to 360; 0: calm. |
+| | `winds[].kt` | vu | Knots. |
+| | `winds[].hand` | u8 | 1: set by hand for this altitude. |
 
 Example (`sweatbox.tsv`, `session-dublin`): A session at Dublin with two operators.
 
 ```text
-hex 02 67 01 0d 45 76 65 6e 69 6e 67 20 63 6c 61 73 73 04 45 49 44 57 04 45
-hex 49 44 57 0a 45 49 44 57 5f 49 5f 54 57 52 c1 84 3d 00 01 01 01 00 f2 05
-hex 03 05 0c 04 2e 8f ae 08 ee 05 12 45 49 44 57 5f 49 5f 54 57 52 20 41 42
-hex 43 5f 53 55 50 0f 09 45 49 44 57 20 32 36 30 31 04 32 36 30 31 0a 32 30
-hex 32 36 2d 30 32 2d 31 38 01
+hex 02 8e 01 01 0d 45 76 65 6e 69 6e 67 20 63 6c 61 73 73 04 45 49 44 57 04
+hex 45 49 44 57 0a 45 49 44 57 5f 49 5f 54 57 52 c1 84 3d 00 01 01 01 00 f2
+hex 05 03 05 0c 04 2e 8f ae 08 ee 05 12 45 49 44 57 5f 49 5f 54 57 52 20 41
+hex 42 43 5f 53 55 50 0f 09 45 49 44 57 20 32 36 30 31 04 32 36 30 31 0a 32
+hex 30 32 36 2d 30 32 2d 31 38 01 09 32 37 30 2f 31 35 47 32 35 01 02 00 dc
+hex 06 22 03 06 b8 17 98 02 18 00 07 b0 ea 01 a2 02 5a 01 06 d8 b0 02 00 00
+hex 00
 ```
 
 #### Record 3 CURRENT
@@ -487,11 +500,12 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 71 | `rerouted` | u8 | 1: an operator has given it another route since the one in `route` was filed. |
 | 72 | `sid_top` | vu | With a departure in its flight plan, until it has flown that: the altitude its climb on it ends at, feet. 0: no departure ahead. |
 | 73 | `sid_top_by` | u8 | Where `sid_top` is from. 0: there is none, or an older server. 1: the altitude that this aircraft was given. 2: the top altitude an operator or the scenario set for that departure. 3: the path of the departure ends at it. 4: the airport's initial climb altitude. |
+| 74 | `ias_kt` | vu | Its indicated airspeed, knots, which is what `want_kt` is about; `gs_kt` is its speed over the ground. 0: on the ground, or an older server. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 
 ```text
-hex 05 cb 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
+hex 05 cc 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
 hex 32 2f 4c 4a 48 49 04 45 49 44 57 04 4b 4a 46 4b b8 91 02 11 53 55 52 4f
 hex 58 20 44 43 54 20 35 34 4e 30 31 35 57 03 2f 56 2f d9 10 01 1f d7 71 88
 hex fc 43 42 38 00 00 00 f2 00 00 00 00 00 67 65 01 04 14 48 6f 6c 64 69 6e
@@ -499,7 +513,7 @@ hex 67 20 73 68 6f 72 74 20 6f 66 20 32 38 4c 13 54 61 78 69 20 74 6f 20 32
 hex 38 4c 20 76 69 61 20 41 20 42 03 32 38 4c 03 32 38 4c 01 42 ff ff ff ff
 hex ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 07 86 12 02 00 01 00 00 00
 hex 01 01 00 00 00 01 01 80 b8 99 29 a0 73 d2 8f 01 00 00 00 00 00 00 00 00
-hex 00 00 00 00 02 94 0b 00 00 00 00 00 00 00
+hex 00 00 00 00 02 94 0b 00 00 00 00 00 00 00 00
 ```
 
 #### Record 6 GONE

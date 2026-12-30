@@ -90,11 +90,11 @@ static void leaves(sbx_check *k, const sbx_sim *s, const ac *c)
 static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
 {
     const sbx_ac *a = &c->pub, *b = &o->was;
-    double field = fms_ground(s, c), moved, v0, v1, dh, da, acc;
+    double field = fms_ground(s, c), moved, v0, v1, dh, da, acc, wind = hypot(c->felt.u, c->felt.v);
     int heli = c->t->engine == 'H', i;
 
     if (!fine(a->pos.lat) || !fine(a->pos.lon) || !fine(a->alt_ft) || !fine(a->hdg) || !fine(a->bank) || !fine(a->pitch) ||
-        !fine(a->gs_kt) || !fine(a->vs_fpm) || !fine(a->turn_dps) || !fine(c->p.x) || !fine(c->p.y) || !fine(a->track)) {
+        !fine(a->gs_kt) || !fine(a->ias_kt) || !fine(a->track_dps) || !fine(wind) || !fine(a->vs_fpm) || !fine(a->turn_dps) || !fine(c->p.x) || !fine(c->p.y) || !fine(a->track)) {
         bad(k, s, c, "not a number");
         return;
     }
@@ -104,17 +104,18 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "on the ground, but in the air");
     if (a->hdg < 0.0 || a->hdg >= 360.0 || a->track < 0.0 || a->track >= 360.0 || a->gs_kt < 0.0)
         bad(k, s, c, "heading %.3f, track %.3f, speed %.3f", a->hdg, a->track, a->gs_kt);
-    /* a helicopter: 20 degrees, or what 3 degrees a second need, which is how it turns in a hold */
-    if (fabs(a->bank) > (heli ? fmax(20.0, atan(3.0 * RAD * a->gs_kt * KT / G_FT) / RAD) : c->t->bank) + 1.0)
+    /* a helicopter: 20 degrees, or what 3 degrees a second need, which is how it turns in a hold. And more in a circuit in the wind, so that
+     * it keeps its shape */
+    if (fabs(a->bank) > (heli ? fmax(20.0, atan(3.0 * RAD * air_tas(c) * KT / G_FT) / RAD) : c->t->bank) * (air_blows(c) && (c->nav == NAV_LEG || fabs(a->bank) < fabs(b->bank)) ? 1.2 : 1.0) + 1.0)
         bad(k, s, c, "bank %.1f", a->bank);
     if (a->pitch < -13.0 || a->pitch > 20.0)
         bad(k, s, c, "pitch %.1f", a->pitch);
     if (!a->on_ground) {
-        if (a->gs_kt > sbx_type_max_kt(c->t, a->alt_ft) + 1.0)
+        if (air_tas(c) > sbx_type_max_kt(c->t, a->alt_ft) + 1.0)
             bad(k, s, c, "faster than it can");
-        if (!heli && a->gs_kt < c->t->min_kt * 0.97 && a->alt_ft - field > 80.0)
+        if (!heli && a->ias_kt < c->t->min_kt * 0.97 && a->alt_ft - field > 80.0)
             bad(k, s, c, "slower than it can");
-        if (a->vs_fpm > c->t->climb_fpm * 1.05 + 50.0 || a->vs_fpm < -c->t->descend_fpm * 1.05 - 50.0)
+        if (a->vs_fpm > c->t->climb_fpm * 1.05 + 50.0 || a->vs_fpm < -air_descend_fpm(c, a->alt_ft) * 1.05 - 50.0)
             bad(k, s, c, "%.0f ft/min", a->vs_fpm);
         if (!heli && fabs(a->turn_dps) > 7.5)
             bad(k, s, c, "turns %.1f degrees a second", a->turn_dps);
@@ -145,7 +146,9 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
     dh = sbx_angle(b->hdg, a->hdg);
     if (fabs(dh - a->turn_dps * DT) > 0.02)
         bad(k, s, c, "turned %.3f degrees at %.3f a second", dh, a->turn_dps);
-    if (moved > 0.5 && fabs(sbx_angle(a->track, a->on_ground && c->way != NULL && c->way->back > 0.0 && c->s <= c->way->back + 0.02 ? sbx_norm360(a->hdg + 180.0) : a->hdg)) > 50.0)
+    if (!a->on_ground && air_blows(c) && ((v1 > 10.0 && fabs(sbx_angle(a->track, air_way(c))) > 4.0 + 60.0 / v1) || fabs(a->gs_kt - air_tas(c)) > wind + 0.01))
+        bad(k, s, c, "nose %.1f, moves %.1f at %.1f kt, %.1f kt through a wind of %.1f", a->hdg, a->track, a->gs_kt, air_tas(c), wind);
+    else if (!air_blows(c) && moved > 0.5 && fabs(sbx_angle(a->track, a->on_ground && c->way != NULL && c->way->back > 0.0 && c->s <= c->way->back + 0.02 ? sbx_norm360(a->hdg + 180.0) : a->hdg)) > 50.0)
         bad(k, s, c, "slides: nose %.1f, moves %.1f", a->hdg, a->track);
     if (a->on_ground && moved < 0.02 && fabs(dh) > 0.5)
         bad(k, s, c, "turns on the spot by %.2f", dh);
@@ -177,6 +180,8 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "bank from %.1f to %.1f", b->bank, a->bank);
     if (fabs(a->pitch - b->pitch) > 4.0 * DT)
         bad(k, s, c, "pitch from %.2f to %.2f", b->pitch, a->pitch);
+    if (!a->on_ground && !b->on_ground && (o->blown || air_blows(c))) /* what counts is the air */
+        v0 = o->tas * KT, v1 = air_tas(c) * KT;
     acc = (v1 - v0) / DT;
     if (acc > (b->on_ground ? c->t->roll_accel * 1.75 : c->t->accel) * KT + 0.6)
         bad(k, s, c, "gets faster by %.1f ft/s2", acc);
@@ -206,7 +211,7 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
     if ((a->waits == SBX_WAITS_BEHIND && a->st != SBX_ST_FOLLOW) || a->waits_s > s->st.ms / 1000u || (a->waits == SBX_WAITS_NO && a->waits_s != 0))
         bad(k, s, c, "waits %d since %u s", a->waits, (unsigned)a->waits_s);
     if (!a->on_ground && c->nav == NAV_PATH && c->man == MAN_NONE &&
-        c->enter_s > c->path.total / (0.8 * fmax(c->t->min_kt, 25.0) * KT) + 60.0 + o->air_s) {
+        c->enter_s > c->path.total / (fmax(0.8 * fmax(c->t->min_kt, 25.0) - wind, 20.0) * KT) + 60.0 + o->air_s) {
         bad(k, s, c, "never gets into the pattern: %.0f s for %.0f ft", c->enter_s, c->path.total);
         o->air_s = 1e9;
     }
@@ -230,6 +235,8 @@ void sbx_check_step(sbx_check *k, sbx_sim *s)
         next.id = c->pub.id;
         next.jumps = c->pub.jumps;
         next.was = c->pub;
+        next.tas = air_tas(c);
+        next.blown = air_blows(c);
         next.way = c->way; /* only compared, never looked into */
         k->v[n++] = next; /* never past j, both are in order of ids, unless new ones came */
     }

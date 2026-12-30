@@ -5,7 +5,7 @@
 
 #include <string.h>
 
-/* Typical values, rounded: speeds over the ground near sea level at usual
+/* Typical values, rounded: indicated airspeeds (but max, which is a true one) at usual
  * weights, for traffic that looks right to a tower controller. Not for flight
  * planning. The weight letters are TWRTrainer's: S up to 12,500 lb, M up to
  * 41,000 lb, L up to 300,000 lb, H above.

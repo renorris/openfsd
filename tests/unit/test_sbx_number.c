@@ -465,8 +465,8 @@ static void test_chain(void)
     OK(b, after(s, a));
     UNTIL(b, SBX_ST_DOWNWIND, 400);
     play_run(s, 15);
-    T_ASSERT(play_at(s, b)->gs_kt < sim_get(s, b)->t->downwind_kt - 5.0);
-    T_ASSERT(play_at(s, b)->gs_kt > sim_get(s, b)->t->min_kt);
+    T_ASSERT(play_at(s, b)->ias_kt < sim_get(s, b)->t->downwind_kt - 5.0);
+    T_ASSERT(play_at(s, b)->ias_kt > sim_get(s, b)->t->min_kt);
     T_ASSERT(nearest(s, b, a) > 0.9);
     sbx_sim_free(s);
 }

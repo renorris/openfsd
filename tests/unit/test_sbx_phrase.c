@@ -155,6 +155,9 @@ static void test_together(void)
         {"turn left heading 200 and descend and maintain 4000 please", "tl 200 | cm 4000 descend"},
         {"uh, please turn left heading 200, then descend and maintain 4000", "tl 200 | cm 4000 descend"},
         {"radar contact, climb and maintain 5000", "cm 5000 climb"}, {"roger", ""}, {"wind 270 at 10, runway 28L cleared to land", "cl 28L"},
+        /* told to a pilot it is news; typed by itself it is the command */
+        {"wind 270/10, cleared to land 28L", "cl 28L"}, {"wind 270 at 10", ""}, {"wind 270/15g25", "wind 270/15g25"}, {"wind calm", "wind calm"},
+        {"wind 3000 270/20", "wind 3000 270/20"}, {"wind real", "wind real"},
         {"contact ground 121.9 and turn left heading 270", "contact ground 121.9 | tl 270"},
         {"cleared direct lumix, climb and maintain 5000, reduce speed to 210", "dct lumix | cm 5000 climb | spd 210"},
         {"maintain 180 knots until 5 mile final, cleared ILS 28L approach", "spd 180 until 5 | app ILS 28L"},
@@ -353,7 +356,7 @@ static void test_speed(void)
     OK(id, "spd 220+");
     T_EQ_INT(sim_get(s, id)->fms.spd_kind, FSPD_LEAST);
     OK(id, "maintain present speed");
-    T_ASSERT(fabs(sim_get(s, id)->hold_kt - play_at(s, id)->gs_kt) < 3.0);
+    T_ASSERT(fabs(sim_get(s, id)->hold_kt - play_at(s, id)->ias_kt) < 3.0);
     T_CASE("an approach clearance ends the speed that was given before, not the one that comes with it");
     sbx_sim_next_line(s);
     OK(id, "app 28l");

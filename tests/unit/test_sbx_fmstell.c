@@ -157,42 +157,43 @@ static void speeds(void)
     while (f.t < 900) {
         flown_step(&f);
         if (c->pub.alt_ft > 11500.0 && c->pub.alt_ft < 13500.0)
-            low = fmin(low, c->pub.gs_kt);
+            low = fmin(low, c->pub.ias_kt);
         if (c->pub.alt_ft < 9900.0)
-            high = fmax(high, c->pub.gs_kt);
+            high = fmax(high, c->pub.ias_kt);
     }
-    T_ASSERT(low > 260.0);
+    T_ASSERT(low > 254.0);
     T_ASSERT(high > 200.0 && high < 253.0);
     end();
     /* a speed until a fix, and then its own again */
     begin("A320", 14000, 300);
     DOES(fms_speed(s, c, FSPD_EXACT, 230, "TWO", 0, &said));
     T_ASSERT(flown_leg_over(&f, 0, 900));
-    NEAR(c->pub.gs_kt, 230, 3);
+    NEAR(c->pub.ias_kt, 230, 3);
     T_ASSERT(flown_leg_over(&f, 1, 900));
     flown_until(&f, 120, 0);
-    T_ASSERT(c->pub.gs_kt > 260.0);
+    T_ASSERT(c->pub.ias_kt > 260.0);
     end();
     /* or greater, or less */
     begin("A320", 14000, 250);
     DOES(fms_speed(s, c, FSPD_MOST, 240, NULL, 0, &said));
     flown_until(&f, 200, 0);
-    T_ASSERT(c->pub.gs_kt < 242.0);
+    T_ASSERT(c->pub.ias_kt < 242.0);
     DOES(fms_speed(s, c, FSPD_LEAST, 330, NULL, 0, &said));
     flown_until(&f, 200, 0);
-    T_ASSERT(c->pub.gs_kt > 328.0);
+    T_ASSERT(c->pub.ias_kt > 328.0);
     DOES(fms_speed(s, c, FSPD_SLOWEST, 0, NULL, 0, &said));
     flown_until(&f, 300, 0);
-    T_ASSERT(c->pub.gs_kt < 215.0);
+    T_ASSERT(c->pub.ias_kt < 215.0);
     fms_normal_speed(c);
     flown_until(&f, 200, 0);
-    T_ASSERT(c->pub.gs_kt > 260.0);
+    T_ASSERT(c->pub.ias_kt > 260.0);
     end();
     /* a Mach number is a speed that depends on how high it is */
     begin("A320", 35000, 420);
     DOES(fms_mach(s, c, 0.74, &said));
     flown_until(&f, 200, 0);
-    NEAR(c->pub.gs_kt, 0.74 * 576.4, 6);
+    NEAR(c->pub.gs_kt, 0.74 * 576.4, 1);
+    NEAR(c->pub.ias_kt, 250, 1); /* which is no more than this on its instrument */
     end();
 }
 

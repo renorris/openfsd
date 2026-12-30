@@ -402,7 +402,7 @@ static int leads_to(const ac *c, sbx_pt at, double crs)
     g.p = at;
     g.h = crs;
     u = fseg_where(&g, c->pub.pos, 0.0, &w, &k);
-    psi = sbx_angle(k, c->nav == NAV_HEADING ? c->want : c->pub.hdg);
+    psi = sbx_angle(k, c->nav == NAV_HEADING ? air_drift(c, c->want) : air_way(c));
     if (fabs(psi) > FMS_JOIN_DEG)
         return 0;
     if (fabs(w) < 1500.0 && fabs(psi) < 20.0)
@@ -708,8 +708,8 @@ int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared
         }
         if (!e.found && !vectors) {
             const fleg *last = old_n > (size_t)(leg > 0 ? leg : 0) && was_on ? &d.v[old_n - 1u] : NULL;
-            e = last != NULL && fleg_ends_at_fix(last) ? entry_near(s, apt, f, last->fix.pos, last->crs_true >= 0.0f ? (double)last->crs_true : c->pub.hdg)
-                                                       : entry_near(s, apt, f, c->pub.pos, c->pub.hdg);
+            e = last != NULL && fleg_ends_at_fix(last) ? entry_near(s, apt, f, last->fix.pos, last->crs_true >= 0.0f ? (double)last->crs_true : air_way(c))
+                                                       : entry_near(s, apt, f, c->pub.pos, air_way(c));
         }
     } else if (e.found && !vectors && !c->pub.on_ground) {
         const sbx_nav_pt *q = leg_fix(n, e.tr != NULL ? e.tr : f, e.at);
@@ -719,7 +719,7 @@ int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared
                 join = i;
             }
     } else if (!vectors && !e.found)
-        e = entry_near(s, apt, f, old_n > 0 && fleg_ends_at_fix(&d.v[old_n - 1u]) ? d.v[old_n - 1u].fix.pos : c->pub.pos, c->pub.hdg);
+        e = entry_near(s, apt, f, old_n > 0 && fleg_ends_at_fix(&d.v[old_n - 1u]) ? d.v[old_n - 1u].fix.pos : c->pub.pos, air_way(c));
 
     if (vectors) {
         entry all;
@@ -947,7 +947,7 @@ static void back_to_plan(sbx_sim *s, ac *c)
     fly_free(c);
     c->pub.st = SBX_ST_FLYING;
     if (c->plan->map < c->plan->n)
-        fms_take(s, c, c->plan, (int)c->plan->map, FHOW_COURSE, c->pub.hdg, 1);
+        fms_take(s, c, c->plan, (int)c->plan->map, FHOW_COURSE, air_way(c), 1);
 }
 
 int fms_cancel_approach(sbx_sim *s, ac *c, fms_answer *a)

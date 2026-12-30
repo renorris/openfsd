@@ -1081,7 +1081,7 @@ static int file_route(sbx_sim *s, ac *c, const char *route, const char *dep, con
         size_t at = 0;
         char old_arr[5];
         sbx_pt pos = c->pub.pos;
-        double hdg = c->pub.hdg;
+        double hdg = air_way(c);
         copy_str(old_arr, sizeof old_arr, old->arr);
         if (fleg_ends_at_fix(&old->v[leg])) { /* from there, as it arrives there */
             pos = old->v[leg].fix.pos;
@@ -1090,7 +1090,7 @@ static int file_route(sbx_sim *s, ac *c, const char *route, const char *dep, con
             else if (sbx_dist_nm(c->pub.pos, pos) > 0.05)
                 hdg = sbx_bearing(c->pub.pos, pos);
         }
-        if (fms_ahead_of(p, 0, pos, hdg, fms_cond(c, c->pub.gs_kt).r, 0, &j) == 0)
+        if (fms_ahead_of(p, 0, pos, hdg, fms_cond(c, air_tas(c)).r, 0, &j) == 0)
             at = (size_t)j.leg;
         fdraft_init(&d, p);
         z = fdraft_add(&d, at);
@@ -1275,7 +1275,7 @@ int fms_then(sbx_sim *s, ac *c, const char *after, const char *route, fms_answer
         if (!piece.err) {
             last = &piece.v[piece.n - 1u];
             fms_put_in(s, c, &d, from, &piece, FDCT_ON,
-                       piece.n > 1u && fleg_ends_at_fix(last - 1) && fleg_ends_at_fix(last) ? sbx_bearing(last[-1].fix.pos, last->fix.pos) : c->pub.hdg, &first, &join);
+                       piece.n > 1u && fleg_ends_at_fix(last - 1) && fleg_ends_at_fix(last) ? sbx_bearing(last[-1].fix.pos, last->fix.pos) : air_way(c), &first, &join);
         } else
             d.err = piece.err;
         n = piece.n;
@@ -1439,8 +1439,8 @@ static int begins_with(const ac *c, const fplan *p, int i)
     if (k > i || (size_t)i + 1u >= p->n || l->gap || !fleg_ends_at_fix(l) || fleg_is_hold(l) || fpath_line(p, (size_t)i + 1u, &on, &crs) != 0)
         return k;
     b = sbx_bearing(c->pub.pos, l->fix.pos);
-    return sbx_dist_ft(c->pub.pos, l->fix.pos) < 1.5 * fms_cond(c, c->pub.gs_kt).r && fabs(sbx_angle(c->pub.hdg, b)) > 90.0 &&
-                   fabs(sbx_angle(c->pub.hdg, crs)) < 90.0
+    return sbx_dist_ft(c->pub.pos, l->fix.pos) < 1.5 * fms_cond(c, air_tas(c)).r && fabs(sbx_angle(air_way(c), b)) > 90.0 &&
+                   fabs(sbx_angle(air_way(c), crs)) < 90.0
                ? i + 1
                : i;
 }
@@ -1589,7 +1589,7 @@ int fms_star(sbx_sim *s, ac *c, const char *name, const char *trans, const char 
             if (first == p->n)
                 first = k;
             x = sbx_dist_ft(c->pub.pos, p->v[k].fix.pos);
-            turn = fabs(sbx_angle(c->pub.hdg, sbx_bearing(c->pub.pos, p->v[k].fix.pos)));
+            turn = fabs(sbx_angle(air_way(c), sbx_bearing(c->pub.pos, p->v[k].fix.pos)));
             x *= turn > 90.0 ? 3.0 : 1.0;
             if (x < best) {
                 best = x;

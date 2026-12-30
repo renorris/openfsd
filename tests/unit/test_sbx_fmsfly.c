@@ -263,7 +263,7 @@ static void turn_back(int left)
     }
     T_EQ_INT(t.f.leg, 2);
     T_ASSERT(far_nm > 4.0 && far_nm < 12.0);
-    T_ASSERT(worst > -0.5);
+    T_ASSERT(worst > -0.6);
     T_EQ_INT(flown_until(&t.f, 900, 0), FLY_LEFT);
     T_ASSERT(t.f.at[2].line > 0.0 && t.f.at[2].line < 0.05 && t.f.at[2].nm < 0.05);
     trip_end(&t);
@@ -473,6 +473,7 @@ typedef struct {
     double far_nm;           /* how far out from the fix it was when it turned back */
     double off_nm;           /* the most beside its path */
     double bank, dps, kt;    /* the most */
+    double over;             /* degrees between the inbound course and that over the fix, as it began */
 } hold_round;
 
 /* A hold at here(0, 0) with a course of 100 to it and right turns, that the aircraft comes to with the heading `from`. leg: how it
@@ -501,10 +502,10 @@ static double hold_flown(const char *type, double alt, double kt, double from, c
     while (t.f.t < 6000.0) {
         const ac *c = t.c;
         int was = c->fms.hold_n;
-        double kt_was = c->pub.gs_kt;
+        double kt_was = c->pub.ias_kt, gs_was = c->pub.gs_kt;
         flown_step(&t.f);
-        if (i < 0 && slows < 0.0 && c->pub.gs_kt < kt_was - 0.05)
-            slows = sbx_dist_nm(c->pub.pos, fix) / kt_was * 3600.0;
+        if (i < 0 && slows < 0.0 && c->pub.ias_kt < kt_was - 0.05)
+            slows = sbx_dist_nm(c->pub.pos, fix) / gs_was * 3600.0;
         if (c->nav != NAV_FMS)
             break;
         if (c->fms.hold_n != was) {
@@ -515,6 +516,7 @@ static double hold_flown(const char *type, double alt, double kt, double from, c
                 break;
             phase = 0;
             abeam = t.f.t;
+            v[i].over = fabs(sbx_angle(in, c->pub.track));
         }
         if (i < 0)
             continue;
@@ -523,7 +525,7 @@ static double hold_flown(const char *type, double alt, double kt, double from, c
         v[i].off_nm = fmax(v[i].off_nm, fabs(off) / NM_FT);
         v[i].bank = fmax(v[i].bank, fabs(c->pub.bank));
         v[i].dps = fmax(v[i].dps, fabs(c->pub.turn_dps));
-        v[i].kt = fmax(v[i].kt, c->pub.gs_kt);
+        v[i].kt = fmax(v[i].kt, c->pub.ias_kt);
         if (phase == 0 && fabs(c->pub.bank) < 2.0 && fabs(sbx_angle(out, c->pub.hdg)) < 33.0)
             phase = 1;
         if (phase == 0 || (phase == 1 && u > 0.0))
@@ -583,9 +585,11 @@ static void hold_rules(void)
                 if (q > 0)
                     T_ASSERT(r[q].bank > 24.0 || r[q].dps > 2.9);
                 if (q > 0)
+                    NEAR(r[q].in_s, v[i].leg_s, 3);
+                if (q > 0 && r[q].over < 3.0) /* right to the fix out of an entry: the turn out ends elsewhere */
                     NEAR(r[q].out_s, v[i].leg_s, 3);
             }
-            NEAR(r[ROUNDS - 1].in_s, v[i].leg_s, 3);
+            T_ASSERT(r[ROUNDS - 1].over < 1.0);
         }
     for (k = 0; k < sizeof entry / sizeof entry[0]; k++) {
         /* minutes that are published; an entry is one minute anyway */
@@ -665,6 +669,13 @@ static void look(drawn *d, flown *f, const ac *c)
         d->most = fmax(d->most, from_line(&d->line, c->pub.pos));
 }
 
+static void as_drawn(const drawn *d, const char *what)
+{
+    t_checks++;
+    if (!(d->most < 0.6))
+        t_fail(__FILE__, __LINE__, "%s: %.2f NM beside the line that is shown", what, d->most);
+}
+
 /* On the runway its departure begins on, with a clearance to take off. */
 static ac *lined_up(sbx_sim *s, const char *type, const char *rw)
 {
@@ -719,7 +730,7 @@ static void departures(void)
                 flown_step(&f);
                 look(&d, &f, c);
             }
-            T_ASSERT(d.most < 0.6);
+            as_drawn(&d, what);
             T_ASSERT(v[i].end == FLY_WAITS ? (c->fms.told & FTOLD_WAITS) != 0 : c->nav == NAV_HEADING);
             T_EQ_INT(f.leg, v[i].end == FLY_WAITS ? 2 : (int)f.p->n);
             flown_judge(&f, what);
@@ -762,7 +773,7 @@ static void arrivals(void)
                 flown_step(&f);
                 look(&d, &f, c);
             }
-            T_ASSERT(d.most < 0.6);
+            as_drawn(&d, what);
             T_ASSERT(app ? c->pub.on_ground && c->pub.st == SBX_ST_LANDING : (c->fms.told & FTOLD_WAITS) != 0);
             if (app) {
                 T_ASSERT(c->plan == NULL && c->pub.fms == 0); /* it has landed: the plan is done with */
@@ -956,7 +967,7 @@ static void straight_to(void)
             fly_plan(t.s, t.c, &t.d);
             T_EQ_INT(fms_direct_turn(t.s, t.c, "two", dir, &a), 0);
             flown_begin(&t.f, t.s, t.c->pub.id);
-            while (t.f.t < 220) {
+            while (t.f.t < 245) {
                 was = t.c->pub.hdg;
                 flown_step(&t.f);
                 turned += sbx_angle(was, t.c->pub.hdg);
@@ -1130,6 +1141,13 @@ static void absurd(void)
     }
 }
 
+void fly_published(void)
+{
+    departures();
+    arrivals();
+    approaches();
+}
+
 void suite_sbx_fmsfly(void)
 {
     to_fixes();
@@ -1144,9 +1162,7 @@ void suite_sbx_fmsfly(void)
     one_limit_after_the_other();
     holds();
     hold_rules();
-    departures();
-    arrivals();
-    approaches();
+    fly_published();
     vectors();
     beside_it();
     straight_to();

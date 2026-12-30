@@ -95,6 +95,7 @@ static const usage_row options[] = {
     {"--voice-sunspots N", 20, TR(server_help_options_voice_sunspots)},
     {"--flight-plan-relink D", 20, TR(server_help_options_flight_plan_relink)},
     {"--metar-url URL", 20, TR(server_help_options_metar_url)},
+    {"--winds-url URL", 20, TR(server_help_options_winds_url)},
     {"--demo-pilots N", 20, TR(server_help_options_demo_pilots)},
     {"--demo-center LAT,LON", 20, TR(server_help_options_demo_center)},
     {"--sweatbox on|off|auto", 20, TR(server_help_options_sweatbox)},

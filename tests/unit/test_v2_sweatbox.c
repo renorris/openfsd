@@ -131,6 +131,14 @@ static void test_golden(void)
     T_EQ_STR(r.u.session.nav_cycle, "2601");
     T_EQ_STR(r.u.session.nav_to, "2026-02-18");
     T_EQ_INT(r.u.session.nav_private, 1);
+    T_EQ_STR(r.u.session.wind, "270/15G25");
+    T_ASSERT(r.u.session.wind_base == V2_SBX_WIND_REAL && r.u.session.wind_from == V2_SBX_WIND_REPORT && r.u.session.wind_lack == 0);
+    T_ASSERT(r.u.session.forecast_min == 430 && r.u.session.report_min == 17);
+    T_EQ_INT(r.u.session.nwind, 3);
+    T_ASSERT(r.u.session.aloft[1].ft == 30000 && r.u.session.aloft[1].dir == 290 && r.u.session.aloft[1].kt == 90 && r.u.session.aloft[1].hand);
+    T_ASSERT(!r.u.session.aloft[0].hand && r.u.session.aloft[2].ft == 39000 && r.u.session.aloft[2].dir == 0);
+    r = rec_of("session-new");
+    T_ASSERT(r.u.session.wind_lack == V2_SBX_WIND_NO_SOURCE && r.u.session.forecast_min == -1 && r.u.session.nwind == 0);
     T_EQ_INT(rec_of("current").u.id, 1);
     T_EQ_INT(rec_of("session-gone").u.id, 300);
     r = rec_of("aircraft-pattern");
@@ -342,7 +350,7 @@ static void test_lenient(void)
             const char *of;
             size_t less;
             int exit;
-        } old[5] = {{"aircraft-arrival", 17, 1}, {"aircraft-arrival", 20, 1}, {"aircraft-arrival", 24, 0}, {"aircraft-holding", 6, 0}, {"aircraft-holding", 10, 0}};
+        } old[5] = {{"aircraft-arrival", 19, 1}, {"aircraft-arrival", 22, 1}, {"aircraft-arrival", 26, 0}, {"aircraft-holding", 7, 0}, {"aircraft-holding", 11, 0}};
         size_t less = old[k].less;
         g = gold_of(old[k].of);
         T_ASSERT(g.n > 130 && ((unsigned char)g.p[1] & 0x7Fu) >= less && (unsigned char)g.p[1] > 0x80); /* two bytes of length */
@@ -359,6 +367,7 @@ static void test_lenient(void)
         T_EQ_INT(r.u.ac.exit_side, old[k].exit ? -1 : 0);
         T_EQ_INT(r.u.ac.waits, k == 3 ? V2_SBX_WAITS_YOU : 0);
         T_EQ_INT(r.u.ac.waits_s, k == 0 ? -1 : k == 3 ? 714 : 0);
+        T_EQ_INT(r.u.ac.ias_kt, 0);
     }
 
     g = gold_of("aircraft-departure"); /* 14000 is two bytes */
@@ -368,8 +377,8 @@ static void test_lenient(void)
     T_EQ_INT(r.u.ac.sid_top_by, V2_SBX_TOP_SET);
     buf_reset(&b);
     buf_putc(&b, g.p[0]);
-    buf_putc(&b, (char)(g.p[1] - 3));
-    buf_put(&b, g.p + 2, g.n - 5);
+    buf_putc(&b, (char)(g.p[1] - 4));
+    buf_put(&b, g.p + 2, g.n - 6);
     at = 0;
     T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
     T_EQ_INT(r.u.ac.want_alt, 14000);

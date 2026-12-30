@@ -325,22 +325,22 @@ int fms_told_leg(const ac *c)
  * the course to the fix of the hold. leg: the one it flies or flew, NULL: none. */
 static double course_flown(const ac *c, const fleg *leg)
 {
-    double hdg = c->pub.hdg;
+    double hdg = air_way(c), to = air_drift(c, c->want);
     if (c->nav == NAV_FMS && leg != NULL) {
         if (fleg_is_hold(leg) && c->fms.hold_n > 0 && leg->crs_true >= 0.0f)
             return (double)leg->crs_true;
         if (c->man != MAN_NONE && fleg_ends_at_fix(leg) && sbx_dist_nm(c->pub.pos, leg->fix.pos) > 0.3)
             return sbx_bearing(c->pub.pos, leg->fix.pos);
     }
-    if (c->nav == NAV_HEADING && (c->man != MAN_NONE || fabs(sbx_angle(c->want, hdg)) <= 90.0))
-        hdg = c->want;
+    if (c->nav == NAV_HEADING && (c->man != MAN_NONE || fabs(sbx_angle(to, hdg)) <= 90.0))
+        hdg = to;
     return hdg;
 }
 
 int fms_choose(const sbx_sim *s, const ac *c, const fplan *p, size_t from, int begun, fjoin *j, int *stays)
 {
     const fmsstate *f = &c->fms;
-    double r = fms_cond(c, c->pub.gs_kt).r;
+    double r = fms_cond(c, air_tas(c)).r;
     double hdg = course_flown(c, c->plan != NULL && f->leg >= 0 && (size_t)f->leg < c->plan->n ? &c->plan->v[f->leg] : NULL);
     size_t end = p->app_at, i;
     *stays = 0;
@@ -519,7 +519,7 @@ int fms_rejoin(sbx_sim *s, ac *c, const char *fix, fms_answer *a)
         fjoin j;
         if (k < 0)
             return fms_refuse(s, a, TL(s->cfg.lang, sweatbox_fms_not_in_plan), fix);
-        join_at(c->plan, (size_t)k, near_line(c->plan, (size_t)k, c->pub.pos, fms_cond(c, c->pub.gs_kt).r), &j);
+        join_at(c->plan, (size_t)k, near_line(c->plan, (size_t)k, c->pub.pos, fms_cond(c, air_tas(c)).r), &j);
         c->fms.circle = 0;
         c->fms.offset_ft = 0.0;
         if (c->fms.around && (size_t)k < c->plan->missed_at)
@@ -604,7 +604,7 @@ void fms_put_in(const sbx_sim *s, const ac *c, fdraft *d, size_t from, fdraft *p
                 n--;
             }
     if (!same && on == FDCT_ON && t.n > from && fleg_ends_at_fix(end) &&
-        fms_ahead_of(&t, from, end->fix.pos, hdg, fms_cond(c, c->pub.gs_kt).r, c->fms.around ? FAHEAD_AROUND : 0, &j) == 0) {
+        fms_ahead_of(&t, from, end->fix.pos, hdg, fms_cond(c, air_tas(c)).r, c->fms.around ? FAHEAD_AROUND : 0, &j) == 0) {
         *join = j.leg;
         at = (size_t)j.leg;
         for (i = from; i-- > at;) /* the approach once more: without what was put into it */
@@ -651,7 +651,7 @@ int fms_direct_over(sbx_sim *s, ac *c, const char *const *fix, size_t n, double 
     fplan *p;
     size_t i, from, first = 0;
     int join = -1;
-    double crs = -1.0, hdg = c->pub.hdg;
+    double crs = -1.0, hdg = air_way(c);
     sbx_pt was = c->pub.pos;
     if (fms_flying(s, c, a) != 0)
         return -1;

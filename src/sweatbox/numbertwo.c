@@ -41,26 +41,26 @@ static double to_fly(const ac *o, const rwview *rv)
 static double circles_ft(const ac *o)
 {
     double deg = o->man == MAN_ORBIT ? 360.0 : o->man == MAN_360 ? fmax(o->man_left, 0.0) + 360.0 * (o->man_n > 1 ? o->man_n - 1 : 0) : 0.0;
-    return deg > 0.0 ? deg * RAD * turn_radius_air(o, fmax(o->pub.gs_kt, 40.0), 1.0) : 0.0;
+    return deg > 0.0 ? deg * RAD * turn_radius_air(o, fmax(air_tas(o), 40.0), 1.0, 0.0, 360.0) : 0.0;
 }
 
-/* How fast it is so many feet before the threshold, feet a second, about. */
-static double fps_at(const ac *c, double ft)
+/* How fast it is over the ground so many feet before the threshold, feet a second, about: most of that is its final, on that course. */
+static double fps_at(const ac *c, double course, double ft)
 {
-    return fmax(fmin(final_speed(c, fmax(ft, 0.0) / NM_FT), fmax(c->pub.gs_kt, c->t->base_kt)), 20.0) * KT;
+    return air_gs(c, course, air_true(c, fmax(fmin(final_speed(c, fmax(ft, 0.0) / NM_FT), fmax(air_ias(c), c->t->base_kt)), 20.0))) * KT;
 }
 
 /* As slow as it can be on final. */
-static double slow_fps(const ac *c) { return fmax(c->t->base_kt, c->t->final_kt) * KT; }
+static double slow_fps(const ac *c, double course) { return air_gs(c, course, air_true(c, fmax(c->t->base_kt, c->t->final_kt))) * KT; }
 
 /* The least feet of flight between them, now and when the other one lands. */
-static double between(const ac *c, double mine, const ac *o, double theirs)
+static double between(const ac *c, const rwview *me, double mine, const ac *o, const rwview *to, double theirs)
 {
     double now = mine - theirs;
     int i;
     for (i = 0; i < 400 && theirs > 0.0 && mine > 0.0; i++) {
-        theirs -= fps_at(o, theirs) * 4.0;
-        mine -= fps_at(c, mine) * 4.0;
+        theirs -= fps_at(o, to->course, theirs) * 4.0;
+        mine -= fps_at(c, me->course, mine) * 4.0;
     }
     return fmin(now, mine);
 }
@@ -82,8 +82,8 @@ static double nearest(const ac *c, const rwview *me, double mine, const ac *o, c
         least = fmin(least, hypot(fmin(mine, f) - fmin(theirs, g), fmax(mine - f, 0.0) - fmax(theirs - g, 0.0)));
         if (mine <= 0.0 || theirs <= 0.0)
             break;
-        theirs -= (o->after != 0 ? fmin(slow_fps(o), fps_at(o, theirs)) : fps_at(o, theirs)) * 4.0;
-        mine -= slow_fps(c) * 4.0;
+        theirs -= (o->after != 0 ? fmin(slow_fps(o, to->course), fps_at(o, to->course, theirs)) : fps_at(o, to->course, theirs)) * 4.0;
+        mine -= slow_fps(c, me->course) * 4.0;
     }
     return least;
 }
@@ -228,7 +228,7 @@ void follow_step(sbx_sim *s, ac *c)
         return;
     }
     theirs = to_fly(o, &to);
-    room = between(c, pattern_to_go(c, &me) + circles_ft(c), o, theirs + circles_ft(o)) - room_nm(o, c) * NM_FT;
+    room = between(c, &me, pattern_to_go(c, &me) + circles_ft(c), o, &to, theirs + circles_ft(o)) - room_nm(o, c) * NM_FT;
     if (circuit(o) && theirs > c->after_ft + JUMP_FT && room < 0.0) { /* an approach can have a turn in a hold, which is as far */
         alone(c, &me);
         sim_report(s, c, TL(l, sweatbox_report_after_away), o->pub.callsign);

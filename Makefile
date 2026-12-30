@@ -723,6 +723,7 @@ fuzz:
 	    $(wildcard tests/fixtures/v2/messages/*.txt) $(wildcard tests/fixtures/v2/state/*.tsv) \
 	    $(wildcard tests/fixtures/v2/voice/*.tsv) tests/fixtures/v2/opus.tsv tests/fixtures/ctl/voice.tsv \
 	    $(wildcard $(addprefix tests/fixtures/sweatbox/*,.apt .air .apt.dat .json)) tests/fixtures/sweatbox/nav/arinc424.txt \
+	    tests/fixtures/sweatbox/wind/grib.tsv \
 	    $(NAV_XP)
 
 # Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC

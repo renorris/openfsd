@@ -54,6 +54,16 @@ typedef struct {                 /* SERVER: what this operator may do here */
     uint32_t max_navdata;        /* bytes a file with navigation data may have; 0: this server knows none */
 } v2_sbx_server;
 
+#define V2_SBX_WINDS 24u
+typedef struct {                 /* the wind at an altitude */
+    uint32_t ft;
+    uint32_t dir, kt;            /* magnetic, 1 .. 360; both 0: calm */
+    uint8_t hand;                /* 1: set by hand for this altitude */
+} v2_sbx_wind;
+enum { V2_SBX_WIND_REAL = 1, V2_SBX_WIND_NONE = 2 };                               /* v2_sbx_session.wind_base */
+enum { V2_SBX_WIND_BY_HAND = 1, V2_SBX_WIND_REPORT = 2, V2_SBX_WIND_ESTIMATE = 3 }; /* .wind_from */
+enum { V2_SBX_WIND_NO_SOURCE = 1, V2_SBX_WIND_COMING = 2, V2_SBX_WIND_LOST = 3 };  /* .wind_lack */
+
 typedef struct {                 /* SESSION: one of those running */
     uint32_t id;                 /* 1.. */
     char name[33];
@@ -73,6 +83,13 @@ typedef struct {                 /* SESSION: one of those running */
     char nav_cycle[8];           /* "2601", "" not known */
     char nav_to[12];             /* the last day of that, "2026-02-18", "" not known */
     uint8_t nav_private;         /* 1: that file is another account's and not shared, so this client does not get it */
+    char wind[24];               /* on the ground at its airport, magnetic: "270/15G25"; "": calm, or an older server */
+    uint8_t wind_base;           /* what is not set by hand: real, or none; 0: an older server, the rest says nothing */
+    uint8_t wind_from;           /* where `wind` is from: V2_SBX_WIND_*; 0: nothing is known, or none is wanted */
+    uint8_t wind_lack;           /* why there is no real weather: V2_SBX_WIND_*; 0: there is, or none is wanted */
+    int32_t forecast_min, report_min; /* minutes since the forecast and the airport's report were made; -1: there is none */
+    uint32_t nwind;
+    v2_sbx_wind aloft[V2_SBX_WINDS]; /* above its airport, from low to high */
 } v2_sbx_session;
 
 typedef struct {                 /* AIRCRAFT of the session joined */
@@ -133,6 +150,7 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     uint8_t rerouted;            /* 1: an operator has given it another route since this one was filed (0 from an older server too) */
     uint32_t sid_top;            /* feet: where its climb on the departure in its plan ends, until it has flown that; 0: none ahead */
     uint8_t sid_top_by;          /* V2_SBX_TOP_* */
+    uint32_t ias_kt;             /* indicated airspeed; 0: on the ground, or an older server */
 } v2_sbx_aircraft;
 
 enum { V2_SBX_TOP_NONE = 0,      /* no departure ahead, or an older server */

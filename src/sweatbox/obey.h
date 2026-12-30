@@ -38,6 +38,10 @@ void obey_break_off(call *k);                 /* leaves the pattern or a final, 
  * 0, or -1 and it is refused. */
 int obey_for_later(call *k, const char *line, const sbx_cmd **cmd);
 
+/* ---- simwind.c ---------------------------------------------------------------------- */
+
+int wind_obey(call *k);                       /* the command `wind` */
+
 /* ---- obeynav.c ----------------------------------------------------------------------- */
 
 int nav_obey(call *k, int *rc);               /* 1: one of its commands, and *rc is the result */

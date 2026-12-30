@@ -321,20 +321,20 @@ static void watch(sbx_sim *s, uint32_t id)
     if (c == NULL || c->pub.on_ground)
         return;
     most = legal(c);
-    d = c->pub.gs_kt - most;
+    d = c->pub.ias_kt - most;
     if (most > 0.0 && d > seen.over) {
         seen.over = d;
-        snprintf(seen.text, sizeof seen.text, "%.0f kt at %.0f ft, %.1f NM from XXDB, %.1f from XXHI: %s", c->pub.gs_kt, c->pub.alt_ft,
+        snprintf(seen.text, sizeof seen.text, "%.0f kt at %.0f ft, %.1f NM from XXDB, %.1f from XXHI: %s", c->pub.ias_kt, c->pub.alt_ft,
                  sbx_dist_nm(c->pub.pos, field), sbx_dist_nm(c->pub.pos, high), c->pub.status);
     }
-    d = c->pub.gs_kt - before;
+    d = c->pub.ias_kt - before;
     if (fabs(d) > 0.02 && (d > 0.0) != (dir > 0)) {
         dir = d > 0.0 ? 1 : -1;
         seen.turns++;
     }
-    before = c->pub.gs_kt;
-    seen.kt = fmax(seen.kt, c->pub.gs_kt);
-    seen.least = fmin(seen.least, c->pub.gs_kt);
+    before = c->pub.ias_kt;
+    seen.kt = fmax(seen.kt, c->pub.ias_kt);
+    seen.least = fmin(seen.least, c->pub.ias_kt);
     seen.alt = fmax(seen.alt, c->pub.alt_ft);
 }
 
@@ -395,12 +395,13 @@ static void test_headings(void)
     KEPT();
     c = sim_get(s, id);
     NEAR(c->pub.alt_ft, 6000.0, 30.0);
-    NEAR(c->pub.gs_kt, 250.0, 1.0);
+    NEAR(c->pub.ias_kt, 250.0, 1.0);
+    NEAR(c->pub.gs_kt, 272.4, 1.5); /* the law is about indicated airspeed */
     T_ASSERT(c->hold_kt == 300.0); /* it does not forget what it was told */
     OK(id, "cm 13000");
     watch_for(s, id, 330.0);
     KEPT();
-    NEAR(sim_get(s, id)->pub.gs_kt, 300.0, 1.5);
+    NEAR(sim_get(s, id)->pub.ias_kt, 300.0, 1.5);
     T_ASSERT(seen.turns <= 4);
 
     T_CASE("level towards the class B shelf: 200 kt when it is beneath it, and 250 again behind it");
@@ -409,7 +410,7 @@ static void test_headings(void)
     watch_for(s, id, 1150.0);
     KEPT();
     NEAR(seen.least, 200.0, 2.0);
-    NEAR(sim_get(s, id)->pub.gs_kt, 250.0, 1.5);
+    NEAR(sim_get(s, id)->pub.ias_kt, 250.0, 1.5);
     T_ASSERT(sbx_dist_nm(sim_get(s, id)->pub.pos, field) > 20.0);
 
     T_CASE("no faster for a short way between two limits, and no hunting along an edge");
@@ -433,7 +434,7 @@ static void test_headings(void)
     OK(id, "tr 093");
     watch_for(s, id, 200.0);
     T_ASSERT(seen.over < 30.0); /* told too late to be slow at once */
-    NEAR(sim_get(s, id)->pub.gs_kt, 200.0, 1.5);
+    NEAR(sim_get(s, id)->pub.ias_kt, 200.0, 1.5);
 
     T_CASE("near an airport with class D: the height is that above this airport");
     at(s, id, high, 270.0, 15.0, 6000.0, 90.0, 250.0);
@@ -504,12 +505,12 @@ static void test_ways(void)
     {
         uint32_t id = play_add(s, "i l j LUMI2R B738");
         const ac *c = sim_get(s, id);
-        T_ASSERT(legal(c) == 0.0 || c->pub.gs_kt <= legal(c) + 0.1);
+        T_ASSERT(legal(c) == 0.0 || c->pub.ias_kt <= legal(c) + 0.1);
         id = play_add(s, "i l j -10 12 2000 B738");
         c = sim_get(s, id);
-        NEAR(c->pub.gs_kt, 200.0, 0.1);
+        NEAR(c->pub.ias_kt, 200.0, 0.1);
         OK(id, "sln 280"); /* at once */
-        T_ASSERT(sim_get(s, id)->pub.gs_kt <= 200.1);
+        T_ASSERT(sim_get(s, id)->pub.ias_kt <= 200.1);
     }
     sbx_sim_free(s);
 
@@ -537,8 +538,8 @@ static void test_ways(void)
             id = play_add(s, t[k].line);
             c = sim_get(s, id);
             t_checks++;
-            if (c == NULL || legal(c) != t[k].most || (t[k].most > 0.0 && c->pub.gs_kt > t[k].most + 0.1))
-                t_fail(__FILE__, __LINE__, "%s: %.0f kt at %.0f ft, legal %.0f", t[k].line, c ? c->pub.gs_kt : 0.0, c ? c->pub.alt_ft : 0.0, c ? legal(c) : 0.0);
+            if (c == NULL || legal(c) != t[k].most || (t[k].most > 0.0 && c->pub.ias_kt > t[k].most + 0.1))
+                t_fail(__FILE__, __LINE__, "%s: %.0f kt at %.0f ft, legal %.0f", t[k].line, c ? c->pub.ias_kt : 0.0, c ? c->pub.alt_ft : 0.0, c ? legal(c) : 0.0);
             begin();
             watch_for(s, id, 120.0);
             KEPT();
@@ -630,7 +631,7 @@ static void test_answers(void)
     at(s, id, high, 270.0, 3.0, 5000.0, 180.0, 200.0);
     OK(id, "rns");
     watch_for(s, id, 10.0);
-    NEAR(sim_get(s, id)->pub.gs_kt, 200.0, 1.0);
+    NEAR(sim_get(s, id)->pub.ias_kt, 200.0, 1.0);
     OK(id, "spd 230");
     T_EQ_INT(play_lines, 0);
     watch_for(s, id, 30.0);
@@ -659,28 +660,28 @@ static void test_answers(void)
     OK(id, "rns");
     watch_for(s, id, 40.0);
     KEPT();
-    NEAR(sim_get(s, id)->pub.gs_kt, 250.0, 1.0);
+    NEAR(sim_get(s, id)->pub.ias_kt, 250.0, 1.0);
     at(s, id, field, 270.0, 15.0, 5000.0, 0.0, 250.0);
     OK(id, "spd 280");
     T_EQ_INT(play_lines, 0);
     watch_for(s, id, 45.0);
-    NEAR(sim_get(s, id)->pub.gs_kt, 280.0, 1.0);
+    NEAR(sim_get(s, id)->pub.ias_kt, 280.0, 1.0);
     at(s, id, field, 270.0, 15.0, 5000.0, 0.0, 250.0);
     OK(id, "no speed restrictions");
     T_EQ_INT(play_lines, 0);
     T_ASSERT(sim_get(s, id)->hold_kt == 0.0);
     watch_for(s, id, 60.0);
-    T_ASSERT(sim_get(s, id)->pub.gs_kt > 265.0);
+    T_ASSERT(sim_get(s, id)->pub.ias_kt > 265.0);
     watch_for(s, id, 500.0); /* and out of it, where the law holds */
     KEPT();
-    NEAR(sim_get(s, id)->pub.gs_kt, 250.0, 1.0);
+    NEAR(sim_get(s, id)->pub.ias_kt, 250.0, 1.0);
     T_CASE("and resume normal speed ends that, as any other speed does");
     at(s, id, field, 270.0, 15.0, 5000.0, 0.0, 280.0);
     T_ASSERT(sim_get(s, id)->law.lifted);
     OK(id, "resume normal speed");
     T_ASSERT(!sim_get(s, id)->law.lifted);
     watch_for(s, id, 60.0);
-    NEAR(sim_get(s, id)->pub.gs_kt, 250.0, 1.0);
+    NEAR(sim_get(s, id)->pub.ias_kt, 250.0, 1.0);
     OK(id, "spd high");
     OK(id, "spd 220");
     T_ASSERT(!sim_get(s, id)->law.lifted);
@@ -705,7 +706,7 @@ static void test_border(void)
     const ac *c;
     T_CASE("from the USA to Canada: each country's rules, on the way");
     at(s, id, field, 180.0, 10.0, 2000.0, 180.0, 200.0);
-    watch_for(s, id, 1000.0); /* from beneath class B to within 10 NM of the other airport */
+    watch_for(s, id, 960.0); /* from beneath class B to within 10 NM of the other airport */
     KEPT();
     NEAR(seen.least, 200.0, 1.0);
     NEAR(seen.kt, 250.0, 1.5);
@@ -744,7 +745,7 @@ static void test_border(void)
         OK(id, "cm 5000");
         begin();
         watch_for(s, id, 400.0);
-        T_ASSERT(sim_get(s, id)->pub.gs_kt < 251.0 && seen.kt > 299.0);
+        T_ASSERT(sim_get(s, id)->pub.ias_kt < 251.0 && seen.kt > 299.0);
         sbx_sim_free(s);
     }
 }
@@ -766,12 +767,12 @@ static double passed_at(sbx_sim *s, uint32_t id, const char *fix, double secs, d
         c = sim_get(s, id);
         now = sbx_dist_nm(c->pub.pos, q.pos);
         if (!c->pub.on_ground)
-            *most = fmax(*most, c->pub.gs_kt);
+            *most = fmax(*most, c->pub.ias_kt);
         if (now > d + 0.05 && d < 1.5)
             return kt;
         if (now < d) {
             d = now;
-            kt = c->pub.gs_kt;
+            kt = c->pub.ias_kt;
         }
     }
     t_fail(__FILE__, __LINE__, "never at %s", fix);
@@ -815,7 +816,7 @@ static void test_published(void)
     NEAR(passed_at(s, id, "DB403", 600.0, &most), 210.0, 2.0);
     T_ASSERT(most < 219.0);
     watch_for(s, id, 100.0);
-    T_ASSERT(sim_get(s, id)->pub.gs_kt > 245.0);
+    T_ASSERT(sim_get(s, id)->pub.ias_kt > 245.0);
     sbx_sim_free(s);
 }
 
@@ -855,7 +856,7 @@ static void test_flight(void)
     d = sim_get(t, id);
     T_ASSERT(d != NULL);
     if (d != NULL) { /* what it knows of the law is in the file too */
-        NEAR(d->pub.gs_kt, c->pub.gs_kt, 1e-6);
+        NEAR(d->pub.ias_kt, c->pub.ias_kt, 1e-6);
         NEAR(d->pub.alt_ft, c->pub.alt_ft, 1e-6);
         T_ASSERT(sbx_dist_nm(d->pub.pos, c->pub.pos) < 1e-5);
         T_ASSERT(d->law.next_ms == c->law.next_ms && d->law.kt == c->law.kt && fabs(d->law.then_ft - c->law.then_ft) < 1.0);

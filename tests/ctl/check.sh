@@ -790,12 +790,14 @@ while IFS= read -r l; do fail "arguments: $l"; done <"$together/arguments"
     exit 0
 ) >"$together/settings" 2>&1 || fail "the tests of the settings did not run to their end"
 while IFS= read -r l; do fail "commands: $l"; done <"$together/settings"
-# what the server refuses is not written: src/app/metar.c, src/fsd/tiers.c, split_addrs in src/main.c
+# what the server refuses is not written: src/app/metar.c, src/app/winds.c, src/fsd/tiers.c, split_addrs in src/main.c
 takes() { # KEY no|ok VALUE...
     local k=$1 want=$2 v got
     for v in "${@:3}"; do validate "$k" "$v" >/dev/null && got=ok || got=no; [ $got = "$want" ] || fail "validate $k=$v: $got"; done
 }
 takes OPENFSD_METAR_URL ok off 'https://example.org/{station}' 'http://h:8080/a?ids={station}&f=raw'
+takes OPENFSD_WINDS_URL ok off 'https://example.org/gfs.{date}/{hour}/f{step}' 'http://h:8080/a?run={date}{hour}&f={step}'
+takes OPENFSD_WINDS_URL no 'https://h/{date}{hour}' 'https://{date}.h/{hour}{step}' 'https://u:p@h/{date}{hour}{step}' 'ftp://h/{date}{hour}{step}' 'https:///{date}{hour}{step}' 'https://h/{date}{hour}{step} x' "https://h/{date}{hour}{step}/$(printf 'x%.0s' {1..500})"
 takes OPENFSD_METAR_URL no 'https://h/{station}/{station}' 'https://{station}.h/x' 'https://{station}/{station}' 'https://u:p@h/{station}' 'https://h/' 'ftp://h/{station}' 'https:///{station}' 'https://h/{station} x' "https://h/{station}/$(printf 'x%.0s' {1..500})"
 takes OPENFSD_FSD_TIERS ok off on 0 default '*:400' '5:400,15.5:1200,*:2400' '1:1,2:2,3:3,4:4,5:5,6:6,7:7,*:8'
 takes OPENFSD_FSD_TIERS no bogus 5:400 '5:400,*:300' '5:400,5:500,*:600' '*:400,5:500' '*:60001' '1001:1,*:2' '0:1,*:2' '5:400,,*:500' '*:400,' '1:1,2:2,3:3,4:4,5:5,6:6,7:7,8:8,*:9'

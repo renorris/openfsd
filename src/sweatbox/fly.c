@@ -24,8 +24,14 @@ double roll_rate(const ac *c)
 
 static double air_fps(const ac *c)
 {
-    double v = ac_fps(c);
+    double v = air_tas(c) * KT;
     return v < 40.0 ? 40.0 : v; /* a helicopter that hovers turns as one that flies slowly */
+}
+
+static double way_fps(const ac *c)
+{
+    double v = ac_fps(c);
+    return v < 40.0 ? 40.0 : v;
 }
 
 /* Its usual bank, less if that turned it faster than rate_dps. */
@@ -35,47 +41,49 @@ double bank_limit(const ac *c, double rate_dps)
     return b < c->t->bank ? b : c->t->bank;
 }
 
-double turn_radius_air(const ac *c, double kt, double part)
+/* The speed over the ground, at most, on the way round. */
+static double most_gs(const ac *c, double tas, double h, double deg)
 {
-    double v = kt * KT, b = c->t->bank * part, r = 6.0 * RAD;
+    return air_blows(c) ? tas + fmax(air_most_tail(c->felt, h, deg), 0.6 * c->t->min_kt - tas) : tas;
+}
+
+double turn_radius_gs(const ac *c, double tas, double gs, double part)
+{
+    double v = gs * KT, b = c->t->bank * part, r = 6.0 * RAD, air = tas * KT;
     double by_bank = v * v / (G_FT * tan(b * RAD));
-    double by_rate = v / r;
+    double by_rate = v / r * (v / air); /* its nose turns so fast */
     return by_bank > by_rate ? by_bank : by_rate;
 }
 
-double turn_lead_ft(const ac *c, double kt, double part)
+double turn_radius_air(const ac *c, double tas, double part, double h, double deg) { return turn_radius_gs(c, tas, most_gs(c, tas, h, deg), part); }
+
+double turn_lead_ft(const ac *c, double tas, double part, double h, double deg)
 {
-    return turn_radius_air(c, kt, part) + kt * KT * c->t->bank * part / roll_rate(c) * 0.5;
+    return turn_radius_air(c, tas, part, h, deg) + most_gs(c, tas, h, deg) * KT * c->t->bank * part / roll_rate(c) * 0.5;
 }
 
 double look_ft(const ac *c)
 {
     double tau = c->t->weight == 'S' || c->t->weight == 'M' ? 6.5 : 8.0;
-    double l = air_fps(c) * tau;
+    double l = way_fps(c) * tau;
     return l < 300.0 ? 300.0 : l;
 }
 
-static double bank_for(const ac *c, double accel)
-{
-    (void)c;
-    return atan(accel / G_FT) / RAD;
-}
-
-/* Bank that turns the velocity onto a point `look` feet away at angle eta. */
+/* Bank that turns the velocity over the ground onto a point `look` feet away at angle eta. */
 static double bank_onto(const ac *c, double eta, double look, double limit)
 {
-    double v = air_fps(c), a;
+    double v = way_fps(c), a;
     if (fabs(eta) > 80.0)
         return eta > 0.0 ? limit : -limit;
     a = 2.0 * v * v / look * sin(eta * RAD);
-    return clampd(bank_for(c, a), -limit, limit);
+    return clampd(atan(a / (G_FT * air_lean(c))) / RAD, -limit, limit);
 }
 
 double fly_line(const ac *c, xy at, double course)
 {
     double e = (c->p.x - at.x) * cos(course * RAD) - (c->p.y - at.y) * sin(course * RAD); /* right of it */
     double look = look_ft(c), aim = sbx_norm360(course - asin(clampd(e / look, -0.7071, 0.7071)) / RAD);
-    return bank_onto(c, sbx_angle(c->pub.hdg, aim), look, bank_limit(c, 6.0));
+    return bank_onto(c, sbx_angle(air_way(c), aim), look, bank_limit(c, 6.0));
 }
 
 double fly_point(const ac *c, xy to)
@@ -83,12 +91,12 @@ double fly_point(const ac *c, xy to)
     double look = sbx_xy_dist(c->p, to);
     if (look < 60.0)
         return 0.0;
-    return bank_onto(c, sbx_angle(c->pub.hdg, xy_bearing(c->p, to)), look, bank_limit(c, 6.0));
+    return bank_onto(c, sbx_angle(air_way(c), xy_bearing(c->p, to)), look, bank_limit(c, 6.0));
 }
 
 double fly_to_heading(const ac *c, double hdg, int dir, double most)
 {
-    double e = sbx_angle(c->pub.hdg, hdg), v = air_fps(c), b1, b2, b;
+    double e = sbx_angle(air_dir(c), hdg), v = air_fps(c), b1, b2, b;
     if (dir > 0 && e < -4.0)
         e += 360.0;
     else if (dir < 0 && e > 4.0)
@@ -102,26 +110,31 @@ double fly_to_heading(const ac *c, double hdg, int dir, double most)
 
 double speed_limits(const ac *c, double kt)
 {
-    double most = sbx_type_max_kt(c->t, c->pub.alt_ft);
-    return clampd(kt, c->t->min_kt, most);
+    return clampd(kt, c->t->min_kt, air_shown(c, sbx_type_max_kt(c->t, c->pub.alt_ft)));
 }
 
 double vs_for_alt(const ac *c, double alt)
 {
     double e = alt - c->pub.alt_ft, up = c->t->climb_fpm, r, ceil = c->t->engine == 'J' ? 52000.0 : c->t->engine == 'T' ? 36000.0 : 24000.0;
     up *= clampd(1.0 - c->pub.alt_ft / ceil, 0.12, 1.0);
-    r = e > 0.0 ? up : c->t->descend_fpm;
+    r = e > 0.0 ? up : air_descend_fpm(c, c->pub.alt_ft);
     r = fmin(r, 60.0 * sqrt(2.0 * 2.2 * fabs(e)));
     r = fmin(r, 60.0 * fabs(e) / 2.0);
     return e < 0.0 ? -r : r;
 }
 
-void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, double va)
+void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, double va, double nose)
 {
-    double v = c->pub.gs_kt, dv, v2, p = roll_rate(c) * DT, w, h0 = c->pub.hdg, vs = c->pub.vs_fpm / 60.0, vs2, aoa, pitch, mid, f;
+    double v, dv, v2, p = roll_rate(c) * DT, w, h0, vs = c->pub.vs_fpm / 60.0, vs2, aoa, pitch, mid, f, ias;
     double field = fms_ground(s, c);
     sbx_pt q = c->pub.pos;
-    kt_cmd = speed_limits(c, law_fly(s, c, kt_cmd, &vs_cmd));
+    sbx_uv felt = c->felt;
+    int wind;
+    air_feel(s, c);
+    wind = air_blows(c);
+    v = air_tas(c); /* all of this is its flight through the air */
+    h0 = air_dir(c);
+    kt_cmd = air_true(c, speed_limits(c, law_fly(s, c, kt_cmd, &vs_cmd)));
     dv = clampd((kt_cmd - v) / 1.5, -c->t->decel, c->t->accel) * DT;
     v2 = v + dv;
     c->pub.bank += clampd(bank_cmd - c->pub.bank, -p, p);
@@ -130,13 +143,17 @@ void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, do
         w = c->pub.bank / 20.0 * 12.0; /* pedals */
     else
         w = G_FT * tan(c->pub.bank * RAD) / fmax(f, 50.0) / RAD;
-    c->pub.turn_dps = w;
-    c->pub.hdg = sbx_norm360(h0 + w * DT);
-    c->pub.gs_kt = v2;
     /* integrated on the globe, so that speed and track stay true far away */
     mid = sbx_norm360(h0 + w * DT * 0.5);
     {
         double dn = cos(mid * RAD) * f * DT, de = sin(mid * RAD) * f * DT, ky = s->g.pl.ky, cl;
+        if (wind) { /* and the air takes it along */
+            dn += 0.5 * (felt.v + c->felt.v) * KT * DT;
+            de += 0.5 * (felt.u + c->felt.u) * KT * DT;
+        }
+        c->pub.track = f > 0.3 ? mid : h0;
+        if (wind && hypot(de, dn) > 0.01)
+            c->pub.track = sbx_norm360(atan2(de, dn) / RAD);
         q.lat += dn / ky;
         q.lat = clampd(q.lat, -89.0, 89.0);
         cl = cos((q.lat - dn / ky * 0.5) * RAD);
@@ -148,7 +165,15 @@ void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, do
     }
     c->pub.pos = q;
     c->p = sbx_to_xy(&s->g.pl, q);
-    c->pub.track = f > 0.3 ? mid : c->pub.hdg;
+    if (wind)
+        air_moves(c, sbx_norm360(h0 + w * DT), v2, nose);
+    else {
+        c->pub.turn_dps = w;
+        c->pub.hdg = sbx_norm360(h0 + w * DT);
+        c->pub.gs_kt = v2;
+        if (!(f > 0.3))
+            c->pub.track = c->pub.hdg;
+    }
     /* never into the ground, whatever was asked */
     vs_cmd = fmax(vs_cmd, -60.0 * fmax(1.8, sqrt(2.0 * 3.0 * fmax(c->pub.alt_ft - field, 0.0))));
     if (vs_cmd / 60.0 > vs && c->pub.alt_ft - field < 100.0)
@@ -160,10 +185,11 @@ void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, do
         vs2 = fmax(vs2, 0.0);
     }
     c->pub.vs_fpm = vs2 * 60.0;
+    ias = air_shown(c, v2);
     if (c->t->engine == 'H')
-        aoa = 2.0 - 5.0 * clampd(v2 / c->t->cruise_kt, 0.0, 1.0);
+        aoa = 2.0 - 5.0 * clampd(ias / c->t->cruise_kt, 0.0, 1.0);
     else
-        aoa = 1.5 + 4.0 * clampd((1.6 * c->t->final_kt - v2) / (0.6 * c->t->final_kt), 0.0, 1.5);
+        aoa = 1.5 + 4.0 * clampd((1.6 * c->t->final_kt - ias) / (0.6 * c->t->final_kt), 0.0, 1.5);
     pitch = aoa + (f > 20.0 ? atan2((vs + vs2) * 0.5, f) / RAD : 0.0);
     pitch = clampd(pitch, -12.0, 18.0);
     c->pub.pitch += clampd(pitch - c->pub.pitch, -2.5 * DT, 2.5 * DT);
@@ -255,22 +281,22 @@ void fly_spot(sbx_sim *s, ac *c, int parking, xy to)
  * down. */
 static void spot_step(sbx_sim *s, ac *c)
 {
-    double d = sbx_xy_dist(c->p, c->aim), agl = c->pub.alt_ft - sim_field(s), v = ac_fps(c), kt, vs, bank = 0.0, e, h;
-    e = d > 12.0 ? sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim)) : 0.0;
+    double d = sbx_xy_dist(c->p, c->aim), agl = c->pub.alt_ft - sim_field(s), v = ac_fps(c), trk = air_way(c), kt, vs, bank = 0.0, e, h;
+    e = d > 12.0 ? sbx_angle(trk, xy_bearing(c->p, c->aim)) : 0.0;
     kt = c->hold_kt > 0.0 ? c->hold_kt : fmin(c->t->downwind_kt, 90.0);
     kt = fmin(kt, sqrt(2.0 * 2.0 * fmax(d - 1.0, 0.0)) / KT);
     if (fabs(e) > 20.0) /* slow enough to get round to it */
         kt = fmin(kt, fmax(4.0, d * 0.08 / KT));
-    if (d < 12.0 && fabs(sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim))) > 60.0)
+    if (d < 12.0 && fabs(sbx_angle(trk, xy_bearing(c->p, c->aim))) > 60.0)
         kt = 0.0;
     h = d > 40.0 ? 12.0 + (d - 40.0) * 0.13 : 0.0;
     if (agl > 500.0 && (agl - h) * 60.0 / (0.8 * c->t->descend_fpm) > d / (60.0 * KT)) {
         /* too high to come straight down to it: round it, lower and lower */
         double side = e < 0.0 ? -1.0 : 1.0, round = 2000.0;
-        e = sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim) - side * (90.0 - clampd((d - round) / round * 60.0, -45.0, 80.0)));
+        e = sbx_angle(trk, xy_bearing(c->p, c->aim) - side * (90.0 - clampd((d - round) / round * 60.0, -45.0, 80.0)));
         kt = c->hold_kt > 0.0 ? fmin(c->hold_kt, 60.0) : 60.0;
     }
-    bank = fly_to_heading(c, sbx_norm360(c->pub.hdg + e), 0, v < 60.0 ? 18.0 : bank_limit(c, 8.0));
+    bank = fly_to_heading(c, air_nose(c, sbx_norm360(trk + e)), 0, v < 60.0 ? 18.0 : bank_limit(c, 8.0));
     if (agl > h + 3.0) {
         double most = d > 250.0 ? c->t->descend_fpm * 0.8 : agl > 40.0 ? 450.0 : agl > 12.0 ? 250.0 : 130.0;
         vs = -fmin(most, 60.0 * ((agl - h) / 4.0) + v * 0.13 * 60.0 * (d > 40.0 ? 1.0 : 0.0));
@@ -283,7 +309,7 @@ static void spot_step(sbx_sim *s, ac *c)
     if (kt < 1.5 && d < 12.0)
         kt = 0.0;
     /* fly_go keeps a type's limits; for a helicopter the least is standing still */
-    fly_go(s, c, bank, kt, vs, 5.0);
+    fly_go(s, c, bank, kt, vs, 5.0, -1.0);
     agl = c->pub.alt_ft - sim_field(s);
     if (agl < 0.2 && c->pub.gs_kt < 6.0) {
         int park = c->spot;
@@ -322,7 +348,7 @@ static double free_speed(const sbx_sim *s, const ac *c)
     return c->hold_alt > c->pub.alt_ft + 300.0 ? c->t->climb_kt : c->t->cruise_kt;
 }
 
-double fly_own_kt(const ac *c) { return c->pub.gs_kt - c->off_kt; }
+double fly_own_kt(const ac *c) { return air_ias(c) - c->off_kt; }
 
 /* What is flown instead of w->kt. An autothrottle keeps a speed; people do not: each has a habit of some knots, and drifts slowly
  * about that, more in turns, climbs and descents, less on final, where they watch it. By hand at most 5 knots in all, with an
@@ -353,8 +379,8 @@ static double fly_astray(const sbx_sim *s, ac *c, const want *w)
 /* Not inside the circle it would turn on. Once it turns, it does not give up for a few feet. */
 static int turn_leads_to(const ac *c, xy to, double side)
 {
-    double r = turn_radius_air(c, c->pub.gs_kt, 0.9);
-    xy mid = xy_go(c->p, c->pub.hdg + 90.0 * side, r);
+    double trk = air_way(c), r = turn_radius_air(c, air_tas(c), 0.9, trk, 360.0);
+    xy mid = xy_go(c->p, trk + 90.0 * side, r);
     return sbx_xy_dist(mid, to) > r * (c->pub.bank * side > 5.0 ? 0.95 : 1.1);
 }
 
@@ -364,6 +390,7 @@ void fly_step(sbx_sim *s, ac *c)
     w.bank = 0.0;
     w.va = 4.0;
     w.most = 1e9;
+    w.nose = -1.0;
     w.kt = free_speed(s, c);
     w.vs = vs_for_alt(c, c->hold_alt);
 
@@ -381,14 +408,14 @@ void fly_step(sbx_sim *s, ac *c)
         break;
     }
     case NAV_DIRECT: {
-        double d = sbx_xy_dist(c->p, c->aim), e = sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim));
+        double d = sbx_xy_dist(c->p, c->aim), trk = air_way(c), e = sbx_angle(trk, xy_bearing(c->p, c->aim));
         if (d < ac_fps(c) * 1.5 || (d < ac_fps(c) * 4.0 && fabs(e) > 80.0)) {
             fly_heading(c, c->pub.hdg, 0);
             sim_report(s, c, TL(s->cfg.lang, sweatbox_report_passed_point), to_mag(s, c->pub.hdg));
         } else if (!turn_leads_to(c, c->aim, e < 0.0 ? -1.0 : 1.0)) {
             e = 0.0; /* too close beside it: away from it first, then back */
         }
-        w.bank = fly_to_heading(c, sbx_norm360(c->pub.hdg + e), 0, bank_limit(c, 3.0));
+        w.bank = fly_to_heading(c, air_nose(c, sbx_norm360(trk + e)), 0, bank_limit(c, 3.0));
         break;
     }
     case NAV_LEG:
@@ -408,7 +435,9 @@ void fly_step(sbx_sim *s, ac *c)
         }
         if (c->want_dir != 0 && fabs(sbx_angle(c->pub.hdg, c->want)) < 4.0)
             c->want_dir = 0;
-        w.bank = fly_to_heading(c, c->want, c->want_dir, bank_limit(c, 3.0));
+        /* A heading is the nose's, and it drifts. But out along the runway, until it is told a heading and is high enough for it, it stays on its line. */
+        w.bank = fly_to_heading(c, c->pub.st == SBX_ST_DEPARTING && (c->dep_hdg >= 0.0 || !c->told_hdg) ? air_nose(c, c->want) : c->want, c->want_dir,
+                                bank_limit(c, 3.0));
         break;
     }
     fms_off_plan(s, c, &w);
@@ -422,6 +451,8 @@ void fly_step(sbx_sim *s, ac *c)
     if (c->man == MAN_360 || c->man == MAN_ORBIT) {
         double most = bank_limit(c, in_pattern(c) ? 6.0 : 3.0);
         w.bank = c->man_dir * most;
+        if (c->man == MAN_ORBIT && air_blows(c)) /* it stays where it is: round the same circle over the ground */
+            w.bank = c->man_dir * fmin(atan(ac_fps(c) * ac_fps(c) / (turn_radius_air(c, air_tas(c), 1.0, 0.0, 360.0) * G_FT * air_lean(c))) / RAD, most);
         if (c->nav != NAV_HEADING && c->nav != NAV_DIRECT && c->man == MAN_360)
             w.vs = vs_for_alt(c, c->man_alt);
         if (c->man == MAN_360) {
@@ -443,5 +474,5 @@ void fly_step(sbx_sim *s, ac *c)
             }
         }
     }
-    fly_go(s, c, w.bank, fly_astray(s, c, &w), w.vs, w.va);
+    fly_go(s, c, w.bank, fly_astray(s, c, &w), w.vs, w.va, w.nose);
 }

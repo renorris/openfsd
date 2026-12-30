@@ -76,6 +76,37 @@ gpose fway_end(const fway *w, const gpose *from)
     return w->n > 0 ? fseg_at(&w->v[w->n - 1], w->v[w->n - 1].len) : *from;
 }
 
+/* ---- in the wind -------------------------------------------------------------------- */
+
+double fcond_r(const fcond *k, double h, double deg)
+{
+    double v;
+    if (!(k->pull > 0.0))
+        return k->r;
+    v = fmax(k->kt + air_most_tail(k->w, h, deg), 0.3 * k->kt) * KT;
+    return fmax(v * v / k->pull, v * v / (k->kt * KT * 3.0 * RAD)); /* 3 degrees a second of its nose, not of its way */
+}
+
+static int blows(const fcond *k) { return k->w.u < 0.0 || k->w.u > 0.0 || k->w.v < 0.0 || k->w.v > 0.0; }
+
+static double gs_on(const fcond *k, double crs)
+{
+    double hdg, gs;
+    if (!blows(k))
+        return k->kt;
+    (void)sbx_wind_crab(k->w, crs, k->kt, &hdg, &gs);
+    return fmax(gs, 0.2 * k->kt);
+}
+
+double fcond_way(const fcond *k, double hdg)
+{
+    double trk, gs;
+    if (!blows(k))
+        return hdg;
+    sbx_wind_drift(k->w, hdg, k->kt, &trk, &gs);
+    return trk;
+}
+
 /* ---- making them ------------------------------------------------------------------ */
 
 typedef struct {
@@ -184,7 +215,7 @@ static double plane_dir(sbx_pt o, sbx_pt p, double h)
 static void direct(maker *m, sbx_pt to, int dir, double *turn)
 {
     double d, b, r = m->k->r, best = 1e18, a = 0.0, ext = 0.0, f, g;
-    int i;
+    int i, again;
     d = sbx_dist_ft(m->at.p, to);
     b = sbx_angle(m->at.h, sbx_bearing(m->at.p, to));
     if (dir != 0 && fabs(b) < (abs(dir) > 1 ? 10.0 : 45.0) && b * dir < 0.0)
@@ -201,22 +232,30 @@ static void direct(maker *m, sbx_pt to, int dir, double *turn)
     f = d * cos(b * RAD);
     g = d * sin(b * RAD);
     for (i = -1; i <= 1; i += 2) {
-        double y = i * g - r, x = 0.0, dc = hypot(f, y), t, deg, len;
+        double q = fcond_r(m->k, m->at.h, i * sbx_norm360(i * b)), x, t, deg, len;
         if (dir != 0 && i != dir)
             continue;
-        if (dc < r * 1.001) {
-            x = f + sqrt(fmax(0.0, r * r * 1.004 - y * y));
-            dc = r * 1.002;
+        for (again = 0;; again++) {
+            double y = i * g - q, dc = hypot(f, y);
+            x = 0.0;
+            if (dc < q * 1.001) {
+                x = f + sqrt(fmax(0.0, q * q * 1.004 - y * y));
+                dc = q * 1.002;
+            }
+            t = sqrt(fmax(0.0, dc * dc - q * q));
+            deg = sbx_norm360((atan2(y, f - x) + atan2(q, t)) / RAD);
+            if (deg > 359.0)
+                deg = 0.0;
+            if (again == 1 || !(fcond_r(m->k, m->at.h, i * deg) > 1.01 * q))
+                break;
+            q = m->k->r; /* it comes round into the wind's direction after all */
         }
-        t = sqrt(fmax(0.0, dc * dc - r * r));
-        deg = sbx_norm360((atan2(y, f - x) + atan2(r, t)) / RAD);
-        if (deg > 359.0)
-            deg = 0.0;
-        len = x + deg * RAD * r + t;
+        len = x + deg * RAD * q + t;
         if (len < best) {
             best = len;
             a = i * deg;
             ext = x;
+            r = q;
         }
     }
     put_line(m, ext);
@@ -228,7 +267,7 @@ static void direct(maker *m, sbx_pt to, int dir, double *turn)
 /* ---- onto a line ---------------------------------------------------------------------- */
 
 typedef struct {             /* arc, straight, arc, beside a line: u along it, w right of it, psi the course against its own */
-    double before, a1, len, a2, r2;
+    double before, a1, r1, len, a2, r2;
     double u, total, cost;
 } joined;
 
@@ -237,7 +276,7 @@ static double arc_w(double r, double a, double b, int d) { return d * r * (cos(a
 
 static void better(joined *best, joined *j, double u_max)
 {
-    j->total = j->before + j->len + fabs(j->a1) * RAD * j->r2 + fabs(j->a2) * RAD * j->r2;
+    j->total = j->before + j->len + fabs(j->a1) * RAD * j->r1 + fabs(j->a2) * RAD * j->r2;
     /* the way that is flown until it is established counts more than the way after it */
     j->cost = j->total * 1.35 - j->u;
     if (j->u <= u_max && j->cost < best->cost)
@@ -285,6 +324,7 @@ static int join_line(maker *m, sbx_pt on, double crs, const sbx_pt *until, int d
     if (w0 * psi < 0.0 && fabs(psi) > 1.0 && (dir == 0 || dir * psi < 0.0)) {
         joined j;
         double one = 1.0 - cos(psi * RAD), need = fabs(w0) / one;
+        r = fcond_r(m->k, m->at.h, -psi);
         memset(&j, 0, sizeof j);
         j.a2 = -psi;
         if (need >= 0.8 * r) {
@@ -299,6 +339,7 @@ static int join_line(maker *m, sbx_pt on, double crs, const sbx_pt *until, int d
     if (fabs(psi) > 150.0) { /* against it, about as far beside it as a half circle is wide, as in a hold: one turn, a little wider or closer */
         joined j;
         d = w0 > 0.0 ? 1 : -1;
+        r = m->k->r;
         memset(&j, 0, sizeof j);
         j.r2 = fabs(w0) / (1.0 - cos(psi * RAD));
         j.a2 = d * sbx_norm360(-d * psi);
@@ -314,20 +355,21 @@ static int join_line(maker *m, sbx_pt on, double crs, const sbx_pt *until, int d
                 if ((dir != 0 && d != dir) || fabs(a1) > 330.0)
                     continue;
                 memset(&j, 0, sizeof j);
-                j.r2 = r;
+                j.r1 = fcond_r(m->k, m->at.h, a1);
+                j.r2 = fcond_r(m->k, m->at.h + a1, -to);
                 j.a1 = a1;
                 j.a2 = -to;
-                w1 = w0 + arc_w(r, psi, to, d) + arc_w(r, to, 0.0, -side);
+                w1 = w0 + arc_w(j.r1, psi, to, d) + arc_w(j.r2, to, 0.0, -side);
                 j.len = -w1 / sin(to * RAD);
                 if (j.len < 0.0)
                     continue;
-                j.u = arc_u(r, psi, to, d) + j.len * cos(to * RAD) + arc_u(r, to, 0.0, -side);
+                j.u = arc_u(j.r1, psi, to, d) + j.len * cos(to * RAD) + arc_u(j.r2, to, 0.0, -side);
                 better(&best, &j, u_max);
             }
     if (best.cost > 1e17)
         return 0;
     put_line(m, best.before);
-    put_turn(m, best.a1, best.r2);
+    put_turn(m, best.a1, best.r1);
     put_line(m, best.len);
     put_turn(m, best.a2, best.r2);
     m->at = along_line(on, crs, s0 + best.u);
@@ -336,14 +378,14 @@ static int join_line(maker *m, sbx_pt on, double crs, const sbx_pt *until, int d
 
 /* ---- to a place on a given course ----------------------------------------------------- */
 
-static double dubins_to(const maker *m, const gpose *to, dubins *d)
+static double dubins_to(const maker *m, double r, const gpose *to, dubins *d)
 {
     pose a, b;
     a.p.x = a.p.y = 0.0;
     a.h = m->at.h;
     b.p = plane_xy(m->at.p, to->p);
     b.h = plane_dir(m->at.p, to->p, to->h);
-    dubins_plan(a, b, m->k->r, d);
+    dubins_plan(a, b, r, d);
     return d->total;
 }
 
@@ -359,7 +401,7 @@ static void put_dubins(maker *m, const dubins *d, const gpose *to)
 /* Along a circle round c from where it is: until a bearing from c. 1, or 0: it is past that. */
 static int join_circle(maker *m, sbx_pt c, double R, int dir, double until)
 {
-    double b0 = sbx_bearing(c, m->at.p), d = sbx_dist_ft(c, m->at.p), e, off, sweep, best = 1e18, at = 0.0;
+    double b0 = sbx_bearing(c, m->at.p), d = sbx_dist_ft(c, m->at.p), e, off, sweep, best = 1e18, at = 0.0, r;
     dubins go_there, pick;
     gpose to;
     int i;
@@ -372,20 +414,21 @@ static int join_circle(maker *m, sbx_pt c, double R, int dir, double until)
         sweep -= 360.0;
     if (sweep * RAD * R < 30.0)
         return 0;
+    r = fcond_r(m->k, m->at.h, -off); /* most of its turning is from here onto the circle */
     memset(&pick, 0, sizeof pick);
     if (fabs(e) > 1200.0 || fabs(off) > 20.0) {
         for (i = 1; i <= 24; i++) {
             double q, a = sweep * i / 24.0;
             to.p = go(c, sbx_norm360(b0 + dir * a), R);
             to.h = sbx_norm360(back_of(sbx_bearing(to.p, c)) + 90.0 * dir);
-            q = dubins_to(m, &to, &go_there) * 1.35 + (sweep - a) * RAD * R;
+            q = dubins_to(m, r, &to, &go_there) * 1.35 + (sweep - a) * RAD * R;
             if (q < best) {
                 best = q;
                 pick = go_there;
                 at = a;
             }
         }
-        if (pick.total > 3.0 * m->k->r + 2.0 * fabs(e) + 2.0 * PI * m->k->r)
+        if (pick.total > 3.0 * r + 2.0 * fabs(e) + 2.0 * PI * r)
             return 0;
         to.p = go(c, sbx_norm360(b0 + dir * at), R);
         to.h = sbx_norm360(back_of(sbx_bearing(to.p, c)) + 90.0 * dir);
@@ -415,6 +458,8 @@ int fterm_ends_at_fix(int term)
     default: return 0;
     }
 }
+
+int fterm_heading(int term) { return term == SBX_PT_VA || term == SBX_PT_VD || term == SBX_PT_VI || term == SBX_PT_VM || term == SBX_PT_VR; }
 
 int fleg_ends_at_fix(const fleg *l) { return l->fix.kind != 0 && fterm_ends_at_fix(l->d.term); }
 
@@ -498,11 +543,11 @@ double fpath_lead(const fplan *p, size_t i, const fway *w, const fcond *k)
         double R;
         int dir;
         if (circle_of(z, &q, &R, &dir) == 0)
-            return fmin(k->r + k->roll, most);
+            return fmin(fcond_r(k, crs, dir * 90.0) + k->roll, most);
         if (fpath_line(p, i + 1u, &q, &next) != 0)
             return 0.0;
         t = fabs(sbx_angle(crs, next));
-        return fmin(k->r * tan(fmin(t, 130.0) * 0.5 * RAD) + k->roll, most);
+        return fmin(fcond_r(k, crs, sbx_angle(crs, next)) * tan(fmin(t, 130.0) * 0.5 * RAD) + k->roll, most);
     }
     if (!fleg_ends_at_fix(l) || (l->d.flags & SBX_NL_OVERFLY) || fleg_is_hold(l) || fleg_is_hold(z) || !z->on_line ||
         z->d.term == SBX_PT_PI || fpath_begins(p, i + 1u, l->fix.pos, &next) != 0)
@@ -516,7 +561,7 @@ double fpath_lead(const fplan *p, size_t i, const fway *w, const fcond *k)
             b = tan(fmin(fabs((double)p->v[i + 2u].bend), 120.0) * 0.5 * RAD);
         most = fmin(most, 0.95 * (double)z->nm * NM_FT * a / (a + b));
     }
-    return fmin(k->r * tan(t * 0.5 * RAD) + k->roll * fmin(1.0, t / 25.0), most);
+    return fmin(fcond_r(k, crs, sbx_angle(crs, next)) * tan(t * 0.5 * RAD) + k->roll * fmin(1.0, t / 25.0), most);
 }
 
 /* ---- where a leg without a place ends ------------------------------------------------------- */
@@ -560,7 +605,8 @@ static double hold_time(const fcond *k) { return k->alt_ft > 14000.0 ? 90.0 : 60
 
 double fpath_hold_leg(const fleg *l, const fcond *k)
 {
-    double v = k->kt * KT, d = (double)l->d.dist;
+    /* what counts is the time on the way in: with the wind behind it there that is a long leg, and against it a short one */
+    double v = (l->crs_true >= 0.0f ? gs_on(k, (double)l->crs_true) : k->kt) * KT, d = (double)l->d.dist;
     if (d > 0.0 && !(l->d.flags & SBX_NL_MINUTES))
         return clampd(d, 0.5, 50.0) * NM_FT;
     return (d > 0.0 ? clampd(d, 0.3, 10.0) * 60.0 : hold_time(k)) * v;
@@ -574,21 +620,24 @@ static double outbound_ft(const maker *m, sbx_pt fix, double out)
 
 /* From the fix, once round and back to it. The first time round this is the entry: which one the
  * course over the fix says. As the FAA has it (AIM 5-3-8): from 70 degrees to the holding side of the
- * outbound course a teardrop, from 110 degrees to the other side parallel, else direct. A minute out for the first two.
- * The time of an outbound leg counts from abeam the fix or from the end of the turn, whichever is later;
- * miles count from the fix, whatever the entry. */
-static void round_hold(maker *m, const fleg *l)
+ * outbound course a teardrop, from 110 degrees to the other side parallel, else direct. A minute out for the first two, at any
+ * speed and in any wind. Then one turn the way of the hold: onto the course, from its other side where the turn swings through
+ * it, or straight to the fix where there is no room for that before it. It can come over the fix at a large angle then, and goes
+ * out from there (again) to where the turn back leads onto the course.
+ * The time of the first way out counts from abeam the fix or from the end of the turn, whichever is later. Those after it are as
+ * long as the way in has to be. Miles count from the fix, whatever the entry. */
+static void round_hold(maker *m, const fleg *l, int again)
 {
     int side = l->d.turn == 'L' ? -1 : 1, miles = l->d.dist > 0.0f && !(l->d.flags & SBX_NL_MINUTES);
     double in = l->crs_true >= 0.0f ? (double)l->crs_true : m->at.h, out = back_of(in), leg = fpath_hold_leg(l, m->k);
     double rel = side * sbx_angle(in, m->at.h); /* as if it turned right */
-    double minute = fmin(leg, 60.0 * m->k->kt * KT), r = m->k->r;
+    double r = m->k->r, t;
     sbx_pt fix = l->fix.pos;
-    int back = side;
-    if (rel > 110.0) { /* teardrop: 30 degrees into the holding side */
+    int back = side, entry = !again && (rel > 110.0 || rel < -70.0);
+    if (entry && rel > 0.0) { /* teardrop: 30 degrees into the holding side */
         put_turn(m, turn_to(m->at.h, sbx_norm360(out - side * 30.0), 0), r);
         if (!miles)
-            put_line(m, minute);
+            put_line(m, 60.0 * gs_on(m->k, sbx_norm360(out - side * 30.0)) * KT);
         else { /* as wide as the pattern at most, and then beside the inbound course */
             double far = fmax(leg - outbound_ft(m, fix, out), 0.0) / cos(30.0 * RAD), wide = 2.0 * r / sin(30.0 * RAD) - r * tan(15.0 * RAD);
             put_line(m, fmin(far, wide));
@@ -597,23 +646,22 @@ static void round_hold(maker *m, const fleg *l)
                 put_line(m, leg - outbound_ft(m, fix, out));
             }
         }
-    } else if (rel < -70.0) { /* parallel: beside the inbound course, and back the other way round */
+    } else if (entry) { /* parallel: beside the inbound course, and back the other way round */
         put_turn(m, turn_to(m->at.h, out, 0), r);
-        put_line(m, miles ? leg - outbound_ft(m, fix, out) : minute);
+        put_line(m, miles ? leg - outbound_ft(m, fix, out) : 60.0 * gs_on(m->k, out) * KT);
         back = -side;
     } else {
         double past;
-        put_turn(m, side * sbx_norm360(side * (out - m->at.h)), r);
+        if (!again || fabs(rel) < 5.0 || !join_line(m, sbx_offset(fix, sbx_norm360(in + side * 90.0), 2.0 * r / NM_FT), out, NULL, side))
+            put_turn(m, side * sbx_norm360(side * (out - m->at.h)), r);
         past = outbound_ft(m, fix, out);
-        put_line(m, leg - (miles ? past : fmin(past, 0.0)));
+        put_line(m, leg - (miles || again ? past : fmin(past, 0.0)));
     }
     m->rolled = 1;
-    if (!join_line(m, fix, in, &fix, back) && !join_line(m, fix, in, &fix, 0)) {
-        double t;
+    if (join_line(m, fix, in, &fix, back) || (!entry && join_line(m, fix, in, &fix, 0)))
+        put_to(m, fix);
+    else
         direct(m, fix, back, &t);
-        return;
-    }
-    put_to(m, fix);
 }
 
 static void begin(maker *m, const gpose *from, const fcond *k, fway *out)
@@ -625,15 +673,23 @@ static void begin(maker *m, const gpose *from, const fcond *k, fway *out)
     m->rolled = 0;
 }
 
-void fpath_hold(const fplan *p, size_t i, const gpose *from, const fcond *k, fway *out)
+/* One radius for all turns of a hold, its entry's too: a racetrack over the ground, as flight management computers fly it. */
+static fcond in_hold(const fcond *k)
 {
-    maker m;
     fcond h = *k;
     h.r = k->hold_r;
+    h.pull = 0.0;
+    return h;
+}
+
+void fpath_hold(const fplan *p, size_t i, const gpose *from, const fcond *k, int again, fway *out)
+{
+    maker m;
+    fcond h = in_hold(k);
     begin(&m, from, &h, out);
     m.rolled = 1;
     if (p->v[i].fix.kind != 0)
-        round_hold(&m, &p->v[i]);
+        round_hold(&m, &p->v[i], again);
 }
 
 void fpath_hold_end(const fplan *p, size_t i, const gpose *from, const fcond *k, fway *out)
@@ -641,8 +697,7 @@ void fpath_hold_end(const fplan *p, size_t i, const gpose *from, const fcond *k,
     const fleg *l = &p->v[i];
     maker m;
     double t;
-    fcond h = *k;
-    h.r = k->hold_r;
+    fcond h = in_hold(k);
     begin(&m, from, &h, out);
     if (l->fix.kind == 0)
         return;
@@ -657,19 +712,21 @@ static void procedure_turn(maker *m, const fplan *p, size_t i)
 {
     const fleg *l = &p->v[i];
     int dir = l->d.turn == 'L' ? -1 : 1;
-    double barb = (double)l->crs_true, out = sbx_norm360(barb + 45.0 * dir), in, v = m->k->kt * KT, r = m->k->r, most, d;
+    double barb = (double)l->crs_true, out = sbx_norm360(barb + 45.0 * dir), in, v = gs_on(m->k, barb) * KT, r = m->k->r, most, d;
     double leg = 60.0 * v;
     sbx_pt fix = l->fix.pos, q;
     if (i + 1u < p->n && !l->gap && fpath_line(p, i + 1u, &q, &in) == 0 && fabs(sbx_angle(back_of(in), out)) < 30.0)
         out = back_of(in);
     in = back_of(out);
     most = l->d.dist > 0.0f ? clampd((double)l->d.dist, 3.0, 40.0) * NM_FT : 10.0 * NM_FT;
+    if (blows(m->k)) /* room to get round between there and the course back */
+        leg = fmax(leg, 2.0 * r + 1.5 * m->k->roll);
     d = most * 0.97 - 0.707 * leg - 2.5 * r - 2.0 * m->k->roll; /* it has to stay within those miles of the fix */
     if (d < 0.5 * NM_FT) {
         leg = fmax(20.0 * v, leg - (0.5 * NM_FT - d) / 0.707);
         d = 0.5 * NM_FT;
     }
-    d = fmin(d, 90.0 * v);
+    d = fmin(d, 90.0 * (gs_on(m->k, out) * KT));
     if (join_line(m, fix, out, NULL, 0)) {
         double w, c, s;
         fseg g;
@@ -739,7 +796,7 @@ static void to_fix(maker *m, sbx_pt fix, double crs, int dir, int must, double n
             double a = 0.3 * NM_FT + i * 0.5 * m->k->r, x;
             to.p = go(fix, back_of(crs), a);
             to.h = sbx_bearing(to.p, fix);
-            x = dubins_to(m, &to, &one) + a;
+            x = dubins_to(m, m->k->r, &to, &one) + a;
             if (x < q) {
                 q = x;
                 best = one;
@@ -779,9 +836,9 @@ static int arc_follows(const fplan *p, size_t i, double r)
 static void onto_course(maker *m, const fleg *l, int dir)
 {
     if (l->crs_true >= 0.0f) {
-        double a = turn_to(m->at.h, (double)l->crs_true, dir);
+        double a = turn_to(m->at.h, fterm_heading(l->d.term) ? fcond_way(m->k, (double)l->crs_true) : (double)l->crs_true, dir);
         roll_in(m, a);
-        put_turn(m, a, m->k->r);
+        put_turn(m, a, fcond_r(m->k, m->at.h, a));
     }
 }
 
@@ -789,6 +846,7 @@ void fpath_leg(const fplan *p, size_t i, int how, double crs, const gpose *from,
 {
     const fleg *l = &p->v[i];
     maker m;
+    fcond h;
     sbx_pt at = l->fix.pos, q;
     double line = 0.0, turn, R, t;
     int dir = l->d.turn == 'R' ? 1 : l->d.turn == 'L' ? -1 : 0, side;
@@ -914,8 +972,10 @@ void fpath_leg(const fplan *p, size_t i, int how, double crs, const gpose *from,
             break;
         }
         if (sbx_dist_ft(from->p, at) < fmax(0.4 * k->r, 1500.0)) { /* it is there */
+            h = in_hold(k);
+            m.k = &h;
             m.rolled = 1;
-            round_hold(&m, l);
+            round_hold(&m, l, 0);
         } else {
             direct(&m, at, 0, &turn);
             out->before = 1;

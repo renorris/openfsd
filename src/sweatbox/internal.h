@@ -8,6 +8,7 @@
  *   route.c    from the words of a taxi instruction to corners: which taxiways
  *   way.c      the line an aircraft drives along: turns, speeds, holds, pushback
  *   ground.c   driving: taxi, spacing, takeoff roll, landing roll, exits
+ *   airspeed.c the wind an aircraft is in: airspeed, ground speed, heading and track
  *   fly.c      flying: headings, altitudes, speeds, helicopters
  *   pattern.c  legs, entries, final, landing, going around
  *   law.c      keeps everybody in the air to the legal speeds: speedlaw.h
@@ -34,6 +35,7 @@
 #include "sweatbox/sim.h"
 #include "sweatbox/speedlaw.h"
 #include "sweatbox/text.h"
+#include "sweatbox/wind.h"
 
 #define DT ((double)SBX_STEP_MS / 1000.0)
 #define PI 3.14159265358979323846
@@ -378,6 +380,12 @@ typedef struct {
     int taxi_kt;          /* `tspd`: fastest when taxiing, 0: the session's */
     uint32_t pilot;       /* drawn once: how it differs from others of its type (pilot_habit, pilot_drift), 0: not at all */
     double off_kt;        /* in the air: so much faster than it wants to fly, as nobody keeps a speed exactly (fly.c) */
+    /* in the wind (airspeed.c). All 0 on the ground, and in the air while it feels none */
+    sbx_uv felt;          /* the wind that it feels */
+    double tas_kt;        /* its true airspeed */
+    double slip;          /* degrees that its nose is to the right of where it flies through the air */
+    int winds;            /* it has gone around once because of too much wind */
+    double warm_c;        /* the air is so much warmer than the standard atmosphere */
     uint32_t pass[PASS_MAX]; /* goes past those aircraft, the last one first */
     uint32_t behind;      /* stopped for that aircraft */
     double gap_s;         /* spacing: stop at this place of the way, < 0 none */
@@ -507,6 +515,12 @@ typedef struct {          /* the top altitude of a departure: fmstop.c */
     int ft;
 } sidtop;
 
+typedef struct {          /* the wind (simwind.c). States share one until it is changed */
+    shared by;
+    int blows;            /* 0: calm everywhere */
+    sbx_wind w;           /* it has a reference to each grid */
+} windbox;
+
 /* All that changes with time. */
 typedef struct {
     ac *a;
@@ -525,6 +539,7 @@ typedef struct {
     sidtop top[SBX_TOPS_MAX]; /* `topalt`, in the order of the names */
     size_t ntop;
     unsigned arrivals, departures;
+    windbox *wind;        /* counted; NULL: there is none */
 } state;
 
 /* A state put away: the same, without the unused room in the texts. */
@@ -560,6 +575,10 @@ struct sbx_sim {
     long ahead;           /* the same for ground_ahead */
     long looks;           /* the same in the navigation data; < 0: it was too much, and nobody was told yet (nav_spend) */
     struct law_square *law; /* law.c: what is near a place, only so that it is not looked for again and again. Not part of the state */
+    int has_weather;      /* sbx_sim_wind_source */
+    int no_forecast;      /* there is none, and it was said */
+    int64_t late;         /* it has been put away for long and goes on with the weather of now: that time, 0: no. For that: */
+    const sbx_windgrid *next[2]; /* the forecasts before and after then, a reference each */
     int utc_s;            /* the time of day while a command is given, seconds; -1: not known. Not part of the state */
 };
 #define FIRST_WORK (WAY_WORK_MAX * 2 / 3) /* for the first commands an operator's command finds waiting */
@@ -606,7 +625,7 @@ int sim_advance(sbx_sim *s, sbx_more_fn more, void *ctx, int paused_too); /* sbx
 void state_clear(state *st);
 void ac_set_type(ac *c, const char *type, char engine, char weight);
 void ac_init(sbx_sim *s, ac *c);         /* nothing told, nowhere */
-void ac_place(sbx_sim *s, ac *c, sbx_pt pos, double alt_ft, double hdg_true, double kt);
+void ac_place(sbx_sim *s, ac *c, sbx_pt pos, double alt_ft, double course, double ias); /* true, over the ground */
 void ac_refresh(sbx_sim *s, ac *c);      /* what others read, from what it does */
 double sim_field(const sbx_sim *s);
 double to_mag(const sbx_sim *s, double true_deg); /* 1..360 */
@@ -627,6 +646,15 @@ double law_fly(sbx_sim *s, ac *c, double kt, double *vs);
 speedlaw_limit law_at(sbx_sim *s, const ac *c, sbx_pt at, double alt, int lifted); /* what holds for it there */
 double law_most(sbx_sim *s, const ac *c);             /* the same as knots; without a limit, and on the ground, more than any flies */
 void law_forget(sbx_sim *s);                          /* the navigation data is another one */
+
+/* ---- simwind.c ------------------------------------------------------------ */
+
+void wind_drop(windbox *b);              /* NULL is fine */
+sbx_wind *wind_edit(sbx_sim *s);         /* to change it: this state's own. NULL: no memory */
+void wind_edited(sbx_sim *s);            /* after that */
+int wind_here(const sbx_sim *s, sbx_pt p, double alt_ft, sbx_air_now *out); /* 0: calm, and out says so */
+#define WIND_TILES_MAX 16u               /* of each forecast, in a saved session: some 200 KB */
+unsigned wind_tiles(const sbx_sim *s, unsigned tile[WIND_TILES_MAX]); /* those with an airport or an aircraft in or near them */
 
 /* ---- ground.c ------------------------------------------------------------- */
 
@@ -688,20 +716,61 @@ void follow_no_more(ac *c);
 void follow_step(sbx_sim *s, ac *c);     /* before each step of one that has `after` */
 double follow_kt(const ac *c, double kt, double slow); /* its speed, down to `slow` when it comes too close */
 
+/* ---- airspeed.c ----------------------------------------------------------- */
+
+int air_blows(const ac *c);              /* it feels a wind. If not, its nose, its way and its speeds through the air and over the ground are one */
+double air_tas(const ac *c);             /* its true airspeed */
+double air_ias(const ac *c);             /* its indicated airspeed: the one that everybody talks about */
+double air_true(const ac *c, double ias);                    /* the true airspeed for that indicated one, here */
+double air_true_at(const ac *c, double ias, double alt_ft);  /* and there */
+double air_shown(const ac *c, double tas);                   /* the other way round */
+double air_shown_at(const ac *c, double tas, double alt_ft);
+double air_mach_kt(const ac *c, double mach);               /* what it reads at that Mach number, here */
+double air_descend_fpm(const ac *c, double alt_ft);          /* the most that it goes down there; low down as its type says */
+double air_dir(const ac *c);             /* where it flies through the air: its nose, but for a moment before it lands and after it has taken off */
+double air_way(const ac *c);             /* the course over the ground that it flies now. pub.track is that of the middle of the last step */
+double air_nose(const ac *c, double course);  /* the heading that keeps that course */
+double air_drift(const ac *c, double hdg);    /* the course that this heading leads along */
+double air_gs(const ac *c, double course, double tas); /* its speed over the ground on that course */
+double air_tas_for(const ac *c, double course, double gs); /* its true airspeed that gives that speed over the ground */
+double air_tail(const ac *c);            /* its speed over the ground less that through the air: < 0 in a headwind */
+double air_lean(const ac *c);            /* so much of what its bank pulls bends its way over the ground: less than 1 when it crabs */
+typedef struct {
+    double head;             /* knots against whoever lands there, < 0: from behind */
+    double across, gust;     /* > 0: towards the right; the gusts on top of all */
+} air_rwy;
+void air_runway(const sbx_sim *s, const rwview *rv, air_rwy *out); /* on the ground there */
+void air_runway_at(const sbx_sim *s, sbx_pt at, double ft, double course, air_rwy *out); /* course: true */
+int air_too_much(const sbx_sim *s, const ac *c, const rwview *rv); /* too much from the side or from behind to land there */
+double air_costs(const air_rwy *a);      /* for whoever chooses a runway: 0, and more the less one would land there */
+double air_most_tail(sbx_uv w, double h, double deg); /* the most tailwind on the way round from course h, deg to the right (< 0: left) */
+/* What happens to it. */
+void air_begin(sbx_sim *s, ac *c, double course, double ias); /* it is there at once, on that course and so fast: it feels all of the wind */
+void air_there(sbx_sim *s, ac *c, double course); /* it has been put there, and flies as fast through the air as before */
+void air_set(ac *c, double tas, double course); /* that true airspeed at once, on that course; < 0: its nose stays where it is */
+void air_faces(ac *c, double hdg);       /* its nose points there at once */
+void air_speed(ac *c, double ias);       /* it is that fast at once */
+void air_lift(sbx_sim *s, ac *c);        /* it was on the ground until now */
+void air_land(ac *c);                    /* and is there again */
+void air_feel(sbx_sim *s, ac *c);        /* every step: the wind that it feels follows the one where it is */
+void air_moves(ac *c, double dir, double tas, double nose); /* ...and then it flies there through the air so fast. nose: as in `want` */
+
 /* ---- fly.c ---------------------------------------------------------------- */
 
 void fly_step(sbx_sim *s, ac *c);
 void fly_free(ac *c);                    /* nothing told: keeps heading */
 void fly_heading(ac *c, double true_deg, int dir);
 double bank_limit(const ac *c, double rate_dps);
-double turn_radius_air(const ac *c, double kt, double part); /* with that part of its usual bank */
+/* Feet over the ground, with that part of its usual bank at that true airspeed, on the way round from course h, deg to the right (< 0: left). */
+double turn_radius_gs(const ac *c, double tas, double gs, double part); /* at so much over the ground at the most */
+double turn_radius_air(const ac *c, double tas, double part, double h, double deg);
 double fly_line(const ac *c, xy at, double course); /* bank to get onto a line and along it */
 double fly_point(const ac *c, xy to);    /* bank to pass over a point ahead */
 double look_ft(const ac *c);             /* how far ahead that point is */
 double roll_rate(const ac *c);           /* degrees a second */
-double turn_lead_ft(const ac *c, double kt, double part); /* before a corner of 90 degrees the turn begins */
+double turn_lead_ft(const ac *c, double tas, double part, double h, double deg); /* before a corner of 90 degrees the turn begins */
 double fly_to_heading(const ac *c, double hdg, int dir, double bank_max);
-void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, double va_max);
+void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, double va_max, double nose); /* the last three as in `want` */
 double vs_for_alt(const ac *c, double alt);
 void fly_direct(ac *c, xy to);
 void fly_spot(sbx_sim *s, ac *c, int parking, xy to);
@@ -718,6 +787,7 @@ typedef struct {
     double bank, kt, vs;
     double va;            /* most vertical acceleration, ft/s2 */
     double most;          /* never faster than that, 1e9: no published limit */
+    double nose;          /* true: its nose goes there while it flies on as it is, as before it touches down in a crosswind. < 0: into the wind */
 } want;
 void pattern_step(sbx_sim *s, ac *c, want *w);
 void pattern_path(sbx_sim *s, ac *c, want *w);    /* on the way into it (NAV_PATH) */
@@ -732,7 +802,7 @@ double glide_ft(double dtg, double aim);          /* height above the field that
 int pattern_enter(sbx_sim *s, ac *c, const rwview *rv, int side, int leg); /* fly there and go on from it */
 void pattern_final_from(sbx_sim *s, ac *c, const rwview *rv);              /* established on final where it is */
 void pattern_climb_out(sbx_sim *s, ac *c);        /* airborne from the runway, or going around */
-enum { AROUND_TOLD, AROUND_NOT_LINED_UP, AROUND_TOO_HIGH, AROUND_TOO_FAST };
+enum { AROUND_TOLD, AROUND_NOT_LINED_UP, AROUND_TOO_HIGH, AROUND_TOO_FAST, AROUND_WIND };
 void pattern_go_around(sbx_sim *s, ac *c, int why); /* AROUND_*: the pilot says so, unless told to */
 void pattern_geometry(sbx_sim *s, ac *c);         /* where its legs are, from its type and pattern size */
 double pattern_alt(const sbx_sim *s, const ac *c);

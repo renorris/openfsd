@@ -324,15 +324,20 @@ int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared
 
 /* ---- the path of a leg: fmspath.c ----------------------------------------------------------- */
 
-typedef struct {             /* who flies it */
-    double kt;
-    double r;                /* feet: of its usual turn at that speed */
+typedef struct {             /* who flies it, and in which wind */
+    double kt;               /* true airspeed */
+    double r;                /* feet over the ground: of its usual turn at that speed; in a wind the widest, with all of that behind it */
     double hold_r;           /* ...of its turns in a hold */
     double roll;             /* feet it flies before a turn really begins */
     double alt_ft;
+    sbx_uv w;                /* 0: calm */
+    double pull;             /* ft/s2 across its way in such a turn; 0: all turns are to have the radius r */
 } fcond;
+double fcond_r(const fcond *k, double h, double deg);      /* the radius of a turn from course h on, deg to the right (< 0: left) */
+double fcond_way(const fcond *k, double hdg);              /* the course over the ground that a heading leads along */
 void fpath_leg(const fplan *p, size_t i, int how, double crs, const gpose *from, const fcond *k, fway *out);
-void fpath_hold(const fplan *p, size_t i, const gpose *from, const fcond *k, fway *out);     /* from its fix: once round and back */
+/* From its fix: once round and back. again: not for the first time, which is the entry. */
+void fpath_hold(const fplan *p, size_t i, const gpose *from, const fcond *k, int again, fway *out);
 void fpath_hold_end(const fplan *p, size_t i, const gpose *from, const fcond *k, fway *out); /* now back to its fix */
 int fpath_begins(const fplan *p, size_t i, sbx_pt at, double *crs); /* the course of leg i where it begins, if that is there: 0 or -1 */
 double fpath_hold_leg(const fleg *l, const fcond *k);      /* feet of its straight part */
@@ -345,6 +350,7 @@ double fway_len(const fway *w);
 /* Where a place is beside a piece: feet along it (of a turn: near `near`), feet right of it, and its course there. */
 double fseg_where(const fseg *g, sbx_pt at, double near, double *right, double *crs);
 int fterm_ends_at_fix(int term);                           /* such a leg does, when it has one */
+int fterm_heading(int term);                               /* a published heading, no course: it drifts there */
 int fleg_ends_at_fix(const fleg *l);
 int fleg_open(const fleg *l);                              /* FM, VM: the instructor ends it */
 #define FMS_VECTORS_S 180.0                                /* so long a departure waits there for a heading, then it goes on along its route */
@@ -355,10 +361,14 @@ int fleg_is_hold(const fleg *l);
 void fms_step(sbx_sim *s, ac *c, want *w);                 /* NAV_FMS */
 int fms_beside(const ac *c, size_t leg);                   /* an offset holds on that leg: not to a hold, not on an approach */
 void fms_watch(sbx_sim *s, ac *c);                         /* another ac.nav: has it met the line it waits for? */
+/* An approach that begins with a hold goes on after its entry. An entry that had no room for the course can come over the fix farther off
+ * it than this: then once more round, to be on the course before the approach goes down (AIM 5-4-9: the pilot may, and says so). */
+#define HOLD_OFF_DEG 30.0
 #define FMS_JOIN_DEG 95.0                                  /* the widest angle at which it turns onto a final */
 /* While it is to join a course (fms.join): 1, its heading leads it there, at *at (or NULL); 0, it will not join, but fly on. */
 int fms_will_join(const ac *c, gpose *at);
-fcond fms_cond(const ac *c, double kt);
+fcond fms_cond(const ac *c, double tas);                   /* where it is */
+fcond fms_cond_in(const ac *c, double tas, double alt, sbx_uv w);
 gpose fms_pose(const ac *c);
 double fms_ahead(const ac *c, size_t leg);                 /* feet along the plan to the end of that leg */
 double fms_to_runway(const ac *c);                         /* feet to the threshold its approach leads to; < 0: not known */

@@ -167,12 +167,14 @@ void state_clear(state *st)
     }
     for (i = 0; i < st->nw; i++)
         waitdef_drop(st->w[i].def);
+    wind_drop(st->wind);
     free(st->a);
     free(st->w);
     free(st->l);
     st->a = NULL;
     st->w = NULL;
     st->l = NULL;
+    st->wind = NULL;
     st->n = st->cap = st->nw = st->capw = st->nl = st->capl = 0;
 }
 
@@ -309,6 +311,9 @@ static void snap_free(sbx_sim *s, snap *p)
         s->past -= past_less(&l.line->by, line_bytes(l.line));
         line_drop(l.line);
     }
+    if (p->st.wind != NULL)
+        s->past -= past_less(&p->st.wind->by, sizeof(windbox));
+    wind_drop(p->st.wind);
     s->past -= p->bytes;
     free(p->mem);
     memset(p, 0, sizeof *p);
@@ -331,6 +336,8 @@ static int snap_make(sbx_sim *s, snap *p)
     p->mem = m;
     p->bytes = n;
     s->past += n;
+    if (st->wind != NULL)
+        s->past += past_more(&st->wind->by, sizeof(windbox));
     for (i = 0; i < 2u * st->n; i++) {
         way *w = i < st->n ? st->a[i].way : st->a[i - st->n].then;
         if (w != NULL)
@@ -394,6 +401,8 @@ static int snap_open(const snap *p, state *st)
         way_keep(o.a[i].then);
         fplan_keep(o.a[i].plan);
     }
+    if (o.wind != NULL)
+        o.wind->by.refs++;
     *st = o;
     return 0;
 }
@@ -452,6 +461,8 @@ sbx_sim *sbx_sim_new(const sbx_sim_config *cfg)
     s->utc_s = -1;
     sbx_apt_init(&s->apt);
     buf_init(&s->apt_text, SBX_FILE_MAX);
+    if (cfg->real_wind)
+        sbx_sim_wind_real(s);
     return s;
 }
 
@@ -467,6 +478,8 @@ void sbx_sim_free(sbx_sim *s)
     buf_free(&s->apt_text);
     law_forget(s);
     sbx_nav_drop(s->nav);
+    sbx_windgrid_drop(s->next[0]);
+    sbx_windgrid_drop(s->next[1]);
     free(s);
 }
 
@@ -871,13 +884,12 @@ int sim_surface_at(const sbx_sim *s, xy p, double within, int kind)
     return at;
 }
 
-void ac_place(sbx_sim *s, ac *c, sbx_pt pos, double alt_ft, double hdg_true, double kt)
+void ac_place(sbx_sim *s, ac *c, sbx_pt pos, double alt_ft, double course, double ias)
 {
     c->pub.pos = pos;
     c->p = sbx_to_xy(&s->g.pl, pos);
     c->pub.alt_ft = alt_ft;
-    c->pub.hdg = c->pub.track = sbx_norm360(hdg_true);
-    c->pub.gs_kt = kt;
+    air_begin(s, c, course, ias);
     c->pub.vs_fpm = 0.0;
     c->pub.bank = c->pub.pitch = c->pub.turn_dps = 0.0;
 }
@@ -1533,7 +1545,7 @@ static void write_config(sbx_sim *s, ac *c)
                        (st == SBX_ST_DOWNWIND && agl < 2200.0 && c->pub.vs_fpm < -100.0) || c->nav == NAV_SPOT;
     if (c->t->engine == 'H')
         c->pub.flaps = 0;
-    else if (st == SBX_ST_FINAL && c->pub.gs_kt < c->t->base_kt + 8.0)
+    else if (st == SBX_ST_FINAL && air_ias(c) < c->t->base_kt + 8.0)
         c->pub.flaps = agl < 1500.0 || c->t->weight == 'S' ? 100 : 60;
     else if (st == SBX_ST_BASE)
         c->pub.flaps = 50;
@@ -1557,6 +1569,8 @@ void ac_refresh(sbx_sim *s, ac *c)
         c->pub.alt_ft = sim_field(s);
         c->pub.vs_fpm = 0.0;
     }
+    c->pub.ias_kt = c->pub.on_ground ? c->pub.gs_kt : air_ias(c);
+    c->pub.track_dps = !c->pub.on_ground && air_blows(c) ? 2.0 * sbx_angle(c->pub.track, air_way(c)) / DT : c->pub.turn_dps;
     copy_str(c->pub.runway, sizeof c->pub.runway, c->rw_surf >= 0 ? rw_name(&s->g, c->rw_surf, c->rw_end) : "");
     if (!c->pub.on_ground && obey_lands_at(s, c)[0] != '\0') /* the one that it took off from is behind it */
         copy_str(c->pub.runway, sizeof c->pub.runway, obey_lands_at(s, c));

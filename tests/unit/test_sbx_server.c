@@ -6,6 +6,7 @@
  * FSD server beside it on loopback sockets, operators and students on both.
  * Time is the simulation's, so minutes pass in milliseconds; the FSD server and
  * the worker threads get their turns in between. */
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1040,6 +1041,16 @@ static int heard(ucl *t, int kind, const char *text)
         if (l[i]->cmd == 0 && l[i]->kind == kind && strstr(l[i]->text, text) != NULL)
             return 1;
     return 0;
+}
+
+static int count_notices(ucl *t, const char *text)
+{
+    const sbxc_line *l[SBXC_LINES];
+    size_t n = sbxc_lines(t->s, 0, l, SBXC_LINES), i;
+    int k = 0;
+    for (i = 0; i < n; i++)
+        k += l[i]->kind == V2_SBX_R_NOTICE && strstr(l[i]->text, text) != NULL;
+    return k;
 }
 
 /* Until so many sessions run: files come from the store on a worker's time. */
@@ -4680,6 +4691,166 @@ void suite_sbx_navserver(void)
     test_navdata_life();
 }
 
+/* ---- the wind --------------------------------------------------------------------------------- */
+
+static struct {
+    int rc;                  /* what the source of forecasts says */
+    int asked, reports;
+    int64_t first, last;     /* of these times */
+    const char *report;
+    fsd_metar_done done;  /* the answer to a request for a report is given later */
+    void *ud;
+    int later;
+} wx;
+
+static int wx_winds(void *ctx, int64_t valid, const sbx_windgrid **out)
+{
+    const unsigned have[SBX_WG_WHAT] = {(1u << SBX_WG_LEVELS) - 1u, (1u << SBX_WG_LEVELS) - 1u, 0};
+    sbx_windgrid *g;
+    unsigned l, i, j;
+    (void)ctx;
+    *out = NULL;
+    wx.asked++;
+    wx.first = wx.asked == 1 ? valid : wx.first;
+    wx.last = valid;
+    if (wx.rc <= 0 || (g = sbx_windgrid_new(valid)) == NULL)
+        return wx.rc;
+    for (l = 0; l < SBX_WG_LEVELS; l++)
+        for (i = 0; i < SBX_WG_LATS; i++)
+            for (j = 0; j < SBX_WG_LONS; j++)
+                sbx_windgrid_set(g, l, SBX_WG_U, i, j, 25.0); /* m/s, from the west: 48.6 kt */
+    T_EQ_INT(sbx_windgrid_finish(g, have), 0);
+    sbx_windgrid_set_made(g, 1799992800 - 2 * SBX_WIND_STEP_S);
+    *out = g;
+    return 1;
+}
+
+static void wx_metar(void *ctx, const char *station, fsd_metar_done done, void *ud)
+{
+    (void)ctx;
+    T_EQ_STR(station, "EIDW");
+    wx.reports++;
+    if (!wx.later) {
+        done(ud, wx.report);
+        return;
+    }
+    wx.done = done;
+    wx.ud = ud;
+}
+
+static int air_at(const sw *w, double alt, sbx_air_now *a)
+{
+    sbx_pt p;
+    p.lat = 53.42;
+    p.lon = -6.27;
+    return sbx_sim_wind_at(w->v->sbx->ss->sim, p, alt, a);
+}
+
+static void test_weather(void)
+{
+    sw *w = w_new(47);
+    ucl *ins;
+    const v2_sbx_session *s;
+    sbx_air_now a;
+    int k;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.winds = wx_winds;
+    w->cfg.metar = wx_metar;
+    memset(&wx, 0, sizeof wx);
+    wx.report = "EIDW 150800Z 28015G27KT 9999 FEW025 08/04 Q1011";
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I_TWR", V2_ROLE_ATC, 8, 1);
+    run(w, 3000);
+
+    T_CASE("sweatbox wind: nobody asks while there is no session");
+    T_EQ_INT(wx.asked + wx.reports, 0);
+
+    T_CASE("sweatbox wind: a new session has the real one, once it is there");
+    morning(w, ins);
+    run(w, 2500);
+    T_ASSERT(wx.asked >= 2 && wx.first == 1799992800 && wx.last == 1799992800 + SBX_WIND_STEP_S);
+    T_EQ_INT(wx.reports, 1);
+    T_ASSERT(air_at(w, 242.0, &a) && a.gust > 0.0);
+    wx.rc = 1;
+    run(w, 2500);
+    k = wx.asked;
+    T_ASSERT(air_at(w, 30000.0, &a) && fabs(a.w.u - 48.6) < 0.1 && fabs(a.w.v) < 0.1);
+    run(w, 5000);
+    T_EQ_INT(wx.asked, k); /* it has all it needs */
+    T_EQ_INT(cmd(w, ins, "wind"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "wind eidw"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox wind: every window hears all of it");
+    T_EQ_INT(cmd(w, ins, "wind fl300 280/90"), V2_SBX_R_OK);
+    run(w, 1500);
+    s = sbxc_current(ins->s);
+    T_ASSERT(s != NULL && s->wind_base == V2_SBX_WIND_REAL && s->wind_from == V2_SBX_WIND_REPORT && s->wind_lack == 0);
+    T_ASSERT(s != NULL && s->nwind == SBX_WIND_SHOWN && s->aloft[6].ft == 30000 && s->aloft[6].hand && s->aloft[6].kt == 90);
+    T_ASSERT(s != NULL && !s->aloft[5].hand && s->aloft[5].kt == 49);
+    T_ASSERT(s != NULL && s->report_min > 10 && s->report_min < 20 && s->forecast_min == 14 * 60 + s->report_min); /* of 18:00 and 08:00 */
+    T_EQ_INT(cmd(w, ins, "wind fl300 real"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox wind: reports again after ten minutes");
+    run(w, 9 * 60 * 1000);
+    T_EQ_INT(wx.reports, 1);
+    wx.later = 1;
+    run(w, 70 * 1000);
+    T_EQ_INT(wx.reports, 2);
+
+    T_CASE("sweatbox wind: a command that names nobody is not the last aircraft's");
+    T_EQ_INT(cmd(w, ins, "EIN123, info"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "wind 100/20"), V2_SBX_R_OK);
+    T_ASSERT(air_at(w, 242.0, &a) && fabs(hypot(a.w.u, a.w.v) - 20.0) < 0.1);
+    T_EQ_INT(cmd(w, ins, "EIN123, wind 100/30"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(sweatbox_refused_wind_callsign)) != NULL);
+    T_EQ_INT(cmd(w, ins, "EIN123, wind"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox wind: an answer for a session that is not there any more");
+    T_EQ_INT(cmd(w, ins, "close"), V2_SBX_R_OK);
+    run(w, 1000);
+    T_ASSERT(w->v->sbx->nss == 0 && wx.done != NULL);
+    if (wx.done != NULL)
+        wx.done(wx.ud, wx.report);
+    w_free(w);
+
+    T_CASE("sweatbox wind: none can be had, said once");
+    w = w_new(48);
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.winds = wx_winds;
+    memset(&wx, 0, sizeof wx);
+    wx.rc = -1;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I_TWR", V2_ROLE_ATC, 8, 1);
+    run(w, 1000);
+    morning(w, ins);
+    run(w, 5000);
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, T(sweatbox_notice_no_forecast)));
+    T_EQ_INT(count_notices(ins, T(sweatbox_notice_no_forecast)), 1);
+    T_ASSERT(!air_at(w, 30000.0, &a));
+    w_free(w);
+
+    T_CASE("sweatbox wind: a server without a source is calm, and says why when it is asked");
+    w = w_new(49);
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.metar = wx_metar;
+    memset(&wx, 0, sizeof wx);
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I_TWR", V2_ROLE_ATC, 8, 1);
+    run(w, 1000);
+    morning(w, ins);
+    run(w, 3000);
+    T_EQ_INT(wx.reports, 0);
+    T_EQ_INT(count_notices(ins, T(sweatbox_notice_no_forecast)), 0);
+    T_EQ_INT(cmd(w, ins, "wind"), V2_SBX_R_OK);
+    T_ASSERT(text_like(ans, T(sweatbox_answer_wind_no_weather)) != NULL);
+    T_EQ_INT(cmd(w, ins, "wind real"), V2_SBX_R_OK);
+    run(w, 1500);
+    s = sbxc_current(ins->s);
+    T_ASSERT(s != NULL && s->wind_base == V2_SBX_WIND_REAL && s->wind_lack == V2_SBX_WIND_NO_SOURCE && s->forecast_min == -1 && s->wind[0] == '\0');
+    T_EQ_INT(cmd(w, ins, "wind 270/15"), V2_SBX_R_OK);
+    w_free(w);
+}
+
 void suite_sbx_server(void)
 {
     test_virtual();
@@ -4699,6 +4870,7 @@ void suite_sbx_server(void)
     test_busy();
     test_hostile();
     test_library();
+    test_weather();
 }
 
 /* These wait for the clock most of their time: beside the others they cost none (Makefile, SUITES_SLOW). */

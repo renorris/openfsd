@@ -493,6 +493,8 @@ static void render_all(web *w, buf *out, int scrape)
     render_backup(w, &b);
     if (w->dep.metar_metrics)
         w->dep.metar_metrics(w->dep.metar_ctx, &b);
+    if (w->dep.winds_metrics)
+        w->dep.winds_metrics(w->dep.winds_ctx, &b);
     if (w->dep.cluster_metrics)
         w->dep.cluster_metrics(w->dep.cluster_ctx, &b);
     if (w->dep.roles_metrics)

@@ -357,11 +357,11 @@ static void settle(sbx_sim *s, ac *g)
     g->fms.level = fmin(g->fms.level, lo);
 }
 
-static void put_on(ac *g, const fms_line *o, size_t i, double x)
+static void put_on(sbx_sim *s, ac *g, const fms_line *o, size_t i, double x)
 {
     gpose q = on_piece(&o->v[i], x);
     g->pub.pos = q.p;
-    g->pub.hdg = q.h;
+    air_there(s, g, q.h);
 }
 
 /* Past the fixes in front of piece i. */
@@ -381,10 +381,10 @@ static double round_nm(const ac *g, const fms_line *o, size_t i)
     if (i + 1u >= o->n || q[0].r > 0.0 || q[1].r > 0.0)
         return 0.0;
     deg = fabs(sbx_angle(sbx_bearing(q[0].a, q[0].b), sbx_bearing(q[1].a, q[1].b)));
-    return deg <= 120.0 ? 0.0 : fms_cond(g, g->pub.gs_kt).r / NM_FT * (deg * RAD - sin(deg * RAD) + 0.41 * (1.0 - cos(deg * RAD)));
+    return deg <= 120.0 ? 0.0 : fms_cond(g, air_tas(g)).r / NM_FT * (deg * RAD - sin(deg * RAD) + 0.41 * (1.0 - cos(deg * RAD)));
 }
 
-/* How fast it flies where it is: as its plan says, and never faster than the law. */
+/* The speed that it reads where it is: as its plan says, and never faster than the law. */
 static double knots_here(sbx_sim *s, const ac *g) { return speed_limits(g, fmin(fms_knots(s, g, NULL), law_most(s, g))); }
 
 /* Flies g, which is not there yet, to x in long steps. */
@@ -399,7 +399,7 @@ static void fly_to(sbx_sim *s, ac *g, const fms_line *o, double x)
     if (!climbs)
         at = fmax(at, x - DOWN_NM);
     i = piece_at(o, at);
-    put_on(g, o, i, at);
+    put_on(s, g, o, i, at);
     past(g, o, i);
     f->filed = FFILED_UP;
     f->vnav = VNAV_VIA;
@@ -408,7 +408,8 @@ static void fly_to(sbx_sim *s, ac *g, const fms_line *o, double x)
     fms_down_in_time(s, g);
     if (!climbs)
         settle(s, g);
-    kt = g->pub.gs_kt = knots_here(s, g);
+    put_on(s, g, o, i, at); /* in the wind of that altitude */
+    air_speed(g, knots_here(s, g));
     while (at < x - 1e-6) {
         double vs, nm, secs, up;
         fms_down_in_time(s, g);
@@ -418,14 +419,15 @@ static void fly_to(sbx_sim *s, ac *g, const fms_line *o, double x)
         g->pub.vs_fpm = vs;
         secs = (more > 0.0 ? fmin(more, 1.0) : nm * o->v[i].longer) * NM_FT / fmax(ac_fps(g), 60.0);
         more = fmax(more - 1.0, 0.0);
-        kt = knots_here(s, g);
-        g->pub.gs_kt += clampd(kt - g->pub.gs_kt, -g->t->decel * secs, g->t->accel * secs);
+        kt = air_tas(g);
+        kt += clampd(air_true(g, knots_here(s, g)) - kt, -g->t->decel * secs, g->t->accel * secs);
+        air_set(g, kt, -1.0);
         up = f->goal - g->pub.alt_ft;
         g->pub.alt_ft += vs * up > 0.0 && fabs(vs) / 60.0 * secs > fabs(up) ? up : vs / 60.0 * secs; /* it levels off there */
         at += nm;
         while (i + 1u < o->n && at >= end_of(&o->v[i]) - 1e-6)
             more += round_nm(g, o, i++);
-        put_on(g, o, i, at);
+        put_on(s, g, o, i, at);
         past(g, o, i);
     }
     fms_down_in_time(s, g);
@@ -439,7 +441,7 @@ static int in_turn(const ac *c, const fms_line *o, size_t *i, double x, gpose *a
     size_t k = *i;
     const piece *a, *b;
     double left, deg, r, t, h, phi;
-    fcond q = fms_cond(c, c->pub.gs_kt);
+    fcond q = fms_cond(c, air_tas(c));
     if (end_of(&o->v[k]) - x > 0.5 * o->v[k].nm && k > 0)
         k--; /* the nearer end */
     if (k + 1u >= o->n)
@@ -468,7 +470,7 @@ static int in_turn(const ac *c, const fms_line *o, size_t *i, double x, gpose *a
         at->h = sbx_norm360(h + (deg > 0.0 ? phi : -phi));
         at->p = sbx_offset(mid, sbx_norm360(at->h - side), r);
     }
-    *bank = clampd(atan(ac_fps(c) * ac_fps(c) / (r * NM_FT) / G_FT) / RAD, 0.0, c->t->bank) * (deg > 0.0 ? 1.0 : -1.0);
+    *bank = clampd(atan(ac_fps(c) * ac_fps(c) / (r * NM_FT) / (G_FT * air_lean(c))) / RAD, 0.0, c->t->bank) * (deg > 0.0 ? 1.0 : -1.0);
     *over_ft = fmax(left, 0.0) * NM_FT;
     *i = k + 1u;
     return 0;
@@ -491,13 +493,13 @@ int fms_begin(sbx_sim *s, ac *c, const fms_line *o, double x, double alt, fms_an
     g.hold_kt = 0.0;
     if (alt >= 0.0) { /* that altitude, until somebody says otherwise */
         past(&g, o, i);
-        put_on(&g, o, i, x);
         g.pub.alt_ft = g.hold_alt = alt;
+        put_on(s, &g, o, i, x);
         g.pub.vs_fpm = 0.0;
         g.fms.unable = QUIET;
         fms_down_in_time(s, &g);
         fms_goal(s, &g);
-        g.pub.gs_kt = knots_here(s, &g);
+        air_speed(&g, knots_here(s, &g));
     } else
         fly_to(s, &g, o, x);
     at = on_piece(&o->v[i], x);
@@ -508,7 +510,7 @@ int fms_begin(sbx_sim *s, ac *c, const fms_line *o, double x, double alt, fms_an
     past(&g, o, i);
     c->fms = g.fms;
     c->fms.unable = 0;
-    ac_place(s, c, at.p, g.pub.alt_ft, at.h, g.pub.gs_kt);
+    ac_place(s, c, at.p, g.pub.alt_ft, at.h, air_ias(&g));
     c->pub.vs_fpm = g.pub.vs_fpm;
     if (g.hold_alt < g.pub.alt_ft - 50.0 && g.pub.vs_fpm > 0.0 && g.pub.vs_fpm < SMALL_FPM)
         c->pub.vs_fpm = 0.0; /* a little below its way down: it does not begin with a climb */
@@ -556,7 +558,7 @@ double fms_room(const sbx_sim *s, const ac *c, const fms_line *o, double x, doub
             if (to < -0.5 || to > z->nm + 0.5)
                 continue;
             on = on_piece(z, y);
-            if (sbx_dist_nm(on.p, q->pub.pos) > 2.0 || fabs(sbx_angle(on.h, q->pub.hdg)) > 60.0)
+            if (sbx_dist_nm(on.p, q->pub.pos) > 2.0 || fabs(sbx_angle(on.h, air_way(q))) > 60.0)
                 continue;
             if (fabs(y - x) < gap - 0.02)
                 b = fmax(b, x - (y - gap));

@@ -267,6 +267,8 @@ typedef struct {
     void (*tick)(void *ud);
 } v2srv_hooks;
 
+struct sbx_windgrid;             /* sweatbox/wind.h */
+
 typedef struct {
     const char *listen;          /* "host:port"; default "0.0.0.0:6810" */
     const char *join_host;       /* host named in the join link; NULL: the listen host, or this machine */
@@ -283,6 +285,11 @@ typedef struct {
     void *auth_ctx;
     fsd_metar_fn metar;          /* may be NULL */
     void *metar_ctx;
+    /* The winds aloft for the sweatbox (app/winds.h): the forecast for a time, Unix seconds, a multiple of six hours. 1: *out has a
+     * reference for the caller; 0: on its way, ask again; -1: it cannot be had now. Loop thread. NULL: sessions have no real wind,
+     * neither aloft nor from weather reports. */
+    int (*winds)(void *ctx, int64_t valid, const struct sbx_windgrid **out);
+    void *winds_ctx;
     const char *(*motd)(void *ctx);
     void *motd_ctx;
     /* One more SERVER_NOTICE line for administrators (rating 12) after the

@@ -337,7 +337,7 @@ static int put_at_fix(sbx_sim *s, ac *c, const sbx_acdef *d, trail *t, text_lang
     if (c->pub.cruise_ft > 0)
         up = fmax(fmin(up, c->pub.cruise_ft), field + 1500.0);
     up = alt >= 0.0 ? alt : up;
-    kt = clampd(d->have_speed ? d->speed_kt : c->t->cruise_kt, fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, up));
+    kt = clampd(d->have_speed ? d->speed_kt : c->t->cruise_kt, fmax(c->t->min_kt, 1.0), air_shown_at(c, sbx_type_max_kt(c->t, up), up));
     ac_place(s, c, at, up, h, kt);
     c->hold_alt = up;
     c->pub.st = SBX_ST_FLYING;
@@ -357,8 +357,8 @@ static int put_at_fix(sbx_sim *s, ac *c, const sbx_acdef *d, trail *t, text_lang
                 return -1;
             }
         } else if (fms_put(s, c, d->at_name, alt, &a) == 0 && d->at_nm > 0.0) { /* before it, on the way to it */
-            h = c->pub.hdg;
-            kt = c->pub.gs_kt;
+            h = air_way(c);
+            kt = air_ias(c);
             ac_place(s, c, sbx_offset(q.pos, h + 180.0, d->at_nm), c->pub.alt_ft, h, kt);
             (void)fms_direct(s, c, d->at_name, -1.0, &a);
         }
@@ -371,8 +371,8 @@ static int put_at_fix(sbx_sim *s, ac *c, const sbx_acdef *d, trail *t, text_lang
         const ac *o = taken_by(s, c);
         if (o == NULL)
             break;
-        h = c->pub.hdg;
-        kt = c->pub.gs_kt;
+        h = air_way(c);
+        kt = air_ias(c);
         ac_place(s, c, sbx_offset(c->pub.pos, h + 180.0, ROOM_NM), c->pub.alt_ft, h, kt);
         if (d->at_nm >= 0.0)
             (void)fms_direct(s, c, d->at_name, -1.0, &a);
@@ -382,7 +382,7 @@ static int put_at_fix(sbx_sim *s, ac *c, const sbx_acdef *d, trail *t, text_lang
         }
     }
     if (d->have_speed)
-        c->pub.gs_kt = clampd(d->speed_kt, fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, c->pub.alt_ft));
+        air_speed(c, clampd(d->speed_kt, fmax(c->t->min_kt, 1.0), air_shown(c, sbx_type_max_kt(c->t, c->pub.alt_ft))));
     return 0;
 }
 
@@ -500,8 +500,9 @@ static int def_in(sbx_sim *s, const sbx_acdef *d, trail *t, text_lang lang, char
             text_snprintf(err, cap, TL(lang, sweatbox_notice_too_low), cs, alt, field + 500.0);
             alt = field + 500.0;
         }
-        kt = clampd(kt, fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, alt));
+        kt = clampd(kt, fmax(c->t->min_kt, 1.0), air_shown_at(c, sbx_type_max_kt(c->t, alt), alt));
         ac_place(s, c, d->pos, alt, hdg, kt);
+        air_faces(c, hdg);
         c->hold_alt = alt;
         c->pub.st = SBX_ST_FLYING;
         fly_heading(c, hdg, 0);
@@ -514,18 +515,17 @@ static int def_in(sbx_sim *s, const sbx_acdef *d, trail *t, text_lang lang, char
         if (d->at == SBX_AT_FINAL && rw_find(&s->g, d->at_name, &rv) == 0) {
             /* exactly on the glide path, if it is near it */
             double dtg = rv.thr - rw_u(&rv, c->p), h = glide_ft(dtg, aim_ft(&rv, c->t));
-            c->pub.hdg = c->pub.track = rv.course;
-            if (!d->have_speed)
-                c->pub.gs_kt = clampd(final_speed(c, dtg / NM_FT), fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, alt));
+            air_begin(s, c, rv.course, d->have_speed ? kt : clampd(final_speed(c, dtg / NM_FT), fmax(c->t->min_kt, 1.0), air_shown_at(c, sbx_type_max_kt(c->t, alt), alt)));
             if (fabs(field + h - alt) < 150.0) {
                 c->pub.alt_ft = field + h;
-                c->pub.vs_fpm = -ac_fps(c) * 60.0 * tan(3.0 * RAD);
+                c->pub.vs_fpm = fmax(-ac_fps(c) * 60.0 * tan(3.0 * RAD), -c->t->descend_fpm);
             }
             pattern_final_from(s, c, &rv);
         }
     }
     fms_destination(c);
-    c->pub.gs_kt = fmin(c->pub.gs_kt, law_most(s, c));
+    if (air_ias(c) > law_most(s, c))
+        air_speed(c, law_most(s, c));
     ac_refresh(s, c);
     if (s->looks < 0 && s->depth == 0) /* of a scenario: it comes all the same */
         text_snprintf(err, cap, TL(lang, sweatbox_notice_route_too_much), cs);
@@ -931,7 +931,7 @@ static int one_on_route(sbx_sim *s, const asked *w, const char *route, int k, tr
             settle_arrival(s, *id, "", 1, err, cap);
         a.err[0] = a.note[0] = a.joins[0] = '\0';
         if (w->kt > 0.0)
-            (void)fms_speed(s, c, FSPD_EXACT, c->pub.gs_kt, NULL, 0.0, &a);
+            (void)fms_speed(s, c, FSPD_EXACT, air_ias(c), NULL, 0.0, &a);
         ac_refresh(s, c);
         rc = too_much(s, *id, lang, err, cap);
     }
@@ -1990,7 +1990,7 @@ int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out)
         d.mode = c->pub.xpdr == SBX_XPDR_STANDBY ? 'S' : 'N';
         d.pos = c->pub.pos;
         d.alt_ft = floor(c->pub.alt_ft + 0.5);
-        d.speed_kt = floor(c->pub.gs_kt + 0.5);
+        d.speed_kt = floor(air_ias(c) + 0.5);
         d.heading = floor(to_mag(s, c->pub.hdg) + 0.5);
         if (d.heading < 1.0 || d.heading > 360.0)
             d.heading = 360.0;

@@ -12,6 +12,7 @@
 
 typedef struct {
     double nm, alt, kt;      /* how near it came to the fix of the leg, on it or on the next one, and how it was there */
+    double wind;             /* what it felt there, knots */
     double line;             /* the most miles beside its line, once it was on it */
     double arc;              /* and from the circle of an arc */
     double turn;             /* degrees between its heading at the end and the next leg */
@@ -32,6 +33,7 @@ typedef struct {
 
 /* XXDB with its navigation data, from a file, so that a saved session has the same airport. */
 sbx_sim *fly_world(void);
+extern void (*fly_weather)(sbx_sim *s); /* gives every new world its wind; NULL: calm */
 /* A fix or navaid of that world. It has to be there. */
 sbx_nav_pt fly_pt(const sbx_sim *s, const char *id);
 /* An aircraft in the air, on a heading (true), at a place. */
@@ -51,6 +53,8 @@ void flown_end(flown *f);    /* drops the plan */
 enum { FLY_TIME = 0, FLY_LANDED, FLY_LEFT /* it is on a heading */, FLY_HOLDS /* the second time round */, FLY_WAITS /* for vectors */, FLY_GONE };
 int flown_until(flown *f, double secs, int hold_ends); /* what ended it: FLY_*. hold_ends: FLY_HOLDS counts */
 int flown_leg_over(flown *f, int leg, double secs);    /* until it has flown that leg: 1, or 0 */
+/* Every departure, arrival and approach of that world, to the touchdown, in that weather (test_sbx_fmsfly.c). */
+void fly_published(void);
 /* Checks every leg that was flown against what is published for it. */
 void flown_judge(const flown *f, const char *what);
 

@@ -379,6 +379,13 @@ the airport's code. off: no weather reports. Needs curl. See
 docs/operations.md. Default: the US National Weather
 Service. Env: OPENFSD_METAR_URL"""
 
+# {date}, {hour} and {step} (with two braces here) are what stands in the address; they stay.
+winds_url = """
+Where the winds aloft for the sweatbox come from: an address
+with {{date}}, {{hour}} and {{step}} in it. off: no real wind in
+the sweatbox. Needs curl. See docs/operations.md. Default:
+NOAA's GFS forecast. Env: OPENFSD_WINDS_URL"""
+
 # "--role all" is an option.
 demo_pilots = """
 Demo traffic: aircraft that the server flies. Everybody
@@ -733,6 +740,9 @@ role_needs_v2 = "--role {role} needs --v2-listen turned on"
 
 # {why}: a text of [server.metar.log]. {example}: an address that works.
 bad_metar_url = "--metar-url: {why}; write an address such as {example}, or off for no weather reports"
+
+# {why}: a text of [server.winds.log] or [server.metar.log]. {example}: an address that works.
+bad_winds_url = "--winds-url: {why}; write an address such as {example}, or off for no real wind in the sweatbox"
 bad_overload_shed = "--overload-shed: \"{value}\" is not on or off"
 bad_flight_plan_relink = "--flight-plan-relink: \"{value}\" is not a time such as 90m, 24h or 2d, and at least 1m"
 bad_fsd_idle_timeout = "--fsd-idle-timeout: \"{value}\" is not a time from 30s to 1d, such as 5m"
@@ -1132,6 +1142,43 @@ url_password = "it must not have a user name or password in it"
 metric_source_up = "0 while weather reports cannot be fetched: curl is missing or the last fetches failed."
 metric_fetches = "Weather reports the server asked the source for."
 metric_requests = "Clients' requests for weather reports that were answered."
+
+# The forecast of the winds aloft for the sweatbox (src/app/winds.c). It is fetched from an address on the internet, by the program
+# curl, while a sweatbox session has real wind.
+[server.winds.log]
+
+# {host}: "noaa-gfs-bdp-pds.s3.amazonaws.com".
+source = "winds: the winds aloft for the sweatbox come from {host:.*s}"
+
+# {time}: for which time the forecast is, in UTC: "20261229T120000Z".
+fetched = "winds: fetched the winds aloft for {time} ({size:lu} KiB)"
+
+# {why}: a text below, or one of [server.metar.log].
+failing = """
+winds: the winds aloft cannot be fetched ({why}), so there may be no real wind aloft in the sweatbox; trying again, with \
+longer and longer pauses"""
+source_works = "winds: the winds aloft can be fetched again"
+
+why_no_curl = "the program curl was not found; install curl, or set OPENFSD_WINDS_URL=off"
+why_not_there = "the source has no forecast for this time"
+why_no_index = "the file's list of contents (.idx) has no winds in it"
+
+# GRIB is the file format of weather forecasts.
+why_not_grib = "the file is not a GRIB file"
+why_damaged = "the file is damaged"
+why_packing = "the file is packed in a way that openfsd cannot read"
+why_region = "the file is not for the whole world on a grid of latitude and longitude"
+why_no_wind = "the file has no winds in it"
+why_time = "the file is for another time"
+
+# What is wrong with the address given for it: goes into bad_winds_url of [server.log].
+url_words = "it must have {{date}}, {{hour}} and {{step}} in it"
+url_words_in_host = "{{date}}, {{hour}} and {{step}} must come after the host name"
+
+# What the metrics are (/metrics, docs/operations.md): in the monitoring program, beside the metric's name.
+metric_source_up = "0 while the winds aloft for the sweatbox cannot be fetched: curl is missing or the last fetch failed."
+metric_forecasts = "Forecasts of the winds aloft: fetched, read again from the disk, or failed."
+metric_bytes = "Bytes of forecasts of the winds aloft that were fetched."
 
 # Why the server is not ready (src/ops/health.c): in /readyz, on the website's status page, in openfsdctl.
 # openfsdctl looks for the beginnings of these, and docs/runbook.md names them: they keep their words.
@@ -2251,6 +2298,9 @@ at = "{altitude:d} ft, heading {heading:03d}, {speed:d} kt"
 # {rate}: feet a minute.
 climbing = "{altitude:d} ft, heading {heading:03d}, {speed:d} kt, climbing {rate:d} ft/min"
 descending = "{altitude:d} ft, heading {heading:03d}, {speed:d} kt, descending {rate:d} ft/min"
+# In the air, when they matter. Its indicated airspeed; and the wind where it is, {wind}: "280/45", from 280 degrees at 45 kt.
+airspeed = "Airspeed {speed:d} kt"
+wind = "Wind {wind}"
 # What the instructor told it to fly, which it may not do yet.
 told_heading = "Told heading {heading:d}"
 told_altitude = "Told {altitude:d} ft"
@@ -3860,6 +3910,10 @@ back = "Go back in time, at most 900 seconds, and pause there."
 # max 120
 skip = "Go forward in time at once, at most 1800 seconds."
 
+# AIRPORT, ALTITUDE, DIRECTION and KNOTS are parameters of the command, "real" and "none" words to type.
+# max 120
+wind = "The wind: real weather, none, or your own, everywhere, at one airport or at an altitude. Alone: what it is now."
+
 # "spacing on" does this, "spacing off" ends it.
 # max 120
 spacing = "On: aircraft on the ground wait behind others by themselves."
@@ -4246,6 +4300,23 @@ exit_too_late = "It cannot slow down in time for taxiway {taxiway}."
 # {command}: taxispeed or tspd. "normal" is a word to type.
 taxi_speed = "A taxi speed is {least:d} to {most:d} kt or normal, for example: {command} 15"
 
+# wind. All words are to be typed.
+wind = "Write the wind as direction and speed, for example: wind 270/15g25, wind fl300 280/90, wind real or wind none"
+# wind 270/15. {most}: 99 on the ground, 250 for an altitude. The gusts are the "g25" of 270/15g25.
+wind_numbers = "A wind is from 0 to 360 degrees, 0 to {most:d} kt, and gusts are faster than the wind. For example: wind 270/15g25"
+# A wind was given to one aircraft
+wind_callsign = "The wind is the same for all aircraft. Write it without a callsign, for example: wind 270/15"
+# wind EIDW 270/15. {airport}: EIDW
+wind_airport = "This session has no airport {airport}."
+# {most}: 48
+wind_airports = "At most {most:d} airports can have a wind of their own. Give one back first, for example: wind EIDW real"
+# wind fl300 off. {altitude}: FL300, 3000 ft
+wind_no_level = "You have set no wind at {altitude}."
+# wind fl300 real, or wind EIDW real, after wind none
+wind_is_off = "The real wind is off in this session. To have it again, type: wind real"
+# {most}: 12
+wind_levels = "At most {most:d} altitudes can have a wind of their own. Take one away first, for example: wind fl300 off"
+
 # {command}: sq
 squawk = "A squawk code has four digits from 0 to 7, for example: {command} 3401"
 # say, without a text
@@ -4393,6 +4464,30 @@ went_on = { one = "Went forward {seconds:d} second.", other = "Went forward {sec
 # {command}: spacing, autodel or reports
 is_on = "{command} is on."
 is_off = "{command} is off."
+# wind: what blows now. {airport}: EIDW. {wind}: 270/15 (from 270 degrees at 15 kt), 270/15G25 (with gusts of 25 kt), VRB/3 (from no
+# direction in particular) or 0 kt. Directions are magnetic.
+wind_by_hand = "Wind at {airport}: {wind}, as you have set it."
+wind_report = "Wind at {airport}: {wind}, from its weather report."
+wind_estimate = "Wind at {airport}: {wind}, estimated from the forecast, because there is no weather report."
+wind_calm = "Wind at {airport}: calm, because the wind is off. For the real wind, type: wind real"
+wind_no_weather = "Wind at {airport}: calm, because this server does not get real weather."
+wind_not_yet = "Wind at {airport}: calm until there is a weather report or a forecast."
+wind_lost = "Wind at {airport}: calm, because the server cannot get the weather at the moment. It tries again."
+# {time}: 14:30. {winds}: a list: 3000 ft 260/22, 6000 ft 270/31, FL240 280/75
+wind_aloft = "Forecast above {airport} for {time} UTC: {winds}."
+wind_aloft_by_hand = "Above the ground, as you have set it: {winds}."
+# After one of the lines above: only the wind at the airport is known, or what was set by hand.
+wind_aloft_calm = "There is no wind forecast. Where you have set no wind, it is calm above the ground."
+# wind, for one aircraft: where it is. {altitude}: 3000 ft or FL340
+wind_aircraft = "Wind at {altitude}: {wind}. Temperature: {celsius:d} °C."
+# wind EIDW. {runway}: 28L, of all runways there the one that the wind suits best. {head}, {across}: knots
+wind_runway = "The best runway in this wind: {runway}. Headwind {head:d} kt, no crosswind."
+wind_runway_left = "The best runway in this wind: {runway}. Headwind {head:d} kt, crosswind {across:d} kt from the left."
+wind_runway_right = "The best runway in this wind: {runway}. Headwind {head:d} kt, crosswind {across:d} kt from the right."
+wind_real = "The session has real weather from now on."
+# The same on a server that gets no weather from the internet.
+wind_no_source = "There is no wind now, because this server does not get real weather. Set one yourself, for example: wind 270/15"
+wind_none = "There is no wind any more."
 # taxispeed: the fastest that aircraft taxi in this session
 taxi_speed = "Aircraft taxi at {knots:d} kt at most."
 taxi_speed_normal = "Aircraft taxi at their usual speeds."
@@ -4942,10 +5037,11 @@ on_the_ground = "On the ground."
 # The end of "dct". {heading}: magnetic, 090
 passed_point = "Passed the point, flying heading {heading:03.0f}."
 midfield = "Midfield downwind, runway {runway}."
-# Why it does not land: not in line with the runway, too high above it, too fast
+# Why it does not land: not in line with the runway, too high above it, too fast, too much wind from the side or from behind
 around_not_lined_up = "Going around, not lined up."
 around_too_high = "Going around, too high."
 around_too_fast = "Going around, too fast."
+around_wind = "Going around, too much wind."
 
 
 # Flying by navigation data. Why an aircraft cannot do what the instructor asked, or what is different from what was asked. A "fix" is a
@@ -5313,6 +5409,8 @@ only = "Passed {fix}. There is no instruction for the way from there. Flying hea
 holding = "Holding at {fix}."
 # It holds at the place where it was told to, which has no name.
 holding_here = "Holding here."
+# Its approach begins with a hold. It came over the fix at a large angle to the course, and needs another round to be on it.
+once_more = "One more round in the hold at {fix}, to line up for the approach."
 # {approach}: ILS 28L, RNAV Z 28L
 established = "Established on the approach {approach}."
 localizer = "Established on the localizer of runway {runway}."
@@ -5371,6 +5469,8 @@ too_low = "{callsign}: {feet:.0f} ft is too low to fly, so it starts at {instead
 no_memory = "{callsign}: some of its first commands were lost."
 # After going back in time: an aircraft that was there then
 not_back = "{callsign} does not come back: somebody else has its callsign now."
+# The session has real weather, but the server cannot get the forecast of the winds. Said once.
+no_forecast = "There is no wind forecast at the moment. Until there is one, the only wind is that of weather reports."
 # After loading a saved session
 left_out = "{callsign} was left out: somebody else has its callsign."
 
@@ -7635,6 +7735,8 @@ plan_long = "The route is too long. Leave out some of its fixes."
 plan_same = "Change something in the flight plan first."
 # The form for new aircraft: a red text under the route says what is wrong.
 add_wrong = "This cannot be added yet. The red text says why."
+# The wind: a field with a yellow edge has a number that cannot be.
+wind = "The field with the yellow edge is wrong. A direction is 0 to 360, and gusts are faster than the wind."
 
 # The tab Control: the bar at the top and the command line at the bottom.
 [gui.sweatbox.control]
@@ -7680,6 +7782,32 @@ way_holds = "Route: {feet:d} ft, holds short of {names}."
 
 # Beside the reason why a command was refused: a button that puts it back in the field.
 edit_again = "Edit again"
+
+# The wind of the session: a button in the row at the top says how it blows on the ground, "270/15G25". Under it hangs a small panel
+# with a row for the ground and one for each altitude. In a row are three fields, about 8 letters wide, whose names stand above them.
+[gui.sweatbox.wind]
+
+# On that button in place of "270/15".
+calm = "Calm"
+# The first row, about 9 letters; the others have altitudes, "3000 ft" and "FL300".
+ground = "Ground"
+feet = "{feet:d} ft"
+# Where it blows from in degrees, how fast in knots, how fast its gusts are.
+from = "From"
+speed = "kt"
+gusts = "Gusts"
+# Buttons in a row, each about 12 letters: what was typed holds from now on; everything is as it is outside again; it is calm.
+set = "Set"
+real = "Real wind"
+none = "No wind"
+# Below them, small. {forecast}: "7", {report}: "20". The report is the airport's weather report.
+ages = "Forecast: {forecast:d} h old. Weather report: {report:d} min old."
+only_forecast = "Forecast: {forecast:d} h old. No weather report."
+# There, when there is no real wind and why.
+coming = "The forecast is not here yet."
+lost = "The server cannot get the weather at the moment."
+no_source = "This server does not get real weather."
+off = "The wind is off. It is calm where you set nothing."
 
 # The small menus of the row at the top and of the list.
 [gui.sweatbox.menu]
@@ -8120,6 +8248,9 @@ code_ident = "{code} id"
 heading = "HDG"
 altitude = "ALT"
 speed = "SPD"
+# Small, beside HDG and SPD, when they differ: the direction it moves in over the ground (its track), and its ground speed. {track}: 262
+track = "TRK {track:03d}"
+ground = "GS {speed:d}"
 
 # Buttons below one of these numbers while it is changed, up to four in a row: about 40 letters together. Turn left or right to the
 # heading that was typed; keep the heading; back to its flight plan.
@@ -13844,6 +13975,11 @@ metar_url_label = "Source of weather reports"
 metar_url_help = "Where the server gets the weather reports (METAR) for pilots and controllers: a web address with {{station}} in the place of the airport's code. off: there are no weather reports."
 metar_url_default = "US National Weather Service"
 
+# {date}, {hour} and {step} (with two braces here) are what stands in the address; they stay.
+winds_url_label = "Source of the winds aloft"
+winds_url_help = "Where the server gets the real winds aloft for the sweatbox: a web address with {{date}}, {{hour}} and {{step}} in it. off: there is no real wind in the sweatbox."
+winds_url_default = "NOAA's GFS forecast"
+
 demo_pilots_label = "Demo traffic"
 demo_pilots_help = "Simulated aircraft that the server flies, so that you can see it working. Everybody online sees them. 0: none."
 
@@ -14093,6 +14229,7 @@ latlon = "a latitude from -80 to 80, a comma and a longitude from -180 to 180, s
 
 # Where weather reports come from. off and {station} are typed as they are, with the braces.
 metar = "off, or a web address with {{station}} in it once, after the host name, such as https://example.org/metar/{{station}}"
+winds = "off, or a web address with {{date}}, {{hour}} and {{step}} in it, after the host name, such as https://example.org/gfs.{{date}}/{{hour}}/f{{step}}"
 
 # default, off and the example are typed. NM: nautical miles. ms: milliseconds.
 tiers = "default, off, or up to 8 pairs of a distance (NM) and a time (ms), each longer than the one before and * as the last distance, such as 5:400,15:1200,*:2400"

@@ -916,7 +916,7 @@ int obey_turn(call *k, double hdg, int dir)
     }
     if (c->pub.st == SBX_ST_DEPARTING && agl(k) < 400.0) {
         if (c->nav == NAV_FMS)
-            fly_heading(c, c->pub.hdg, 0);
+            fly_heading(c, air_way(c), 0);
         c->dep_hdg = hdg; /* turns once it is high enough */
         c->dep_turn = dir;
         return 0;
@@ -981,7 +981,7 @@ int obey_altitude(call *k, double alt)
     }
     up = alt > c->pub.alt_ft + 50.0;
     if (up && (on_final(c) || fms_on_glide(k->s, c))) {
-        double hdg = c->pub.hdg;
+        double hdg = air_dir(c);
         rwview rv;
         if (ground_rolling_view(k->s, c, &rv) == 0)
             hdg = rv.course;
@@ -1028,7 +1028,7 @@ static int do_spd(call *k)
     next_word(k->args, w, sizeof w);
     if (word_num(w, 0.0, 2000.0, &kt) != 0)
         return NO_EXAMPLE(k, sweatbox_refused_speed);
-    can = clampd(kt, fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, c->pub.alt_ft));
+    can = clampd(kt, fmax(c->t->min_kt, 1.0), air_shown(c, sbx_type_max_kt(c->t, c->pub.alt_ft)));
     if (fabs(can - kt) > 1.0)
         tell(k, TL(lang(k), sweatbox_answer_speed), kt, can);
     c->hold_kt = can;
@@ -1240,7 +1240,7 @@ static int make_traffic(call *k, int side)
     else if (on_final(c) || (c->nav == NAV_LEG && c->leg == SBX_ST_UPWIND))
         ok = 1;
     else if (c->pub.st == SBX_ST_DEPARTING && c->nav == NAV_HEADING && ground_rolling_view(k->s, c, &rv) == 0 &&
-             fabs(sbx_angle(c->pub.hdg, rv.course)) < 10.0 && fabs(rw_w(&rv, c->p)) < 1500.0) {
+             fabs(sbx_angle(air_way(c), rv.course)) < 10.0 && fabs(rw_w(&rv, c->p)) < 1500.0) {
         /* just taken off */
         c->pub.traffic = side;
         c->dep_hdg = -1.0;
@@ -1743,7 +1743,7 @@ static int pilot_answers(call *k, const char *text, uint32_t khz)
     else if (i == 1)
         text_snprintf(z, sizeof z, TL(l, sweatbox_pilot_heading), hdg == 0 ? 360 : hdg);
     else if (i < 4)
-        text_snprintf(z, sizeof z, TL(l, sweatbox_pilot_speed), (int)floor(c->pub.gs_kt + 0.5));
+        text_snprintf(z, sizeof z, TL(l, sweatbox_pilot_speed), (int)floor(air_ias(c) + 0.5));
     else if (!c->pub.on_ground && lands_at(k->s, c)[0] != '\0')
         text_snprintf(z, sizeof z, TL(l, sweatbox_pilot_to_land), lands_at(k->s, c));
     else if (c->pub.arr[0] != '\0')
@@ -2101,7 +2101,7 @@ static int do_fhn(call *k)
         return NO_EXAMPLE(k, sweatbox_refused_heading);
     break_off(k);
     c->dep_hdg = -1.0;
-    c->pub.hdg = c->pub.track = hdg;
+    air_faces(c, hdg);
     c->pub.bank = c->pub.turn_dps = 0.0;
     c->pub.jumps++;
     fly_heading(c, hdg, 0);
@@ -2116,7 +2116,7 @@ static int do_sln(call *k)
         return no_now(k, TR(sweatbox_refused_not_airborne));
     if (do_spd(k) != 0)
         return -1;
-    c->pub.gs_kt = fmin(c->hold_kt, law_most(k->s, c));
+    air_speed(c, fmin(c->hold_kt, law_most(k->s, c)));
     c->pub.jumps++;
     return 0;
 }
@@ -2141,6 +2141,8 @@ static int do_moveto(call *k)
     c->pub.jumps++;
     c->p = to;
     c->pub.pos = sbx_from_xy(&k->s->g.pl, to);
+    if (!c->pub.on_ground)
+        air_there(k->s, c, air_way(c));
     if (c->pub.on_ground) {
         ground_no_way(c);
         c->pub.gs_kt = 0.0;

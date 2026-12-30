@@ -193,6 +193,9 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_metar_source_up` | gauge | 0 while [weather reports](#weather-reports) cannot be fetched: `curl` is missing or the last fetches failed |
 | `openfsd_metar_fetches_total{result="ok"\|"unknown"\|"failed"}` | counter | reports asked of the source: got one, it has none for that station, no usable answer |
 | `openfsd_metar_requests_total{result="report"\|"none"}` | counter | clients' weather requests answered, from memory or after a fetch |
+| `openfsd_winds_source_up` | gauge | 0 while the [winds aloft](#winds-aloft) for the sweatbox cannot be fetched: `curl` is missing or the last fetch failed |
+| `openfsd_winds_forecasts_total{result="fetched"\|"disk"\|"failed"}` | counter | forecasts of the winds aloft: fetched, read again from the disk, not to be had |
+| `openfsd_winds_bytes_total` | counter | bytes of forecasts fetched |
 | `openfsd_http_connections` | gauge | HTTP connections open |
 | `openfsd_http_connections_accepted_total` | counter | HTTP connections accepted |
 | `openfsd_http_requests_total{code}` | counter | HTTP responses by status code |
@@ -260,6 +263,7 @@ empty otherwise:
 | `openfsd_sweatbox_*` | an all-in-one server with the v2 listener on (`--sweatbox off` included: then `openfsd_sweatbox_on` is 0) |
 | `openfsd_backup*` | `--backup-dir` (SQLite store or cluster member) |
 | `openfsd_metar_*` | weather reports (on by default; absent with `--metar-url off` and on a core or relay) |
+| `openfsd_winds_*` | an all-in-one server whose sweatbox can be switched on (absent with `--winds-url off` or `--sweatbox off`) |
 | `openfsd_cluster_*` | cluster mode (`--cluster-id` ...) |
 | `openfsd_cluster_replication_lag`, `openfsd_cluster_member_last_ack_seconds` | the member that is leader at the time |
 
@@ -449,6 +453,39 @@ What the source sees and how often it is asked:
 `curl` runs without a shell and gets none of the server's sockets, files or (except on Windows)
 environment, apart from the proxy and certificate variables `http_proxy`, `https_proxy`,
 `all_proxy`, `no_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE`.
+
+## Winds aloft
+
+The [sweatbox](sweatbox.md#wind) has the real wind: near the ground that of the weather reports above, and higher up a
+forecast for the whole world. It comes from [NOAA's GFS model](https://registry.opendata.aws/noaa-gfs-bdp-pds/), which is in the public
+domain and needs no account. Only an all-in-one server fetches it, only while a sweatbox session with real wind is open and somebody is
+in it, and in a cluster each server fetches for its own sessions.
+
+`--winds-url` (`OPENFSD_WINDS_URL`) names another source with the same files, or `off`: then sessions have no real wind, and their
+weather reports are not asked for either. `{date}`, `{hour}` and `{step}` stand for the day and the hour (UTC) at which the forecast was begun,
+and for how many hours later it is:
+
+```sh
+OPENFSD_WINDS_URL=https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{date}/{hour}/atmos/gfs.t{hour}z.pgrb2.1p00.f{step}   # the default
+OPENFSD_WINDS_URL=https://storage.googleapis.com/global-forecast-system/gfs.{date}/{hour}/atmos/gfs.t{hour}z.pgrb2.1p00.f{step}
+OPENFSD_WINDS_URL=https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod/gfs.{date}/{hour}/atmos/gfs.t{hour}z.pgrb2.1p00.f{step}
+OPENFSD_WINDS_URL=off
+```
+
+A source has to give parts of a file (HTTP ranges), and beside each file its list of contents, with `.idx` after the name. The file is
+GRIB2 for the whole earth, packed simply or in groups (templates 5.0, 5.2 and 5.3), with a grid of a quarter of a degree at the finest.
+
+- There is one forecast for each 6 hours (00, 06, 12 and 18 UTC), fetched about 6 hours before it is needed: the winds and
+  temperatures at ten altitudes, 2 MB. The first session fetches two.
+- A forecast is the one that was begun 12 hours before its time, or 18 or 24 hours if that is not there.
+- What was fetched is kept in the directory `winds` beside the database (in the cluster directory of a cluster's server, in the working
+  directory with PostgreSQL) and is there after a restart. Files more than two days old are deleted. You can delete all of it at any time.
+- One fetch at a time, at most 32 MB, and 2 minutes for each request. After a failure the server leaves the source alone for 10
+  minutes, then twice as long each time, up to an hour. The log says when this begins and when it is over;
+  `openfsd_winds_source_up` is 0 in between.
+- The source sees the address, the user agent of `curl`, and nothing about the server or its users.
+- Without `curl` or without the internet, sessions have only the wind that instructors set. They are told so once, and the window and the
+  command `wind` say why it is calm. So they do with `off`.
 
 ## Backups
 

@@ -486,7 +486,7 @@ static void cannot_cross(void)
         double t = 0.0, alt;
         DOES(fms_route(s, c, "XDB OSTIM", NULL, "YYLO", &said));
         DOES(fms_put(s, c, NULL, -1, &said));
-        ac_place(s, c, sbx_offset(fly_pt(s, "XDB").pos, 290, T[i].nm), 30000, 110, 430);
+        ac_place(s, c, sbx_offset(fly_pt(s, "XDB").pos, 290, T[i].nm), 30000, 110, air_shown_at(c, 430, 30000));
         c->hold_alt = 30000;
         DOES(fms_direct(s, c, "XDB", -1, &said));
         DOES(fms_cross(s, c, "XDB", 0, SBX_ALT_AT, 7000, SBX_SPD_MOST, 220, &said));
@@ -562,7 +562,7 @@ static void joined(const ac *c, const char *what, int from, const char *joins, c
     }
     if (first < 0)
         return;
-    back = 2.0 * sbx_dist_nm(c->pub.pos, p->v[first].fix.pos) + 2.0 * PI * fms_cond(c, c->pub.gs_kt).r / NM_FT;
+    back = 2.0 * sbx_dist_nm(c->pub.pos, p->v[first].fix.pos) + 2.0 * PI * fms_cond(c, air_tas(c)).r / NM_FT;
     if (out > back + 2.0)
         t_fail(__FILE__, __LINE__, "%s: leaves out %.0f NM from %s on, %.0f NM there and back", what, out, p->v[first].fix.id, back);
 }
@@ -685,7 +685,7 @@ static void rejoin(sbx_sim *s, ac *c, const char *what)
     DOES(fms_rejoin(s, c, NULL, &said));
     joined(c, what, from, said.joins, would);
     if (!on || c->fms.leg != from) /* else it was on its way there */
-        rule(what, c->plan, from, c->fms.leg, c->pub.pos, hdg, fms_cond(c, c->pub.gs_kt).r);
+        rule(what, c->plan, from, c->fms.leg, c->pub.pos, hdg, fms_cond(c, air_tas(c)).r);
 }
 
 /* The same for n places in front of the plan, which was `p` before that: from the last one, as it arrives there. */
@@ -700,7 +700,7 @@ static void direct_then(const char *what, const ac *c, const fplan *p, int from,
     if (n > 1)
         was = c->plan->v[k - 2u].fix.pos;
     if (sbx_dist_nm(was, at) > 1.0)
-        rule(what, p, from, (int)(k - n), at, sbx_bearing(was, at), fms_cond(c, c->pub.gs_kt).r);
+        rule(what, p, from, (int)(k - n), at, sbx_bearing(was, at), fms_cond(c, air_tas(c)).r);
 }
 
 /* An arrival that comes back beside itself: sent to a place there, it goes on where it is then, and not once more from the start. */
@@ -814,7 +814,7 @@ static void from_anywhere(void)
             double hdg = course_of(c);
             snprintf(what, sizeof what, "seed %u, %s, rejoin", (unsigned)seed, ROUTE[r]);
             if (fms_rejoin(s, c, NULL, &said) == 0 && c->fms.leg >= from) {
-                rule(what, c->plan, from, c->fms.leg, was, hdg, fms_cond(c, c->pub.gs_kt).r);
+                rule(what, c->plan, from, c->fms.leg, was, hdg, fms_cond(c, air_tas(c)).r);
                 joins++;
             }
         } else {
@@ -1284,7 +1284,7 @@ static void new_route(void)
     int from;
     DOES(fms_route(s, c, "SOKRA UX14 LUMIX CAV BANOR PELIX", NULL, "YYLO", &said));
     DOES(fms_put(s, c, "CAV", -1, &said));
-    ac_place(s, c, sbx_offset(fly_pt(s, "LUMIX").pos, sbx_bearing(fly_pt(s, "LUMIX").pos, fly_pt(s, "CAV").pos), 5), 20000, 85, 400);
+    ac_place(s, c, sbx_offset(fly_pt(s, "LUMIX").pos, sbx_bearing(fly_pt(s, "LUMIX").pos, fly_pt(s, "CAV").pos), 5), 20000, 85, air_shown_at(c, 400, 20000));
     play_run(s, 5);
     /* on its plan: it takes over, ahead of where it is */
     T_EQ_INT(fms_file(s, c, "SOKRA LUMIX XDB OSTIM", NULL, "YYLO", &said), 1);
@@ -1441,7 +1441,7 @@ static void anything(void)
                 (void)fms_would_join(s, c, would);
                 DOES(fms_rejoin(s, c, NULL, &said));
                 if (!on || c->fms.leg != from)
-                    rule(all, c->plan, from, c->fms.leg, c->pub.pos, hdg, fms_cond(c, c->pub.gs_kt).r);
+                    rule(all, c->plan, from, c->fms.leg, c->pub.pos, hdg, fms_cond(c, air_tas(c)).r);
                 if (c->fms.put == 0)
                     joined(c, all, from <= c->fms.leg ? from : c->fms.leg, said.joins, would);
                 DOES(fms_as_filed(s, c, &said));

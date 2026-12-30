@@ -351,6 +351,28 @@ static int tombs_lost(const sb_tombs *g, uint64_t seen)
     return g->n > SB_TOMBS && g->t[g->n % SB_TOMBS].seq > seen;
 }
 
+static int32_t minutes_since(int64_t at, int64_t now) { return at == 0 ? -1 : now < at ? 0 : (int32_t)((now - at) / 60); }
+
+static void put_wind(const sbx_sim *sim, int64_t now, v2_sbx_session *r)
+{
+    sbx_wind_view v;
+    size_t i;
+    sbx_sim_wind_text(sim, r->wind, sizeof r->wind);
+    sbx_sim_wind_view(sim, &v);
+    r->wind_base = v.real ? V2_SBX_WIND_REAL : V2_SBX_WIND_NONE;
+    r->wind_from = v.ground == SBX_BLOW_HAND ? V2_SBX_WIND_BY_HAND : v.ground == SBX_BLOW_REPORT ? V2_SBX_WIND_REPORT : v.ground ? V2_SBX_WIND_ESTIMATE : 0;
+    r->wind_lack = (uint8_t)v.lack;
+    r->forecast_min = minutes_since(v.made, now);
+    r->report_min = minutes_since(v.report, now);
+    for (i = 0; i < v.nrow; i++) {
+        v2_sbx_wind *w = &r->aloft[r->nwind++];
+        w->ft = (uint32_t)v.row[i].ft;
+        w->dir = (uint32_t)v.row[i].dir;
+        w->kt = (uint32_t)v.row[i].kt;
+        w->hand = v.row[i].hand != 0;
+    }
+}
+
 void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r)
 {
     const sbx_apt *apt = sbx_sim_airport(ss->sim);
@@ -378,6 +400,7 @@ void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r)
     r->waiting = (uint32_t)sbx_sim_waiting(ss->sim, &next);
     r->next_s = next > 0 ? (uint32_t)next : 0;
     r->freq_khz = ss->khz;
+    put_wind(ss->sim, v2s_unix_ms(b->v) / 1000, r);
     r->rewind_s = r->elapsed_s < SBX_REWIND_S ? r->elapsed_s : SBX_REWIND_S;
     if (ss->nav != NULL) {
         v2s_strcpy(r->navdata, sizeof r->navdata, ss->navdata);

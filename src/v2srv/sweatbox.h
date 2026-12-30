@@ -26,6 +26,7 @@
 #include "sweatbox/native.h"
 #include "sweatbox/navdata.h"
 #include "sweatbox/sim.h"
+#include "sweatbox/wind.h"
 #include "v2/sweatbox.h"
 #include "v2srv/internal.h"
 
@@ -208,6 +209,11 @@ struct sb_sess {             /* a training session */
     uint8_t save_tell;       /* the first who is back hears that */
     uint32_t save_at;
     int kept;                /* 1 + the row it has in the database since a stop, 0: none */
+    struct sb_wx {
+        char icao[5];
+        uint32_t at_ms;      /* its weather report was asked for */
+    } wx[32];                /* "": free */
+    uint32_t wx_wait;        /* the number of the request under way, 0: none */
     sb_sess *next;
 };
 
@@ -341,6 +347,7 @@ struct v2s_sweatbox {
     sb_sess *ss;             /* by id */
     size_t nss, planes;
     uint32_t next_id;
+    uint32_t wx_n;           /* weather reports asked for */
     sb_account **acc;
     size_t nacc, capacc;
     sb_client **cl;

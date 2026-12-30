@@ -23,24 +23,29 @@ gpose fms_pose(const ac *c)
 {
     gpose q;
     q.p = c->pub.pos;
-    q.h = c->pub.hdg;
+    q.h = air_way(c);
     return q;
 }
 
-fcond fms_cond(const ac *c, double kt)
+fcond fms_cond_in(const ac *c, double tas, double alt, sbx_uv w)
 {
     fcond k;
-    double v, by_rate;
-    k.kt = fmax(kt, fmax(c->t->min_kt, 40.0));
-    v = k.kt * KT;
+    double v, by_rate, nose; /* nose: over the ground its way turns more slowly than that, by so much */
+    k.kt = fmax(tas, fmax(c->t->min_kt, 40.0));
+    k.w = w;
+    k.pull = w.u < 0.0 || w.u > 0.0 || w.v < 0.0 || w.v > 0.0 ? G_FT * tan(c->t->bank * TURN_BANK * RAD) : 0.0;
+    v = (k.pull > 0.0 ? k.kt + hypot(w.u, w.v) : k.kt) * KT;
     k.r = v * v / (G_FT * tan(c->t->bank * TURN_BANK * RAD));
-    by_rate = v / (3.0 * RAD); /* standard rate */
+    nose = v / (k.kt * KT);
+    by_rate = v / (3.0 * RAD) * nose; /* standard rate */
     k.roll = v * atan(v * v / fmax(k.r, by_rate) / G_FT) / RAD / roll_rate(c) * 0.5;
     k.r = fmax(k.r, by_rate);
-    k.hold_r = fmax(v * v / (G_FT * tan(HOLD_BANK * RAD)), v / (HOLD_DPS * RAD)) / HOLD_PART;
-    k.alt_ft = c->pub.alt_ft;
+    k.hold_r = fmax(v * v / (G_FT * tan(HOLD_BANK * RAD)), v / (HOLD_DPS * RAD) * nose) / HOLD_PART;
+    k.alt_ft = alt;
     return k;
 }
+
+fcond fms_cond(const ac *c, double tas) { return fms_cond_in(c, tas, c->pub.alt_ft, c->felt); }
 
 /* ---- along the path ------------------------------------------------------------------ */
 
@@ -74,13 +79,13 @@ static double steer(ac *c, double *off)
     double right, crs, v = fmax(ac_fps(c), 40.0), e, psi, most = bank_limit(c, 5.0), curve, ahead, a, side;
     const double k1 = 0.27, k2 = 0.085;
     if (fleg_is_hold(&c->plan->v[f->leg]) && f->hold_n > 0)
-        most = fmin(atan(HOLD_DPS * RAD * v / G_FT) / RAD, HOLD_BANK);
+        most = fmin(atan(HOLD_DPS * RAD * fmax(air_tas(c) * KT, 40.0) / G_FT) / RAD, HOLD_BANK);
     fseg_where(g, c->pub.pos, f->s, &right, &crs);
     if (f->off_now != f->offset_ft) /* 25 degrees across to the parallel line */
         f->off_now += clampd(f->offset_ft - f->off_now, -v * 0.42 * DT, v * 0.42 * DT);
     e = right - f->off_now;
     *off = e;
-    psi = sbx_angle(crs, c->pub.hdg);
+    psi = sbx_angle(crs, air_way(c));
     /* it rolls into a turn, and out of it, half before and half after where it begins */
     ahead = v * fmin(fabs(atan(v * v * (curve_at(c, v * 2.5) - curve_at(c, 0.0)) / G_FT)) / RAD / roll_rate(c) * 0.5, 4.0);
     curve = curve_at(c, ahead);
@@ -89,7 +94,7 @@ static double steer(ac *c, double *off)
         a = psi > 0.0 ? -1e4 : 1e4;
     else
         a = v * v * curve - k1 * (v * sin(psi * RAD) + side);
-    return clampd(atan(a / G_FT) / RAD, -most, most);
+    return clampd(atan(a / (G_FT * air_lean(c))) / RAD, -most, most);
 }
 
 static double way_left(const fmsstate *f)
@@ -187,12 +192,16 @@ static int leave_plan(sbx_sim *s, ac *c, size_t done)
     return 0;
 }
 
-/* ...for a hold: it may get slower on its way round, and then the minutes are those of that speed; or faster, and then its turns
- * are wide enough for the end of them. */
+/* ...for a hold: it may get slower on its way round, and then the minutes are those of that speed; or faster, also because it climbs
+ * into thinner air, and then its turns are wide enough for the end of them. */
 static fcond hold_cond(sbx_sim *s, const ac *c)
 {
-    double kt = c->pub.gs_kt, soon = fmin(fmin(fms_knots(s, c, NULL), law_most(s, c)), fms_holding_kt(c, &c->plan->v[c->fms.leg], c->pub.alt_ft));
-    fcond k = fms_cond(c, soon > kt + 5.0 ? soon : kt);
+    double kt = air_tas(c), soon;
+    fcond k;
+    ac then = *c; /* in four minutes */
+    then.pub.alt_ft += clampd(c->hold_alt - c->pub.alt_ft, 0.0, 4.0 * fms_climb_fpm(c, c->pub.alt_ft));
+    soon = air_true(&then, fmin(fmin(fms_knots(s, &then, NULL), law_most(s, &then)), fms_holding_kt(c, &c->plan->v[c->fms.leg], then.pub.alt_ft)));
+    k = fms_cond(c, soon > kt + 5.0 ? soon : kt);
     if (soon < kt - 5.0)
         k.kt = fmax(soon, c->t->min_kt);
     return k;
@@ -204,7 +213,7 @@ static void lay_out(sbx_sim *s, ac *c)
 {
     fmsstate *f = &c->fms;
     gpose at = fms_pose(c); /* or, beside its route, where it would be on it */
-    double kt = c->pub.gs_kt, soon, turns = 0.0;
+    double kt = air_tas(c), soon, turns = 0.0;
     int i, level = fabs(c->pub.bank) <= 8.0, hold = fleg_is_hold(&c->plan->v[f->leg]);
     fcond k = hold ? hold_cond(s, c) : fms_cond(c, kt);
     if (f->off_now < 0.0 || f->off_now > 0.0)
@@ -218,7 +227,7 @@ static void lay_out(sbx_sim *s, ac *c)
     if (turns > 110.0 && !hold && c->plan->v[f->leg].d.term != SBX_PT_RF && c->plan->v[f->leg].d.term != SBX_PT_AF) {
         ac high = *c; /* after a take-off it waits with that until it is higher */
         high.pub.alt_ft = fmax(high.pub.alt_ft, sim_field(s) + 1300.0);
-        soon = fms_knots(s, &high, NULL);
+        soon = air_true(c, fms_knots(s, &high, NULL));
         if (soon > kt + 5.0) {
             k = fms_cond(c, kt + 0.7 * fmin(soon - kt, 60.0));
             if (!level)
@@ -226,6 +235,25 @@ static void lay_out(sbx_sim *s, ac *c)
             fpath_leg(c->plan, (size_t)f->leg, f->how, f->crs, &at, &k, &f->way);
         }
     }
+}
+
+/* A published heading leads another way in another wind, or at another speed: its line follows that. */
+static void drifts(sbx_sim *s, ac *c)
+{
+    fmsstate *f = &c->fms;
+    const fleg *l = &c->plan->v[f->leg];
+    fway was;
+    if (!air_blows(c) || !fterm_heading(l->d.term) || l->crs_true < 0.0f || f->way.n == 0 || f->seg != f->way.n - 1 || f->way.v[f->seg].r > 0.0 ||
+        fabs(sbx_angle(f->way.v[f->seg].h, air_drift(c, (double)l->crs_true))) < 2.0)
+        return;
+    was = f->way;
+    lay_out(s, c);
+    if (f->way.n == 0 || f->way.skip) {
+        f->way = was;
+        return;
+    }
+    f->seg = 0;
+    f->s = 0.0;
 }
 
 int fms_beside(const ac *c, size_t i)
@@ -296,14 +324,21 @@ static int hold_over(sbx_sim *s, ac *c)
     fcond k = hold_cond(s, c);
     int first = f->hold_n == 0;
     if (!first) {
-        if (l->d.term == SBX_PT_HF || f->hold_out)
+        if (f->hold_out)
             return 1;
+        if (l->d.term == SBX_PT_HF) {
+            char z[16];
+            if (f->hold_n > 1 || l->crs_true < 0.0f || fabs(sbx_angle((double)l->crs_true, at.h)) <= HOLD_OFF_DEG)
+                return 1;
+            fleg_name(l, z, sizeof z);
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_fmsreport_once_more), z);
+        }
         if (l->d.term == SBX_PT_HA && c->pub.alt_ft > fmin(l->d.alt1, c->hold_alt) - 50.0)
             return 1;
     }
     if (first && l->d.term == SBX_PT_HA && c->pub.alt_ft > l->d.alt1 - 50.0)
         return 1; /* high enough already */
-    fpath_hold(c->plan, (size_t)f->leg, &at, &k, &f->way);
+    fpath_hold(c->plan, (size_t)f->leg, &at, &k, !first, &f->way);
     f->seg = 0;
     f->s = 0.0;
     f->hold_n++;
@@ -322,7 +357,7 @@ static int leg_over(sbx_sim *s, ac *c)
     if (fleg_is_hold(l) && f->hold_n > 0 && f->hold_out == 1 && f->way.n - f->seg > 1) {
         /* told to leave: back to the fix now */
         gpose at = fms_pose(c);
-        fcond k = fms_cond(c, c->pub.gs_kt);
+        fcond k = fms_cond(c, air_tas(c));
         fway w;
         k.roll = 0.0;
         fpath_hold_end(p, (size_t)f->leg, &at, &k, &w);
@@ -353,14 +388,14 @@ static int leg_over(sbx_sim *s, ac *c)
     if (left <= ac_fps(c) * DT * 0.6) {
         /* it was carried far out in a turn: not there yet */
         if (f->way.end == FEND_PATH && fleg_ends_at_fix(l) && f->way.n > 1 &&
-            sbx_dist_ft(c->pub.pos, l->fix.pos) > fmax(4.0 * LOST_FT / 5.0, 0.5 * fms_cond(c, c->pub.gs_kt).r) + fabs(f->off_now)) {
+            sbx_dist_ft(c->pub.pos, l->fix.pos) > fmax(4.0 * LOST_FT / 5.0, 0.5 * fms_cond(c, air_tas(c)).r) + fabs(f->off_now)) {
             start_leg(s, c);
             return 0;
         }
         return 1;
     }
     if (left < 40.0 * NM_FT) {
-        fcond k = fms_cond(c, c->pub.gs_kt);
+        fcond k = fms_cond(c, air_tas(c));
         if (left <= fpath_lead(p, (size_t)f->leg, &f->way, &k))
             return 1;
     }
@@ -400,15 +435,15 @@ static int land_elsewhere(sbx_sim *s, ac *c, double to)
         for (i = 0; i < s->apt.ns; i++) /* the one that lies best */
             for (end = 0; end < 2 && s->apt.s[i].kind == SBX_RUNWAY; end++) {
                 rwview o;
-                if (rw_view(&s->g, (int)i, end, &o) == 0 && fabs(sbx_angle(c->pub.hdg, o.course)) < best) {
-                    best = fabs(sbx_angle(c->pub.hdg, o.course));
+                if (rw_view(&s->g, (int)i, end, &o) == 0 && fabs(sbx_angle(air_way(c), o.course)) < best) {
+                    best = fabs(sbx_angle(air_way(c), o.course));
                     v = o;
                 }
             }
         if (best > 90.0)
             return 0;
     }
-    turn = fabs(sbx_angle(c->pub.hdg, v.course));
+    turn = fabs(sbx_angle(air_way(c), v.course));
     away = sbx_xy_dist(c->p, rw_at(&v, v.thr, 0.0));
     if (turn < 35.0 && v.thr - rw_u(&v, c->p) > 1.5 * NM_FT) {
         if (!over && (away > 4.5 * NM_FT || to > 5.0 * NM_FT))
@@ -471,7 +506,7 @@ static int try_land(sbx_sim *s, ac *c)
     u = rw_u(&v, c->p);
     x = rw_w(&v, c->p);
     dtg = v.thr - u;
-    turn = sbx_angle(v.course, c->pub.hdg);
+    turn = sbx_angle(v.course, air_way(c));
     if (over && fabs(turn) > 40.0) { /* round to it by sight */
         f->circle = v.surf + 1;
         f->circle_end = v.end;
@@ -487,7 +522,7 @@ static int try_land(sbx_sim *s, ac *c)
         if (p->v[i].d.alt != SBX_ALT_NONE)
             last = 0;
     path = fms_glide_at(s, c, dtg);
-    r = fms_cond(c, c->pub.gs_kt).r;
+    r = fms_cond(c, air_tas(c)).r;
     if (fabs(x) < 120.0 + dtg * 0.004 && fabs(turn) < 1.5 && !over) {
         if (!last || dtg > 5.0 * NM_FT || (c->pub.alt_ft > path + 150.0 && dtg > 2.0 * NM_FT))
             return 0;
@@ -534,14 +569,14 @@ void fms_step(sbx_sim *s, ac *c, want *w)
         int sid = (size_t)f->leg < c->plan->n && c->plan->v[f->leg].sec == FSEC_SID;
         if (c->pub.st == SBX_ST_DEPARTING && c->pub.alt_ft - sim_field(s) < (sid ? FIRST_TURN_FT : c->t->engine == 'J' ? NO_SID_FT * 1.5 : NO_SID_FT)) {
             /* just airborne: along the runway first */
-            w->bank = fly_to_heading(c, c->want, 0, bank_limit(c, 3.0));
+            w->bank = fly_to_heading(c, air_nose(c, c->want), 0, bank_limit(c, 3.0));
             fms_vertical(s, c, w);
             w->kt = fms_knots(s, c, &w->most);
             return;
         }
         if (c->pub.st == SBX_ST_DEPARTING && f->how == FHOW_PLAN && !sid && f->leg == 0) {
             fjoin j; /* the first place ahead */
-            if (fms_ahead_of(c->plan, 0, c->pub.pos, c->pub.hdg, fms_cond(c, c->pub.gs_kt).r, FAHEAD_FIRST, &j) == 0) {
+            if (fms_ahead_of(c->plan, 0, c->pub.pos, air_way(c), fms_cond(c, air_tas(c)).r, FAHEAD_FIRST, &j) == 0) {
                 f->leg = j.leg;
                 f->how = j.how;
                 f->crs = j.crs;
@@ -552,7 +587,7 @@ void fms_step(sbx_sim *s, ac *c, want *w)
             while ((size_t)f->leg + 1u < p->n && !p->v[f->leg].gap && fleg_ends_at_fix(&p->v[f->leg]) &&
                    (p->v[f->leg].d.term == SBX_PT_IF || p->v[f->leg].fix.kind == SBX_NV_RUNWAY || f->leg == 0)) {
                 double nm = sbx_dist_nm(c->pub.pos, p->v[f->leg].fix.pos);
-                double side = fabs(sbx_angle(c->pub.hdg, sbx_bearing(c->pub.pos, p->v[f->leg].fix.pos)));
+                double side = fabs(sbx_angle(air_way(c), sbx_bearing(c->pub.pos, p->v[f->leg].fix.pos)));
                 if (nm > 3.0 || side < (nm < 0.3 ? 20.0 : 60.0))
                     break;
                 f->leg++;
@@ -584,6 +619,7 @@ void fms_step(sbx_sim *s, ac *c, want *w)
     if ((f->how == FHOW_LEFT || f->how == FHOW_RIGHT) && f->way.n > 0 && f->way.v[f->seg].r <= 0.0 && f->seg == f->way.n - 1)
         f->how = FHOW_DIRECT; /* it has turned */
     fms_speed_until(c, fms_to_runway(c));
+    drifts(s, c);
     for (i = 0; i < 24; i++) {
         double right, crs;
         f->s = fseg_where(&f->way.v[f->seg], c->pub.pos, f->s, &right, &crs);
@@ -628,7 +664,7 @@ void fms_step(sbx_sim *s, ac *c, want *w)
             start_leg(s, c);
         else {
             gpose at = fms_pose(c);
-            fcond k = fms_cond(c, c->pub.gs_kt);
+            fcond k = fms_cond(c, air_tas(c));
             fpath_hold_end(c->plan, (size_t)f->leg, &at, &k, &f->way);
             f->seg = 0;
             f->s = 0.0;
@@ -707,7 +743,7 @@ int fms_will_join(const ac *c, gpose *at)
     if (line_to_join(c, &g) != 0)
         return 0;
     u = fseg_where(&g, c->pub.pos, 0.0, &right, &crs);
-    psi = sbx_angle(crs, c->want);
+    psi = sbx_angle(crs, air_drift(c, c->want));
     if (meets(u, right, psi, &there) != 0 || !may_join(c, &g, there, psi))
         return 0;
     if (at != NULL)
@@ -729,10 +765,10 @@ void fms_watch(sbx_sim *s, ac *c)
     }
     i = (size_t)f->leg;
     u = fseg_where(&g, c->pub.pos, 0.0, &right, &crs);
-    psi = sbx_angle(crs, c->pub.hdg);
-    k = fms_cond(c, c->pub.gs_kt);
+    psi = sbx_angle(crs, air_way(c));
+    k = fms_cond(c, air_tas(c));
     sn = sin(psi * RAD);
-    lead = k.r * (1.0 - cos(psi * RAD)) + k.roll * fabs(sn);
+    lead = fcond_r(&k, crs, psi) * (1.0 - cos(psi * RAD)) + k.roll * fabs(sn);
     if (fabs(sbx_angle(c->pub.hdg, c->want)) >= 2.0)
         f->told &= ~FTOLD_JOIN; /* another heading: what it said was about the one before */
     else if ((f->told & FTOLD_JOIN) == 0 && !fms_will_join(c, NULL)) {
@@ -834,7 +870,7 @@ int fms_around(sbx_sim *s, ac *c)
     fmsstate *f = &c->fms;
     const fplan *p = c->plan;
     size_t i, leg;
-    double top = -1.0, crs = c->pub.hdg;
+    double top = -1.0, crs = air_way(c);
     int how = FHOW_PLAN;
     if (p == NULL || p->missed_at >= p->n || f->around)
         return 0;
@@ -909,7 +945,7 @@ int fms_put(sbx_sim *s, ac *c, const char *fix, double alt, fms_answer *a)
     for (k = i + 1u; k < p->n && h < 0.0; k++)
         if (p->v[k].fix.kind != 0 && sbx_dist_nm(at.p, p->v[k].fix.pos) > 0.3)
             h = sbx_bearing(at.p, p->v[k].fix.pos);
-    at.h = h >= 0.0 ? h : c->pub.hdg;
+    at.h = h >= 0.0 ? h : air_way(c);
     if (i + 1u < p->n && !p->v[i].gap && fpath_begins(p, i + 1u, at.p, &h) == 0)
         at.h = h;
     if (alt < 0.0) {
@@ -934,10 +970,10 @@ int fms_put(sbx_sim *s, ac *c, const char *fix, double alt, fms_answer *a)
         alt = fmin(alt, 41000.0);
     }
     c->fms.leg = 0;
-    ac_place(s, c, at.p, alt, at.h, c->pub.gs_kt);
+    c->pub.on_ground = 0;
+    ac_place(s, c, at.p, alt, at.h, air_ias(c));
     c->hold_alt = alt;
     c->fms.top = 0.0;
-    c->pub.on_ground = 0;
     c->pub.st = SBX_ST_FLYING;
     if (i + 1u < p->n && !p->v[i].gap) {
         fms_passed(c, i);
@@ -948,6 +984,6 @@ int fms_put(sbx_sim *s, ac *c, const char *fix, double alt, fms_answer *a)
         fly_heading(c, at.h, 0);
         c->fms.leg = (int)i + 1;
     }
-    c->pub.gs_kt = speed_limits(c, fmin(fms_knots(s, c, NULL), law_most(s, c)));
+    air_speed(c, speed_limits(c, fmin(fms_knots(s, c, NULL), law_most(s, c))));
     return 0;
 }

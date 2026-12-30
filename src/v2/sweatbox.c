@@ -21,7 +21,8 @@ enum {
     R_PTS, /* v2_sbx_point[size], how many in the uint32_t before it: varint, then two times four bytes each */
     R_HOLDS, /* v2_sbx_hold[size], the same: varint, then varint and text each */
     R_LINE,  /* v2_sbx_point[size], the same: varint, then for each how far from the one before it, two R_SVU in STEP */
-    R_LEGS   /* v2_sbx_leg[size], the same: varint, then each as varint length and its fields, f_leg */
+    R_LEGS,  /* v2_sbx_leg[size], the same: varint, then each as varint length and its fields, f_leg */
+    R_WINDS  /* v2_sbx_wind[size], the same with f_wind */
 };
 #define STEP 100 /* 1e-5 degrees, in units of lat_e7 */
 
@@ -60,6 +61,14 @@ static const field f_session[] = {
     F_VU(v2_sbx_session, taxi_kt),
     F_STR(v2_sbx_session, navdata),     F_STR(v2_sbx_session, nav_cycle),
     F_STR(v2_sbx_session, nav_to),      F_U8(v2_sbx_session, nav_private),
+    F_STR(v2_sbx_session, wind),        F_U8(v2_sbx_session, wind_base),
+    F_U8(v2_sbx_session, wind_from),    F_U8(v2_sbx_session, wind_lack),
+    F_SVU(v2_sbx_session, forecast_min), F_SVU(v2_sbx_session, report_min),
+    F_LIST(R_WINDS, v2_sbx_session, aloft),
+};
+static const field f_wind[] = {
+    F_VU(v2_sbx_wind, ft),              F_VU(v2_sbx_wind, dir),
+    F_VU(v2_sbx_wind, kt),              F_U8(v2_sbx_wind, hand),
 };
 static const field f_aircraft[] = {
     F_U64(v2_sbx_aircraft, session),    F_STR(v2_sbx_aircraft, callsign),
@@ -99,6 +108,7 @@ static const field f_aircraft[] = {
     F_U8(v2_sbx_aircraft, cleared_land), F_STR(v2_sbx_aircraft, contact),
     F_STR(v2_sbx_aircraft, route_rest), F_U8(v2_sbx_aircraft, rerouted),
     F_VU(v2_sbx_aircraft, sid_top),     F_U8(v2_sbx_aircraft, sid_top_by),
+    F_VU(v2_sbx_aircraft, ias_kt),
 };
 static const field f_route[] = {
     F_U64(v2_sbx_route, session),       F_VU(v2_sbx_route, way),
@@ -130,6 +140,7 @@ static const field f_line[] = {
     F_LIST(R_LINE, v2_sbx_fms_line, point),
 };
 /* The count of a list is right before it. */
+typedef char winds_after_count[offsetof(v2_sbx_session, aloft) == offsetof(v2_sbx_session, nwind) + 4u ? 1 : -1];
 typedef char legs_after_count[offsetof(v2_sbx_fms, leg) == offsetof(v2_sbx_fms, nleg) + 4u ? 1 : -1];
 typedef char line_after_count[offsetof(v2_sbx_fms_line, point) == offsetof(v2_sbx_fms_line, npoint) + 4u ? 1 : -1];
 typedef char points_after_count[offsetof(v2_sbx_route, point) == offsetof(v2_sbx_route, npoint) + 4u ? 1 : -1];
@@ -244,6 +255,15 @@ static v2_sbx_point apart(v2_sbx_point p, v2_sbx_point *was)
 
 static void put_fields(buf *b, const field *f, size_t n, const char *base);
 
+/* One thing of a list behind its length; t: room for it. */
+static void put_sized(buf *b, buf *t, const field *f, size_t n, const void *of)
+{
+    buf_reset(t);
+    put_fields(t, f, n, of);
+    v2_msg_put_varint(b, t->len);
+    buf_put(b, t->p, t->len);
+}
+
 static void put_list(buf *b, const field *f, const void *at)
 {
     v2_sbx_point was = {0, 0};
@@ -265,10 +285,9 @@ static void put_list(buf *b, const field *f, const void *at)
         } else if (f->kind == R_LEGS) {
             v2_sbx_leg l = ((const v2_sbx_leg *)at)[i];
             l.pos = apart(l.pos, &was);
-            buf_reset(&t);
-            put_fields(&t, f_leg, NF(f_leg), (const char *)&l);
-            v2_msg_put_varint(b, t.len);
-            buf_put(b, t.p, t.len);
+            put_sized(b, &t, f_leg, NF(f_leg), &l);
+        } else if (f->kind == R_WINDS) {
+            put_sized(b, &t, f_wind, NF(f_wind), (const v2_sbx_wind *)at + i);
         } else {
             const v2_sbx_hold *h = (const v2_sbx_hold *)at + i;
             v2_msg_put_varint(b, h->at);
@@ -294,6 +313,7 @@ static void put_fields(buf *b, const field *f, size_t n, const char *base)
         case R_PTS:
         case R_LINE:
         case R_LEGS:
+        case R_WINDS:
         case R_HOLDS: put_list(b, &f[i], at); break;
         default: put_text(b, at, f[i].size); break;
         }
@@ -380,6 +400,17 @@ static int there(v2_sbx_point *d, v2_sbx_point *was)
 
 static int get_fields(slice s, const field *f, size_t n, char *base);
 
+/* One thing of a list, of the length that is before it: 0 or -1. */
+static int get_sized(slice s, size_t *at, const field *f, size_t n, void *to)
+{
+    uint64_t v;
+    if (v2_msg_get_varint((const unsigned char *)s.p, s.n, at, &v) != V2_MSG_OK || v > s.n - *at ||
+        get_fields(slice_make(s.p + *at, (size_t)v), f, n, to) != 0)
+        return -1;
+    *at += (size_t)v;
+    return 0;
+}
+
 /* n things of a list; those there is no room for are passed over. */
 static int get_list(slice s, size_t *at, uint64_t n, const field *f, char *to)
 {
@@ -407,12 +438,17 @@ static int get_list(slice s, size_t *at, uint64_t n, const field *f, char *to)
         } else if (f->kind == R_LEGS) {
             v2_sbx_leg l;
             memset(&l, 0, sizeof l);
-            if (v2_msg_get_varint((const unsigned char *)s.p, s.n, at, &v) != V2_MSG_OK || v > s.n - *at ||
-                get_fields(slice_make(s.p + *at, (size_t)v), f_leg, NF(f_leg), (char *)&l) != 0 || there(&l.pos, &was) != 0)
+            if (get_sized(s, at, f_leg, NF(f_leg), &l) != 0 || there(&l.pos, &was) != 0)
                 return -1;
-            *at += (size_t)v;
             if (have < f->size)
                 ((v2_sbx_leg *)(void *)to)[have++] = l;
+        } else if (f->kind == R_WINDS) {
+            v2_sbx_wind x;
+            memset(&x, 0, sizeof x);
+            if (get_sized(s, at, f_wind, NF(f_wind), &x) != 0)
+                return -1;
+            if (have < f->size)
+                ((v2_sbx_wind *)(void *)to)[have++] = x;
         } else {
             v2_sbx_hold h;
             memset(&h, 0, sizeof h);
@@ -459,6 +495,7 @@ static int get_fields(slice s, const field *f, size_t n, char *base)
         case R_PTS:
         case R_LINE:
         case R_LEGS:
+        case R_WINDS:
         case R_HOLDS:
             if (get_list(s, &at, v, &f[i], to) != 0)
                 return -1;

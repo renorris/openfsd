@@ -43,8 +43,8 @@ static int wanted(int argc, char **argv, const char *name)
 int main(int argc, char **argv)
 {
     t_program = argv[0];
-    if (argc > 1 && strcmp(argv[1], "-q") == 0)
-        return metar_fake_curl(argc, argv); /* run by the metar suite in curl's place */
+    if (argc > 1 && strcmp(argv[1], "-q") == 0) /* run by the metar and winds suites in curl's place */
+        return strstr(argv[argc - 1], "//winds.test/") != NULL ? winds_fake_curl(argc, argv) : metar_fake_curl(argc, argv);
     if (argc == 2 && strcmp(argv[1], "--list") == 0) {
 #define X(name) puts(#name);
         TEST_SUITES

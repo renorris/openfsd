@@ -204,7 +204,7 @@ static int along(const ac *c, const fplan *p, size_t i)
 {
     const fleg *l = &p->v[i];
     fseg g;
-    double w, crs, r = fms_cond(c, c->pub.gs_kt).r;
+    double w, crs, r = fms_cond(c, air_tas(c)).r;
     if (!fleg_ends_at_fix(l) || fleg_is_hold(l) || l->d.term == SBX_PT_RF || l->d.term == SBX_PT_AF)
         return 1;
     memset(&g, 0, sizeof g);

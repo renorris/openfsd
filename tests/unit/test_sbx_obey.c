@@ -541,9 +541,9 @@ static void test_air(void)
     T_ASSERT(off(mag(s, id), 120.0) < 0.01);
     NO(id, "fhn x", TE(sweatbox_refused_heading));
     OK(id, "sln 110");
-    NEAR(play_at(s, id)->gs_kt, 110.0, 0.01);
+    NEAR(play_at(s, id)->ias_kt, 110.0, 0.01);
     OK(id, "isn 90");
-    NEAR(play_at(s, id)->gs_kt, 90.0, 0.01);
+    NEAR(play_at(s, id)->ias_kt, 90.0, 0.01);
     NO(id, "sln x", TE(sweatbox_refused_speed));
     OK(id, "moveto 53.42 -6.27");
     NEAR(sbx_dist_ft(play_at(s, id)->pos, (sbx_pt){53.42, -6.27}), 0.0, 1.0);
@@ -1600,6 +1600,9 @@ static void test_others(void)
     SAYS(0, "spacing", play_text(TE(sweatbox_answer_is_off), "spacing"));
     SAYS(0, "spacing on", play_text(TE(sweatbox_answer_is_on), "spacing"));
     NO(0, "spacing maybe", TE(sweatbox_refused_on_or_off));
+    SAYS(0, "wind 270/15", play_text(TE(sweatbox_answer_wind_by_hand), "EIDW", "270/15")); /* all of it: test_sbx_windsim.c */
+    SAYS(0, "wind none", TE(sweatbox_answer_wind_none));
+    NO(0, "wind 270", TE(sweatbox_refused_wind));
     SAYS(0, "autodel off", play_text(TE(sweatbox_answer_is_off), "autodel"));
     NO(0, "autodel x", TE(sweatbox_refused_on_or_off));
     SAYS(0, "autodel on", play_text(TE(sweatbox_answer_is_on), "autodel"));

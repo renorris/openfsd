@@ -228,7 +228,7 @@ static void test_one_after_another(void)
     SAY(id, "direct GERPA, then fly heading 090");
     T_EQ_STR(flies_to(s, id), "GERPA");
     T_ASSERT(over(s, id, "GERPA", 1500.0) > 0.0);
-    play_run(s, 90.0);
+    play_run(s, 105.0);
     NEAR(sbx_angle(mag(play_at(s, id)->hdg), 90.0), 0.0, 2.0);
     sbx_sim_delete_all(s);
     id = on_vectors(s);

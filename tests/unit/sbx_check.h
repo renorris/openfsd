@@ -10,6 +10,8 @@
 typedef struct {
     uint32_t id, jumps;
     sbx_ac was;
+    double tas;          /* through the air */
+    int blown;           /* it felt a wind */
     double s;            /* along its way */
     const way *way;
     double still_s;      /* seconds without moving although nothing stops it */

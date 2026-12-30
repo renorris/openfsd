@@ -150,7 +150,7 @@ static void test_said(void)
     OK(0, "add lumix 250kt as EIN124/A320 " IN);
     c = newest(s);
     T_EQ_STR(c->type, "A320");
-    NEAR(c->gs_kt, 250.0, 1.0);
+    NEAR(c->ias_kt, 250.0, 1.0);
     T_EQ_STR(play_said, play_text(TE(sweatbox_answer_added_over), "EIN124", "A320", "LUMIX", floor(c->alt_ft / 100.0 + 0.5) * 100.0));
     OK(0, "add lumix-60 14000 via as EIN125 " IN); /* there, and down with the arrival */
     c = newest(s);
@@ -200,7 +200,7 @@ static size_t fly_on(sbx_sim *s, uint32_t id, sample *v, size_t cap, double *mos
             break;
         v[n].pos = c->pub.pos;
         v[n].alt = c->pub.alt_ft;
-        v[n].kt = c->pub.gs_kt;
+        v[n].kt = c->pub.ias_kt;
         v[n].hdg = c->pub.hdg;
         if (n < 60)
             *most_turn = fmax(*most_turn, fabs(sbx_angle(h0, c->pub.hdg)));
@@ -235,8 +235,8 @@ static void as_flown(const char *place, const char *route, uint32_t seed, sample
         }
     }
     t_checks++;
-    if (at == NULL || d > 0.5 || fabs(at->alt - c->alt_ft) > 700.0 || fabs(at->kt - c->gs_kt) > 15.0 || fabs(sbx_angle(at->hdg, c->hdg)) > 12.0) {
-        t_fail(__FILE__, __LINE__, "%s: %.0f ft %.0f kt %.0f deg, not %.0f ft %.0f kt %.0f deg, %.2f NM from there", line, c->alt_ft, c->gs_kt, c->hdg,
+    if (at == NULL || d > 0.5 || fabs(at->alt - c->alt_ft) > 700.0 || fabs(at->kt - c->ias_kt) > 15.0 || fabs(sbx_angle(at->hdg, c->hdg)) > 12.0) {
+        t_fail(__FILE__, __LINE__, "%s: %.0f ft %.0f kt %.0f deg, not %.0f ft %.0f kt %.0f deg, %.2f NM from there", line, c->alt_ft, c->ias_kt, c->hdg,
                at != NULL ? at->alt : 0.0, at != NULL ? at->kt : 0.0, at != NULL ? at->hdg : 0.0, d);
         sbx_sim_free(s);
         return;
@@ -367,7 +367,7 @@ static void test_limits(void)
         for (k = 0; k < 9000 && sbx_sim_get(s, id) != NULL; k++) {
             const sbx_ac *c = play_at(s, id);
             if (nm_from(s, c, "DB501") < 0.6 && (seen & 1) == 0) {
-                T_ASSERT(c->alt_ft > 9880.0 && c->alt_ft < 13120.0 && c->gs_kt < 340.0);
+                T_ASSERT(c->alt_ft > 9880.0 && c->alt_ft < 13120.0 && c->ias_kt < 340.0);
                 seen |= 1;
             }
             if (nm_from(s, c, "DB503") < 0.8 && (seen & 2) == 0) {

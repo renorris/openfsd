@@ -62,7 +62,7 @@ static void passes(sbx_sim *s, uint32_t id, const char *fix, double secs)
         if (d < crossed.nm) {
             crossed.nm = d;
             crossed.alt = c->alt_ft;
-            crossed.kt = c->gs_kt;
+            crossed.kt = c->ias_kt;
             crossed.track = c->track;
         } else if (crossed.nm < 2.0 && d > crossed.nm + 0.3)
             return;
@@ -316,7 +316,7 @@ static void test_offset_and_arc(void)
     NO(id, "offset l r x", "");
     T_CASE("arc: around a navigation aid, until a radial");
     OK(id, "arc xdb 12 l until 360");
-    play_run(s, 430.0);
+    play_run(s, 340.0);
     NEAR(nm_from(s, id, "XDB"), 12.0, 0.4);
     STATUS(id, play_text(TE(sweatbox_status_arc), 12.0, "XDB"));
     NO(id, "arc xdb 12", TE(sweatbox_navcmd_arc_side));
@@ -1233,11 +1233,11 @@ static void test_speeds(void)
     NO(id, "spd 200 until", TE(sweatbox_navcmd_speed_until));
     NO(id, "spd 200 whenever", TE(sweatbox_navcmd_too_much));
     play_run(s, 200.0);
-    NEAR(play_at(s, id)->gs_kt, 200.0, 5.0);
+    NEAR(play_at(s, id)->ias_kt, 200.0, 5.0);
     OK(id, "spd normal");
     T_ASSERT(play_at(s, id)->want_kt < 0.0);
     play_run(s, 60.0);
-    T_ASSERT(play_at(s, id)->gs_kt > 210.0);
+    T_ASSERT(play_at(s, id)->ias_kt > 210.0);
     T_CASE("mach, slowest, fastest, final approach speed, normal speed");
     OK(id, "cm fl300");
     OK(id, "mach .72");

@@ -256,13 +256,13 @@ static void test_many(void)
         T_EQ_INT(slice_to_int(slice_cstr(a->callsign + 3), 0, N, &n), 0);
         T_EQ_INT(a->squawk, n % 8 + n / 8 % 8 * 10 + n / 64 * 100);
         if (n % 5 == 0)
-            T_ASSERT(a->alt_ft == 4321 && fabs(a->gs_kt - 211) < 1);
+            T_ASSERT(a->alt_ft == 4321 && fabs(a->ias_kt - 211) < 1);
         else if (n % 5 == 1)
-            T_ASSERT(a->on_ground && a->gs_kt == 0);
+            T_ASSERT(a->on_ground && a->ias_kt == 0);
         else if (n % 5 == 2)
-            T_ASSERT(a->alt_ft == 3000 && a->gs_kt > 100);
+            T_ASSERT(a->alt_ft == 3000 && a->ias_kt > 100);
         else
-            T_ASSERT(!a->on_ground && a->gs_kt > 100);
+            T_ASSERT(!a->on_ground && a->ias_kt > 100);
     }
     sbx_air_free(&air);
     buf_free(&b);
@@ -326,7 +326,7 @@ static void test_unplaced(void)
         for (i = 0; i < sbx_sim_count(t); i++) {
             a = sbx_sim_at(t, i);
             if (strcmp(a->callsign, "GIVEN1") == 0)
-                T_ASSERT(!a->on_ground && fabs(a->alt_ft - 4321) < 50 && fabs(a->gs_kt - 211) < 15);
+                T_ASSERT(!a->on_ground && fabs(a->alt_ft - 4321) < 50 && fabs(a->ias_kt - 211) < 15);
             else
                 T_ASSERT(a->on_ground && a->gs_kt == 0 && a->alt_ft == t->apt.field_ft);
         }

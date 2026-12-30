@@ -11,6 +11,7 @@
  * their share waits longer, and nobody else does. */
 #include "v2srv/sweatbox.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ typedef struct {              /* the command being obeyed */
     const sb_ask *a;
     sb_sess *ss;              /* the session it is in, or NULL */
     uint32_t ac;              /* the simulation's number of the aircraft it is for, 0 */
+    int named;                /* and this line has its callsign, not one before */
     const char *cs;           /* the callsign given, "" */
     const char *arg;          /* what follows the command */
     sb_text err;              /* REFUSED: why */
@@ -479,6 +481,26 @@ static void put_told(sb_text *t, text_lang lang, double heading, double ft, doub
     }
 }
 
+/* How fast it flies through the air, and the wind, when somebody who looks at its ground speed would wonder. */
+static void put_air(sb_text *t, text_lang lang, const sbx_sim *sim, const sbx_ac *ac)
+{
+    sb_text one;
+    char wind[24];
+    double kt = sbx_sim_wind_words(sim, ac->pos, ac->alt_ft, wind, sizeof wind);
+    if (ac->on_ground)
+        return;
+    if (fabs(ac->ias_kt - ac->gs_kt) >= 10.0) {
+        sbt_init(&one);
+        sbt_put(&one, TL(lang, server_sweatbox_aircraft_airspeed), whole(ac->ias_kt));
+        state(t, lang, one.s);
+    }
+    if (kt >= 10.0) {
+        sbt_init(&one);
+        sbt_put(&one, TL(lang, server_sweatbox_aircraft_wind), wind);
+        state(t, lang, one.s);
+    }
+}
+
 static int d_list(ctx *x)
 {
     size_t n = sbx_sim_count(x->ss->sim), i, all = 0, shown = 0, max = x->a->way == SB_WAY_V2 ? OUT_LINES - 2u : 12u;
@@ -587,6 +609,7 @@ static int d_info(ctx *x)
                 ft, heading, kt, (int)(ac->vs_fpm < 0 ? -ac->vs_fpm : ac->vs_fpm));
     else
         sbt_put(&t, TL(lang, server_sweatbox_aircraft_at), ft, heading, kt);
+    put_air(&t, lang, x->ss->sim, ac);
     put_told(&t, lang, ac->want_hdg, ac->want_alt, ac->want_kt);
     say_text(b, &t);
     sbt_init(&t);
@@ -1732,11 +1755,25 @@ static int feet_of(const char *arg)
     return level ? ft * 100 : ft;
 }
 
+/* "wind", "wind EIDW": what is it? "wind real", "wind 270/15" and "wind EIDW 270/15" change it. */
+static int asks_wind(const char *arg)
+{
+    static const char *const set[] = {"real", "none", "calm", "off"};
+    char w[24];
+    size_t i;
+    if (*word(arg, w, sizeof w) != '\0' || strchr(w, '/') != NULL || strlen(w) > 4u)
+        return 0;
+    for (i = 0; i < sizeof set / sizeof set[0]; i++)
+        if (sb_same(w, set[i]))
+            return 0;
+    return 1;
+}
+
 /* Does this only ask? Then the others need not hear of it. */
-static int asks(const sbx_cmd *cmd)
+static int asks(const sbx_cmd *cmd, const char *arg)
 {
     static const char *const names[] = {"ops", "getcoords", "procs", "chart", "fix", "where", NULL};
-    return one_of(cmd, names);
+    return one_of(cmd, names) || (cmd != NULL && strcmp(cmd->name, "wind") == 0 && asks_wind(arg));
 }
 
 static int skip(ctx *x)
@@ -1790,7 +1827,8 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
     /* Asked on the frequency, where others listen: what only the owner of the data may know is not said there. */
     x->c->q->ask.own = x->a->way == SB_WAY_RADIO && (cmd->flags & (SBX_C_LISTS | SBX_C_LOOKS)) && ss->nav != NULL &&
                        !ss->nav_shared && sb_nav_open(ss, x->c->cid);
-    if (sbx_sim_command(ss->sim, x->ac, line, on_out, x->b) != 0) {
+    /* The wind is an aircraft's only if this line names it, not if the one before did. */
+    if (sbx_sim_command(ss->sim, strcmp(cmd->name, "wind") == 0 && !x->named ? 0 : x->ac, line, on_out, x->b) != 0) {
         /* The last line is the reason. */
         const char *q = x->b->lines.p, *last = NULL;
         size_t at = 0;
@@ -1906,6 +1944,7 @@ static void one(sbox *b, sb_client *c)
         }
         l->ac = ac->id;
         l->ss = c->cur;
+        x.named = 1;
         if (*rest == '\0')
             did(l, c->cur, ac->id, 0); /* its name alone: what does it do? */
     }
@@ -1962,7 +2001,7 @@ static void one(sbox *b, sb_client *c)
             plane = p->s->id;
         rc = simulate(&x, cmd, rest, &plane);
         sb_sess_changed(x.ss);
-        if (rc != REFUSED && !asks(cmd))
+        if (rc != REFUSED && !asks(cmd, x.arg))
             sb_echo(x.ss, c, echo.s);
     }
     if (rc == WAIT) /* it ends in sb_job_over, or did so already */

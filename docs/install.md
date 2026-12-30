@@ -109,7 +109,7 @@ one is printed. Options and values are checked first: a wrong one changes nothin
 | `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, [language](languages.md), status of the last check |
 | `/etc/openfsd/old-server*` | how the older server was running that this one replaced, for `legacy-rollback` |
 | `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them); `fleet.conf.members` beside it: the highest member number given out, because none is ever used twice |
-| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin` |
+| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin`, the [winds aloft](operations.md#winds-aloft) in `winds` |
 | `/etc/systemd/system/openfsd.service` (+ `.d/10-openfsdctl.conf`) | the service, as the `openfsd` user |
 | `/etc/systemd/system/openfsd-update.{service,timer}` | the hourly update check |
 | `/var/log/openfsdctl.log` | what openfsdctl did |

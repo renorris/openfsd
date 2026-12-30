@@ -6918,7 +6918,7 @@ fleet_set_all() {
 # ctl-check compares this list with the server's source). Fields:
 #   KEY|GROUP|TYPE|LABEL|HELP|DEFAULT
 # TYPE: text, int, num, dur (these with :MIN-MAX, dur in seconds, MAX may be left out), addr, addrs, host, ip,
-# latlon, metar, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c. DEFAULT is for people:
+# latlon, metar, winds, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c. DEFAULT is for people:
 # what applies while the setting is not set. A setting whose GROUP is "-" is managed by openfsdctl (roles,
 # clusters) and shown read-only. The words are in locale/ under [ctl.setting]: none of them may have a |.
 # ----------------------------------------------------------------------------
@@ -6942,6 +6942,7 @@ OPENFSD_METAR_URL|Network|metar|${T_setting_metar_url_label}|${T_setting_metar_u
 OPENFSD_DEMO_PILOTS|Network|int:0-1000|${T_setting_demo_pilots_label}|${T_setting_demo_pilots_help}|0
 OPENFSD_DEMO_CENTER|Network|latlon|${T_setting_demo_center_label}|${T_setting_demo_center_help}|53.42,-6.27
 OPENFSD_SWEATBOX|Network|enum:auto,on,off|${T_setting_sweatbox_label}|${T_setting_sweatbox_help}|auto
+OPENFSD_WINDS_URL|Network|winds|${T_setting_winds_url_label}|${T_setting_winds_url_help}|${T_setting_winds_url_default}
 OPENFSD_SWEATBOX_MIN_RATING|Network|int:1-12|${T_setting_sweatbox_min_rating_label}|${T_setting_sweatbox_min_rating_help}|${T_setting_sweatbox_min_rating_default}
 OPENFSD_SWEATBOX_SESSIONS|Limits|int:1-64|${T_setting_sweatbox_sessions_label}|${T_setting_sweatbox_sessions_help}|16
 OPENFSD_SWEATBOX_AIRCRAFT|Limits|int:1-500|${T_setting_sweatbox_aircraft_label}|${T_setting_sweatbox_aircraft_help}|200
@@ -7002,6 +7003,16 @@ is_metar() { # as metar_url_problem in src/app/metar.c
     case $1 in *[!!-~]* | *\"* | *\\*) return 1 ;; esac
     case $h$rest in *'{station}'*) return 1 ;; esac
     [ "$rest" != "$1" ]
+}
+is_winds() { # as winds_url_problem in src/app/winds.c
+    local LC_ALL=C h w
+    [[ $1 =~ ^https?://[^/@]+/ ]] && [ ${#1} -lt 448 ] || return 1
+    h=${BASH_REMATCH[0]}
+    case $1 in *[!!-~]* | *\"* | *\\*) return 1 ;; esac
+    for w in '{date}' '{hour}' '{step}'; do
+        case $h in *"$w"*) return 1 ;; esac
+        case $1 in *"$w"*) ;; *) return 1 ;; esac
+    done
 }
 is_tiers() { # as fsd_tiers_parse in src/fsd/tiers.c
     case $1 in off | 0 | default | on) return 0 ;; esac
@@ -7071,6 +7082,7 @@ validate() {
         if [ "$n" = "$v" ] || ! in_range "${v%%,*}" -80 80 || ! in_range "$n" -180 180; then echo "$T_validate_latlon"; return 1; fi
         ;;
     metar) [ "$v" = off ] || is_metar "$v" || { echo "$T_validate_metar"; return 1; } ;;
+    winds) [ "$v" = off ] || is_winds "$v" || { echo "$T_validate_winds"; return 1; } ;;
     tiers) is_tiers "$v" || { echo "$T_validate_tiers"; return 1; } ;;
     enum:*) list_has "${t#enum:}" "$v" || { tf_ T_validate_one_of "${t#enum:}"; echo "$R"; return 1; } ;;
     esac
@@ -13584,6 +13596,9 @@ texts_en() {
     T_setting_metar_url_label='Source of weather reports'
     T_setting_metar_url_help='Where the server gets the weather reports (METAR) for pilots and controllers: a web address with {station} in the place of the airport'\''s code. off: there are no weather reports.'
     T_setting_metar_url_default='US National Weather Service'
+    T_setting_winds_url_label='Source of the winds aloft'
+    T_setting_winds_url_help='Where the server gets the real winds aloft for the sweatbox: a web address with {date}, {hour} and {step} in it. off: there is no real wind in the sweatbox.'
+    T_setting_winds_url_default='NOAA'\''s GFS forecast'
     T_setting_demo_pilots_label='Demo traffic'
     T_setting_demo_pilots_help='Simulated aircraft that the server flies, so that you can see it working. Everybody online sees them. 0: none.'
     T_setting_demo_center_label='Demo traffic centre'
@@ -13713,6 +13728,7 @@ texts_en() {
     T_validate_ip='an IP address such as 127.0.0.1'
     T_validate_latlon='a latitude from -80 to 80, a comma and a longitude from -180 to 180, such as 53.42,-6.27'
     T_validate_metar='off, or a web address with {station} in it once, after the host name, such as https://example.org/metar/{station}'
+    T_validate_winds='off, or a web address with {date}, {hour} and {step} in it, after the host name, such as https://example.org/gfs.{date}/{hour}/f{step}'
     T_validate_tiers='default, off, or up to 8 pairs of a distance (NM) and a time (ms), each longer than the one before and * as the last distance, such as 5:400,15:1200,*:2400'
     T_validate_one_of='one of %s'
     T_nodecmd_error='%serror:%s %s'

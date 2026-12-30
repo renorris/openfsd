@@ -1162,10 +1162,28 @@ static void roll(ac *c, const rwview *rv, double v, double v2)
     c->surf = rv->surf;
 }
 
+/* So fast over the ground it lifts its nose: the wind against it does the rest. */
+static double lifts_fps(const sbx_sim *s, const ac *c, const rwview *rv)
+{
+    double kt = air_true(c, c->t->rotate_kt);
+    air_rwy a;
+    air_runway(s, rv, &a);
+    return fmax(kt - a.head, 0.3 * kt) * KT;
+}
+
+/* And so fast it lands there, knots over the ground; part: of its speed on final. */
+static double lands_kt(const sbx_sim *s, const ac *c, const rwview *rv, double part)
+{
+    double kt = air_true_at(c, part * c->t->final_kt, sim_field(s));
+    air_rwy a;
+    air_runway(s, rv, &a);
+    return fmax(kt - a.head, 0.3 * kt);
+}
+
 void ground_begin_roll(sbx_sim *s, ac *c)
 {
     rwview rv;
-    double v = ac_fps(c), vr = c->t->rotate_kt * KT * 1.06, room, need;
+    double v = ac_fps(c), vr, room, need;
     ground_no_way(c);
     c->line_up = 0;
     c->abort = 0;
@@ -1177,6 +1195,7 @@ void ground_begin_roll(sbx_sim *s, ac *c)
     if (ground_rolling_view(s, c, &rv) != 0)
         return;
     c->surf = c->rw_surf;
+    vr = lifts_fps(s, c, &rv) * 1.06;
     /* A short runway: full power, light load. */
     room = 0.85 * (rv.len - rw_u(&rv, c->p));
     need = (vr * vr - v * v) / (2.0 * c->roll_acc);
@@ -1186,7 +1205,7 @@ void ground_begin_roll(sbx_sim *s, ac *c)
 
 static void takeoff_step(sbx_sim *s, ac *c, const rwview *rv)
 {
-    double v = ac_fps(c), v2, vr = c->t->rotate_kt * KT, nose = c->t->engine == 'J' ? 8.0 : 6.0;
+    double v = ac_fps(c), v2, vr = lifts_fps(s, c, rv), nose = c->t->engine == 'J' ? 8.0 : 6.0;
     if (c->abort) {
         v2 = fmax(0.0, v - 0.9 * c->t->brake * KT * DT);
         roll(c, rv, v, v2);
@@ -1205,6 +1224,7 @@ static void takeoff_step(sbx_sim *s, ac *c, const rwview *rv)
     if (v2 >= vr * 1.05 && c->pub.pitch > nose * 0.6) {
         c->pub.on_ground = 0;
         c->surf = -1;
+        air_lift(s, c);
         if (!(c->counted & 2)) {
             s->st.departures++;
             c->counted |= 2;
@@ -1216,6 +1236,7 @@ static void takeoff_step(sbx_sim *s, ac *c, const rwview *rv)
 void ground_touchdown(sbx_sim *s, ac *c)
 {
     c->pub.on_ground = 1;
+    air_land(c);
     c->pub.alt_ft = sim_field(s);
     c->pub.vs_fpm = 0.0;
     c->pub.st = SBX_ST_LANDING;
@@ -1422,8 +1443,8 @@ int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap)
     }
     /* What is accepted here is made: it counts from where it begins to brake, a second after the touchdown, and has some feet to spare. */
     if (!c->pub.on_ground) {
-        v = 0.95 * c->t->final_kt * KT;
-        u = rv.thr + aim_ft(&rv, c->t) + 3.8 * c->t->final_kt * KT;
+        v = lands_kt(s, c, &rv, 0.95) * KT;
+        u = rv.thr + aim_ft(&rv, c->t) + 3.8 * lands_kt(s, c, &rv, 1.0) * KT;
     } else {
         double wait = c->way == NULL && !stands ? fmax(0.0, 1.0 - c->pause_s) : 0.0;
         v = ac_fps(c);
@@ -1666,7 +1687,7 @@ static way *from_runway(sbx_sim *s, ac *c, const rwview *rv, long *work)
     way *w = NULL, *off;
     double u, v;
     if (!c->pub.on_ground) {
-        v = 0.94 * c->t->final_kt * KT;
+        v = lands_kt(s, c, rv, 0.94) * KT;
         u = rv->thr + aim_ft(rv, c->t) + LANDS_S * v;
     } else {
         v = ac_fps(c);

@@ -8,6 +8,8 @@
 
 #include "nav_world.h"
 
+void (*fly_weather)(sbx_sim *s);
+
 sbx_sim *fly_world(void)
 {
     sbx_sim_config cfg;
@@ -29,6 +31,8 @@ sbx_sim *fly_world(void)
     T_ASSERT(n != NULL);
     sbx_sim_set_nav(s, n, "world.nav");
     sbx_nav_drop(n);
+    if (fly_weather != NULL)
+        fly_weather(s);
     play_heard[0] = '\0';
     sbx_check_init(&play_check);
     return s;
@@ -59,7 +63,7 @@ ac *fly_ac(sbx_sim *s, const char *type, sbx_pt at, double alt, double hdg, doub
     snprintf(line, sizeof line, "i %s -90 20 8000 %s", t->engine == 'P' ? "s p" : t->engine == 'T' ? "l t" : t->weight == 'H' ? "h j" : "l j", type);
     id = play_add(s, line);
     c = sim_get(s, id);
-    ac_place(s, c, at, alt, hdg, fmin(kt, t->cruise_kt));
+    ac_place(s, c, at, alt, hdg, fmin(kt, fmin(t->cruise_kt, air_shown_at(c, sbx_type_max_kt(t, alt), alt))));
     c->want = hdg;
     c->hold_alt = alt;
     c->pub.cruise_ft = 35000;
@@ -162,7 +166,7 @@ static void beside(flown *f, const ac *c)
             return;
         fseg_where(&g, c->pub.pos, 0.0, &right, &crs);
         right = fabs(right) / NM_FT;
-        if (right < 0.05 && fabs(sbx_angle(crs, c->pub.hdg)) < 3.0)
+        if (right < 0.05 && fabs(sbx_angle(crs, c->pub.track)) < 3.0)
             f->settled = 1;
         if (f->settled)
             o->line = fmax(o->line, right);
@@ -192,7 +196,8 @@ void flown_step(flown *f)
         if (d < f->at[i].nm) {
             f->at[i].nm = d;
             f->at[i].alt = c->pub.alt_ft;
-            f->at[i].kt = c->pub.gs_kt;
+            f->at[i].kt = c->pub.ias_kt;
+            f->at[i].wind = hypot(c->felt.u, c->felt.v);
         }
     }
     if (c->fms.leg != f->leg) {
@@ -252,13 +257,14 @@ static double cut(const flown *f, int i)
 {
     const ac *c = sim_get(f->s, f->id);
     const fleg *l = &f->p->v[i];
-    double turn = f->at[i].turn, v = (f->at[i].kt + 15.0) * KT, r;
+    double turn = f->at[i].turn, v, r;
     if ((size_t)i + 1u < f->p->n && f->p->v[i + 1].on_line)
         turn = fmax(turn, fabs((double)f->p->v[i + 1].bend));
     if ((size_t)i + 1u >= f->p->n || (l->d.flags & SBX_NL_OVERFLY) || l->gap || c == NULL)
         return 0.1;
     if (turn > 125.0)
         return 3.0;
+    v = (air_true_at(c, f->at[i].kt, f->at[i].alt) + f->at[i].wind + 15.0) * KT; /* at the worst place of the turn */
     r = fmax(v * v / (G_FT * tan(c->t->bank * 0.84 * RAD)), v / (3.0 * RAD));
     return 0.15 + 1.1 * r * (1.0 / cos(turn * 0.5 * RAD) - 1.0) / NM_FT;
 }
@@ -282,7 +288,7 @@ void flown_judge(const flown *f, const char *what)
         if (!fleg_ends_at_fix(l) || o->nm > 1e8)
             continue;
         if (o->nm > cut(f, (int)i))
-            t_fail(__FILE__, __LINE__, "%s: %.2f NM from %s", what, o->nm, z);
+            t_fail(__FILE__, __LINE__, "%s: %.2f NM from %s, not %.2f", what, o->nm, z, cut(f, (int)i));
         switch (l->d.alt) {
         case SBX_ALT_AT: lo = hi = l->d.alt1; break;
         case SBX_ALT_ABOVE: lo = l->d.alt1; break;

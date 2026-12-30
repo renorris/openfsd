@@ -23,6 +23,7 @@
     X(fsd_sec)      \
     X(fsd_plans)    \
     X(app)          \
+    X(winds)            \
     X(metar)        \
     X(migrate)      \
     X(store)        \
@@ -107,6 +108,9 @@
     X(sbx_sim)          \
     X(sbx_obey)          \
     X(sbx_taxi)          \
+    X(sbx_wind)          \
+    X(sbx_windsim)       \
+    X(sbx_blown)         \
     X(sbx_waits)         \
     X(sbx_holds)         \
     X(sbx_top)           \
@@ -141,5 +145,6 @@ TEST_SUITES
 #undef X
 
 int metar_fake_curl(int argc, char **argv); /* test_metar.c */
+int winds_fake_curl(int argc, char **argv); /* test_winds.c */
 
 #endif

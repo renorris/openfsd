@@ -940,7 +940,7 @@ static int do_radial(call *k)
     if (no_more(k, &w) != 0)
         return -1;
     if (out < 0) { /* the way it is going */
-        double e = fabs(sbx_angle(heading_true(k, r), k->c->pub.hdg));
+        double e = fabs(sbx_angle(heading_true(k, r), air_way(k->c)));
         out = e <= 90.0;
         rc = answered(k, fms_join(k->s, k->c, fix, out ? r : sbx_norm360(r + 180.0), out, &a), &a);
         if (rc == 0)
@@ -1740,7 +1740,7 @@ static int has_room(sbx_sim *s, const ac *c, const char *callsign, const char *r
     if (o == NULL || o->pub.on_ground || rw_find(&s->g, runway, &rv) != 0)
         return 1;
     /* a turn to the final makes its own way longer */
-    return to_go_nm(s, c, &rv) + fabs(sbx_angle(c->pub.hdg, rv.course)) / 180.0 * 3.0 >= to_go_nm(s, o, &rv) + room_nm(o, c);
+    return to_go_nm(s, c, &rv) + fabs(sbx_angle(air_way(c), rv.course)) / 180.0 * 3.0 >= to_go_nm(s, o, &rv) + room_nm(o, c);
 }
 
 static int do_visual(call *k)
@@ -1884,7 +1884,7 @@ int nav_ga(call *k)
     if (ground_rolling_view(k->s, c, &rv) == 0)
         v = rv.course;
     else
-        v = c->pub.hdg;
+        v = air_dir(c);
     pattern_leave(c);
     fms_told_speed(c);
     c->fms.cleared = 0;
@@ -2244,7 +2244,7 @@ static int do_dvia(call *k) { return via(k, 0); }
 static void rate_for(call *k, double alt, double minutes)
 {
     const ac *c = k->c;
-    double fpm = fabs(alt - c->pub.alt_ft) / minutes, can = alt > c->pub.alt_ft ? c->t->climb_fpm : c->t->descend_fpm;
+    double fpm = fabs(alt - c->pub.alt_ft) / minutes, can = alt > c->pub.alt_ft ? c->t->climb_fpm : air_descend_fpm(c, 0.5 * (alt + c->pub.alt_ft));
     if (fpm > can)
         tell(k, "%s", TL(lang(k), sweatbox_fms_not_in_time));
     fms_rate(k->c, FALT_NORMAL, fmax(fpm, 100.0));
@@ -2422,7 +2422,7 @@ static int do_rate(call *k)
         return -1;
     {
         const ac *c = k->c;
-        double can = c->hold_alt >= c->pub.alt_ft ? c->t->climb_fpm : c->t->descend_fpm;
+        double can = c->hold_alt >= c->pub.alt_ft ? c->t->climb_fpm : air_descend_fpm(c, c->pub.alt_ft);
         if (fabs(v) > can * 1.05)
             tell(k, TL(lang(k), sweatbox_navcmd_rate_can), (int)(floor(can / 100.0) * 100.0));
     }
@@ -2591,8 +2591,9 @@ static int cross_words(call *k, words *w)
             tell(k, TL(lang(k), sweatbox_fms_not_in_plan), fix);
             return -1;
         }
-        kt = nm / s * 3600.0;
-        if (kt > sbx_type_max_kt(k->c->t, k->c->pub.alt_ft) || kt < k->c->t->min_kt) {
+        /* what it has to read for that, in the wind that it has now, if it were the straight way */
+        kt = air_shown(k->c, air_tas_for(k->c, sbx_bearing(k->c->pub.pos, k->c->plan->v[leg].fix.pos), nm / s * 3600.0));
+        if (kt > air_shown(k->c, sbx_type_max_kt(k->c->t, k->c->pub.alt_ft)) || kt < k->c->t->min_kt) {
             tell(k, kt > k->c->t->cruise_kt ? TL(lang(k), sweatbox_navcmd_time_early) : TL(lang(k), sweatbox_navcmd_time_late), rounded(kt));
             return -1;
         }
@@ -2678,7 +2679,7 @@ void obey_speed_over(call *k)
 /* "20 knots more": than it was told, or than it flies. */
 static double speed_from(const ac *c)
 {
-    return c->hold_kt > 0.0 && c->fms.spd_kind == FSPD_EXACT ? c->hold_kt : floor(c->pub.gs_kt / 5.0 + 0.5) * 5.0;
+    return c->hold_kt > 0.0 && c->fms.spd_kind == FSPD_EXACT ? c->hold_kt : floor(air_ias(c) / 5.0 + 0.5) * 5.0;
 }
 
 /* It was told a speed that the law does not allow where it is: that comes later. */
@@ -2759,7 +2760,7 @@ static int spd(call *k)
         skip(&w, "speed");
         if (no_more(k, &w) != 0)
             return -1;
-        return answered(k, fms_speed(k->s, k->c, FSPD_EXACT, floor(k->c->pub.gs_kt / 5.0 + 0.5) * 5.0, NULL, 0.0, &a), &a);
+        return answered(k, fms_speed(k->s, k->c, FSPD_EXACT, floor(air_ias(k->c) / 5.0 + 0.5) * 5.0, NULL, 0.0, &a), &a);
     }
     if (((z[0] == 'm' && z[1] != '\0') || z[0] == '.' || (z[0] == '0' && z[1] == '.')) && mach_word(z, &v) == 0) {
         w.i++;
@@ -3612,6 +3613,10 @@ int nav_obey(call *k, int *rc)
     const char *const said = k->args;
     ways now_is;
     size_t i;
+    if (strcmp(k->cmd->name, "wind") == 0) { /* of the air, not of the way through it: also without an airport */
+        *rc = wind_obey(k);
+        return 1;
+    }
     for (i = 0; i < sizeof todo / sizeof *todo; i++) {
         if (strcmp(todo[i].name, k->cmd->name) != 0)
             continue;

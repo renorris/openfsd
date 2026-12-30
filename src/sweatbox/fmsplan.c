@@ -617,7 +617,7 @@ int fms_beyond(const ac *c, const fplan *p, int i)
         (next->d.term != SBX_PT_TF && next->d.term != SBX_PT_CF && next->d.term != SBX_PT_DF) || fms_same_place(&l->fix, &next->fix))
         return i;
     nm = sbx_dist_nm(c->pub.pos, l->fix.pos);
-    return nm < 0.25 || (nm < 1.0 && fabs(sbx_angle(c->pub.hdg, sbx_bearing(c->pub.pos, l->fix.pos))) > 90.0) ? i + 1 : i;
+    return nm < 0.25 || (nm < 1.0 && fabs(sbx_angle(air_way(c), sbx_bearing(c->pub.pos, l->fix.pos))) > 90.0) ? i + 1 : i;
 }
 
 int fms_direct(sbx_sim *s, ac *c, const char *fix, double course, fms_answer *a)
@@ -902,7 +902,7 @@ int fms_hold(sbx_sim *s, ac *c, const char *fix, const fms_holding *h, fms_answe
     fplan *p;
     fleg l, *n;
     int i = -1, leg = c->fms.leg, on = c->nav == NAV_FMS;
-    double comes = c->pub.hdg;
+    double comes = air_way(c);
     if (fms_flying(s, c, a) != 0)
         return -1;
     if (fix == NULL || fix[0] == '\0') {
@@ -927,7 +927,7 @@ int fms_hold(sbx_sim *s, ac *c, const char *fix, const fms_holding *h, fms_answe
     }
     q = c->plan->v[i].fix;
     if (i == leg)
-        comes = sbx_dist_nm(c->pub.pos, q.pos) > 0.5 ? sbx_norm360(sbx_bearing(q.pos, c->pub.pos) + 180.0) : c->pub.hdg;
+        comes = sbx_dist_nm(c->pub.pos, q.pos) > 0.5 ? sbx_norm360(sbx_bearing(q.pos, c->pub.pos) + 180.0) : air_way(c);
     else if (begins_at(c->plan, (size_t)i) != NULL)
         comes = sbx_norm360(sbx_bearing(q.pos, c->plan->v[i - 1].fix.pos) + 180.0);
     hold_leg(s, &q, h, comes, &l);
@@ -1177,7 +1177,7 @@ int fms_altitude_by(sbx_sim *s, ac *c, double alt, const char *fix, double nm, f
     fms_told_altitude(c, alt);
     time_s = left / fmax(c->pub.gs_kt, 40.0) * 3600.0;
     c->fms.rate = fabs(alt - c->pub.alt_ft) / fmax(time_s - 15.0, 10.0) * 60.0;
-    if (c->fms.rate > (alt > c->pub.alt_ft ? c->t->climb_fpm : c->t->descend_fpm))
+    if (c->fms.rate > (alt > c->pub.alt_ft ? c->t->climb_fpm : air_descend_fpm(c, 0.5 * (alt + c->pub.alt_ft))))
         fms_note(a, "%s", TL(s->cfg.lang, sweatbox_fms_not_in_time));
     c->fms.rate = clampd(c->fms.rate, 300.0, 10000.0);
     return 0;
@@ -1324,10 +1324,10 @@ int fms_speed(sbx_sim *s, ac *c, int kind, double kt, const char *fix, double nm
     if (kind == FSPD_SLOWEST)
         kt = c->t->downwind_kt;
     else if (kind == FSPD_FASTEST)
-        kt = sbx_type_max_kt(c->t, c->pub.alt_ft);
+        kt = air_shown(c, sbx_type_max_kt(c->t, c->pub.alt_ft));
     else if (kind == FSPD_FINAL)
         kt = c->t->final_kt;
-    if (!(kt >= c->t->min_kt * 0.95) || kt > sbx_type_max_kt(c->t, c->pub.alt_ft) + 1.0) {
+    if (!(kt >= c->t->min_kt * 0.95) || kt > air_shown(c, sbx_type_max_kt(c->t, c->pub.alt_ft)) + 1.0) {
         double can = speed_limits(c, kt);
         fms_note(a, TL(s->cfg.lang, sweatbox_fms_speed_can), (int)floor(can + 0.5));
         kt = can;

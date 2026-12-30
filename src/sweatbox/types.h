@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Speeds in knots, rates in ft/min, accelerations in kt/s. */
+/* Speeds in knots, rates in ft/min, accelerations in kt/s. In the air they are indicated airspeeds, but max_kt is a true one. */
 typedef struct {
     char icao[5];
     char engine;            /* 'P' 'T' 'J' 'H' */
@@ -40,8 +40,7 @@ const sbx_type *sbx_type_at(size_t i);
 int sbx_type_combination(char weight, char engine);
 /* The code letter of the smallest stand it fits on, by its span: 'A'..'F'. */
 char sbx_type_size(const sbx_type *t);
-/* The fastest it flies at that altitude: max_kt high up, less where the air is
- * dense (knots over the ground; there is no wind). */
+/* The fastest it flies at that altitude, true airspeed as max_kt: less where the air is dense. */
 double sbx_type_max_kt(const sbx_type *t, double alt_ft);
 
 #endif

@@ -85,8 +85,8 @@ static void test_bounds(void)
                     OK(id[j], play_text(step == 5 * 440 ? "cm %d" : "dm %d", 5500));
             for (j = 0; j < MANY && step >= 5 * 100; j++) {
                 const sbx_ac *a = play_at(s, id[j]);
-                look(&p[j], a->gs_kt - k->kt, k->near + 0.01);
-                look(&all, a->gs_kt - k->kt, k->near + 0.01);
+                look(&p[j], a->ias_kt - k->kt, k->near + 0.01);
+                look(&all, a->ias_kt - k->kt, k->near + 0.01);
             }
         }
         all.jump = 0.0;
@@ -97,7 +97,7 @@ static void test_bounds(void)
             most = fmax(most, mean);
         }
         T_ASSERT(all.n == MANY * 5 * 600);
-        T_ASSERT(all.most <= k->most + 0.01 && all.jump <= 1.01);
+        T_ASSERT(all.most <= k->most + 0.25 && all.jump <= 1.01); /* with an autothrottle not quite nothing while it climbs or descends */
         T_ASSERT(all.near >= 0.9 * all.n);
         T_ASSERT(fabs(all.sum / all.n) <= 0.1 * k->most + 0.01);          /* some fly faster, some slower: together as they should */
         if (k->most > 0.0) {
@@ -137,7 +137,7 @@ static void test_told(void)
         for (step = 0; step < 5 * 500; step++) {
             sbx_sim_step(s);
             for (j = 0; j < MANY && step > 5 * 150; j++) {
-                double kt = play_at(s, id[j])->gs_kt;
+                double kt = play_at(s, id[j])->ias_kt;
                 if (kt < T[i].least - 0.05 || kt > T[i].most + 0.05) {
                     t_fail(__FILE__, __LINE__, "%s %s: %.2f kt", T[i].type, T[i].line, kt);
                     step = 1 << 20;
@@ -159,7 +159,7 @@ static void test_told(void)
         for (step = 0; step < 5 * 400; step++) {
             sbx_sim_step(s);
             for (j = 0; j < MANY && step > 5 * 200; j++) {
-                double kt = play_at(s, id[j])->gs_kt, top = sbx_type_max_kt(t, play_at(s, id[j])->alt_ft);
+                double kt = play_at(s, id[j])->ias_kt, top = air_shown(sim_get(s, id[j]), sbx_type_max_kt(t, play_at(s, id[j])->alt_ft));
                 T_ASSERT(j % 2 ? kt >= t->downwind_kt - 0.05 && kt < t->downwind_kt + 3.6 : kt <= top + 0.05 && kt > top - 5.05);
             }
         }
@@ -183,7 +183,7 @@ static void test_final(void)
         for (j = 0; j < N(id); j++) {
             id[j] = play_add(s, play_text("v s p -%d %d 1500 C172", 200 + 25 * (int)j, 6 + 5 * (int)j));
             OK(id[j], "erd 28L");
-            from[j] = play_at(s, id[j])->gs_kt;
+            from[j] = play_at(s, id[j])->ias_kt;
         }
         for (step = 0; step < 5 * 1200; step++) {
             sbx_sim_step(s);
@@ -192,7 +192,7 @@ static void test_final(void)
                 if (c == NULL)
                     continue;
                 if (step == 5 * 200 && j == 5) /* a long way at the speed that it had: what it is off by does not add up */
-                    T_ASSERT(c->nav == NAV_PATH && fabs(c->pub.gs_kt - from[j]) < 1.0);
+                    T_ASSERT(c->nav == NAV_PATH && fabs(c->pub.ias_kt - from[j]) < 1.0);
                 if (!c->pub.on_ground && c->pub.st == SBX_ST_DOWNWIND && !c->pub.cleared_land)
                     (void)play_cmd(s, id[j], "tg");
                 if (c->pub.on_ground)

@@ -168,6 +168,7 @@ static const sbx_cmd table[] = {
     {"in", "", "SECONDS COMMAND", TR(sweatbox_cmd_in), "in 30 cto", SBX_G_SIM, EXT},
     {"back", "", "SECONDS", TR(sweatbox_cmd_back), "back 60", SBX_G_SIM, EXT},
     {"skip", "", "SECONDS", TR(sweatbox_cmd_skip), "skip 120", SBX_G_SIM, EXT},
+    {"wind", "", "[AIRPORT|ALTITUDE] [real|none|DIRECTION/KNOTS]", TR(sweatbox_cmd_wind), "wind 270/15g25", SBX_G_SIM, EXT},
     {"spacing", "", "[on|off]", TR(sweatbox_cmd_spacing), "spacing off", SBX_G_SIM, EXT},
     {"taxispeed", "", "[KNOTS|normal]", TR(sweatbox_cmd_taxispeed), "taxispeed 15", SBX_G_SIM, EXT},
     {"topalt", "", "[SID [ALTITUDE|off]]", TR(sweatbox_cmd_topalt), "topalt lumi 14000", SBX_G_SIM, EXT},
@@ -626,6 +627,17 @@ int sbx_cmd_why(const char *line, text_lang lang, char *out, size_t cap)
     return 1;
 }
 
+/* "wind 270/15", "wind calm" set the wind of the session when they are typed by themselves, and nobody in particular is told. "Wind 270 at 15", and
+ * whatever comes with an instruction, is what a controller tells a pilot. */
+static int sets_wind(const char *p, const char *end)
+{
+    const char *q = skip_blanks(p + word_len(p));
+    size_t n = q < end ? (size_t)(end - q) : 0;
+    while (n > 0 && (q[n - 1u] == ' ' || q[n - 1u] == '\t'))
+        n--;
+    return word_is(p, word_len(p), "wind") && (memchr(q, '/', n) != NULL || (n == 4u && same(q, "calm", 4)));
+}
+
 /* The piece of a line from p to end, if it is said as on the radio. 1: out has its first instruction as a command, "" when there is
  * nothing to do, and *more what comes behind that in the piece, or NULL. -1: it is a question, and stays in one piece. */
 static int split_spoken(const char *p, const char *end, char *out, size_t cap, const char **more)
@@ -640,7 +652,7 @@ static int split_spoken(const char *p, const char *end, char *out, size_t cap, c
         how = takes_line(rest) ? SAID_NOT : piece_said(rest, end, z, sizeof z, more, &ask);
     } else
         rest = p;
-    if (how != SAID_ONE && how != SAID_NEWS)
+    if ((how != SAID_ONE && how != SAID_NEWS) || (how == SAID_NEWS && *more == NULL && sets_wind(rest, end) && (head == 0 || memchr(rest, '/', (size_t)(end - rest)) != NULL)))
         return how == SAID_ASK ? -1 : 0;
     n = strlen(z);
     c = sbx_cmd_find(rest, word_len(rest));

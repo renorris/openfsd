@@ -663,6 +663,7 @@ sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft, text_lang lang)
     sc.ud = ss;
     sc.callsign_free = callsign_free;
     sc.say = on_sim_say;
+    sc.real_wind = 1;
     ss->sim = sbx_sim_new(&sc);
     if (ss->sim == NULL) {
         free(ss);
@@ -765,6 +766,7 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
         v2s_strcpy(err, cap, TL(lang, server_sweatbox_out_of_memory));
         return NULL;
     }
+    sbx_sim_wind_source(ss->sim, b->v->cfg.winds != NULL);
     ss->b = b;
     do {
         ss->id = ++b->next_id;
@@ -977,7 +979,7 @@ static uint16_t squawk_bin(int dec)
 void sb_motion(const sbx_ac *ac, const sb_last *was, uint32_t t0, int paused, int jumped, v2_motion *m)
 {
     /* The simulation's track is the way of the last step, from where it began to where it ended: half of its turn behind. */
-    double trk = (ac->track + ac->turn_dps * STEP_S / 2.0) * PI / 180.0;
+    double trk = (ac->track + ac->track_dps * STEP_S / 2.0) * PI / 180.0;
     memset(m, 0, sizeof *m);
     m->t0 = t0;
     m->kind = V2_MODEL_FULL;
@@ -1124,6 +1126,7 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     r->alt_ft = clamp(ac->alt_ft, 200000.0);
     r->vs_fpm = clamp(ac->vs_fpm, 100000.0);
     r->gs_kt = (uint32_t)clamp(ac->gs_kt < 0 ? 0 : ac->gs_kt + 0.5, 5000.0);
+    r->ias_kt = ac->on_ground ? 0 : (uint32_t)clamp(ac->ias_kt + 0.5, 5000.0);
     r->hdg = (uint32_t)(mag + 0.5) % 360u;
     r->track = (uint32_t)(sbx_norm360(ac->track) + 0.5) % 360u;
     r->on_ground = ac->on_ground != 0;
@@ -2113,6 +2116,81 @@ void sb_autosaved(sbox *b, uint32_t id, int ok, const char *err)
         idle_close(b, ss);
 }
 
+/* ---- real weather ------------------------------------------------------------------------------ */
+
+#define WX_AGAIN_MS (10 * 60000) /* most stations report every half hour or hour, and at once when it changes much */
+
+typedef struct {
+    sbox *b;
+    uint32_t id, n;          /* the session's, and which of its requests */
+    char icao[16];
+} wx_req;
+
+static void wx_answer(void *ud, const char *text)
+{
+    wx_req *q = ud;
+    sb_sess *ss = q->b->stopping ? NULL : sb_sess_find(q->b, q->id);
+    if (ss != NULL && ss->wx_wait == q->n) {
+        ss->wx_wait = 0;
+        if (text != NULL)
+            sbx_sim_wind_report(ss->sim, q->icao, slice_cstr(text), v2s_unix_ms(q->b->v) / 1000);
+    }
+    free(q);
+}
+
+/* Asks for one report, if one is due. */
+static void wx_ask(sbox *b, sb_sess *ss, const sbx_wind_need *need)
+{
+    struct sb_wx *old = NULL;
+    uint32_t now = b->v->now_ms;
+    size_t i, k;
+    wx_req *q;
+    for (i = 0; i < need->nstation; i++) {
+        old = &ss->wx[0];
+        for (k = 0; k < sizeof ss->wx / sizeof ss->wx[0]; k++) {
+            struct sb_wx *x = &ss->wx[k];
+            if (strcmp(x->icao, need->station[i]) == 0) {
+                old = x;
+                break;
+            }
+            if (old->icao[0] != '\0' && (x->icao[0] == '\0' || v2_time_diff(x->at_ms, old->at_ms) < 0))
+                old = x;
+        }
+        if (k == sizeof ss->wx / sizeof ss->wx[0] || v2_time_diff(now, old->at_ms) >= WX_AGAIN_MS)
+            break;
+    }
+    if (i == need->nstation || (q = calloc(1, sizeof *q)) == NULL)
+        return;
+    v2s_strcpy(old->icao, sizeof old->icao, need->station[i]);
+    old->at_ms = now;
+    q->b = b;
+    q->id = ss->id;
+    q->n = ss->wx_wait = ++b->wx_n != 0 ? b->wx_n : ++b->wx_n;
+    v2s_strcpy(q->icao, sizeof q->icao, need->station[i]);
+    b->v->cfg.metar(b->v->cfg.metar_ctx, q->icao, wx_answer, q); /* it may answer at once */
+}
+
+/* Gives a session the weather it wants. */
+static void weather(sbox *b, sb_sess *ss)
+{
+    const v2srv_config *c = &b->v->cfg;
+    sbx_wind_need need;
+    int k;
+    if (c->winds == NULL || !sbx_sim_wind_need(ss->sim, v2s_unix_ms(b->v) / 1000, &need))
+        return;
+    for (k = 0; k < 2 && need.at[k] != 0; k++) {
+        const sbx_windgrid *g = NULL;
+        int rc = c->winds(c->winds_ctx, need.at[k], &g);
+        if (rc > 0)
+            sbx_sim_wind_grid(ss->sim, g);
+        else if (rc < 0)
+            sbx_sim_wind_missing(ss->sim);
+        sbx_windgrid_drop(g);
+    }
+    if (c->metar != NULL && ss->wx_wait == 0)
+        wx_ask(b, ss, &need);
+}
+
 static void each_second(sbox *b)
 {
     v2srv *v = b->v;
@@ -2163,8 +2241,10 @@ static void each_second(sbox *b)
             continue;
         if (idle >= 2 * SB_IDLE_CLOSE_MS) /* the clock of milliseconds goes round after weeks */
             ss->used_ms = now - (uint32_t)SB_IDLE_CLOSE_MS;
-        if (idle < SB_IDLE_PAUSE_MS)
+        if (idle < SB_IDLE_PAUSE_MS) {
             ss->save_tries = 0;
+            weather(b, ss);
+        }
         if (idle < SB_IDLE_PAUSE_MS && ss->idle_paused && listening(b, ss)) {
             ss->idle_paused = 0;
             x.what = SB_N_PAUSED;

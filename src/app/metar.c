@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app/curl.h"
 #include "core/log.h"
 #include "core/metrics.h"
 #include "net/child.h"
@@ -182,26 +183,6 @@ static int stopping(void *ud)
     return s;
 }
 
-static const char *curl_problem(int code)
-{
-    switch (code) {
-    case CHILD_ESTART: return TE(server_metar_log_why_not_started);
-    case CHILD_ETIME:
-    case 28: return TE(server_metar_log_why_no_answer);
-    case CHILD_ESIZE:
-    case 63: return TE(server_metar_log_why_too_long);
-    case CHILD_ESTOP: return TE(server_metar_log_why_stopping);
-    case CHILD_ECRASH: return TE(server_metar_log_why_crashed);
-    case 5:
-    case 6: return TE(server_metar_log_why_not_resolved);
-    case 7: return TE(server_metar_log_why_connection_refused);
-    case 35:
-    case 58:
-    case 60: return TE(server_metar_log_why_tls);
-    default: return NULL;
-    }
-}
-
 /* Does a redirect lead to the same url with a slash after it? That is how a
  * web server (the default source's) says that it has no such file. */
 static int only_slash_added(const char *url, slice to)
@@ -250,9 +231,6 @@ static void judge(fetch *f, int code, const buf *out)
 
 static void fetch_run(job *j)
 {
-    /* what curl needs to get out through a proxy or with other CAs */
-    static const char *const env[] = {"http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy",
-                                      "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", NULL};
     fetch *f = (fetch *)j;
     metar *m = f->m;
     const char *argv[24];
@@ -293,7 +271,7 @@ static void fetch_run(job *j)
     argv[n] = NULL;
     memset(&c, 0, sizeof c);
     c.argv = argv;
-    c.env = env;
+    c.env = curl_env;
     c.timeout_ms = m->timeout_s * 1000 + 1000; /* curl gives up by itself before that */
     c.stop = stopping;
     c.ud = m;

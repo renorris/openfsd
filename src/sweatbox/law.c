@@ -180,12 +180,12 @@ static void track_begin(const sbx_sim *s, const ac *c, track *t)
 {
     memset(t, 0, sizeof *t);
     t->p = c->pub.pos;
-    t->h = c->pub.hdg;
+    t->h = air_way(c);
     if (c->nav == NAV_FMS && c->plan != NULL && (size_t)c->fms.leg < c->plan->n)
         aim_at(c, t, (size_t)c->fms.leg);
     else if (c->nav == NAV_HEADING) {
-        double v = fmax(c->pub.gs_kt, 60.0) * KT;
-        t->turn = sbx_angle(t->h, c->want);
+        double v = fmax(air_tas(c), 60.0) * KT;
+        t->turn = sbx_angle(t->h, air_drift(c, c->want));
         if (c->want_dir * t->turn < -4.0)
             t->turn += c->want_dir * 360.0;
         if (c->man != MAN_NONE)
@@ -230,7 +230,8 @@ static void track_on(const ac *c, track *t, double ft)
 /* So fast it may be that far before a limit, to have slowed down there. */
 static double before(const ac *c, double kt, double ft)
 {
-    return sqrt(kt * kt + 2.0 * 0.8 * c->t->decel * fmax(ft, 0.0) / KT);
+    double tail = air_tail(c), x = air_true(c, kt) + tail;
+    return air_shown(c, sqrt(x * x + 2.0 * 0.8 * c->t->decel * fmax(ft, 0.0) / KT) - tail);
 }
 
 /* Its altitude so many feet on, as it climbs or descends now. */
@@ -245,7 +246,7 @@ static double too_fast_below(sbx_sim *s, const ac *c, double now, double vs)
 {
     double hi = c->pub.alt_ft, lo = hi - 200.0 + vs / 60.0 * 4.0, then = most_at(s, c, c->pub.pos, lo);
     int i;
-    if (then >= now || then >= c->pub.gs_kt - 2.0)
+    if (then >= now || then >= air_ias(c) - 2.0)
         return 0.0;
     for (i = 0; i < 6; i++) {
         double mid = 0.5 * (hi + lo);
@@ -260,7 +261,7 @@ static double too_fast_below(sbx_sim *s, const ac *c, double now, double vs)
 static void look(sbx_sim *s, ac *c, double kt, double vs)
 {
     lawful *w = &c->law;
-    double low = fmax(speedlaw_least(c->t->engine == 'P'), c->t->min_kt), goal = c->nav == NAV_FMS ? c->fms.goal : c->hold_alt, now, from, far, x, best = 1e9;
+    double least = fmax(speedlaw_least(c->t->engine == 'P'), c->t->min_kt), low = least, goal = c->nav == NAV_FMS ? c->fms.goal : c->hold_alt, now, from, far, x, best = 1e9;
     track t;
     now = most_at(s, c, c->pub.pos, c->pub.alt_ft);
     w->kt = now < 1e9 ? now : 0.0;
@@ -270,7 +271,8 @@ static void look(sbx_sim *s, ac *c, double kt, double vs)
     kt = fmin(kt, now);
     if (low >= kt)
         return; /* nothing ahead can be lower */
-    from = fmax(kt, c->pub.gs_kt);
+    from = air_true(c, fmax(kt, air_ias(c))) + air_tail(c); /* over the ground */
+    low = air_true(c, low) + air_tail(c);
     far = fmin((from * from - low * low) / (2.0 * 0.8 * c->t->decel) * KT + EARLY_FT + WAIT_FT, MOST_FT);
     track_begin(s, c, &t);
     for (x = 0.0; x < far; x += NM_FT) {
@@ -296,7 +298,7 @@ static void look(sbx_sim *s, ac *c, double kt, double vs)
             w->then = k;
             w->then_ft = at;
         }
-        if (k <= low)
+        if (k <= least)
             break;
     }
 }
@@ -304,7 +306,7 @@ static void look(sbx_sim *s, ac *c, double kt, double vs)
 double law_fly(sbx_sim *s, ac *c, double kt, double *vs)
 {
     lawful *w = &c->law;
-    double v = c->pub.gs_kt;
+    double v = air_ias(c);
     if (fmax(kt, v) <= speedlaw_least(c->t->engine == 'P')) {
         w->next_ms = 0;
         w->kt = w->then = w->then_ft = w->stay = 0.0;
@@ -320,7 +322,7 @@ double law_fly(sbx_sim *s, ac *c, double kt, double *vs)
         kt = fmin(kt, before(c, w->then, w->then_ft));
         if (w->then_ft < WAIT_FT)
             kt = fmin(kt, fmax(w->then, v)); /* not faster, only to slow down again */
-        w->then_ft = fmax(w->then_ft - v * KT * DT, 0.0);
+        w->then_ft = fmax(w->then_ft - c->pub.gs_kt * KT * DT, 0.0);
     }
     if (w->stay > 0.0 && c->pub.alt_ft > w->stay - SLACK_FT)
         *vs = fmax(*vs, vs_for_alt(c, w->stay)); /* first slower, then lower */
