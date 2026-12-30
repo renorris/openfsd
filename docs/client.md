@@ -1003,6 +1003,7 @@ password in the key store if the network says so.
 | `geo.c`, `geo_data.c` | the base map: coastlines and land borders at three levels of detail, which chunks are in view, projecting, cutting lines at the horizon and the viewport's edges, thinning. `geo_data.c` holds the data, compiled in from `third_party/naturalearth/geo.bin`. No I/O, clock or threads | `tests/unit/test_gui_geo.c` |
 | `settings.c`, `png.c` | the settings file and the device key; a PNG writer for `--screenshot` (no zlib) | `test_gui_model.c` |
 | `session.c` | One client core (`src/client`) on a UDP socket and an event loop. It logs in as an observer, feeds events and each frame's positions into the model, and does the window's actions | `tests/unit/test_gui_session.c`, against a real server |
+| `scope.c` | which part of the world the map asks the server for (*The observer's view*). No I/O; time passed in | `tests/unit/test_gui_scope.c` |
 | `mapstat.c` | the map's status and command files: paths, the status as JSON and back, commands. No I/O | `tests/unit/test_gui_mapstat.c` |
 | `widgets.c` | the look: colours, the Nuklear style, and the widgets both windows use (buttons, fields with hints, a password field, tabs, rows, cards, pills) | the screenshots |
 | `ui_launcher.c`, `ui_map.c` | the two windows' screens, in Nuklear: they read the model and the launcher's state, and ask for what the user does | the screenshots |
@@ -1046,13 +1047,27 @@ client core for every aircraft's blended pose at that instant (`v2c_pose`): the 
 model ([v2 motion](protocol-v2-motion.md)) run forward from the newest state, blended from the
 previous one. So aircraft glide between the server's snapshots rather than jump.
 
-**The observer's view.** An observer has no aircraft, but the server's interest management still
-works from its position. So the session keeps the client core's own state at the map's centre,
-standing still, and updates it at most five times a second (the client core's sender filter
-decides when it goes out). It also sends `ATC_CONFIG` with facility OBS and a range that covers
-the map's corners; the server limits the range to 1500 nm. The scope is sent again when the map's
-size changes by more than a sixth, at most every 2 s. The server's OBS sweep refreshes a scope
-every 12 s, and the blended poses keep the map moving in between.
+**The observer's view.** An observer has no aircraft, so the map tells the server which part of the world it
+wants: a circle, with its radius in `ATC_CONFIG` (facility OBS) and its centre in `VIS_CENTER` (index 0). One
+rule holds for it (`scope.c`): *the circle holds everything that the map shows, at every moment, on the server
+too*. What the server drops from the circle goes from the map, and it comes back only with the server's next
+round, so a circle that is too small for a moment makes aircraft vanish.
+
+- **At rest** the circle reaches about a tenth past the map's corners, and no message is sent.
+- **When the map no longer fits**, zoomed out or moved, the client asks for a new circle at once, around the
+  map's centre and twice as wide as the map. So most steps of the wheel and most of a drag need no message,
+  and there are at most four changes a second.
+- **Smaller** it gets only when the map has not been zoomed for 3 s. While the map still moves, by dragging or
+  by following an aircraft, the circle stays twice as wide.
+- **The order**: larger first and then moved, or moved first and then smaller. Both messages are in the
+  reliable stream, which keeps their order.
+
+The session also keeps its own position at the circle's centre, standing still. That goes by datagram, and a
+session that nobody looks at may send one only about every ten seconds, so the map does not rely on it.
+Servers of one network do share their aircraft by it, so the circle gets smaller only as far as it holds the
+map from there too. The server limits the radius to 1500 nm: on a map with a radius of more than 1364 nm,
+aircraft farther from the centre than that can be missing. The server's OBS sweep refreshes a scope every
+12 s, and the blended poses keep the map moving in between.
 
 **The globe.** The map is an orthographic projection: the earth as seen from far away, so
 zooming out ends with the whole globe in view, round, with only its near side drawn. Distances
@@ -1128,6 +1143,12 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   - Logging in again without a password uses the device key.
   - An unregistered key without a password ends in *enter the password*.
   - Bad input to the form is refused.
+- `test_gui_scope.c` (`make test`, `make asan`) runs a real server and the client core on the simulated
+  network, without loss and with 80 ms delay and 2 % loss, and draws 60 frames a second. It checks the following:
+  - No aircraft inside the map vanishes while the wheel zooms in and out, while the map is dragged, and on a
+    jump to an aircraft. Those that come into view are there within a bound.
+  - There are fewer messages than steps of the wheel, none at rest, and the server refuses none.
+  - An aircraft that logs off during a zoom goes at once.
 - `test_gui_mapstat.c` (`make test`, `make asan`) checks the status file's path, a status round
   trip (quotes and newlines in the reason, no login yet), what is refused (not JSON, no state, an
   unknown state), and the commands.

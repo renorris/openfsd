@@ -394,7 +394,7 @@ CATALOG = [
         S("range_nm", "vu", "Visibility range in nm, 0..65535 (the server clamps)."),
         S("freqs", "list:0:8", "Frequencies:", [S("freq_khz", "vu", "kHz, 1..999999: 122.800 MHz = 122800.")]),
     ], "The non-positional fields of `%`."),
-    Msg(0x31, "VIS_CENTER", "C→S", "An additional visibility centre for multi-sector controllers.", [
+    Msg(0x31, "VIS_CENTER", "C→S", "An additional visibility centre: for multi-sector controllers, and for an observer whose map moves.", [
         S("from", "u64", SID_FROM),
         S("index", "u8", "Centre index, 0..15."),
         S("lat_e7", "i32", "Latitude, degrees × 10^7 (±900000000)."),

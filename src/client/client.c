@@ -548,6 +548,14 @@ int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now)
     return r;
 }
 
+int v2c_own_arrived(const v2c *c, v2_motion *out)
+{
+    if (!c->f.have_got)
+        return -1;
+    *out = c->f.got;
+    return 0;
+}
+
 /* The uplink's filter (the edge is one destination; each peer another). */
 static int own_uplink(v2c *c, const v2_motion *truth)
 {

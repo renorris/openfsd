@@ -801,7 +801,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x23 | [PLANE_INFO](#0x23-plane_info) | both | Model-matching information. |
 | 0x24 | [ATIS](#0x24-atis) | both | One part of a controller's ATIS / controller info reply. |
 | 0x30 | [ATC_CONFIG](#0x30-atc_config) | both | A controller's frequencies, facility and visibility range (C→S when they change; S→C for controllers in view). Its position travels in STATE datagrams. |
-| 0x31 | [VIS_CENTER](#0x31-vis_center) | C→S | An additional visibility centre for multi-sector controllers. |
+| 0x31 | [VIS_CENTER](#0x31-vis_center) | C→S | An additional visibility centre: for multi-sector controllers, and for an observer whose map moves. |
 | 0x32 | [SECTOR_CLAIM](#0x32-sector_claim) | C→S | Claim ATC authority for a sector. |
 | 0x33 | [SECTOR_RELEASE](#0x33-sector_release) | C→S | Give a sector up. |
 | 0x34 | [SECTOR_RESULT](#0x34-sector_result) | S→C | Outcome of a claim or release, or a change imposed by the server. |
@@ -1370,7 +1370,7 @@ hex 30 00 01 83 3a a7 bf f8 8c 05 96 01 01 a6 ec 07
 
 ### 0x31 VIS_CENTER
 
-An additional visibility centre for multi-sector controllers. Direction: C→S.
+An additional visibility centre: for multi-sector controllers, and for an observer whose map moves. Direction: C→S.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|

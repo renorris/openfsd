@@ -73,6 +73,7 @@
     X(gui_geo)      \
     X(gui_mapstat)  \
     X(gui_session)  \
+    X(gui_scope)    \
     X(gui_update)   \
     X(gui_lang)     \
     X(gui_clients)  \

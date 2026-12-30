@@ -94,7 +94,7 @@ struct nvi {
     /* under the mutex */
     mutex_t m;
     cond_t c;
-    int quit;
+    int quit, held;
     open_order open;             /* the newest orders; one is done when `opened`, `made_no` has its number */
     make_order make;
     unsigned opened, made_no;
@@ -174,6 +174,8 @@ static int gone_on(nvi *x, unsigned no, uint64_t bytes)
 {
     int stop;
     mutex_lock(&x->m);
+    while (x->held && !x->quit && x->open.no == no)
+        cond_wait(&x->c, &x->m);
     x->fed += bytes;
     stop = x->quit || x->open.no != no;
     mutex_unlock(&x->m);
@@ -1008,6 +1010,14 @@ void nvi_stop(nvi *x)
     mutex_lock(&x->m);
     x->open.no++; /* the thread sees that by the next piece */
     x->open.path[0] = '\0';
+    cond_signal(&x->c);
+    mutex_unlock(&x->m);
+}
+
+void nvi_hold(nvi *x, int on)
+{
+    mutex_lock(&x->m);
+    x->held = on;
     cond_signal(&x->c);
     mutex_unlock(&x->m);
 }

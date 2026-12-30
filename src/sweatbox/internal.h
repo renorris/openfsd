@@ -387,6 +387,7 @@ typedef struct {
     double slip;          /* degrees that its nose is to the right of where it flies through the air */
     int winds;            /* it has gone around once because of too much wind */
     double warm_c;        /* the air is so much warmer than the standard atmosphere */
+    struct { double tas, alt, warm, ias; } known; /* its indicated airspeed when it was worked out last, and of what: air_ias */
     uint32_t pass[PASS_MAX]; /* goes past those aircraft, the last one first */
     uint32_t behind;      /* stopped for that aircraft */
     double gap_s;         /* spacing: stop at this place of the way, < 0 none */
@@ -732,6 +733,7 @@ double follow_kt(const ac *c, double kt, double slow); /* its speed, down to `sl
 int air_blows(const ac *c);              /* it feels a wind. If not, its nose, its way and its speeds through the air and over the ground are one */
 double air_tas(const ac *c);             /* its true airspeed */
 double air_ias(const ac *c);             /* its indicated airspeed: the one that everybody talks about */
+void air_know_ias(ac *c);               /* remembers it */
 double air_true(const ac *c, double ias);                    /* the true airspeed for that indicated one, here */
 double air_true_at(const ac *c, double ias, double alt_ft);  /* and there */
 double air_shown(const ac *c, double tas);                   /* the other way round */

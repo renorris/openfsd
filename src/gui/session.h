@@ -71,8 +71,8 @@ int gs_timeout_ms(gs *s, int max_ms);
 /* After each loop pass: the transport, timers, deferred work. */
 void gs_service(gs *s);
 /* Before drawing: shown positions into the model at this instant, status
- * (round trip, loss, peers), and the observer's position and range from
- * the map (so the server shows what the map shows). */
+ * (round trip, loss, peers), and to the server which part of the world the
+ * map shows (scope.h). */
 void gs_frame(gs *s, const gm_view *v);
 
 /* Actions. 0, or -1 (offline, invalid, or nowhere to send). */

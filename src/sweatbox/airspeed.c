@@ -37,7 +37,22 @@ double air_mach_kt(const ac *c, double mach) { return air_shown(c, mach * sbx_ma
 
 double air_true(const ac *c, double ias) { return air_true_at(c, ias, c->pub.alt_ft); }
 double air_shown(const ac *c, double tas) { return air_shown_at(c, tas, c->pub.alt_ft); }
-double air_ias(const ac *c) { return air_shown(c, air_tas(c)); }
+
+/* Asked for several times in each step, mostly with nothing changed since ac_refresh: then it is the same number, not worked out again. */
+double air_ias(const ac *c)
+{
+    double tas = air_tas(c);
+    return tas == c->known.tas && c->pub.alt_ft == c->known.alt && c->warm_c == c->known.warm ? c->known.ias : air_shown(c, tas);
+}
+
+void air_know_ias(ac *c)
+{
+    double ias = air_ias(c);
+    c->known.tas = air_tas(c);
+    c->known.alt = c->pub.alt_ft;
+    c->known.warm = c->warm_c;
+    c->known.ias = ias;
+}
 
 /* Down at the same angle it loses more height in thin air, because it is faster there. */
 double air_descend_fpm(const ac *c, double alt) { return c->t->descend_fpm * (alt > 0.0 ? air_true_at(c, 250.0, alt) / 250.0 : 1.0); }
