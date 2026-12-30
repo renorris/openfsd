@@ -40,7 +40,12 @@
  *     are scanned at that tier's rate, so a 30 Hz tick touches only tier A;
  *   - demand: the nearest observer's tier (pilots and plaintext clients
  *     count, with hysteresis and closing-speed promotion) merged with the
- *     scopes of the ATC positions that see the entity.
+ *     scopes of the ATC positions that see the entity;
+ *   - scopes have two rings by the distance from their nearest centre: near
+ *     it (world_scope.near_cm) an entity has the facility's precision
+ *     (V2_TIER_ATC), beyond it that of WORLD_TIER_FAR, the same for every
+ *     facility: a tight position budget but a long refresh, so an aircraft in
+ *     cruise costs little and one that climbs or turns is still shown right.
  */
 #ifndef OPENFSD_WORLD_WORLD_H
 #define OPENFSD_WORLD_WORLD_H
@@ -54,9 +59,22 @@
 #include "v2/motion.h"
 #include "v2/state.h"
 
-/* Forwarding tiers: V2_TIER_A..V2_TIER_E (0..4), then V2_TIER_ATC. The
- * NOBODY tier has no observers and no view. */
+/* Forwarding tiers: V2_TIER_A..V2_TIER_E (0..4), then V2_TIER_ATC: what a
+ * scope sees near its centre. Nobody is in the NOBODY tier, so its place
+ * among the views and buckets is that of a scope's outer ring. */
 #define WORLD_TIERS 7
+#define WORLD_TIER_FAR V2_TIER_NOBODY
+/* The outer ring's precision. The refresh is what saves: a smaller ceiling
+ * would save next to nothing and show climbs late, so the scope's own stays.
+ * With 50 m the altitude is no further off than in a centre's near ring,
+ * which has 100 m but is refreshed every 12 s. */
+#define WORLD_FAR_RES_CM 10000u     /* display resolution: the budget is half of it */
+#define WORLD_FAR_SWEEP_MS 60000u
+#define WORLD_FAR_SCAN_MS 10000u    /* all of the ring; what changed goes out at the scope's own pace */
+/* What a scope gave up is kept this long: the demand of what was near it,
+ * and the binds of what was in its range before it shrank. So zooming and
+ * panning do not send everything again. */
+#define WORLD_HOLD_MS 5000u
 #define WORLD_NONE UINT32_MAX
 #define WORLD_MAX_VIS 4u           /* extra ATC visibility centres */
 #define WORLD_PILOT_RANGE_CM (50u * V2_NM_CM)
@@ -96,6 +114,7 @@ typedef struct {
 typedef struct {
     uint8_t facility;      /* 0..6 */
     uint32_t range_cm;     /* visibility range */
+    uint32_t near_cm;      /* beyond this from its centres: WORLD_TIER_FAR (0: all of the range is near) */
     uint32_t ceiling_mhz;  /* scan rate of its entries */
     uint32_t resolution_cm;/* display resolution */
     uint32_t sweep_ms;     /* refresh */
@@ -120,13 +139,15 @@ typedef struct {
     uint32_t vis_lat[WORLD_MAX_VIS], vis_lon[WORLD_MAX_VIS];
     v2_demand demand;      /* in force: what the sender was last told */
     v2_demand next;        /* computed by the last pass */
-    v2_demand atc;         /* tightest scope that sees it (WE_ATC_SEEN) */
+    v2_demand atc;         /* tightest scope that sees it (WE_ATC_SEEN); world_demand_far: only from far */
+    uint32_t near_ms;      /* when a scope last had it near (while atc is not far) */
     uint32_t nearest_cm;   /* nearest observer at the last pass, UINT32_MAX none */
     uint32_t updates;      /* accepted states */
     /* What other edges need of this entity (src/ctl, world_set_ext_demand):
      * merged into its demand and kept as views like a local observer's. */
     uint8_t ext_tier;      /* tightest tier, V2_TIER_NOBODY for none */
     uint8_t ext_atc;       /* a scope elsewhere sees it: ext_atc_d applies */
+    uint8_t ext_far;       /* some of those only from far: that view is kept too */
     v2_demand ext_atc_d;
     world_obs *obs;        /* WE_V2 only */
     void *user;            /* the owner's (v2srv session or FSD peer) */
@@ -155,7 +176,7 @@ typedef struct {
     uint32_t info_gen;     /* entity info_gen when last bound */
     world_slow slow;       /* the entity's as the receiver was last told (none with a bind) */
     uint64_t bind_off;     /* stream offset after its HANDLE_BIND: state flows once acknowledged */
-    uint8_t tier;          /* v2_tier, V2_TIER_ATC for scopes */
+    uint8_t tier;          /* v2_tier; for scopes V2_TIER_ATC or WORLD_TIER_FAR */
     uint8_t flags;         /* WV_* */
     uint8_t reason;        /* V2_UNBIND_* for WV_GONE */
     uint8_t kind;          /* entity kind when bound */
@@ -188,6 +209,14 @@ struct world_obs {
     v2_lsr lsr;
     v2_lsr_rec *ring;
     uint32_t next_scan[WORLD_TIERS]; /* network ms; a tier is scanned when due */
+    uint32_t far_scan;     /* network ms: all of WORLD_TIER_FAR again; till then only what is in world.news */
+    uint32_t news_at;      /* seen of it */
+    uint8_t far_all;       /* all of it at the next look (a loss, the first one in it, no room the last time) */
+    uint8_t promoted;      /* entries came near in this step: their senders owe more (world_pass_step) */
+    uint8_t moved;         /* the scope was zoomed or moved since its last turn */
+    uint32_t move_ms;      /* its moves count at once till this is too far ahead (network ms) */
+    uint8_t hurry;         /* so many more scans of V2_TIER_ATC in quick succession */
+    uint32_t keep_cm, keep_ms; /* the range before the scope shrank, and until when it counts */
     uint64_t acked_off;    /* owner: reliable stream bytes acknowledged */
     world_fresh *fresh;    /* ring of the binds on their way, oldest (lowest off) first */
     uint32_t fresh_head, nfresh, capfresh;
@@ -245,7 +274,8 @@ int world_slow_eq(const world_slow *a, const world_slow *b);
 void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n);
 void world_set_scope(world *w, uint32_t slot, const world_scope *sc);
 void world_set_vis(world *w, uint32_t slot, unsigned index, uint32_t lat, uint32_t lon);
-/* Default scope of a facility (OBS, FSS, DEL, GND, TWR, APP, CTR) and range. */
+/* Default scope of a facility (OBS, FSS, DEL, GND, TWR, APP, CTR) and range:
+ * its rates and precision, and how far its near ring reaches. */
 void world_scope_default(world_scope *sc, uint8_t facility, uint32_t range_cm);
 
 /* An accepted state (already validated by the caller): it becomes the latest
@@ -258,11 +288,19 @@ const v2_motion *world_find_state(const world *w, uint32_t slot, uint16_t seq);
  * tier has none yet. */
 const v2_motion *world_tier_state(const world *w, uint32_t slot, unsigned t);
 
+/* Is this the demand of scopes that all see the entity from far away
+ * (WORLD_TIER_FAR)? */
+int world_demand_far(const v2_demand *d);
+/* The demand of two scopes, into *a. One that has the entity near decides
+ * alone what precision it gets (it is enough for the other, as it was before
+ * there were rings); of one far away only the ceiling counts then. */
+void world_scope_merge(v2_demand *a, const v2_demand *b);
 /* Demand other edges have for an entity (src/ctl): their tightest tier
  * (V2_TIER_NOBODY: none) and the merged demand of their scopes that see it
- * (NULL: none). The next pass merges it into the entity's demand, so the
- * sender owes that precision, and keeps the views of those tiers. */
-void world_set_ext_demand(world *w, uint32_t slot, uint8_t tier, const v2_demand *atc);
+ * (NULL: none; some_far: some of them see it from far away only). The next pass
+ * merges it into the entity's demand, so the sender owes that precision, and
+ * keeps the views of those tiers. */
+void world_set_ext_demand(world *w, uint32_t slot, uint8_t tier, const v2_demand *atc, int some_far);
 /* Called (loop thread) whenever views of an entity were updated, with the
  * mask of tiers (bit t: views[t]): by world_forward, and by the pass when a
  * tier's view starts. The edge data plane forwards those states to other

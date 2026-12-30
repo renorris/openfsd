@@ -452,7 +452,7 @@ static void ext_demand_update(ctl_edge *e, uint32_t slot)
     size_t i;
     uint8_t tier = V2_TIER_NOBODY;
     v2_demand atc;
-    int have_atc = 0;
+    int have_atc = 0, some_far = 0;
     for (i = 0; i < e->npeers; i++) {
         ctl_peer *p = e->peers[i];
         uint32_t h;
@@ -466,11 +466,12 @@ static void ext_demand_update(ctl_edge *e, uint32_t slot)
             if (!have_atc)
                 atc = u->want_atc_d;
             else
-                v2_demand_merge(&atc, &u->want_atc_d);
+                world_scope_merge(&atc, &u->want_atc_d);
             have_atc = 1;
+            some_far |= world_demand_far(&u->want_atc_d);
         }
     }
-    world_set_ext_demand(e->w, slot, tier, have_atc ? &atc : NULL);
+    world_set_ext_demand(e->w, slot, tier, have_atc ? &atc : NULL, some_far);
 }
 
 static uint32_t atc_sig(ctl_edge *e, uint64_t session)
@@ -1267,13 +1268,19 @@ void plane_on_down(ctl_edge *e, ctl_link *l)
 
 /* ---- sending positions --------------------------------------------------------------------------------- */
 
+/* The view that the peer's scopes read (u->want_atc). */
+static unsigned atc_view(const ctl_pub *u)
+{
+    return world_demand_far(&u->want_atc_d) ? (unsigned)WORLD_TIER_FAR : (unsigned)V2_TIER_ATC;
+}
+
 static const v2_motion *pub_state(ctl_edge *e, const ctl_pub *u)
 {
     const v2_motion *a = NULL, *b = NULL;
     if (u->want_tier < V2_TIER_NOBODY)
         a = world_tier_state(e->w, u->slot, u->want_tier);
     if (u->want_atc)
-        b = world_tier_state(e->w, u->slot, V2_TIER_ATC);
+        b = world_tier_state(e->w, u->slot, atc_view(u));
     if (a == NULL)
         return b;
     if (b == NULL)
@@ -1368,7 +1375,7 @@ void plane_forward_hook(void *ud, uint32_t slot, unsigned tiers)
             continue;
         u = &p->pubs[h - 1u];
         if ((u->want_tier < V2_TIER_NOBODY && (tiers & (1u << u->want_tier))) ||
-            (u->want_atc && (tiers & (1u << V2_TIER_ATC))))
+            (u->want_atc && (tiers & (1u << atc_view(u)))))
             mark_dirty(p, h);
     }
 }

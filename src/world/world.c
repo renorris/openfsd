@@ -1,9 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* World store: entities, latest states, per-tier views and forwarding, the
- * spatial grid. Interest passes are in interest.c, snapshot records in
- * build.c. See world.h. */
+/* World store: entities, latest states, per-tier views and forwarding,
+ * geometry. The spatial grid is in grid.c, interest passes in interest.c,
+ * snapshot records in build.c. See world.h. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +22,7 @@ void world_scope_default(world_scope *sc, uint8_t facility, uint32_t range_cm)
     memset(sc, 0, sizeof *sc);
     sc->facility = facility;
     sc->range_cm = range_cm;
+    /* The near ring is wider than the airspace each of them works. */
     switch (facility) {
     case 2: /* DEL */
     case 3: /* GND */
@@ -29,16 +30,19 @@ void world_scope_default(world_scope *sc, uint8_t facility, uint32_t range_cm)
         sc->ceiling_mhz = 1000u;
         sc->resolution_cm = 2000u;
         sc->sweep_ms = 1000u;
+        sc->near_cm = 50u * V2_NM_CM;
         break;
     case 5: /* APP: terminal radar, about 5 s sweep */
         sc->ceiling_mhz = 1000u;
         sc->resolution_cm = 10000u;
         sc->sweep_ms = 5000u;
+        sc->near_cm = 150u * V2_NM_CM;
         break;
     default: /* CTR, FSS, OBS: en-route radar, 12 s sweep */
         sc->ceiling_mhz = 200u;
         sc->resolution_cm = 20000u;
         sc->sweep_ms = 12000u;
+        sc->near_cm = (facility == 0 ? 100u : 400u) * V2_NM_CM; /* an observer works no airspace */
         break;
     }
 }
@@ -57,7 +61,7 @@ static int grow(void **p, size_t elem, uint32_t old, uint32_t ncap)
 
 static int world_grow(world *w)
 {
-    uint32_t old = w->cap, ncap = old ? old * 2u : 256u;
+    uint32_t old = w->cap, ncap = old ? old * 2u : 16u;
     if (ncap > WORLD_MAX_SLOTS)
         return -1;
     if (grow((void **)&w->e, sizeof *w->e, old, ncap) || grow((void **)&w->latest, sizeof *w->latest, old, ncap) ||
@@ -69,7 +73,7 @@ static int world_grow(world *w)
         grow((void **)&w->plat, sizeof *w->plat, old, ncap) || grow((void **)&w->plon, sizeof *w->plon, old, ncap) ||
         grow((void **)&w->palt, sizeof *w->palt, old, ncap) || grow((void **)&w->pvn, sizeof *w->pvn, old, ncap) ||
         grow((void **)&w->pve, sizeof *w->pve, old, ncap) || grow((void **)&w->pvu, sizeof *w->pvu, old, ncap) ||
-        grow((void **)&w->phave, sizeof *w->phave, old, ncap) || grow((void **)&w->gnext, sizeof *w->gnext, old, ncap) ||
+        grow((void **)&w->phave, sizeof *w->phave, old, ncap) || grow((void **)&w->gcell, sizeof *w->gcell, old, ncap) ||
         grow((void **)&w->odue, sizeof *w->odue, old, ncap) || grow((void **)&w->odue_on, sizeof *w->odue_on, old, ncap) ||
         grow((void **)&w->ptime, sizeof *w->ptime, old, ncap) || grow((void **)&w->pflag, sizeof *w->pflag, old, ncap))
         return -1;
@@ -87,12 +91,6 @@ world *world_new(const world_config *cfg)
     else
         world_config_default(&w->cfg);
     w->dirty_head = WORLD_NONE;
-    w->cell_start = calloc(WORLD_CELLS + 1u, sizeof *w->cell_start);
-    w->scell_start = calloc(WORLD_CELLS + 1u, sizeof *w->scell_start);
-    if (w->cell_start == NULL || w->scell_start == NULL || world_grow(w) != 0) {
-        world_free(w);
-        return NULL;
-    }
     return w;
 }
 
@@ -137,7 +135,7 @@ void world_free(world *w)
     free(w->pve);
     free(w->pvu);
     free(w->phave);
-    free(w->gnext);
+    free(w->gcell);
     free(w->odue);
     free(w->odue_on);
     free(w->ptime);
@@ -148,14 +146,16 @@ void world_free(world *w)
     free(w->dcost);
     free(w->ocost);
     free(w->duelist);
+    free(w->news);
+    free(w->cells);
     free(w->cell_start);
+    free(w->sspans);
     free(w->scell_start);
     free(w->sitems);
     free(w->gitems);
     free(w->free_slots);
     free(w->atc);
     free(w->obs);
-    free(w->list);
     free(w->dres);
     free(w);
 }
@@ -298,14 +298,40 @@ void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n)
     e->ndirect = slots ? n : 0u;
 }
 
+/* A scope was zoomed or moved. What it is set to is in force from here on,
+ * in the order it came in; what may have to wait is only its table
+ * (move_now), which is then made with all that has come by then. So the
+ * table is never made with a new range and an old centre, or the other way
+ * round, unless the client had it so for a moment. */
+static void scope_moved(world *w, uint32_t slot)
+{
+    w->scopes_moved = 1;
+    if (w->e[slot].obs == NULL)
+        return;
+    w->e[slot].obs->moved = 1;
+    world_prio(w, slot);
+}
+
 void world_set_scope(world *w, uint32_t slot, const world_scope *sc)
 {
     world_ent *e = world_get(w, slot);
+    world_obs *o;
+    uint32_t was;
     if (e == NULL)
         return;
+    was = e->scope.range_cm;
     e->scope = *sc;
     if (e->scope.range_cm > w->cfg.max_range_cm)
         e->scope.range_cm = w->cfg.max_range_cm;
+    if (e->scope.range_cm == was)
+        return;
+    o = e->obs;
+    if (o != NULL && e->scope.range_cm < was) {
+        if (o->keep_cm < was || !world_held(o->keep_ms, w->now))
+            o->keep_cm = was;
+        o->keep_ms = w->now + WORLD_HOLD_MS;
+    }
+    scope_moved(w, slot);
 }
 
 void world_set_vis(world *w, uint32_t slot, unsigned index, uint32_t lat, uint32_t lon)
@@ -313,26 +339,53 @@ void world_set_vis(world *w, uint32_t slot, unsigned index, uint32_t lat, uint32
     world_ent *e = world_get(w, slot);
     if (e == NULL || index >= WORLD_MAX_VIS)
         return;
+    if (index >= e->nvis || e->vis_lat[index] != lat || e->vis_lon[index] != lon)
+        scope_moved(w, slot);
+    for (; e->nvis <= index; e->nvis++) { /* one before it that is not set yet is no place of its own */
+        e->vis_lat[e->nvis] = lat;
+        e->vis_lon[e->nvis] = lon;
+    }
     e->vis_lat[index] = lat;
     e->vis_lon[index] = lon;
-    if (index >= e->nvis)
-        e->nvis = (uint8_t)(index + 1u);
 }
 
 /* ---- states and views --------------------------------------------------------- */
 
+void world_place(world *w, uint32_t slot, uint32_t now)
+{
+    v2_pose p;
+    v2_model(&w->latest[slot], now, &p);
+    w->ptime[slot] = now;
+    w->plat[slot] = p.lat;
+    w->plon[slot] = p.lon;
+    w->palt[slot] = p.alt;
+    w->pvn[slot] = p.vn;
+    w->pve[slot] = p.ve;
+    w->pvu[slot] = p.vu;
+    w->phave[slot] = 1;
+}
+
 void world_update(world *w, uint32_t slot, const v2_motion *m)
 {
     world_ent *e = world_get(w, slot);
+    int moved = 0;
     if (e == NULL)
         return;
     if (!(e->flags & WE_HAS_STATE)) {
         world_prio(w, slot); /* a newcomer: its table and demand at the next step */
     } else if (w->phave[slot] &&
                world_dist_cm(w->plat[slot], w->plon[slot], 0, m->lat, m->lon, 0) > WORLD_JUMP_CM) {
-        world_prio(w, slot); /* far from where the pass has it (a jump, a reconnect) */
+        /* far from where the pass has it (a jump, a reconnect) */
+        world_prio(w, slot);
+        moved = e->info.kind != V2_ROLE_PILOT && e->scope.range_cm > 0;
     }
     w->latest[slot] = *m;
+    if (moved) {
+        /* A scope's centre like the others: in force at once, so that a
+         * range that comes after it is never used with the place before. */
+        world_place(w, slot, w->now);
+        scope_moved(w, slot);
+    }
     e->flags |= WE_HAS_STATE;
     e->updates++;
     if (!e->in_dirty) {
@@ -387,11 +440,44 @@ void world_tier_demand(const world *w, uint32_t slot, unsigned t, v2_demand *d)
             v2_demand_atc(1000u, 2000u, 5000u, d);
         return;
     }
+    if (t == WORLD_TIER_FAR) {
+        v2_demand_atc(e->atc.ceiling_mhz, WORLD_FAR_RES_CM, WORLD_FAR_SWEEP_MS, d);
+        return;
+    }
     if (t > V2_TIER_E)
         t = V2_TIER_NOBODY;
     /* Tier A's budget follows the nearest observer's distance. */
     v2_demand_default((int)t, t == V2_TIER_A ? (e->nearest_cm == UINT32_MAX ? V2_TIER_EDGE_CM[0] : e->nearest_cm) : 0u,
                       d);
+}
+
+int world_demand_far(const v2_demand *d) { return d->tier == V2_TIER_ATC && d->refresh_ms >= WORLD_FAR_SWEEP_MS; }
+
+void world_scope_merge(v2_demand *a, const v2_demand *b)
+{
+    uint32_t ceil = a->ceiling_mhz > b->ceiling_mhz ? a->ceiling_mhz : b->ceiling_mhz;
+    if (world_demand_far(a) == world_demand_far(b))
+        v2_demand_merge(a, b);
+    else if (world_demand_far(a))
+        *a = *b;
+    a->ceiling_mhz = ceil;
+}
+
+/* The far view of an entity changed. Scopes that have not looked since the
+ * ring was new or has gone round look at all they see. */
+static void news_add(world *w, uint32_t slot)
+{
+    if (w->news_cap < w->cap) {
+        uint32_t *n = realloc(w->news, w->cap * sizeof *n);
+        if (n == NULL) {
+            w->news_n += w->news_cap + 1u;
+            return;
+        }
+        w->news = n;
+        w->news_cap = w->cap; /* a power of 2 */
+        w->news_n += w->news_cap;
+    }
+    w->news[w->news_n++ & (w->news_cap - 1u)] = slot;
 }
 
 /* Bring one entity's views up to date with its latest state. */
@@ -400,6 +486,7 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
     world_ent *e = &w->e[slot];
     const v2_motion *in = &w->latest[slot];
     unsigned t, changed = 0;
+    int news = 0;
     if (!(e->flags & WE_HAS_STATE) || (e->flags & WE_DYING))
         return;
     for (t = 0; t < WORLD_TIERS; t++) {
@@ -414,6 +501,7 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
             e->view_have = (uint8_t)(e->view_have | bit);
             (*forwards)++;
             changed |= bit;
+            news |= t == WORLD_TIER_FAR;
             continue;
         }
         if (w->view_seq[k] == in->seq)
@@ -424,8 +512,13 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
             world_tier_demand(w, slot, t, &d);
             (*checks)++;
             why = v2_forward_check(&w->view[k], w->view_ms[k], in, &d, now);
+            /* A refresh is as good a little early: the sender's comes once in
+             * that time too, and with the next one it would be twice as old. */
+            if (why == 0 && now - w->view_ms[k] >= d.refresh_ms - d.refresh_ms / WORLD_EARLY)
+                why = V2_TRIG_REFRESH;
             if (why == 0)
                 continue;
+            news |= t == WORLD_TIER_FAR && why != V2_TRIG_REFRESH;
         }
         w->prev[k] = w->view[k];
         w->prev_have[slot] = (uint8_t)(w->prev_have[slot] | bit);
@@ -435,6 +528,8 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
         (*forwards)++;
         changed |= bit;
     }
+    if (news)
+        news_add(w, slot);
     if (changed && w->fwd_hook)
         w->fwd_hook(w->fwd_ud, slot, changed);
 }
@@ -445,31 +540,16 @@ void world_set_forward_hook(world *w, world_forward_fn fn, void *ud)
     w->fwd_ud = ud;
 }
 
-void world_set_ext_demand(world *w, uint32_t slot, uint8_t tier, const v2_demand *atc)
+void world_set_ext_demand(world *w, uint32_t slot, uint8_t tier, const v2_demand *atc, int some_far)
 {
     world_ent *e;
     if (slot >= w->used || !((e = &w->e[slot])->flags & WE_USED))
         return;
     e->ext_tier = tier <= V2_TIER_E ? tier : (uint8_t)V2_TIER_NOBODY;
     e->ext_atc = atc != NULL;
+    e->ext_far = atc != NULL && some_far;
     if (atc)
         e->ext_atc_d = *atc;
-}
-
-int world_list_reserve(world *w, uint32_t n)
-{
-    if (n > w->list_cap) {
-        uint32_t ncap = w->list_cap ? w->list_cap : 256u;
-        uint32_t *nl;
-        while (ncap < n)
-            ncap *= 2u;
-        nl = realloc(w->list, ncap * sizeof *nl);
-        if (nl == NULL)
-            return -1;
-        w->list = nl;
-        w->list_cap = ncap;
-    }
-    return 0;
 }
 
 void world_forward(world *w, uint32_t now)
@@ -542,49 +622,13 @@ uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t l
 }
 
 /* Grid: cells of 2^23 binary-angle units (0.70 degrees, 42 nm of latitude)
- * in both axes, 256 x 512 cells, filled by a counting sort each pass. */
+ * in both axes, 256 x 512 cells. */
 uint32_t world_cell_of(uint32_t lat, uint32_t lon)
 {
     uint32_t a = lat >> WORLD_CELL_SHIFT, o = lon >> WORLD_CELL_SHIFT;
     if (a >= WORLD_LAT_CELLS)
         a = WORLD_LAT_CELLS - 1u;
     return a * WORLD_LON_CELLS + o;
-}
-
-void world_grid_build(world *w)
-{
-    uint32_t s, n = 0, k;
-    memset(w->cell_start, 0, (WORLD_CELLS + 1u) * sizeof *w->cell_start);
-    for (s = 0; s < w->used; s++) {
-        if (!w->phave[s])
-            continue;
-        w->gnext[s] = world_cell_of(w->plat[s], w->plon[s]);
-        w->cell_start[w->gnext[s] + 1u]++;
-        n++;
-    }
-    for (k = 0; k < WORLD_CELLS; k++)
-        w->cell_start[k + 1u] += w->cell_start[k];
-    if (n > w->gitems_cap) {
-        uint32_t *ng = realloc(w->gitems, (size_t)n * 2u * sizeof *ng);
-        if (ng == NULL) {
-            memset(w->cell_start, 0, (WORLD_CELLS + 1u) * sizeof *w->cell_start);
-            w->ngitems = 0;
-            return;
-        }
-        w->gitems = ng;
-        w->gitems_cap = n * 2u;
-    }
-    /* Place: walk slots in order, using a moving cursor per cell. The cursor
-     * is cell_start[cell] itself; it is restored afterwards. */
-    for (s = 0; s < w->used; s++) {
-        if (!w->phave[s])
-            continue;
-        w->gitems[w->cell_start[w->gnext[s]]++] = s;
-    }
-    for (k = WORLD_CELLS; k > 0; k--)
-        w->cell_start[k] = w->cell_start[k - 1u];
-    w->cell_start[0] = 0;
-    w->ngitems = n;
 }
 
 void world_grid_span(uint32_t lat, uint32_t lon, uint32_t radius_cm, world_span *sp)
@@ -607,7 +651,9 @@ void world_grid_span(uint32_t lat, uint32_t lon, uint32_t radius_cm, world_span 
         uint64_t dlon;
         all_lon = c < (1 << 30) / 64; /* within ~1 degree of a pole */
         dlon = all_lon ? 0 : dlat * ((uint64_t)1 << 30) / (uint64_t)c;
-        if (dlon >= (1ull << 31))
+        /* A cell short of the whole circle: from there on both ends can be in
+         * the same cell, and the span between them would be that one. */
+        if (dlon >= (1ull << 31) - (1u << WORLD_CELL_SHIFT))
             all_lon = 1;
         sp->dlat = dlat > UINT32_MAX ? UINT32_MAX : (uint32_t)dlat;
         sp->dlon = all_lon ? UINT32_MAX : (uint32_t)dlon;
@@ -616,28 +662,6 @@ void world_grid_span(uint32_t lat, uint32_t lon, uint32_t radius_cm, world_span 
         sp->ospan =
             all_lon ? WORLD_LON_CELLS : (((uint32_t)(lon + (uint32_t)dlon) >> WORLD_CELL_SHIFT) - sp->o0) % WORLD_LON_CELLS + 1u;
     }
-}
-
-/* Calls fn for every slot in the cells that cover radius_cm around a point. */
-size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
-                       void (*fn)(void *ud, uint32_t slot), void *ud)
-{
-    world_span sp;
-    uint32_t a, i;
-    size_t count = 0;
-    if (w->ngitems == 0)
-        return 0;
-    world_grid_span(lat, lon, radius_cm, &sp);
-    for (a = sp.a0; a <= sp.a1; a++) {
-        for (i = 0; i < sp.ospan; i++) {
-            uint32_t cell = a * WORLD_LON_CELLS + (sp.o0 + i) % WORLD_LON_CELLS, j;
-            for (j = w->cell_start[cell]; j < w->cell_start[cell + 1u]; j++) {
-                fn(ud, w->gitems[j]);
-                count++;
-            }
-        }
-    }
-    return count;
 }
 
 typedef struct {

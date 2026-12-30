@@ -2972,14 +2972,14 @@ static void test_fsd_config_in(void)
     T_ASSERT(c != NULL);
     if (c != NULL) {
         /* but somebody on another edge sees it: asked, and asked again */
-        world_set_ext_demand(f.v->wd, c->slot, V2_TIER_C, NULL);
+        world_set_ext_demand(f.v->wd, c->slot, V2_TIER_C, NULL, 0);
         tc_send(&f.e, &fsd1, at);
         T_EQ_INT(fx_until(&f, NULL, NULL, &fsd1, "$CQ", line, sizeof line, FX_WAIT_MS), 0);
         T_EQ_STR(line, ask);
         tc_send(&f.e, &fsd1, at);
         T_EQ_INT(fx_until(&f, NULL, NULL, &fsd1, "$CQ", line, sizeof line, 300), -1);
         c->acc_next = f.v->now_ms;
-        world_set_ext_demand(f.v->wd, c->slot, V2_TIER_NOBODY, NULL);
+        world_set_ext_demand(f.v->wd, c->slot, V2_TIER_NOBODY, NULL, 0);
     }
     a = fx_client(&f, "DLH1", 1000);
     T_ASSERT(fx_wait_online(&f, 1));

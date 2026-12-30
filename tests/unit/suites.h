@@ -60,6 +60,8 @@
     X(raft_sim)     \
     X(cluster)      \
     X(world)        \
+    X(world_grid)   \
+    X(world_scope)  \
     X(v2srv)        \
     X(v2srv_fsd)    \
     X(v2srv_voice)  \

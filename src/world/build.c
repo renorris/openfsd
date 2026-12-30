@@ -109,7 +109,8 @@ void world_obs_change(world_obs *o, uint32_t idx)
 }
 
 /* Remember a bind until the receiver has it. Without memory its state goes
- * out with the tier's next scan. */
+ * out with the tier's next scan. (world_obs_look puts binds in that have
+ * long arrived: those wait for the ones before them.) */
 static void fresh_add(world_obs *o, uint32_t idx, uint64_t off)
 {
     world_fresh *f;
@@ -128,6 +129,19 @@ static void fresh_add(world_obs *o, uint32_t idx, uint64_t off)
     f = &o->fresh[(o->fresh_head + o->nfresh++) % o->capfresh];
     f->idx = idx;
     f->off = off;
+}
+
+void world_obs_look(world_obs *o, uint32_t idx, uint32_t now)
+{
+    if (o->v[idx].flags & WV_NEW)
+        return; /* the first state goes out when its bind has arrived */
+    if (o->nfresh >= o->cap) { /* somebody moves a scope and acknowledges nothing */
+        o->far_all = 1;
+        return;
+    }
+    if (o->nfresh == 0)
+        o->next_fresh = now;
+    fresh_add(o, idx, o->v[idx].bind_off);
 }
 
 void world_obs_bound(world_obs *o, uint32_t idx, uint64_t off)
@@ -193,14 +207,18 @@ world_vis *world_obs_find_slot(world_obs *o, uint32_t slot)
 
 void world_obs_acked(world_obs *o, uint64_t cookie) { v2_lsr_acked(&o->lsr, cookie); }
 
-void world_obs_lost(world_obs *o, uint64_t cookie) { v2_lsr_lost(&o->lsr, cookie); }
+void world_obs_lost(world_obs *o, uint64_t cookie)
+{
+    v2_lsr_lost(&o->lsr, cookie);
+    o->far_all = 1; /* it may have been of the outer ring */
+}
 
 /* ---- scan schedule -------------------------------------------------------------------- */
 
 uint32_t world_tier_period_ms(const world_ent *obs, unsigned t)
 {
     uint32_t mhz;
-    if (t == V2_TIER_ATC) {
+    if (t == V2_TIER_ATC || t == WORLD_TIER_FAR) {
         mhz = obs->info.kind != V2_ROLE_PILOT && obs->scope.ceiling_mhz ? obs->scope.ceiling_mhz : 1000u;
     } else {
         v2_demand d;
@@ -397,7 +415,9 @@ static void build_entry(const world *w, world_obs *o, build_ctx *b, uint32_t idx
     xe = &w->e[v->slot];
     if (xe->gen != v->gen || (xe->flags & (WE_USED | WE_DYING)) != WE_USED)
         return;
-    m = world_tier_state(w, v->slot, t);
+    /* What came near a scope gets all that is known, not only what another
+     * scope's view of it holds. */
+    m = t == V2_TIER_ATC && (v->flags & WV_PROMOTED) ? world_latest(w, v->slot) : world_tier_state(w, v->slot, t);
     if (m == NULL)
         return;
     if (!(le->flags & V2_LSR_HAVE_NEWEST) || v2_seq_diff(m->seq, le->newest) > 0)
@@ -407,16 +427,37 @@ static void build_entry(const world *w, world_obs *o, build_ctx *b, uint32_t idx
         return;
     if (le->newest != m->seq) {
         /* The newest this receiver is owed is newer than the tier's view (it
-         * came from a closer tier): send that one. */
-        const v2_motion *nm = world_find_state(w, v->slot, le->newest);
-        if (nm != NULL)
-            m = nm;
-        else
-            (void)v2_lsr_new_state(&o->lsr, idx, m->seq); /* fails if older: then skip */
-        if (m->seq != le->newest)
-            return;
+         * came from a closer tier): send that one, or if it is gone the
+         * latest. */
+        m = world_find_state(w, v->slot, le->newest);
+        if (m == NULL)
+            m = world_latest(w, v->slot);
+        if (m->seq != le->newest && v2_lsr_new_state(&o->lsr, idx, m->seq) != 0)
+            return; /* older: the sender began again */
     }
     (void)put_record(w, o, b, idx, v, m);
+}
+
+/* A look at a scope's outer ring, at the scope's pace: what changed since the
+ * last one, so that a transponder code or a climb is not shown later than
+ * near the centre. All of it every WORLD_FAR_SCAN_MS, for what was only
+ * refreshed, or when o->far_all says so. */
+static void build_far(const world *w, world_obs *o, build_ctx *b)
+{
+    uint32_t i;
+    if (o->far_all || v2_time_diff(b->now, o->far_scan) >= 0 || w->news_n - o->news_at > w->news_cap) {
+        for (i = 0; i < o->nb[WORLD_TIER_FAR] && !b->stop; i++)
+            build_entry(w, o, b, o->bucket[WORLD_TIER_FAR][i], WORLD_TIER_FAR);
+        o->far_scan = b->now + WORLD_FAR_SCAN_MS;
+    } else {
+        for (i = o->news_at; i != w->news_n && !b->stop; i++) {
+            const world_vis *v = world_obs_find_slot(o, w->news[i & (w->news_cap - 1u)]);
+            if (v != NULL && v->tier == WORLD_TIER_FAR)
+                build_entry(w, o, b, (uint32_t)(v - o->v), WORLD_TIER_FAR);
+        }
+    }
+    o->news_at = w->news_n;
+    o->far_all = (uint8_t)b->stop;
 }
 
 /* The entries whose binds the receiver has acknowledged by now: their first
@@ -446,7 +487,7 @@ unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const 
     const world_ent *oe;
     world_obs *o;
     build_ctx b;
-    unsigned t, due = 0;
+    unsigned t, k, due = 0;
     int fresh;
     if (obs_slot >= w->used)
         return 0;
@@ -461,6 +502,10 @@ unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const 
             /* A quarter period early, so a tick rate just under the tier's
              * rate does not halve it. */
             o->next_scan[t] = now + period - period / 4u;
+            if (t == V2_TIER_ATC && o->hurry > 0) {
+                o->hurry--;
+                o->next_scan[t] = now + WORLD_FRESH_MS;
+            }
         }
     }
     fresh = o->nfresh > 0 && v2_time_diff(now, o->next_fresh) >= 0;
@@ -476,14 +521,27 @@ unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const 
     b.now = now;
     b.written = 0;
     b.nrec = 0;
-    for (t = 0; t < WORLD_TIERS && !b.stop; t++) {
+    for (k = 0; k < WORLD_TIERS && !b.stop; k++) {
+        static const uint8_t order[WORLD_TIERS] = {V2_TIER_A, V2_TIER_B, V2_TIER_C, V2_TIER_D, V2_TIER_E,
+                                                   V2_TIER_ATC, WORLD_TIER_FAR}; /* the nearest first */
         uint32_t i;
+        t = order[k];
         if (!(due & (1u << t)))
             continue;
-        for (i = 0; i < o->nb[t] && !b.stop; i++)
-            build_entry(w, o, &b, o->bucket[t][i], t);
+        if (t == WORLD_TIER_FAR)
+            build_far(w, o, &b);
+        else
+            for (i = 0; i < o->nb[t] && !b.stop; i++)
+                build_entry(w, o, &b, o->bucket[t][i], t);
     }
     body_commit(o, &b); /* what the scan has sent is not owed any more */
+    if (b.stop) {
+        /* A scope's period is seconds: the rest of it with the next ticks. */
+        o->far_all |= (due >> WORLD_TIER_FAR) & 1u;
+        for (t = 0; t < WORLD_TIERS; t++)
+            if ((t == V2_TIER_ATC || t == WORLD_TIER_FAR) && (due & (1u << t)))
+                o->next_scan[t] = now + 1u;
+    }
     if (o->nfresh > 0) {
         build_fresh(w, o, &b);
         body_commit(o, &b);

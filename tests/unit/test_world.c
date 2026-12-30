@@ -273,6 +273,49 @@ static void test_promotion(void)
     world_free(w);
 }
 
+/* An aircraft that sends once a second is never exactly a second apart: one
+ * millisecond less must not leave a scope with the older state for another. */
+static void test_forward_refresh(void)
+{
+    static const struct {
+        uint32_t after;
+        int goes;
+    } cases[] = {{1000, 1}, {999, 1}, {950, 1}, {949, 0}, {500, 0}};
+    uint32_t la = lat_of(50.0), lo = lon_of(8.0), atc, p;
+    size_t i;
+    T_CASE("world: a state that comes a little before the refresh of a scope is its refresh");
+    for (i = 0; i < sizeof cases / sizeof *cases; i++) {
+        world *w = world_new(NULL);
+        world_info in;
+        world_scope sc;
+        v2_motion m;
+        changes c;
+        const v2_motion *v;
+        memset(&c, 0, sizeof c);
+        memset(&in, 0, sizeof in);
+        in.kind = V2_ROLE_ATC;
+        strcpy(in.label, "EDDF_TWR");
+        atc = world_add(w, 10, WE_V2, &in, NULL);
+        world_scope_default(&sc, 4, 30u * NM); /* one look a second */
+        world_set_scope(w, atc, &sc);
+        state_at(&m, 1, 0, la, lo, 0, 0);
+        world_update(w, atc, &m);
+        p = add_pilot(w, 11, "DLH1", WE_V2);
+        state_at(&m, 1, 0, north_of(la, 5.0), lo, 0, 0);
+        world_update(w, p, &m);
+        pass(w, 0, &c);
+        world_forward(w, 0);
+        v = world_tier_state(w, p, V2_TIER_ATC);
+        T_ASSERT(v != NULL && v->seq == 1);
+        state_at(&m, 2, cases[i].after, north_of(la, 5.0), lo, 0, 0); /* stands: only the time speaks for it */
+        world_update(w, p, &m);
+        world_forward(w, cases[i].after);
+        v = world_tier_state(w, p, V2_TIER_ATC);
+        T_EQ_INT(v != NULL && v->seq == 2, cases[i].goes);
+        world_free(w);
+    }
+}
+
 static void test_atc_scope(void)
 {
     world *w = world_new(NULL);
@@ -835,6 +878,7 @@ static void test_parallel_pass(void)
     uint32_t s, diff = 0, pairs = 0;
     world_stats sa, sb;
     T_CASE("world: a pass on four threads equals the serial pass");
+    fj_fill(pool);
     memset(&ca, 0, sizeof ca);
     memset(&cb, 0, sizeof cb);
     fill_random(a, 1500, 99);
@@ -925,6 +969,7 @@ static void test_steps_equal_pass(void)
     uint32_t pairs = 0, now, nsteps = 1;
     world_stats sa, sb;
     T_CASE("world: a pass in steps equals a whole pass, an eighth of the work per step at most");
+    fj_fill(pool);
     memset(&ca, 0, sizeof ca);
     memset(&cb, 0, sizeof cb);
     fill_moving = 0;
@@ -941,6 +986,10 @@ static void test_steps_equal_pass(void)
     world_each_demand_change(b, on_demand, NULL);
     T_EQ_INT(tables_differ(a, b, &pairs), 0);
     for (now = 1033; nsteps < 200; now += 33) {
+        if (nsteps % 6 == 3) /* threads come and go between the steps */
+            fj_rest(pool);
+        else if (nsteps % 6 == 0)
+            fj_fill(pool);
         world_pass_step(b, pool, now, 1000);
         world_each_change(b, on_change, &cb);
         world_each_demand_change(b, on_demand, NULL);
@@ -976,6 +1025,7 @@ static void test_steps_crowd(void)
     world_stats st;
     changes c;
     T_CASE("world: in steps, a crowd's tables are spread over the round by cost");
+    fj_fill(pool);
     memset(&c, 0, sizeof c);
     for (i = 0; i < 2000; i++) { /* alone: 60 nm apart */
         uint32_t s = add_pilot(w, 100 + i, "X", WE_V2);
@@ -1033,6 +1083,7 @@ static void run_closing(int trial, closing_res *r)
     int32_t v = 30866; /* 600 kt each, in cm/s */
     double start_nm = 70.0 + (double)trial * 0.037;
     v2_motion m;
+    fj_fill(pool);
     memset(r, 0, sizeof *r);
     memset(&c, 0, sizeof c);
     for (i = 0; i < 2000; i++) { /* busy elsewhere: 2,000 observers 300 nm away and 60 nm apart */
@@ -1156,12 +1207,52 @@ static void test_steps_join_leave(void)
     world_free(w);
 }
 
+/* With few aircraft most steps have no share to do. They do nothing, but
+ * for what is out of turn, which never waits. */
+static void test_steps_few(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    world_stats st;
+    uint32_t i, now, s[4], la = lat_of(53.42), lo = lon_of(-6.27), jumps = 4, idle = 0;
+    int late = 0;
+    v2_motion m;
+    T_CASE("world: in steps with few aircraft, a jump is seen to at once though nothing is due");
+    memset(&c, 0, sizeof c);
+    for (i = 0; i < 4; i++) {
+        s[i] = add_pilot(w, 1 + i, "F", WE_V2);
+        state_at(&m, 1, 0, north_of(la, (double)i), lo, 100000, 0);
+        world_update(w, s[i], &m);
+    }
+    for (now = 1000, i = 0; now < 5000; now += 33, i++) {
+        int jump = i > 0 && i % 3 == 0;
+        if (jump) { /* 40 nm away or back: it stays in view of the others */
+            jumps++;
+            state_at(&m, (uint16_t)(i + 1), now, north_of(la, i % 2 ? 40.0 : 0.0), lo, 100000, 0);
+            world_update(w, s[0], &m);
+        }
+        world_pass_step(w, NULL, now, 1000);
+        world_get_stats(w, &st);
+        late += st.prio != jumps;
+        idle += !jump && world_step_tables(w) == 0;
+        c.now = now;
+        world_each_change(w, on_change, &c);
+        world_each_demand_change(w, on_demand, NULL);
+        late += world_get(w, s[0])->obs->visible != 3;
+    }
+    T_EQ_INT(late, 0);
+    T_ASSERT(idle > 40);
+    T_ASSERT(st.rounds >= 4);
+    world_free(w);
+}
+
 void suite_world(void)
 {
     test_geometry();
     test_grid_query();
     test_tiers_demand();
     test_promotion();
+    test_forward_refresh();
     test_atc_scope();
     test_atc_index();
     test_pilot_range_exact();
@@ -1174,4 +1265,5 @@ void suite_world(void)
     test_steps_closing();
     test_steps_crowd();
     test_steps_join_leave();
+    test_steps_few();
 }

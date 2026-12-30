@@ -288,7 +288,8 @@ A `DEMAND` tells a sender what it owes one destination.
 | D | 5–15 nm | 1 Hz | 25 m | heading 10° | 8°/s, 2.5 m/s² | 30 s |
 | E | 15–50 nm | 0.5 Hz | 100 m | heading 10° | 16°/s, 5 m/s² | 60 s |
 | nobody | none within 50 nm | 0.1 Hz | 500 m | none | off | 60 s |
-| ATC | a scope | the scope's | half its display resolution, at least 10 m | none | off | the scope's sweep |
+| ATC | a scope, near its centre | the scope's | half its display resolution, at least 10 m | none | off | the scope's sweep |
+| ATC | a scope, farther out | the scope's | 50 m | none | off | 60 s |
 
 The attitude rule ties attitude to what an observer can see: at 10 m from the reference point, a wingtip moves by
 the position budget. "Nobody" is what the server itself keeps for interest management and the datafeed.
@@ -300,6 +301,36 @@ the position budget. "Nobody" is what the server itself keeps for interest manag
 - Traffic closing fast enough to cross into the next closer tier within 10 s is promoted one tier now.
 - The server sends a new `DEMAND` when the tier, ceiling, flags, attitude, onset or refresh change, or when the
   position budget moves by more than 20% (tier A's budget follows the distance).
+
+**Scopes.** What a scope needs depends on the facility, and on the distance from its nearest centre (its position or
+one of its secondary visibility centres).
+
+| Facility | Ceiling | Near ring: position | Near ring: refresh | Near ring reaches |
+|---|---|---|---|---|
+| DEL, GND, TWR | 1 Hz | 10 m | 1 s | 50 nm |
+| APP | 1 Hz | 50 m | 5 s | 150 nm |
+| CTR, FSS | 0.2 Hz | 100 m | 12 s | 400 nm |
+| OBS | 0.2 Hz | 100 m | 12 s | 100 nm |
+
+- The near ring is wider than the airspace that the facility works. A scope whose range is no larger has no outer
+  ring.
+- In the outer ring every facility has the same precision, 50 m and 60 s. The refresh is what saves: an aircraft in
+  steady flight is sent once a minute. The budget counts altitude too, and 50 m keeps it as close as in the near ring
+  of a centre. For DEL, GND and TWR it is coarser than near them: up to about 200 ft off in a climb.
+- The ceiling stays the scope's own in both rings. A lower one would save next to nothing, and a new transponder code
+  or a climb would be shown later.
+- An aircraft comes into the near ring at its edge and leaves it 10% beyond. Its sender owes the near ring's
+  precision within those 10% already, so it is exact before it gets there.
+- When scopes see one aircraft from near and from far, the near ones decide its budget and refresh, and the highest
+  ceiling counts.
+- When a scope is moved or zoomed, whoever comes near it gets a new `DEMAND` at once. A pilot on another server gets it
+  within about 3 s, because servers tell each other once a second what they need. After an aircraft has left every
+  near ring, its sender owes that precision for 5 s more, so zooming to and fro sends no `DEMAND`s.
+- A client that changes its scope by more than one message has to keep what it shows covered after each of them: first
+  a larger radius, then the centre, then a smaller radius. The server uses them in that order. It looks at four
+  changes in quick succession at once, and after that twice a second at where the scope is by then.
+
+On the wire both rings are tier ATC. A receiver need not know which one an aircraft is in.
 
 **Several destinations.** When one sender feeds several receivers through one stream (peer groups), the demands
 merge field by field into the tighter one:
@@ -314,7 +345,10 @@ merge field by field into the tighter one:
 
 1. **Latest state only.** For each aircraft and destination, the sender tracks the newest state and the newest one
    the destination acknowledged, using the transport's per-packet ack and loss notices.
-   - If the packet carrying the newest state is lost, that state is sent again in the next packet.
+   - If the packet carrying the newest state is lost, that state is sent again when the sender next looks at that
+     aircraft: the server at the next scan of its tier, so at the latest after the time that the tier's ceiling
+     allows between two states (1 s for a tower's scope, 5 s for a centre's). If the server has kept a newer state in
+     its place by then, that one is sent.
    - A lost older state is forgotten: a newer one has replaced it.
    - Records whose outcome is still unknown sit in a bounded ring; a record pushed out of a full ring counts as
      lost. (`v2_lsr` in `src/v2/state.c`.)
@@ -355,7 +389,8 @@ worth of tokens once.
 forwards an accepted update to a tier when any of these holds:
 
 - the discrete state, flags or `STATIC`-ness differ;
-- the tier's refresh has passed;
+- the tier's refresh has passed, or all but a twentieth of it: a sender's refresh that takes a little less time on the
+  way than the one before is not left for the next one;
 - the tier's view and the new update predict positions or attitudes more than the tier's budgets apart, at
   `t0 + 0, 1, 2, 4, …` s up to the tier's refresh interval. This sends a turn that has just begun before it shows.
 
