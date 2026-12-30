@@ -13,7 +13,8 @@ These do not go over:
 
 - **Plaintext FSD clients** (`--fsd-legacy`, [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported))
   are disconnected. Their users connect again, to the new address.
-- **Running [sweatbox](sweatbox.md) sessions** are saved, as when a server stops, and can be loaded again.
+- **Running [sweatbox](sweatbox.md) sessions** are saved, as when a server stops, and can be loaded again. One that
+  cannot be saved, because it is too large or there is no room for another, is named in the log of the old server.
 - **Files beside the database** that are not part of it: the server's key, which has to be there before (below), the
   terrain file, backups.
 - **The website.** Its address is up to you: DNS, or a reverse proxy.
