@@ -43,6 +43,7 @@
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
 #                   (needs python3 with jsonschema and pyyaml; CONTRACT_DB=URL runs it on PostgreSQL)
 #   make web-check  the overview page's script against a stand-in for the page and the stream (node)
+#   make handoff-check a server moves to another place under load, and either one is killed
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
 #   make sweatbox-check  the sweatbox over loopback: ./openfsd, an instructor on the adapter library and a
@@ -205,7 +206,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test handoff-check fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         clients-check-input clients-check-live clients-check-cli clients-check-launcher \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
@@ -852,6 +853,10 @@ schemas-check:
 
 crash-test: $(BIN)
 	python3 tests/crash/crash_restart.py ./$(BIN)
+
+# A server moves to another place while people write to it, and either one is killed (docs/handoff.md).
+handoff-check: $(BIN)
+	python3 tests/handoff/drill.py ./$(BIN)
 
 sweatbox-check: $(BIN) $(BUILD)/adapter-probe
 	python3 tests/sweatbox/e2e.py ./$(BIN) $(BUILD)/adapter-probe

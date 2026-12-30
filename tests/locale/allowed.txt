@@ -19,6 +19,7 @@ src/web/data\.c	event: 	the live stream (server-sent events), which live.js read
 src/web/data\.c	Please c	comments of status.txt, a file for programs with the wording they know
 src/web/data\.c	\r\n;	comments of status.txt, a file for programs with the wording they know
 src/web/ops\.c	not ready	a word of /readyz that programs read (docs/operations.md)
+src/handoff/state\.c	openfsd handoff 1	the first line of the file it keeps, by which it knows it again
 src/adapter/state\.c	# openfsd 	a comment at the top of a file it keeps
 src/ctl/.*\.c	# TYPE openfsd_	the format of Prometheus: a metric and its type
 src/ctl/plane\.c	dump edge %u	plane_dump: the state of an edge for a failed test, no log line of a running server

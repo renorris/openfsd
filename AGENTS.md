@@ -14,6 +14,7 @@ make test       # unit tests; make -j8 test compiles, then runs the suites, eigh
 make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready
+make handoff-check # a server moves to another place under load, and either one is killed
 make hygiene    # no binaries or .research/ tracked; every source file has its SPDX license header
 make hooks      # once per clone: pre-commit adds those headers to staged files, pre-push asks for a version when none is in progress
 make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
@@ -63,6 +64,7 @@ overview page or its script, `make text-check` when it touches what people read)
 | `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface; the replicated store's state machine (`rsm.c`); a group node on its own thread over the v2 transport (`group.c`, framing in `cnet.c`), the replicated store backend (`replstore.c`), the admin client (`admin.c`) | `core/ crypto/`; `rsm.c` also `store/ db/`; `group.c`, `replstore.c`, `cnet.c`, `admin.c` also `store/ net/ transport/` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
 | `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, `--help` (`usage.c`), key files (`keys.c`), the import from older servers (`migrate.c`, `oldenv.c`: their settings' old names), cluster flags and `openfsd cluster` (`cluster_cmd.c`), the `--role` flags and their wiring (`roles.c`), weather reports for both protocols (`metar.c`: cache, limits on the source, `curl`), the winds aloft for the sweatbox (`winds.c`: one forecast at a time, kept on disk; `curl.c`: what the two have in common; requests never say who asks) | `core/ crypto/ store/`, `db/legacy.h` (migrate), `fsd/server.h`, `cluster/group.h` `cluster/admin.h` `cluster/rsm.h` `net/fs.h` (`cluster_cmd.c`), `ctl/ctl.h` `v2srv/v2srv.h` `cluster/cnet.h` `transport/driver.h` `net/` (`roles.c`), `net/child.h` `net/workers.h` `fsd/server.h` (`metar.c`), `net/child.h` `net/fs.h` `net/workers.h` `sweatbox/wind.h` `sweatbox/windgrib.h` (`winds.c`) |
+| `src/handoff/` | a server that moves to another machine while people are online (`docs/handoff.md`): what the two say (`wire.c`: pure), the pages that changed (`pages.c`), the file that says whose the database is (`state.c`), the server that hands over (`giver.c`), the one that takes over (`taker.c`), and what is left of the first (`redirect.c`). Only the giver decides, once, on the disk before it says so: a change here must keep `make handoff-check` passing | `core/ crypto/ net/ store/ db/ transport/ v2/`, `v2srv/v2srv.h` |
 | `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ store/`, `db/backup.h` (SQLite backups) |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
@@ -91,6 +93,7 @@ overview page or its script, `make text-check` when it touches what people read)
 | `tests/locale/` | `check.py` (`make text-check`), `allowed.txt` (strings in the code that only look like texts, each with the reason), `texts.py` (the texts for tests that look for what a program says) | python3 |
 | `tests/web/` | `live_check.js` (`make web-check`): runs `src/web/static/live.js` without a browser; people come, move, change and go, the stream breaks and comes back | node |
 | `tests/contract/`, `tests/crash/` | `make contract` (`openapi_check.py`: a running binary against `docs/api/openapi.yaml`) and `make crash-test` (`crash_restart.py`) | python3 |
+| `tests/handoff/` | `drill.py` (`make handoff-check`): real servers, one takes the place of the other under constant writes, and either is killed at random moments | python3 |
 | `tests/ops/` | `check-metrics.sh` (every metric the alert rules and dashboard use is served by a running binary) and `promtool test rules` cases for the alerts | — |
 | `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (the version in progress and `min_upgrade_from`, for the release workflow) | — |
 | `tests/ctl/` | `check.sh` (`make ctl-check`): lints `install.sh`, tests its helpers, and checks every setting, API path and field, log line, CLI command and bundle file it relies on against this tree | bash |
@@ -155,6 +158,11 @@ overview page or its script, `make text-check` when it touches what people read)
     After the join the loop thread calls `tp_voice_tx_done` for each before anything else is done with
     the endpoint.
   Never give these threads anything else.
+- The two sides of a handoff (`src/handoff/`) have a thread each, only while one is going on. The old server's
+  (`giver.c`) copies and reads database files and queues messages under its mutex; the loop thread sends them, and
+  only it touches the server and the transport. The new server's (`taker.c`) has an event loop, endpoint and socket of
+  its own; the main thread asks it through a mutex. Between the two a store can be frozen (`store_freeze`): every
+  write waits then, which is why nothing on an event loop may write to the store.
 - A cluster group (`src/cluster/group.c`) runs on a thread of its own with its own loop, Raft node,
   transport endpoint and state machine; nothing else touches them. Other threads call `group.h`, which
   queues a request under the group's mutex and waits on a condition variable, so its blocking calls

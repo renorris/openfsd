@@ -61,6 +61,7 @@
     X(sbx_chat)     \
     X(sbx_crowd)    \
     X(sbx_navserver) \
+    X(handoff)      \
     X(roles)        \
     X(roles_voice)  \
     X(ctl_voice)    \

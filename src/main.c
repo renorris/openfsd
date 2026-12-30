@@ -25,6 +25,7 @@
 #include "db/backup.h"
 #include "store/store.h"
 #include "fsd/server.h"
+#include "handoff/handoff.h"
 #include "http/http.h"
 #include "net/fs.h"
 #include "net/loop.h"
@@ -564,6 +565,118 @@ static void put_status(fsd_server *fsd, health *h)
     svc_status(line);
 }
 
+/* ---- a handoff (docs/handoff.md) ---- */
+
+#define RC_AGAIN (-100) /* server_main: once more, from the start */
+#define LEAVE_MS 3000   /* clients that were sent on are gone sooner */
+
+typedef struct {
+    const char *opt, *from, *as; /* --handoff, --take-over, --take-over-as */
+    char as_text[300];
+    int can;                     /* this kind of server can: alone, all in one, on a SQLite file */
+    handoff_giver *giver;
+    handoff_taker *taker;
+    long long leave_at;
+    int moved, again;            /* why the server ends: it is elsewhere now; it was not its turn after all */
+} handing;
+
+/* Where clients reach this server, if --take-over-as does not say. */
+static void own_address(handing *h, const char *host, const char *listen)
+{
+    char lh[256];
+    uint16_t port;
+    if (h->as[0] != '\0' || host[0] == '\0' || strlen(host) > 255 ||
+        v2srv_split_listen(listen, lh, sizeof lh, &port) != 0)
+        return;
+    snprintf(h->as_text, sizeof h->as_text, strchr(host, ':') ? "[%s]:%u" : "%s:%u", host, (unsigned)port);
+    if (handoff_address_ok(h->as_text))
+        h->as = h->as_text;
+}
+
+/* Before the store is opened. 0: go on. 1: this server only redirects. -1: it cannot start. */
+static int handing_begin(handing *h, const char *db_path, const char *v2_listen, const char *v2_host,
+                         const char *key_opt)
+{
+    handoff_taker_config tc;
+    char key_path[1024];
+    int done = 0, created = 0, moved;
+    if ((h->opt[0] && strcmp(h->opt, "on") != 0 && strcmp(h->opt, "off") != 0)) {
+        log_error(TE(server_handoff_log_bad_option), h->opt);
+        return -1;
+    }
+    if (!h->can) {
+        if (h->from[0] == '\0' && strcmp(h->opt, "on") != 0)
+            return 0;
+        log_error(TE(server_handoff_log_needs));
+        return -1;
+    }
+    if (h->from[0] == '\0') {
+        moved = handoff_was_moved(db_path);
+        if (moved == 1)
+            h->moved = 1;
+        return moved;
+    }
+    own_address(h, v2_host, v2_listen);
+    memset(&tc, 0, sizeof tc);
+    if (v2_key_path(key_path, sizeof key_path, key_opt, db_path, NULL) != 0 || !file_exists(key_path)) {
+        log_error(TE(server_handoff_log_needs_key), key_path);
+        return -1;
+    }
+    if (keys_load_or_create_static(key_path, &tc.key, &created) != 0)
+        return -1;
+    tc.db_path = db_path;
+    tc.from = h->from;
+    tc.as = h->as;
+    h->taker = handoff_taker_new(&tc, &done);
+    crypto_wipe_mem(&tc.key, sizeof tc.key);
+    if (h->taker == NULL)
+        return done ? 0 : -1;
+    svc_ready(T(server_cli_service_taking_over));
+    return handoff_taker_fetch(h->taker, &stop_requested);
+}
+
+/* Each turn of the loop. 1: this server is to end now. */
+static int handing_turn(handing *h, v2srv *v2, fsd_server *fsd, health *hl, long long now)
+{
+    slice killed;
+    int r;
+    if (h->giver != NULL && stop_requested && h->leave_at == 0)
+        handoff_giver_stop(h->giver);
+    handoff_giver_step(h->giver, now);
+    if (handoff_giver_moved(h->giver)) {
+        if (h->leave_at == 0) {
+            h->leave_at = now + LEAVE_MS;
+            health_set_draining(hl, 1);
+            fsd_drain(fsd, TR(server_notice_moved));
+        }
+        h->moved = (v2srv_clients(v2) == 0 && fsd_connections(fsd) == 0) || now >= h->leave_at;
+        return h->moved;
+    }
+    r = handoff_taker_poll(h->taker, &killed);
+    if (r > 0) {
+        v2srv_open(v2, killed);
+        fsd_set_login_shed(fsd, 0);
+        handoff_taker_opened(h->taker);
+    }
+    h->again = r < 0;
+    return h->again;
+}
+
+/* What is left to do for a server that was handed over. */
+static int redirect_main(const char *db_path, const char *v2_listen, const char *key_opt, unsigned edge_id)
+{
+    noise_keypair key;
+    char key_path[1024];
+    int created = 0, rc;
+    if (v2_key_path(key_path, sizeof key_path, key_opt, db_path, NULL) != 0 ||
+        keys_load_or_create_static(key_path, &key, &created) != 0)
+        return 1;
+    svc_ready(T(server_cli_service_redirecting));
+    rc = handoff_redirect_main(db_path, v2_listen, &key, edge_id, &stop_requested);
+    crypto_wipe_mem(&key, sizeof key);
+    return rc;
+}
+
 /* First boot: create an administrator with a random password, shown once. */
 static int bootstrap_admin(store *d)
 {
@@ -890,7 +1003,12 @@ static int server_main(int argc, char **argv)
     group *grp = NULL;
     int cluster_role = 0;
     config_watch cw;
+    handing ho;
 
+    memset(&ho, 0, sizeof ho);
+    ho.opt = env_or("OPENFSD_HANDOFF", "");
+    ho.from = env_or("OPENFSD_TAKE_OVER", "");
+    ho.as = env_or("OPENFSD_TAKE_OVER_AS", "");
     cluster_flags_env(&cf);
     roles_opts_env(&ro);
     mutex_init(&cw.mu);
@@ -951,6 +1069,15 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-max-per-ip") == 0) {
             v2_per_ip = val;
+            i++;
+        } else if (val && strcmp(arg, "--handoff") == 0) {
+            ho.opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--take-over") == 0) {
+            ho.from = val;
+            i++;
+        } else if (val && strcmp(arg, "--take-over-as") == 0) {
+            ho.as = val;
             i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
             p2p_opt = val;
@@ -1198,6 +1325,13 @@ static int server_main(int argc, char **argv)
         svc_ready(T(server_cli_service_relaying));
         rc = roles_relay_main(&ro, v2_listen, &rk, v2_host, (unsigned)edge_id, &stop_requested);
         crypto_wipe_mem(&rk, sizeof rk);
+        goto out;
+    }
+
+    ho.can = ro.role == ROLE_ALL && ro.edge_keys[0] == '\0' && !cluster_enabled(&cf) && !store_spec_is_pg(db_path) &&
+             strcmp(db_path, ":memory:") != 0 && v2_listen[0] && strcmp(v2_listen, "off") != 0;
+    if ((i = handing_begin(&ho, db_path, v2_listen, v2_host, v2_key_opt)) != 0) {
+        rc = i > 0 ? 0 : stop_requested ? 0 : 1;
         goto out;
     }
 
@@ -1496,6 +1630,23 @@ static int server_main(int argc, char **argv)
             vc.winds = winds_get;
             vc.winds_ctx = wn;
         }
+        if (!grp && ro.role == ROLE_ALL) {
+            handoff_giver_config gc;
+            memset(&gc, 0, sizeof gc);
+            gc.on = strcmp(ho.opt, "on") == 0;
+            gc.can = ho.can;
+            gc.db = d;
+            gc.db_path = db_path;
+            memcpy(gc.pub, vc.key.pub, sizeof gc.pub);
+            gc.edge_id = vc.edge_id;
+            ho.giver = handoff_giver_new(&gc);
+            if (ho.giver == NULL) {
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            handoff_giver_hooks(ho.giver, &vc.handoff);
+            vc.hold = ho.taker != NULL;
+        }
         rl = roles_new(&ro, &vc, d, w, grp, auth_fsd_callback, &a);
         if (rl == NULL) {
             crypto_wipe_mem(&vc.key, sizeof vc.key);
@@ -1505,6 +1656,10 @@ static int server_main(int argc, char **argv)
         crypto_wipe_mem(&vc.key, sizeof vc.key);
         if (v2 == NULL || roles_attach(rl, v2) != 0)
             goto out;
+        if (ho.giver != NULL)
+            handoff_giver_attach(ho.giver, v2);
+        if (ho.taker != NULL)
+            fsd_set_login_shed(fsd, 1);
         /* The join link is what users paste into their client: always shown. */
         log_msg(log_get_level() > LOG_WARN ? LOG_ERROR : LOG_WARN, TE(server_log_join_link), v2srv_join_link(v2));
     }
@@ -1522,6 +1677,10 @@ static int server_main(int argc, char **argv)
     if (rl && ro.role != ROLE_ALL) {
         hc_cfg.roles_ready = roles_ready_cb;
         hc_cfg.roles_ctx = rl;
+    }
+    if (ho.taker != NULL) {
+        hc_cfg.roles_ready = handoff_taker_ready_cb;
+        hc_cfg.roles_ctx = ho.taker;
     }
     hl = health_new(&hc_cfg, w);
     if (hl == NULL)
@@ -1608,6 +1767,8 @@ static int server_main(int argc, char **argv)
     }
 
     svc_ready(T(server_cli_service_listening));
+    if (ho.taker != NULL)
+        handoff_taker_ready(ho.taker);
     last_tick = last_status = loop_now_ms();
     while (!force_stop) {
         long long now = loop_now_ms();
@@ -1637,7 +1798,7 @@ static int server_main(int argc, char **argv)
             wait = wd;
         if (draining && wait > 20)
             wait = 20;
-        if (loop_run_once(l, wait) < 0) {
+        if (loop_run_once(l, handoff_giver_wait_ms(ho.giver, handoff_taker_wait_ms(ho.taker, wait))) < 0) {
             log_error(TE(server_log_event_loop_failed));
             goto out;
         }
@@ -1646,6 +1807,8 @@ static int server_main(int argc, char **argv)
         (void)svc_watchdog(now);
         if (v2)
             v2srv_service(v2);
+        if (v2 && handing_turn(&ho, v2, fsd, hl, now))
+            break;
         fsd_server_flush(fsd);
         if (http)
             http_flush(http);
@@ -1687,6 +1850,8 @@ static int server_main(int argc, char **argv)
     rc = 0;
 
 out:
+    if (ho.giver != NULL)
+        handoff_giver_stop(ho.giver); /* the workers may wait for a store that stands still */
     /* Order matters: close HTTP clients, drain jobs (their completions may
      * still use FSD, health and backups), then FSD, then storage. */
     http_stop(http);
@@ -1697,6 +1862,7 @@ out:
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
+    handoff_giver_free(ho.giver); /* and so does this one's */
     v2srv_stop(v2); /* after the workers: their completions may still use it */
     roles_free(rl);
     health_free(hl);
@@ -1714,11 +1880,27 @@ out:
         group_stop(grp); /* owns its store */
     else
         store_close(d);
+    handoff_taker_free(ho.taker);
     mutex_destroy(&cw.mu);
+    if (ho.moved && rc == 0 && !stop_requested)
+        rc = redirect_main(db_path, v2_listen, v2_key_opt, (unsigned)edge_id);
+    if (ho.again && rc == 0 && !stop_requested)
+        rc = RC_AGAIN;
     sock_global_cleanup();
+    if (rc == RC_AGAIN)
+        return rc;
     if (rc == 0)
         log_info(TE(server_log_stopped));
     svc_shutdown(rc);
+    return rc;
+}
+
+/* A server that took over a copy which came to nothing starts anew. */
+static int server_loop(int argc, char **argv)
+{
+    int rc;
+    while ((rc = server_main(argc, argv)) == RC_AGAIN)
+        thread_sleep_ms(500);
     return rc;
 }
 
@@ -1744,7 +1926,7 @@ int main(int argc, char **argv)
     }
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--service") == 0) {
-            int rc = svc_run_service(server_main, request_stop, argc, argv);
+            int rc = svc_run_service(server_loop, request_stop, argc, argv);
             if (rc == -1 && !svc_active()) {
                 say(stderr, "%s", T(server_cli_not_a_service));
                 return 2;
@@ -1752,5 +1934,5 @@ int main(int argc, char **argv)
             return rc;
         }
     }
-    return server_main(argc, argv);
+    return server_loop(argc, argv);
 }

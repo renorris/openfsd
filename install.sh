@@ -6976,6 +6976,9 @@ OPENFSD_STORE|Storage|text|${T_setting_store_label}|${T_setting_store_help}|
 OPENFSD_UPDATE_NOTICE|-|text|${T_setting_update_notice_label}|${T_setting_update_notice_help}|${T_setting_update_notice_default}
 OPENFSD_V2_KEY|Storage|text|${T_setting_v2_key_label}|${T_setting_v2_key_help}|${T_setting_v2_key_default}
 OPENFSD_LOG_FILE|Storage|text|${T_setting_log_file_label}|${T_setting_log_file_help}|${T_setting_log_file_default}
+OPENFSD_HANDOFF|Network|onoff|${T_setting_handoff_label}|${T_setting_handoff_help}|off
+OPENFSD_TAKE_OVER|-|text|${T_setting_take_over_label}|${T_setting_take_over_help}|
+OPENFSD_TAKE_OVER_AS|-|text|${T_setting_take_over_as_label}|${T_setting_take_over_as_help}|
 OPENFSD_ROLE|-|enum:all,core,edge,relay|${T_setting_role_label}|${T_setting_role_help}|all
 OPENFSD_CORE|-|list|${T_setting_core_label}|${T_setting_core_help}|
 OPENFSD_EDGE_KEYS|-|list|${T_setting_edge_keys_label}|${T_setting_edge_keys_help}|
@@ -13580,6 +13583,12 @@ texts_en() {
     T_setting_trusted_proxy_help='Set this if a web server of your own passes the website on: its IP address. Without it all visitors count as one address, and the limit on sign-ins stops them together. 127.0.0.1: a web server on this machine, such as the Caddy that openfsdctl sets up.'
     T_setting_p2p_label='Direct connections (peer to peer)'
     T_setting_p2p_help='Pilots near each other see each other move with less delay, because their computers connect directly (peer to peer). Only pilots who both chose it take part, and each of the two can see the other'\''s IP address. Security experts from outside have not reviewed it yet.'
+    T_setting_handoff_label='Another machine may take over'
+    T_setting_handoff_help='on: another machine that has this server'\''s key can take its place while people are online, with all its data. Switch it on before you move the server. Whoever has the key can then also get the whole database.'
+    T_setting_take_over_label='Take over from'
+    T_setting_take_over_help='The address and port of the server whose place this one takes when it starts. It needs that server'\''s key.'
+    T_setting_take_over_as_label='Its address after that'
+    T_setting_take_over_as_help='Where clients reach this server once it has taken over: IP address and port.'
     T_setting_p2p_range_nm_label='Range of direct connections (NM)'
     T_setting_p2p_range_nm_help='Only pilots who are closer to each other than this can have a direct connection.'
     T_setting_p2p_peers_label='Direct connections per pilot'

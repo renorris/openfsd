@@ -201,6 +201,9 @@ upnp_error = "portmap: upnp: {action}: error {code:d}"
 # To everyone, right before the server stops or starts again. (Two whole sentences.)
 shutting_down = "The server is shutting down. Try to reconnect in a minute."
 
+# To everyone on plaintext FSD, when another machine has become this server. (Two whole sentences.)
+moved = "The server has moved to another machine. Connect again to go on there."
+
 # To an administrator at login. {version}: the newer release, "v2.1.0". {running}: the one that runs now. The last
 # part is a command, to be typed on the server.
 update = "Administrators: openfsd {version} is available (this server runs {running}). Update with: sudo openfsdctl"
@@ -232,6 +235,12 @@ witness = "running as a witness of a cluster"
 
 # It is about to stop, and waits until the clients have been told.
 draining = "shutting down: telling the clients"
+
+# This server is about to take the place of another one, on another machine, and copies its database first.
+taking_over = "taking over from another server"
+
+# Another machine has become this server. All that this one still does is to tell clients where it is.
+redirecting = "handed over: only sending clients to the new server"
 online_ready = "pilots: {pilots:lu}, controllers: {controllers:lu}; ready"
 
 # {reason}: a text of [server.health].
@@ -345,6 +354,21 @@ p2p = """
 on: two pilots near each other can have a direct connection
 (peer to peer) if both allow it. See docs/p2p.md.
 Default: off. Env: OPENFSD_P2P"""
+
+# To move a server to another machine while people are online. The key: the file openfsd-v2.key.
+handoff = """
+on: another machine that has this server's key can take its
+place, with all its data and everybody online. See
+docs/handoff.md. Default: off. Env: OPENFSD_HANDOFF"""
+take_over = """
+First take the place of the server at this address (its v2
+port). It needs --handoff on, and this one its key.
+Env: OPENFSD_TAKE_OVER"""
+take_over_as = """
+With --take-over: where clients reach this server. IP:PORT,
+or one of IPv4 and one of IPv6 with a comma between them.
+Default: --v2-public-host, if that is an IP address.
+Env: OPENFSD_TAKE_OVER_AS"""
 
 # NM: nautical miles.
 p2p_range_nm = """
@@ -846,6 +870,48 @@ brought_over = """
 brought the accounts and settings of the older openfsd over from {old} into {file}; the old file was only read"""
 
 # The roles of a server in a network of several (src/app/roles.c): core, edge, relay (docs/deployment.md).
+# A handoff (src/handoff/, docs/handoff.md): another server, on another machine, takes over from this one, and the clients go
+# there by themselves. Shown by /readyz. {from}: the address of the server that runs now.
+[server.handoff]
+not_ready = "handoff: waiting until the server at {from} hands over"
+
+# {to}, {from}, {address}: addresses with a port. {path}: a file.
+[server.handoff.log]
+begins = "handoff: a server at {address} takes over; copying the database to it"
+refused = "handoff: a server at {address} asked to take over and was refused: {why}"
+why_off = "it is switched off on the server that runs now (--handoff on)"
+why_store = "only a server that runs alone, with a SQLite file, can hand over"
+why_older = "the new server is an older version of openfsd than the one that runs now"
+why_version = "the two versions of openfsd cannot hand over to each other"
+why_busy = "it cannot begin right now"
+wrong_key = "handoff: a server with another v2 key asked to take over and was refused"
+copy_failed = "handoff: could not copy the database: {reason}"
+cannot_say = "handoff: the new server did not hear that it is its turn; it will ask again"
+clients_sent = "handoff: clients sent to {to}: {count:lu}"
+handed_over = "handoff: handed over to {to}; the database accepted no changes for {ms:lld} ms"
+came_to_nothing = "handoff: {to} did not take over; this server goes on"
+came_to_nothing_frozen = "handoff: {to} did not take over; this server goes on; the database accepted no changes for {ms:lld} ms"
+state_unreadable = "handoff: could not read {path}, which says whether this database still belongs to this server"
+state_not_written = "handoff: could not write {path}"
+cannot_write = "handoff: could not write {path}"
+bad_copy = "handoff: the copy of the database is not the same as the original; it starts over"
+connecting = "handoff: connecting to {from} to take over from it"
+no_address = "handoff: could not find the address of {from}"
+no_socket = "handoff: could not open a UDP socket"
+bad_option = "--handoff: \"{value}\" is not on or off"
+needs = "handoff: --handoff on and --take-over are only for a server that runs alone (no cluster, no role, no edge keys) with v2 on and a SQLite file"
+needs_key = "handoff: --take-over needs the v2 key of the server that runs now, and there is no {path}"
+bad_from = "handoff: --take-over needs HOST:PORT, the v2 address of the server that runs now, not \"{text}\""
+bad_as = "handoff: --take-over-as needs the address and port where clients reach this server, such as 203.0.113.7:6810 or [2001:db8::7]:6810, or one of each with a comma between them, not \"{text}\""
+database_there = "handoff: there is a database at {path} already; to take over, start without one"
+moved_elsewhere = "handoff: the server at {from} has already handed over to {to}"
+not_from = "handoff: cannot take over from {from}: {why}"
+once_more = "handoff: the server at {from} goes on for now; trying again"
+taken_over = "handoff: this is the server now, in place of {from}"
+redirecting = "handoff: this server was handed over; it only sends clients on to {to}"
+redirected = "handoff: clients sent on: {count:lu}"
+cannot_listen = "handoff: could not listen on {address}"
+
 [server.roles.log]
 too_many_cores = "--core: too many join links; at most {max:u} are possible"
 bad_role = "--role: \"{value}\" is not all, core, edge or relay"
@@ -1278,6 +1344,10 @@ image_not_restored = "db: cannot put the cluster's copy of the database in place
 image_not_migrated = "db: cannot move the cluster's copy of the database to this release's schema"
 
 # Whichever database it is (src/store/).
+# Shown on the website in place of an answer, for the few seconds until it is reached on the other machine.
+[server.store]
+moved_away = "This server has moved to another machine. Please try again in a moment."
+
 [server.store.log]
 none_given = "store: no database is set; use --db PATH"
 no_postgres = """
@@ -1329,10 +1399,6 @@ slow_reader = "http: {client} does not take the answer; connection closed"
 no_answer = "http: a request of {client} was not answered within {ms:d} ms; connection closed"
 bad_header = "http: the answer for {path:.*s} has a header that cannot be sent; sent status 500 instead"
 bad_stream_header = "http: the stream for {path:.*s} has a header that cannot be sent"
-# Shown on the website in place of an answer, for the few seconds until it is reached on the other machine.
-[server.store]
-moved_away = "This server has moved to another machine. Please try again in a moment."
-
 stream_behind = "http: {client} is {bytes:lu} bytes behind on the live page; connection closed"
 stream_overflow = "http: {client} is too far behind on the live page; connection closed"
 
@@ -13955,6 +14021,14 @@ trusted_proxy_help = "Set this if a web server of your own passes the website on
 # chosen it in their client.
 p2p_label = "Direct connections (peer to peer)"
 p2p_help = "Pilots near each other see each other move with less delay, because their computers connect directly (peer to peer). Only pilots who both chose it take part, and each of the two can see the other's IP address. Security experts from outside have not reviewed it yet."
+
+# To move a server to another machine while people are online.
+handoff_label = "Another machine may take over"
+handoff_help = "on: another machine that has this server's key can take its place while people are online, with all its data. Switch it on before you move the server. Whoever has the key can then also get the whole database."
+take_over_label = "Take over from"
+take_over_help = "The address and port of the server whose place this one takes when it starts. It needs that server's key."
+take_over_as_label = "Its address after that"
+take_over_as_help = "Where clients reach this server once it has taken over: IP address and port."
 
 # NM: nautical miles.
 p2p_range_nm_label = "Range of direct connections (NM)"

@@ -28,6 +28,9 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--sweatbox-aircraft N` | `OPENFSD_SWEATBOX_AIRCRAFT` | `200` | aircraft in one training session, `1`–`500` |
 | `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all training sessions, `1`–`2000` |
 | `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | airports, scenarios and saved sessions kept in the database, in all, `1`–`1024`; an account may use an eighth of it |
+| `--handoff on\|off` | `OPENFSD_HANDOFF` | `off` | another machine with this server's key may [take its place](handoff.md) while people are online |
+| `--take-over HOST:PORT` | `OPENFSD_TAKE_OVER` |  | start by [taking the place](handoff.md) of the server at this v2 address |
+| `--take-over-as IP:PORT[,IP:PORT]` | `OPENFSD_TAKE_OVER_AS` | `--v2-public-host`, if it is an IP address | with `--take-over`: where clients reach this server; IPv4, IPv6 or one of each |
 | `--fsd-legacy ADDR[,ADDR...]` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809`; `:6809` when the accounts came from an older openfsd | plaintext FSD listen addresses; `off` disables. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: any non-loopback address warns |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` |  | the same as `--fsd-legacy` (kept for compatibility) |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |
