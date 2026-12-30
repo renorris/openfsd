@@ -2525,8 +2525,11 @@ static void test_goodbye(void)
     snprintf(link, sizeof link, "%s", v2srv_join_link(f.v));
     port = v2srv_port(f.v);
     T_EQ_INT(f.t[0].offline + f.t[0].failovers, 0);
+    workers_stop(f.e.w); /* as main.c: a job may still be under way */
     v2srv_stop(f.v);
     f.v = NULL;
+    f.e.w = workers_start(f.e.l, 2);
+    T_ASSERT(f.e.w != NULL);
     t0 = loop_now_ms();
     while (f.t[0].offline == 0 && loop_now_ms() - t0 < 5000) {
         loop_run_once(f.e.l, v2c_timeout_ms(f.c[0], 5));
