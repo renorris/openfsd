@@ -137,7 +137,7 @@ kick or ban it in the web interface. One broken client: nothing to do on the ser
 ### OpenfsdFsdPerIpRefusals
 
 **Meaning.** Many FSD connections were refused for the per-address limit (`--fsd-max-per-ip`,
-16).
+512).
 
 **Check.** The log's `fsd: refused ADDRESS: too many connections from this address` lines (info,
 at most 10 every 10 s, then a count of the rest) name the addresses; count connections per
@@ -299,8 +299,9 @@ rate: see [OpenfsdClusterReadOnly](#openfsdclusterreadonly) and
 over `--v2-handshakes-per-s`, the handshake queue full, or the receive path behind. Clients
 retry, so a short burst after a restart is normal.
 
-**Check.** `openfsd_v2_handshakes_pending` and the handshake threads: idle threads with
-shedding means the rate limit is the cause; `openfsd_v2_receive_overload_total` rising means the
+**Check.** `openfsd_v2_handshakes_pending` and the handshake threads
+(`openfsd_v2_handshake_threads` below `openfsd_v2_handshake_threads_max` means that more were
+not needed): idle threads with shedding means the rate limit is the cause; `openfsd_v2_receive_overload_total` rising means the
 receive path is the cause. Does the number of sessions grow (real users) or not (a flood)?
 
 **Act.** Real users and idle handshake threads: raise `--v2-handshakes-per-s`. A flood from
@@ -322,11 +323,11 @@ held 33-57k in the capacity tests, see docs/v2-server.md). Otherwise add an edge
 ### OpenfsdV2PerIpRefusals
 
 **Meaning.** More than 50 v2 logins or new connections in 10 minutes were refused for the
-per-address session limit (`--v2-max-per-ip`, 16): `reason="per_ip"` at login,
+per-address session limit (`--v2-max-per-ip`, 1024): `reason="per_ip"` at login,
 `reason="per_ip_handshake"` for new connections dropped before key work while an address
 already had twice the limit.
 
-**Check.** The log's `v2: login from ADDRESS ... refused: SERVER_FULL (There are too many
+**Check.** The log's `v2: login from ADDRESS ... refused: UNAVAILABLE (There are too many
 connections from your internet address. …)` lines name the addresses. An event venue or club behind NAT, or one host opening
 sessions in a loop?
 
@@ -388,7 +389,10 @@ release: a client bug.
 **Check.** The log's `v2: login from ADDRESS (cid N) refused: CODE (message)` lines (info, at
 most 10 every 10 s, then a count of the rest) name the addresses, accounts and reasons
 (`AUTH_FAILED`: wrong password; `SERVER_FULL`: a limit). Per-address limiting
-(`--v2-logins-per-min`, 10) already applies.
+(`--v2-logins-per-min`, 10) already applies, and one for each account
+([password attempts](abuse-limits.md#password-attempts)): `openfsd_password_attempts_refused_total` counts
+what both refused, and a `login: too many wrong passwords for CID` line names an account that is being guessed at.
+Its owner still gets in, from where they logged in before and from anywhere new with their first three attempts.
 
 **Act.** Block the addresses in the firewall if they are guessing. Password checks, FSD and v2
 together, are bounded (8 at once, `--auth-queue` waiting): past that, logins are refused as busy
@@ -401,7 +405,8 @@ going.
 at more than one every 2 s.
 
 **Check.** The log's `fsd: login from ADDRESS (CALLSIGN) refused: too many attempts from this
-address` lines (info, at most 10 every 10 s) name them.
+address` and `too many wrong passwords for this CID` lines (info, at most 10 every 10 s) name them. Only
+wrong attempts count.
 
 **Act.** Block an address that is guessing; behind shared NAT at an event, raise
 `--fsd-logins-per-min`.
@@ -470,6 +475,20 @@ itself, at most 10 minutes after the last try, when a client asks.
 
 **Act.** Fix the cause; report unexplained `500`s with the log lines.
 
+### OpenfsdWebRefusals
+
+**Meaning.** More than 1000 requests to the website or the API in 10 minutes were answered `429`
+(`reason="rate"`: one address asked for more than 200 pages a second) or `503` (`reason="busy"`: more
+than 512 waited for a worker). No person and no program that polls comes near
+([limits](abuse-limits.md#http-and-web-srchttphttpc-srcweb)).
+
+**Check.** Is the website behind a reverse proxy on another machine? Then `--trusted-proxy` must name
+it: otherwise everybody counts as one address. If not, count connections per address on the host
+(`ss -tn state established '( sport = :8000 )'`), or look into the proxy's log. The live server is not
+in danger: logins, flight plans and the probes do not wait behind these requests.
+
+**Act.** Set `--trusted-proxy`. Abuse: block the address in the firewall.
+
 ## Overload
 
 The server marks itself not ready and, with `--overload-shed on`, refuses new FSD logins when one
@@ -478,7 +497,7 @@ of these holds for 3 s; it recovers after 5 good seconds by itself. Find which f
 | Reason | Usual cause | Action |
 |---|---|---|
 | `event loop lag` | CPU: too many clients for the box, a huge broadcast, v2 ticks or interest steps too long | Check `top -H`; v2 tick/step times; move users to another server or a bigger machine |
-| `worker queue` | password checks (a login storm or guessing) or slow database work | `--workers N` (more threads for bcrypt and the database) if CPUs are idle; block guessing addresses |
+| `worker queue` | password checks (a login storm, above all after a restart, or guessing; `openfsd_password_checks_total{by="bcrypt"}`) or slow database work | `--workers N` (more threads for bcrypt and the database) if `openfsd_worker_threads` is at `openfsd_worker_threads_max` and CPUs are idle; block guessing addresses |
 | `store` | slow or failing disk or database | see [OpenfsdStoreSlow](#openfsdstoreslow) |
 | `output backlog` | slow FSD clients, or the uplink is full | check the uplink; slow clients are dropped at 512 KiB each |
 

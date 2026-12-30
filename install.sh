@@ -4639,10 +4639,12 @@ terrain_need() {
     terrain_wanted && ! terrain_is "$T_AT" || return 0
     if [ "$(conf_or TERRAIN_TRIED "")" = "$(bin_version)" ]; then echo tried; else echo yes; fi
 }
-# (root) At uninstall. By its contents: a file of the owner's own stays.
+# (root) At uninstall. By its contents: a file of the owner's own stays. The server's note that it has checked the file
+# (find_terrain_note in src/main.c) goes with it, beside the database or, in a group, in the cluster directory.
 terrain_remove() {
     terrain_wanted
     if terrain_is "$T_AT"; then rm -f "$T_AT"; fi
+    rm -f "${T_AT%/*}/terrain.checked" "$(cluster_dir)/terrain.checked"
 }
 cmd_terrain() { # [need | take PACKED-FILE]
     local rc
@@ -7021,11 +7023,11 @@ OPENFSD_SWEATBOX_AIRCRAFT|Limits|int:1-500|${T_setting_sweatbox_aircraft_label}|
 OPENFSD_SWEATBOX_TOTAL|Limits|int:1-2000|${T_setting_sweatbox_total_label}|${T_setting_sweatbox_total_help}|500
 OPENFSD_SWEATBOX_LIBRARY_MB|Limits|int:1-1024|${T_setting_sweatbox_library_mb_label}|${T_setting_sweatbox_library_mb_help}|64
 OPENFSD_V2_MAX_SESSIONS|Limits|int:0-10000000|${T_setting_v2_max_sessions_label}|${T_setting_v2_max_sessions_help}|20000
-OPENFSD_V2_MAX_PER_IP|Limits|int:0-1000000|${T_setting_v2_max_per_ip_label}|${T_setting_v2_max_per_ip_help}|16
+OPENFSD_V2_MAX_PER_IP|Limits|int:0-1000000|${T_setting_v2_max_per_ip_label}|${T_setting_v2_max_per_ip_help}|1024
 OPENFSD_V2_LOGINS_PER_MIN|Limits|int:0-100000|${T_setting_v2_logins_per_min_label}|${T_setting_v2_logins_per_min_help}|10
 OPENFSD_V2_HANDSHAKES_PER_S|Limits|int:0-1000000|${T_setting_v2_handshakes_per_s_label}|${T_setting_v2_handshakes_per_s_help}|${T_setting_v2_handshakes_per_s_default}
 OPENFSD_FSD_MAX_CLIENTS|Limits|int:0-1000000|${T_setting_fsd_max_clients_label}|${T_setting_fsd_max_clients_help}|1024
-OPENFSD_FSD_MAX_PER_IP|Limits|int:0-1000000|${T_setting_fsd_max_per_ip_label}|${T_setting_fsd_max_per_ip_help}|16
+OPENFSD_FSD_MAX_PER_IP|Limits|int:0-1000000|${T_setting_fsd_max_per_ip_label}|${T_setting_fsd_max_per_ip_help}|512
 OPENFSD_FSD_LOGINS_PER_MIN|Limits|int:0-100000|${T_setting_fsd_logins_per_min_label}|${T_setting_fsd_logins_per_min_help}|10
 OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur:30-86400|${T_setting_fsd_idle_timeout_label}|${T_setting_fsd_idle_timeout_help}|5m
 OPENFSD_AUTH_QUEUE|Limits|int:0-100000|${T_setting_auth_queue_label}|${T_setting_auth_queue_help}|256
@@ -11844,11 +11846,11 @@ function tabs(v,   i, s, n, long) {
     add(s)
 }
 # How it is, in one sentence. KIND ok, warn, err.
-function verdict(   n, q, b, r) {
+function verdict(   n, q, b, r, k) {
     n = int(10 / EVERY)
     if (!UP) { KIND = "err"; return CODE == 404 ? tx("T_perf_old") : CODE == 401 || CODE == 403 ? tx("T_perf_refused") : STARTED ? tx("T_perf_silent_before") : tx("T_perf_silent") }
-    b = mean("busy", n)
-    if (PERIOD) {
+    b = mean("busy", n); k = mean("tick", n) # none: nobody is connected, so there are no ticks
+    if (PERIOD && k != "") {
         q = share(0.99); r = total("skipped", n)
         if (r > 0) { KIND = "err"; return tn("T_perf_behind", r, count(r)) }
         if (q > PERIOD) { KIND = "err"; return tf("T_perf_slow", ms(PERIOD)) }
@@ -11860,7 +11862,7 @@ function verdict(   n, q, b, r) {
     KIND = "ok"
     if (b == "") return tx("T_perf_first")
     if (W < 60 || H < 10) return tf("T_perf_well_busy", pct(b))
-    if (PERIOD && NT) return tf("T_perf_well_ticks", ms(mean("tick", n)), ms(PERIOD), pct(100 - b))
+    if (PERIOD && k != "") return tf("T_perf_well_ticks", ms(k), ms(PERIOD), pct(100 - b))
     return tf("T_perf_well", pct(100 - b))
 }
 function icon(k) { return k == "ok" ? COK GOK C0 : k == "warn" ? CWARN GWARN C0 : CERR GNO C0 }
@@ -12093,6 +12095,8 @@ function voiceview(   n, k, i, s) {
     gap()
     notes()
 }
+# Threads now, and at most (older servers do not say the second).
+function ofmost(k) { return has(k "_max") ? tf("T_perf_of_most", count(M[k]), count(M[k "_max"])) : count(M[k]) }
 function machine(   n, k, i, s, c, a, b, l, r) {
     head(6)
     if (!begun() && !NC) { say(); return }
@@ -12122,8 +12126,8 @@ function machine(   n, k, i, s, c, a, b, l, r) {
     r = 0
     FA[++r] = "T_perf_row_database"; FB[r] = STORE == "" ? "-" : ms(STORE)
     FA[++r] = "T_perf_row_jobs"; FB[r] = count(M["openfsd_worker_queue_depth"])
-    FA[++r] = "T_perf_row_workers"; FB[r] = count(M["openfsd_worker_threads"])
-    if (has("openfsd_v2_snapshot_threads")) { FA[++r] = "T_perf_row_builders"; FB[r] = count(M["openfsd_v2_snapshot_threads"]) }
+    FA[++r] = "T_perf_row_workers"; FB[r] = ofmost("openfsd_worker_threads")
+    if (has("openfsd_v2_snapshot_threads")) { FA[++r] = "T_perf_row_builders"; FB[r] = ofmost("openfsd_v2_snapshot_threads") }
     if (NT) { FA[++r] = "T_perf_row_late"; FB[r] = ms(mean("late", 20)) }
     if (last("loops") != "") { FA[++r] = "T_perf_row_loops"; FB[r] = tf("T_perf_loops", num(last("loops"))) }
     FA[++r] = "T_perf_row_website"; FB[r] = count(M["openfsd_http_connections"])
@@ -13759,9 +13763,9 @@ texts_en() {
     T_setting_v2_max_sessions_label='People online at most'
     T_setting_v2_max_sessions_help='When this many are online, the server is full and refuses more. 0: no limit.'
     T_setting_v2_max_per_ip_label='Connections per IP address'
-    T_setting_v2_max_per_ip_help='How many can be online from one IP address. Raise it for an event where many people share one internet connection. 0: no limit.'
-    T_setting_v2_logins_per_min_label='Sign-ins a minute per IP address'
-    T_setting_v2_logins_per_min_help='Makes it slow to guess passwords. One address can use all of them at once. 0: no limit, and none of the other limits per address either, which is only for load tests.'
+    T_setting_v2_max_per_ip_help='How many can be online from one IP address. Raise it for an event where even more people share one internet connection. 0: no limit.'
+    T_setting_v2_logins_per_min_label='Wrong passwords a minute per IP address'
+    T_setting_v2_logins_per_min_help='Makes it slow to guess passwords. Right ones do not count. One address can use all of them at once. 0: no limit, and none of the other limits per address either, which is only for load tests.'
     T_setting_v2_handshakes_per_s_label='New connections per second'
     T_setting_v2_handshakes_per_s_help='When very many people connect at once, for example after a restart, the rest wait and try again by themselves, and those already online notice nothing. 0: no limit.'
     T_setting_v2_handshakes_per_s_default='500 to 2000, by CPUs'
@@ -13770,7 +13774,7 @@ texts_en() {
     T_setting_fsd_max_per_ip_label='Plaintext FSD per address (officially unsupported)'
     T_setting_fsd_max_per_ip_help='How many can be online this way from one IP address, or from one /64 network with IPv6. 0: no limit. Connecting this way is officially unsupported.'
     T_setting_fsd_logins_per_min_label='Plaintext FSD sign-ins (officially unsupported)'
-    T_setting_fsd_logins_per_min_help='How often one IP address can try to sign in this way in a minute. 0: no limit. Connecting this way is officially unsupported.'
+    T_setting_fsd_logins_per_min_help='How many wrong passwords one IP address can try this way in a minute. 0: no limit. Connecting this way is officially unsupported.'
     T_setting_fsd_idle_timeout_label='Plaintext FSD idle time (officially unsupported)'
     T_setting_fsd_idle_timeout_help='A client that sends nothing for this long is disconnected. Connecting this way is officially unsupported.'
     T_setting_auth_queue_label='Sign-ins waiting at most'
@@ -13781,8 +13785,8 @@ texts_en() {
     T_setting_fsd_flush_leading_help='For plaintext FSD (officially unsupported). 1: after a pause, the first position is sent at once, and only those after it wait to be collected. 0: all of them wait.'
     T_setting_fsd_tiers_label='Fast positions by distance'
     T_setting_fsd_tiers_help='For plaintext FSD (officially unsupported): pilots far from each other get each other'\''s fast positions less often, so the server sends less. off: every position goes to everybody in range. Or your own pairs of distance (NM) and time (ms), such as 5:400,15:1200,*:2400.'
-    T_setting_fsd_write_threads_label='Threads that send'
-    T_setting_fsd_write_threads_help='For plaintext FSD (officially unsupported): with more threads, a server with several CPUs sends to many clients faster. 0: the main thread does it alone.'
+    T_setting_fsd_write_threads_label='Threads that send, at most'
+    T_setting_fsd_write_threads_help='For plaintext FSD (officially unsupported): so many threads can help the main thread to send to many clients. One starts only when the main thread is very busy. 0: it always works alone.'
     T_setting_fsd_write_threads_default='CPUs minus 1, at most 7'
     T_setting_overload_loop_lag_ms_label='Overload: delay (ms)'
     T_setting_overload_loop_lag_ms_help='If the server is later with its work than this, it counts as overloaded and refuses new sign-ins for a while (see overload_shed). 0: not checked.'
@@ -14939,6 +14943,7 @@ password of version 0.1 no longer works'
     T_perf_row_database='Database answers in'
     T_perf_row_jobs='Jobs waiting for a worker'
     T_perf_row_workers='Workers'
+    T_perf_of_most='%s of at most %s'
     T_perf_row_website='Website connections'
     T_perf_row_late='Ticks started late by'
     T_perf_row_loops='Main thread wakes up'

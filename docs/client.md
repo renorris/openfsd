@@ -1123,8 +1123,10 @@ The session also keeps its own position at the circle's centre, standing still. 
 session that nobody looks at may send one only about every ten seconds, so the map does not rely on it.
 Servers of one network do share their aircraft by it, so the circle gets smaller only as far as it holds the
 map from there too. The server limits the radius to 1500 nm: on a map with a radius of more than 1364 nm,
-aircraft farther from the centre than that can be missing. The server's OBS sweep refreshes a scope every
-12 s, and the blended poses keep the map moving in between.
+aircraft farther from the centre than that can be missing. The server refreshes what is within 100 nm of
+the centre at least every 12 s, and what is farther away every 60 s, or sooner when it turns or climbs
+([demand and tiers](protocol-v2-motion.md#demand-and-tiers)). The blended poses keep the map moving in
+between.
 
 **The globe.** The map is an orthographic projection: the earth as seen from far away, so
 zooming out ends with the whole globe in view, round, with only its near side drawn. Distances

@@ -196,10 +196,15 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
   only the server's limit counts.
 - **Everybody in it sees what the others do**: commands, reports of the pilots, and notices. In a window that is the log, as
   text it is the session's frequency.
-- **Nobody there**: when all its operators are offline, a session is paused after two minutes, and closed after an hour. If it had
+- **Nobody on the server**: with nobody connected at all, the time of every session stands still. It is not paused, and
+  goes on by itself, from where it was, as soon as anybody connects, operator or not. Somebody who only watches the
+  website's map does not count. A server that is a member of a [cluster](clustering.md) does not stand still: there the
+  next rule alone counts.
+- **Its operators are away**: when all of them are offline, a session is paused after two minutes in which others were on
+  the server, and closed after an hour in any case. If it had
   aircraft it is saved first, among its owner's files, as `NAME autosave`, or `NAME autosave 2` and so on up to 9 if there
   is such a file already; then the owner's oldest of them gives way. A session that cannot be saved, because the library or
-  its owner's share of it is full for example, stays open and paused, and the server's log says so once. It is tried again
+  its owner's share of it is full for example, stays open, and the server's log says so once. It is tried again
   after ten minutes, then after twice as long each time, up to a little over five hours. The first operator who is back
   gets a notice. `save NAME` then says what is wrong. Come back in time and you are in it again.
 - **The server restarts**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.

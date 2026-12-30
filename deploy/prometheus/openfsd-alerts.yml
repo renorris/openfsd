@@ -420,3 +420,12 @@ groups:
         annotations:
           summary: "{{ $value | humanizePercentage }} of HTTP responses on {{ $labels.instance }} are 500"
           runbook: "docs/runbook.md#openfsdhttperrors"
+
+      - alert: OpenfsdWebRefusals
+        expr: sum by (instance, job) (increase(openfsd_web_refused_total[10m])) > 1000
+        labels:
+          severity: info
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} refused {{ $value | humanize }} website requests in 10 minutes"
+          description: "Somebody asks for far more pages than people do, or a reverse proxy is not named with --trusted-proxy."
+          runbook: "docs/runbook.md#openfsdwebrefusals"

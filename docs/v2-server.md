@@ -19,7 +19,7 @@ between the two kinds of client.
 |---|---|---|
 | **0. LAN / local** | friends on one network, a training room, tests | `./openfsd` with no options. Users open the join link in the [openfsd client](client.md). |
 | **1. Small community** | a group on the internet, on one small VPS or a home PC | `./openfsd` with no options. Users open the join link in the [openfsd client](client.md). |
-| **2. One big box** | a large community or an event | The same command. Snapshot and write threads size themselves to the CPU. |
+| **2. One big box** | a large community or an event | The same command. Snapshot and write [threads](operations.md#threads) come with the load, as many as there are CPUs for. |
 | **3. A few regions** | users on several continents | The existing server becomes the core; `./openfsd serve --role edge --core LINK` near the users. See [deployment](deployment.md). |
 | **4. Massive** | very large networks | A core group, edges in every region, relays per continent ([deployment](deployment.md)). |
 
@@ -109,7 +109,7 @@ the website. On a computer without IPv6 it uses IPv4 alone.
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--v2-link-port on\|off` | `OPENFSD_V2_LINK_PORT` | `on` | `off`: the join link has no port ([below](#a-join-link-without-a-port)) |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
-| `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` per handshake thread (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
+| `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` for each handshake thread there can be (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
 | `--p2p on\|off` | `OPENFSD_P2P` | `off` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
@@ -120,9 +120,9 @@ the website. On a computer without IPv6 it uses IPv4 alone.
 | `--terrain FILE` | `OPENFSD_TERRAIN` | `terrain.bin` beside the program, else beside the database | the [terrain file](install.md#terrain) for the range of radios; `off` for a smooth earth. Without a file the earth is smooth, and the log says so |
 | `--voice-sunspots N` | `OPENFSD_VOICE_SUNSPOTS` | `100` | the smoothed sunspot number, 0–200, for shortwave (HF) |
 | `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | the [sweatbox](#sweatbox): training aircraft steered by instructors. `auto`: as an administrator switched it, off at first. All-in-one servers only. [More options](sweatbox.md#limits-and-settings) |
-| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
+| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | wrong passwords per address per minute, also at once; right ones, device keys and resumes do not count, and the first attempt of each account at an address has an allowance of its own ([password attempts](abuse-limits.md#password-attempts)). `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
-| `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "There are too many connections from your internet address.", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
+| `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `1024`, and 16 of one account | sessions online per address (IPv6 per /64, and 16 times as many per /48). A number given here holds alone, without the limit for each account. More get `UNAVAILABLE` "There are too many connections from your internet address.", and their clients try again by themselves for about a minute; new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for an event with more people than that behind one address. `0` (or `--v2-logins-per-min 0`) means no limit |
 | `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it. **[Officially unsupported](#plaintext-fsd-officially-unsupported)** |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
@@ -144,6 +144,8 @@ online and every 30 s otherwise.
 - They file no flight plans and answer no messages. Nothing about them is written to the
   database.
 - A kicked demo aircraft leaves and comes back after a minute.
+- They stand still while nobody could see them: with no client connected and nobody on the website's map. The server
+  [sleeps](operations.md#with-nobody-on-the-server) then. When somebody comes they fly on from where they were.
 - Each one is a world entry with no connection, so it costs a few hundred bytes and no
   bandwidth until someone is near it.
 
@@ -232,6 +234,18 @@ server checks it the same way as an FSD login: the same accounts, ratings, suspe
 with bcrypt run on worker threads. Failed logins are rate-limited per address. A refused login
 gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connection closes.
 
+**Passwords that are known.** bcrypt takes 40 to 60 ms of CPU. After it has found an account's password
+right, the server keeps a fingerprint of that password in memory for 24 hours, and the account's next
+logins, right or wrong, are answered from it. The account itself is read from the store every time, so a
+new password, another rating, a suspension, a ban or a deleted account counts at once. After a restart
+bcrypt runs again for everybody. What the fingerprint is worth to somebody who can read the server's
+memory: [cryptography](crypto.md#passwords).
+
+**A refused password** takes as long as a check of one, about 50 ms, and waits its turn among the checks,
+whether the password is wrong or the account does not exist: the time of the answer must not tell which
+accounts there are ([how](crypto.md#passwords)). A remembered password is answered at once. So are a
+suspension and a bad token.
+
 **Welcome text.** After a login (not a resume) the server sends the welcome message, one
 `SERVER_NOTICE` (kind MOTD) per line (blank lines are left out), or "Connected to openfsd" when none
 is set. Accounts that hold the Administrator rating (12), whatever rating they log in with, then get
@@ -244,14 +258,20 @@ Administrators: openfsd v2.1.0 is available (this server runs v2.0.3). Update wi
 
 Plaintext FSD clients get the same lines as `#TMserver:<callsign>:<text>`.
 
+**Too many wrong passwords** from one address, or for one account from places where it never logged in, and
+further attempts are refused with `SERVER_FULL` before the password is looked at, also a right one. Whoever
+logged in from an address before is not held up by what others try at their account from elsewhere
+([password attempts](abuse-limits.md#password-attempts)).
+
 **Busy.** Password checks, FSD and v2 together, go through one gate: 8 run at once and up to
 `--auth-queue` (256) wait their turn. A login that finds the queue full, or arrives while the
 server sheds load ([operations](operations.md#load-shedding)), is refused at once with
-`UNAVAILABLE` ("The server is too busy to check your login now. Try again in a minute.") before any password check or per-address login
-attempt is spent; `openfsd_v2_logins_busy_total` counts these. Clients retry later: openfsd's
+`UNAVAILABLE` ("The server is too busy to check your login now. Try again in a minute."), without a check, and
+the attempt does not count as a wrong one; `openfsd_v2_logins_busy_total` counts these. A login that needs no check does not
+wait for a place: its password is [remembered](crypto.md#passwords), or it has a token or a device key. Clients retry later: openfsd's
 client core (in the openfsd client and the adapters) waits 2 s, then doubles the wait up to 8 s, each
 wait ±50 %, and gives up after 8 refusals in a row. Resumes need no password check and are never refused as
-busy. On an edge the core checks the passwords: the edge lets at most 8 + 256 logins wait for
+busy. On an edge the core checks the passwords: the edge lets at most 528 logins wait for
 the core, and the core answers busy from its own gate the same way
 (`openfsd_core_logins_total{result="busy"}`).
 
@@ -281,6 +301,20 @@ Everything the server says to a user, from the answer to the login on, is in the
 - Each sender's own client filters its aircraft's motion. The server tells each pilot, through
   **Demand**, how close its nearest observer is (tiers A–E, from under 0.5 nm out to 50 nm, plus
   controller scopes). A pilot nobody can see sends almost nothing.
+- A scope has two rings. Near its centre, aircraft have the precision and refresh of the facility:
+  within 50 nm of a tower, 150 nm of an approach, 400 nm of a centre, 100 nm of an observer. Farther
+  out an aircraft in steady flight is sent once a minute, and otherwise when it is more than 50 m from
+  where it is shown. A new transponder code is shown as fast in both. So is a climb or a turn, as soon
+  as it makes those 50 m: for DEL, GND and TWR, which have 10 m near the centre, the altitude of an
+  aircraft beyond 50 nm can be about 200 ft off while it climbs. So a wide scope costs little, to the
+  controller and to the pilots far away ([demand and tiers](protocol-v2-motion.md#demand-and-tiers)).
+- When a scope is zoomed or moved, aircraft that come near its centre are sent in the next snapshot
+  with all the server knows, and their pilots are told at once to be more exact (those of another
+  server within about 3 s). What a scope loses by being zoomed in stays with it for 5 s, so turning the
+  wheel to and fro sends nothing twice.
+- A scope's radius and its centres count in the order in which the client sends them. Four changes in
+  quick succession are looked at at once. If more follow, the server looks twice a second at where the
+  scope is by then, so a client that moves its scope all the time costs little.
 - The server keeps the latest motion model of every aircraft. For each tier it also keeps the
   model it last forwarded, and it forwards only when that tier's view changes beyond the tier's
   budget, on a discrete change (transponder, lights, on-ground), or at the tier's refresh
@@ -391,10 +425,10 @@ that a packet is well formed, decides who hears it, and passes the bytes on as t
   not depend on seeing: two aircraft 200 nm apart that never appear in each other's view hear each other, and
   each gets the other's callsign. No frequency has a fixed range.
 - **Terrain.** With a terrain file, hills block radio. [Servers installed with
-  openfsdctl have one](install.md#terrain). The server reads it on a worker thread at the start, looks again every 30
-  seconds, and takes a new file once it was the same at two looks, without a restart. A damaged one is not taken, and
-  the one from before stays in use. A file that somebody writes into while it is in use is dropped. Without a file the
-  earth is smooth. The log says which it is.
+  openfsdctl have one](install.md#terrain). The server checks it on a worker thread at the start, unless it is the
+  file that it has checked before, looks again every 30 seconds, and takes a new file once it was the same at two looks,
+  without a restart. A damaged one is not taken, and the one from before stays in use. A file that somebody writes into
+  while it is in use is dropped. Without a file the earth is smooth. The log says which it is.
 - **Places.** An aircraft's radio is where the aircraft is; on the ground its antenna is 3 m above the wheels. A
   controller's radios are at its position and visibility centres, at a height that fits its facility (50 ft above
   the ground for a ground controller, 1,200 ft for a centre), or at the antennas its client names. A pilot whom nobody sees
@@ -415,7 +449,7 @@ that a packet is well formed, decides who hears it, and passes the bytes on as t
 
 **How it keeps up.** A frame goes out in the same round of the loop that read it. The loop thread sends small
 rounds by itself and shares larger ones with the snapshot threads: from 200 µs of work, by what a datagram was measured
-to cost (often some 100 datagrams). On macOS and Windows it sends everything itself: there is one socket, and threads
+to cost (often some 100 datagrams). If voice keeps it busy and there are no such threads yet, they are started. On macOS and Windows it sends everything itself: there is one socket, and threads
 would only wait for each other.
 
 Many small rounds cost far more than a few large ones. So when voice takes more than a tenth of the loop's time,
@@ -451,24 +485,26 @@ transmissions at a time; with more, the others follow as those end.
 
 ## Capacity
 
-One process serves every v2 client of a server. Its threads:
+One process serves every v2 client of a server. It starts with the loop's thread alone. The others are added one at a time
+when they are needed, and end when they are not ([when exactly](operations.md#threads)):
 
-| Thread | Count (8 CPUs) | Work |
+| Thread | At most | Work |
 |---|---|---|
 | Loop | 1 | every received datagram (decrypt, acknowledgements, timers, sessions, messages), the interest pass's serial parts, committing handshakes, building the datagrams it sends |
-| Snapshot (fork-join) | CPUs − 1, at most 7, besides the loop thread | the interest pass (a step every tick) and the 30 Hz snapshot builds, the system calls that read and write the UDP sockets, and [voice](#voice) for many listeners; the loop thread waits while they run |
+| Snapshot (fork-join) | CPUs − 1, up to 7, besides the loop thread | the interest pass (a step every tick) and the 30 Hz snapshot builds, the system calls that read and write the UDP sockets, and [voice](#voice) for many listeners; the loop thread waits while they run |
 | Handshake | half the CPUs, 1–4 (none on one CPU) | the X25519 work of new connections |
 
 The interest pass (who sees whom, and each sender's Demand) runs in rounds of about a second,
-spread over the ticks: a round evaluates every position and builds the grid once, then each tick
-does the share of the work its time calls for, weighted by how crowded each aircraft's
-surroundings are, so no tick holds the loop for long. Each pair is judged where both aircraft
-are at that tick (extrapolated from the round's positions), and a newcomer, a jump or a
-reconnect is handled at the next tick, out of turn.
+spread over the ticks: a round evaluates every position and builds the grid once, then each
+tick does the share of the work its time calls for, weighted by how crowded each aircraft's
+surroundings are, so no tick holds the loop for long. What a round costs, in time and memory,
+follows the aircraft and controllers there are, not the size of the map. Each pair is judged
+where both aircraft are at that tick (extrapolated from the round's positions), and a newcomer,
+a jump or a reconnect is handled at the next tick, out of turn.
 
 The loop thread is the limit. When it falls behind, the server protects the sessions it has:
 
-- New connections queue for the handshake threads (128 per thread). Past that, and while the
+- New connections queue for the handshake threads (128 for each there can be). Past that, and while the
   receive queues stay more than a quarter full, new INITIALs are dropped without an answer; the
   clients retry with backoff (300 ms doubling to 2 s, ±25 %, then the next server; reconnects 0.5 s
   doubling to 8 s, ±50 %). Established connections are never shed.
@@ -512,7 +548,7 @@ pilots crowd together (event, parked), the snapshot builds take most of each tic
 Not reached: 100k sessions on this machine.
 
 A small server (a quota of one CPU and 512 MiB, 50 clients) uses under 1 % of a CPU and 7.6 MiB
-resident; idle, 0.2 % and 6.4 MiB.
+resident; with nobody on it, no CPU and 6.4 MiB.
 
 ### Tuning
 
@@ -529,8 +565,8 @@ resident; idle, 0.2 % and 6.4 MiB.
   exempt the v2 port from connection tracking ([the details](operations.md#v2-udp-transport-tuning-linux)). As a rule of
   thumb, 450,000 voice packets a second (9,000 people who each hear one talker) cost 1.0 to 1.3 cores for sending alone.
 - **Receive sockets.** On Linux the port is a group of `SO_REUSEPORT` sockets (half the CPUs, at
-  most 16); the kernel spreads clients over them by address, and the snapshot threads read and
-  write them in parallel. Elsewhere there is one socket.
+  most 8, decided at the start); the kernel spreads clients over them by address, and the snapshot
+  threads read those that have something, and write them, in parallel. Elsewhere there is one socket.
 - **Handshake rate.** Raise `--v2-handshakes-per-s` only if the handshake threads stay idle
   during a reconnect storm (`openfsd_v2_handshakes_pending` near 0 while clients wait).
 - `/readyz` and `/metrics` show the tick, build and pass times: a pass (a round's steps
@@ -541,6 +577,8 @@ resident; idle, 0.2 % and 6.4 MiB.
 
 ## Operations
 
+- With nobody connected an all-in-one server has no ticks and sleeps:
+  [with nobody on the server](operations.md#with-nobody-on-the-server).
 - `/readyz` includes a `v2` object: sessions, connections, packets and bytes per second, the
   last snapshot build time, and resumes.
 - `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures (busy refusals

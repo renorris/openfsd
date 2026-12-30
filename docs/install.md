@@ -110,7 +110,7 @@ one is printed. Options and values are checked first: a wrong one changes nothin
 | `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, [language](languages.md), status of the last check |
 | `/etc/openfsd/old-server*` | how the older server was running that this one replaced, for `legacy-rollback` |
 | `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them); `fleet.conf.members` beside it: the highest member number given out, because none is ever used twice |
-| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin`, the [winds aloft](operations.md#winds-aloft) in `winds`, the [airports for the sweatbox](operations.md#airports-for-the-sweatbox) in `airports` |
+| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin` and the server's note that it has checked it, `terrain.checked`, the [winds aloft](operations.md#winds-aloft) in `winds`, the [airports for the sweatbox](operations.md#airports-for-the-sweatbox) in `airports` |
 | `/etc/systemd/system/openfsd.service` (+ `.d/10-openfsdctl.conf`) | the service, as the `openfsd` user |
 | `/etc/systemd/system/openfsd-update.{service,timer}` | the hourly update check |
 | `/var/log/openfsdctl.log` | what openfsdctl did |
@@ -217,7 +217,7 @@ The keys 1 to 6 choose a view:
    packets, voice and memory over the same stretch of time.
 2. **Ticks**: 30 times a second the server tells every client where the aircraft around it are, and it has 33.3 ms for
    that. Each column is the time from one tick to the next, coloured by what the main thread did in it. Below it is how
-   long the ticks took over the last minute.
+   long the ticks took over the last minute. With nobody connected [there are none](operations.md#with-nobody-on-the-server).
 3. **Work**: what the main thread does with its time, part by part. It cannot be spread over more cores, so its share
    of the time says how much room is left.
 4. **Traffic**: packets, data, positions and messages in and out, and what was lost or refused.
@@ -652,6 +652,15 @@ same, by a `cp` over it for example, the server drops the file, and the earth is
 log then says `voice: terrain file … was written to while it was in use` or `… was cut short while it was in use`. Put
 a good file in its place, or run `sudo openfsdctl terrain`; the server takes it within about a minute.
 
+Before the server uses a file, it reads all of it once and checks it, which takes about half a second of processor time.
+It notes a good check in `terrain.checked` in its data directory: beside the database, or in the cluster directory on a
+member of a group. The next start finds the note and does not read the whole file again, as long as it is the same file:
+the same size, times of change, place on the disk and header, which holds the SHA-256 of the rest. If any of that is
+different, or the note is missing or damaged, the file is checked again. The log then says
+`checked at an earlier start`. A disk that damages the file without changing its times is not noticed in this way: if
+you doubt the disk, delete the note, and the next start checks the file again. You may delete it at any time. A server
+without a data directory, as with PostgreSQL, checks the file at every start.
+
 ### On a server with openfsdctl
 
 There is nothing to do. The file is fetched in the background after the setup, and by an update when it is missing or
@@ -687,6 +696,29 @@ docker compose exec fsd sh -c 'cd /data &&
 
 Without Compose it is `docker exec CONTAINER sh -c '…'`. Or mount a file you have, which several containers can
 share: `-v /srv/openfsd/terrain.bin:/usr/local/bin/terrain.bin:ro`.
+
+### Several servers on one machine
+
+Servers on one machine can share one file. Then it takes the space on the disk once, and what the servers read of it is
+in memory once, however many they are. Put it where every server may read it and none may write to it, and name it with
+`OPENFSD_TERRAIN` in the settings of each server:
+
+```sh
+sudo mkdir -p /srv/openfsd && cd /srv/openfsd &&
+  curl -fL https://github.com/renorris/openfsd/releases/download/terrain-1/openfsd-terrain.bin.gz | gunzip | sudo tee terrain.part >/dev/null &&
+  echo "c205e2d83e1fa3aa185e7395cbc6052b738fe6f06b60c2d99ac77f5a7c5c18fc  terrain.part" | sha256sum -c &&
+  sudo chmod 0444 terrain.part && sudo mv terrain.part terrain.bin
+```
+
+```sh
+OPENFSD_TERRAIN=/srv/openfsd/terrain.bin
+```
+
+With that setting openfsdctl fetches no file of its own (`sudo openfsdctl set OPENFSD_TERRAIN=/srv/openfsd/terrain.bin`),
+and you may delete a `terrain.bin` that is beside the database. Each server checks the shared file once and keeps its own
+note of that in its own data directory, so nothing is ever written beside the file. To replace it, put the new one beside it
+and rename it: every server takes it within about a minute. In Docker, give each container the folder, not the file alone,
+or it keeps the old file until it is started again: `-v /srv/openfsd:/terrain:ro -e OPENFSD_TERRAIN=/terrain/terrain.bin`.
 
 ### On Windows and macOS
 

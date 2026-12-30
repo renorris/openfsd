@@ -23,7 +23,8 @@ the connections, and clients reconnect.
 ## Health endpoints
 
 Both are unauthenticated, answered on the event loop from memory (they never wait for the
-database), and cheap enough to poll every second. `HEAD` works too. Contract:
+database), and cheap enough to poll every second. `HEAD` works too. Each address may ask 1000 times a
+second, whatever else is asked from there ([limits](abuse-limits.md#http-and-web-srchttphttpc-srcweb)). Contract:
 [openapi.yaml](api/openapi.yaml).
 
 ### `GET /healthz`: alive
@@ -57,7 +58,8 @@ restart script.
 | `output backlog N bytes` | FSD output queued for all clients above `--overload-backlog-mb` (256) |
 | `fsd: at the connection limit` | `--fsd-max-clients` reached |
 
-`reasons` is for people; alert on the status code and on the metrics, not on the text.
+`reasons` is for people; alert on the status code and on the metrics, not on the text. Whether the server is
+ready is looked at for every answer; the numbers under `v2` and `sweatbox` may be a quarter of a second old.
 
 ### What is measured
 
@@ -84,8 +86,12 @@ logins again. The warning repeats every minute while overloaded.
 Independently of the overload state, password checks have a bounded queue: 8 run on the
 workers at once, FSD and v2 logins (and a core's forwarded ones) together, and at most
 `--auth-queue N` (`OPENFSD_AUTH_QUEUE`, default 256) wait. A login that would wait beyond
-that is refused the same way at once, so a login burst can never queue more bcrypt work than
-the workers finish within a few seconds, nor starve the database jobs on the same pool.
+that is refused the same way at once. Only as many run as there are [threads for checks](#threads): a
+queue of 264 takes about 13 seconds with one thread and 5 with three, and longer on a slow or busy machine. A login that has
+waited for 15 seconds is given up. Database jobs on the same pool go first.
+An account that has logged in within 24 hours takes no check at its next login, and does not wait for those of
+others ([passwords](crypto.md#passwords)); after a restart everybody's first login does. A refused password always takes one,
+also when there is no such account.
 
 ## Metrics
 
@@ -126,19 +132,25 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_store_latency_seconds` | histogram | health probe query time on its worker |
 | `openfsd_store_probe_seconds` | gauge | last probe, submit to answer (−1 before the first) |
 | `openfsd_store_probes_total`, `openfsd_store_probe_failures_total` | counter | probes answered, failed |
-| `openfsd_worker_threads` | gauge | worker threads |
+| `openfsd_worker_threads`, `openfsd_worker_threads_max` | gauge | worker threads now, and at most (`--workers`); they [come and go](#threads) |
 | `openfsd_worker_queue_depth` | gauge | jobs waiting for a worker |
 | `openfsd_worker_jobs_running` | gauge | jobs running |
 | `openfsd_worker_jobs_total` | counter | jobs finished |
+| `openfsd_password_checks_total{by="bcrypt"\|"memory"}` | counter | passwords checked, at logins of every kind and on the website: with bcrypt (40 to 60 ms of CPU each), or known from an earlier login, right or wrong. A CID without an account counts as neither |
+| `openfsd_passwords_remembered` | gauge | accounts whose password is known ([passwords](crypto.md#passwords)), at most 16,384 |
 | `openfsd_fsd_connections`, `openfsd_fsd_max_connections` | gauge | FSD sockets open (any state), the limit |
 | `openfsd_fsd_clients{type="pilot"\|"atc"}` | gauge | clients online |
 | `openfsd_fsd_accepts_total` | counter | FSD connections accepted |
 | `openfsd_fsd_refused_total{reason="full"\|"per_ip"}` | counter | refused at accept |
+| `openfsd_fsd_made_room_total` | counter | connections closed before their login because a new one needed the place: when all are taken, or all of one address |
 | `openfsd_fsd_logins_total` | counter | successful logins |
 | `openfsd_fsd_login_failures_total{reason}` | counter | `credentials`, `rating`, `callsign_in_use`, `rate_limited`, `overloaded` |
 | `openfsd_fsd_kicks_total` | counter | kicks and per-account disconnects |
 | `openfsd_fsd_output_overflows_total` | counter | clients dropped for a full output queue (too slow) |
 | `openfsd_fsd_lines_received_total` | counter | lines from clients |
+| `openfsd_fsd_lines_dropped_total{kind="text"\|"other"}` | counter | lines not passed on because the client was above its rate: text messages; positions, questions and plans for many people ([limits](abuse-limits.md#plaintext-fsd-tcp-default-1270016809)). No client reaches either |
+| `openfsd_fsd_floods_total` | counter | clients disconnected because they went on all the same |
+| `openfsd_fsd_input_pauses_total` | counter | times the server stopped reading from a client whose input budget (16 KiB/s) was used up |
 | `openfsd_fsd_lines_relayed_total` | counter | lines queued to other clients, one per recipient |
 | `openfsd_fsd_received_bytes_total`, `openfsd_fsd_sent_bytes_total` | counter | FSD bytes |
 | `openfsd_fsd_fast_positions_thinned_total` | counter | fast positions (`^`) not relayed to a distant pilot, one per recipient (`--fsd-tiers`) |
@@ -148,7 +160,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_fsd_shedding_logins` | gauge | 1 while new logins are refused |
 | `openfsd_fsd_flush_lag_seconds` | histogram | coalesced flush lateness (leading writes have no deadline and are not in it) |
 | `openfsd_fsd_flush_duration_seconds` | histogram | socket writing time per flush |
-| `openfsd_write_pool_threads` | gauge | threads sharing socket writes |
+| `openfsd_write_pool_threads`, `openfsd_write_pool_threads_max` | gauge | threads sharing socket writes now, and at most (`--fsd-write-threads`) |
 | `openfsd_write_pool_shared_batches_total`, `openfsd_write_pool_helper_items_total` | counter | flushes shared, writes done by helpers |
 | `openfsd_v2_*` | | v2 sessions, logins, packets, ticks and pass times: see [the v2 server](v2-server.md#operations) |
 | `openfsd_v2_tick_duration_seconds` | histogram | how long the snapshot ticks took, every one of them |
@@ -156,10 +168,14 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_v2_ticks_skipped_total` | counter | ticks left out because the server was behind: people saw aircraft move late |
 | `openfsd_v2_writes_limited_total` | counter | v2 flight plans and sector claims refused by the per-session store write limit (1/s, burst 10) |
 | `openfsd_v2_flight_plans_relinked_total` | counter | stored flight plans attached to a v2 session at a login, resume or label change ([flight plans](v2-server.md#flight-plans)) |
-| `openfsd_v2_refused_total{reason="full"\|"per_ip"\|"per_ip_handshake"}` | counter | v2 sessions refused for `--v2-max-sessions` or `--v2-max-per-ip` at login, or new connections dropped before key work from an address at twice its limit |
+| `openfsd_v2_refused_total{reason="full"\|"per_ip"\|"per_ip_handshake"\|"per_account"}` | counter | v2 sessions refused for `--v2-max-sessions` or `--v2-max-per-ip` at login, new connections dropped before key work from an address at twice its limit, or sessions refused because the account has 16 online at that address |
+| `openfsd_password_attempts_refused_total{for="address"\|"account"}` | counter | logins, of every protocol and the website, refused before the password was looked at: too many wrong ones from the address, or for the account ([password attempts](abuse-limits.md#password-attempts)). `account` rising: somebody guesses from many addresses, and the log names the CID |
+| `openfsd_v2_connections_ended_total{reason="half_open"\|"no_login"}` | counter | connections that made room for newer ones, the oldest first: they never finished connecting, or did not log in. Only a flood makes it rise |
+| `openfsd_v2_packets_over_limit_total` | counter | packets dropped before decryption because one connection sent over 5,000 a second |
 | `openfsd_v2_logins_busy_total` | counter | v2 logins refused `UNAVAILABLE`: password checks full or shed ([load shedding](#load-shedding)) |
 | `openfsd_core_logins_total{result="checked"\|"busy"}` | counter | a core: logins its edges forwarded, checked or answered busy |
-| `openfsd_v2_handshake_threads`, `openfsd_v2_handshakes_pending` | gauge | threads for new connections' key work, connections waiting for it |
+| `openfsd_v2_snapshot_threads`, `openfsd_v2_snapshot_threads_max` | gauge | threads that prepare and send snapshots now, and at most, the event loop's among them |
+| `openfsd_v2_handshake_threads`, `openfsd_v2_handshake_threads_max`, `openfsd_v2_handshakes_pending` | gauge | threads for new connections' key work now, and at most; connections waiting for it |
 | `openfsd_v2_handshakes_shed_total` | counter | INITIALs dropped unanswered (rate, queue full, receive backlog); clients retry |
 | `openfsd_v2_handshakes_dropped_total{reason="address_rate"\|"limit"\|"bad_cookie"\|"reply_budget"}` | counter | INITIALs dropped for the per-address handshake rate, the connection or half-open limit (or a refused hello), a cookie not valid for the address; RETRY and VERSION replies not sent over their budget |
 | `openfsd_v2_max_sessions` | gauge | `--v2-max-sessions` (0 = none) |
@@ -180,7 +196,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_v2_voice_paths_total`, `openfsd_v2_voice_radio_seconds_total`, `openfsd_v2_voice_slice_max_seconds` | counter, counter, gauge | radio paths computed, the loop's time for keeping the lists of listeners fresh, its longest slice since the last scrape |
 | `openfsd_v2_voice_lists_overdue` | gauge | transmissions whose list of listeners is late; above 0 for long, the server has too little time for them |
 | `openfsd_sweatbox_on` | gauge | 1 while the [sweatbox](sweatbox.md) is switched on |
-| `openfsd_sweatbox_sessions`, `openfsd_sweatbox_sessions_running` | gauge | training sessions, and those that are not paused |
+| `openfsd_sweatbox_sessions`, `openfsd_sweatbox_sessions_running` | gauge | training sessions, and those that are not paused (0 while nobody is on the server: they [stand still](sweatbox.md#sessions)) |
 | `openfsd_sweatbox_due` | gauge | commands and aircraft of training sessions that wait for their turn, such as the first commands of a scenario that just came: 0 again after some seconds |
 | `openfsd_sweatbox_aircraft` | gauge | training aircraft on the network; they are not in `openfsd_v2_sessions` |
 | `openfsd_sweatbox_clients` | gauge | v2 clients of operators that follow the sweatbox |
@@ -192,6 +208,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_sweatbox_dropped_seconds_total` | counter | simulated time left out because the server was too busy: should stay 0 |
 | `openfsd_metar_source_up` | gauge | 0 while [weather reports](#weather-reports) cannot be fetched: `curl` is missing or the last fetches failed |
 | `openfsd_metar_fetches_total{result="ok"\|"unknown"\|"failed"}` | counter | reports asked of the source: got one, it has none for that station, no usable answer |
+| `openfsd_metar_threads`, `openfsd_metar_threads_max` | gauge | threads that wait for the source now, and at most; they [come and go](#threads) |
 | `openfsd_metar_requests_total{result="report"\|"none"}` | counter | clients' weather requests answered, from memory or after a fetch |
 | `openfsd_winds_source_up` | gauge | 0 while the [winds aloft](#winds-aloft) for the sweatbox cannot be fetched: `curl` is missing or the last fetch failed |
 | `openfsd_winds_forecasts_total{result="fetched"\|"disk"\|"failed"}` | counter | forecasts of the winds aloft: fetched, read again from the disk, not to be had |
@@ -201,6 +218,11 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_airports_bytes_total` | counter | bytes of it downloaded |
 | `openfsd_http_connections` | gauge | HTTP connections open |
 | `openfsd_http_connections_accepted_total` | counter | HTTP connections accepted |
+| `openfsd_http_connections_refused_total` | counter | HTTP connections closed at once: every place was taken, and none by an idle connection |
+| `openfsd_http_connections_dropped_total{reason="room"\|"slow"\|"memory"}` | counter | HTTP connections the server closed: idle when somebody new needed the place, too slow to send a request or to read an answer, too much memory for bodies or answers |
+| `openfsd_http_buffer_bytes{of="requests"\|"answers"}` | gauge | request bodies still coming in (at most 8 MiB), answers not read yet (at most 64 MiB) |
+| `openfsd_web_refused_total{reason="rate"\|"busy"}` | counter | requests answered `429` because the address sent too many, or `503` because too many waited for a worker ([limits](abuse-limits.md#http-and-web-srchttphttpc-srcweb)) |
+| `openfsd_web_work_waiting` | gauge | requests of the website and the API that wait for a worker now (at most 256) |
 | `openfsd_http_requests_total{code}` | counter | HTTP responses by status code |
 | `openfsd_backups_total{result="ok"\|"error"}` | counter | scheduled backups since start |
 | `openfsd_backup_last_success_timestamp_seconds` | gauge | last good backup since start (0 = none) |
@@ -287,6 +309,34 @@ promtool test rules tests/ops/openfsd-alerts.test.yml
 Loss and round-trip time per v2 connection are not exported yet, so no alert or panel covers
 them; the server-side drops (kernel receive drops, handshakes shed, rate-limited messages) are.
 
+## Threads
+
+The server starts with one thread, the event loop's (a server of a [cluster](clustering.md) has one more). It starts others
+only when there is too much work for those that run, one at a time, and ends them when they are not needed any more.
+
+| Threads | At most | One more starts when | They end |
+|---|---|---|---|
+| Workers: password checks, the database, files | `--workers` (4) | there is a first job; later, when all are busy and a job has waited 20 ms | after a minute without need, one after the other |
+| v2 handshakes | half the CPUs, up to 4; none on one CPU | the same | the same |
+| Weather reports | 4 | the same | the same |
+| Winds aloft for the sweatbox | 1 | the first forecast is needed | the same |
+| v2 snapshots, receiving, sending, voice | the CPUs after the first, up to 7 | the event loop has worked for 60 % of the last quarter of a second, and a tenth of its time is work that one more thread could share; the next one after another 0.3 seconds | when the loop has been below 25 % for a minute, one every 5 seconds |
+| Plaintext FSD writes ([officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)) | `--fsd-write-threads` (the CPUs after the first, up to 7) | the same | the same |
+
+- When nobody is connected, all of them end at once.
+- Password checks use the CPU and wait for nothing, so they get one thread, and other work goes before them, but for a check that
+  has waited for 100 ms while none runs. When some have waited for 0.5 seconds without a break they get a second thread,
+  and so on, up to the CPUs there are. They lose one for every 2 seconds in which none waited. One worker is always left for the
+  other work, if there is more than one. So with 4 workers there are 1 to 3, with 1 or 2 workers, or one CPU, there is one.
+- On Linux the CPUs are those the server may use: the ones it is bound to (`CPUAffinity=` or `AllowedCPUs=` of systemd,
+  `--cpuset-cpus` of Docker), or its quota (`CPUQuota=`, `--cpus`), rounded up, if that is less.
+- If the system gives no thread, the others do the work, and the log says so. If there is no other one, the event loop
+  does it, and everything else waits meanwhile. Only weather and winds are left out then, because their source may take
+  long to answer.
+- `openfsd_worker_threads`, `openfsd_write_pool_threads`, `openfsd_v2_snapshot_threads`, `openfsd_v2_handshake_threads` and
+  `openfsd_metar_threads` say how many there are now, and the same names with `_max` how many there can be. The log has a
+  line when the first one is added, and none after that.
+
 ## Supervision
 
 ### Linux: systemd (recommended)
@@ -306,7 +356,9 @@ systemctl status openfsd            # shows openfsd's STATUS= line: clients onli
 openfsd speaks the `sd_notify` protocol itself (no libsystemd): `READY=1` once it listens,
 `STATUS=` every 10 s, `STOPPING=1` when it drains, and `WATCHDOG=1` at half of `WatchdogSec`.
 The pings come from the event loop, so a stuck loop stops them and systemd kills and restarts
-the process. `WatchdogSec=5s` leaves room for a large event's busiest second; lower it if you
+the process. While [nobody is on the server](#with-nobody-on-the-server) there are none: it tells systemd a longer
+period first (`WATCHDOG_USEC=`), and the one of the unit again as soon as it wakes, before it does anything else. This
+needs systemd 248 or newer; with an older one it goes on pinging. `WatchdogSec=5s` leaves room for a large event's busiest second; lower it if you
 want faster detection. The unit's other settings: `Restart=always`, `RestartSec=1s`,
 `TimeoutStopSec=15s` (more than the 5 s drain), `LimitNOFILE=65536`, `DynamicUser=yes`,
 `StateDirectory=openfsd` (`/var/lib/openfsd`, mode 0700), and hardening (`ProtectSystem=strict`,
@@ -372,10 +424,38 @@ Running `openfsd.exe` in a console stays as before: Ctrl+C drains and exits.
 
 ### Docker
 
-The image's `HEALTHCHECK` probes `/healthz` every 10 s; `docker compose` restarts the
+The image's `HEALTHCHECK` asks `/healthz` every 30 s, and once more if there is no answer within 3 s: a stuck server is
+*unhealthy* within 40 s. Each check starts a process in the container, which costs more than a server with nobody on it.
+On a machine with many such servers, `healthcheck: {disable: true}` in the compose file and one monitor that asks all of
+them over HTTP is cheaper. `docker compose` restarts the
 container (`restart: unless-stopped`) when it exits. Docker itself does not restart an
 *unhealthy* container; under Swarm or Kubernetes, use `/healthz` for liveness and `/readyz`
 for readiness. `docker stop` sends `SIGTERM` and waits 10 s, longer than the drain.
+
+## With nobody on the server
+
+An all-in-one server with nobody connected sleeps: no wakeups and no processor time, until a packet or a connection
+comes or something is due. Nobody means that nobody has logged in over v2 or is about to, and that there is no plaintext
+connection. Whoever connects to the v2 port and does not log in costs a few wakeups, and does not start the ticks. The
+ticks go on for two seconds after the last one has gone, or for two minutes if their connection was lost: their place is
+kept for so long. Whoever comes next is served at once, and from then on
+everything runs as always, 30 ticks a second included.
+
+- **The website** answers as always, and does not start the ticks. A monitor may keep its connection open.
+- **What is due** still happens on time: backups, the hourly removal of expired flight plans and web sessions, the end
+  of an HTTP connection that says nothing. Without any of that the server looks around once an hour.
+- **[Demo traffic](v2-server.md#demo-traffic)** stands still, unless somebody has the map of the website open: then it flies,
+  and the server has its ticks.
+- **[Sweatbox](sweatbox.md#sessions)** sessions stand still and go on by themselves. One that nobody came back to for an
+  hour is saved and closed, also in the sleep.
+- **The health probe** of the database stops. A request for `/readyz` or `/metrics` starts one; its result is in the next
+  answer. So a database that broke in the meantime shows from the second request on.
+- **Metrics**: `openfsd_v2_tick_duration_seconds` and `openfsd_loop_lag_seconds` get no samples. The sleep is not counted
+  as lag, nor as ticks that were left out.
+- **`STATUS=`** for systemd stays as it was when the last one had gone.
+
+Servers with a [role](deployment.md) and members of a [group](clustering.md) have links to keep and never sleep like this.
+`make idle-check` measures it.
 
 ## Shutdown
 
@@ -607,6 +687,9 @@ Leftover `.tmp` files from an interrupted run are removed; after each backup onl
 whether the newest backup in the directory is older than the interval. Backup files are
 created owner-only (0600) because they hold password hashes and the JWT secret.
 
+The [terrain file](install.md#terrain) and the server's note that it has checked it (`terrain.checked`) are in no backup, and
+need none: the file can be fetched again, and the note is written again.
+
 Backups on the same disk do not survive that disk. Copy them off the machine, for example:
 
 ```sh
@@ -646,6 +729,8 @@ release is fine: the schema is migrated on first start.
 - `make crash-test` starts the server, creates accounts from two threads, `SIGKILL`s it in the
   middle of those writes, restarts it, and checks that every acknowledged account is there,
   `PRAGMA integrity_check` passes and `/readyz` is back in under 5 s (three rounds).
+- `make idle-check` starts servers with nobody on them and checks that they use no processor time, that they answer at
+  once after the sleep, and that `SIGTERM` ends them in it.
 - The unit tests (`make test`) take a backup while another thread writes and check that it opens
   and passes `integrity_check`, and cover retention, cancellation, the health thresholds, login
   shedding, the drain and the `sd_notify` messages.
@@ -668,7 +753,7 @@ listed at the top of that file).
 | Queueing discipline | the system's | `fq_codel` or `fq`. `pfifo_fast` silently dropped 35 % of a voice frame to 5,000 listeners. |
 | Connection tracking | the firewall's | None for the v2 port (`notrack`): it costs a fifth to a quarter more for each packet. |
 | Busy polling (`udp_set_busy_poll`) | off | `SO_BUSY_POLL` (and `SO_PREFER_BUSY_POLL`) make a receive spin on the NIC queue for up to the given microseconds. Raising it above `net.core.busy_read` needs `CAP_NET_ADMIN`. Costs a spinning core; only worth it on dedicated machines. |
-| Socket groups (`SO_REUSEPORT`) | the v2 server: half the CPUs, at most 4 | Several sockets on the same port; the kernel spreads clients across them by address hash. The v2 server reads and writes them from its snapshot threads in parallel (`tp_driver_shard_rx`), so the system calls leave the loop thread while every datagram is still processed there. Pair with a NIC that has several receive queues (RSS) so the softirq work spreads too. |
+| Socket groups (`SO_REUSEPORT`) | the v2 server: half the CPUs it may use, at most 8 | Several sockets on the same port; the kernel spreads clients across them by address hash. The v2 server reads those that have something, and writes them all, from its snapshot threads in parallel (`tp_driver_shard_rx`), so the system calls leave the loop thread while every datagram is still processed there. Pair with a NIC that has several receive queues (RSS) so the softirq work spreads too. |
 | AF_XDP (`make XDP=1`) | not built | See below. |
 
 Kernel settings that show up in profiles: reverse-path filtering (`net.ipv4.conf.*.rp_filter`)

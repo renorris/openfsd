@@ -2285,8 +2285,9 @@ their effect explicit:
 
 | Limit | v2 behaviour |
 |---|---|
-| Sessions: 20,000 online in total, 16 per address (openfsd's defaults) | `LOGIN_RESULT` with 12 (`SERVER_FULL`), fatal; a resume that takes over a session still online is not counted again. New connections from an address with twice its limit are dropped before any key work (stateless cookie first, so a refusal costs the server nothing) and time out at the client; an FSD adapter shows `$ER` 012 |
-| Logins: 10 per address per minute (burst and refill; a success gives its attempt back) | `LOGIN_RESULT` with 12 (`SERVER_FULL`), fatal |
+| Sessions: 20,000 online in total, 1,024 per address, 16 of one account at one address (openfsd's defaults) | `LOGIN_RESULT` with 12 (`SERVER_FULL`), fatal; for the limit per address 37 (`UNAVAILABLE`), and the client tries again as below. A resume that takes over a session still online is not counted again. New connections from an address with twice its limit are dropped before any key work (stateless cookie first, so a refusal costs the server nothing) and time out at the client; an FSD adapter shows `$ER` 012 |
+| Wrong passwords: 10 per address per minute (burst and refill), and a limit for each account ([password attempts](abuse-limits.md#password-attempts)) | `LOGIN_RESULT` with 12 (`SERVER_FULL`), fatal |
+| Logins and resumes of one account: 100 at once, then one a second | `LOGIN_RESULT` with 37 (`UNAVAILABLE`); the client tries again as below |
 | Credential checks: 8 at once, 256 waiting (shared with plaintext FSD logins); none while the server is overloaded | further `LOGIN`s wait their turn; past the queue, or while overloaded, `LOGIN_RESULT` with 37 (`UNAVAILABLE`) and the connection closes. Clients retry later, after a growing delay (openfsd's client core: 2 s, doubling to 8 s, ±50 %, up to 8 times); never at once. Resumes need no credential check and are not refused this way |
 | Input: 16 KiB/s per client, 128 KiB burst | the transport stops acknowledging (flow control), nothing is dropped. Messages are not refused for volume |
 | METAR: 8 in flight per client, 32 in total | `ERROR` 9 with `ref_type` `0x48` |

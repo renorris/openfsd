@@ -19,9 +19,9 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--update-notice PATH` | `OPENFSD_UPDATE_NOTICE` | `update-available` beside the database | a file naming a newer release, one line (openfsdctl writes it); administrators get a notice of it when they log in; `off` disables |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |
-| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | v2 logins per address per minute (also the burst); `0` lifts every per-address limit, for load tests only |
+| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | wrong v2 passwords per address per minute (also at once); `0` lifts every per-address limit, for load tests only |
 | `--voice on\|off` | `OPENFSD_VOICE` | `on` | [voice](v2-server.md#voice) over the radios of v2 clients |
-| `--terrain FILE` | `OPENFSD_TERRAIN` | `terrain.bin` beside the program, else beside the database | the [terrain file](install.md#terrain), so that hills block radio; `off` for a smooth earth, and openfsdctl fetches none. A file that comes or changes while the server runs is taken within about a minute |
+| `--terrain FILE` | `OPENFSD_TERRAIN` | `terrain.bin` beside the program, else beside the database | the [terrain file](install.md#terrain), so that hills block radio; `off` for a smooth earth, and openfsdctl fetches none. A file that comes or changes while the server runs is taken within about a minute. [Several servers on one machine](install.md#several-servers-on-one-machine) can share one file |
 | `--voice-sunspots N` | `OPENFSD_VOICE_SUNSPOTS` | `100` | the smoothed sunspot number, `0`–`200`: how far shortwave (HF) radio carries at which hour |
 | `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | the [sweatbox](sweatbox.md): aircraft the server flies for controllers in training. `auto`: as an administrator switched it with the command `sweatbox on` or `sweatbox off`, off at first. All-in-one servers only |
 | `--sweatbox-min-rating N` | `OPENFSD_SWEATBOX_MIN_RATING` | as set with `sweatbox rating`, at first `8` (I1) | the account rating it takes to steer them, `1`–`12` |
@@ -39,13 +39,13 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--store URL` | `OPENFSD_STORE` |  | the same as `--db`; the environment variable wins over `OPENFSD_DB` |
 | `--trusted-proxy IP` | `OPENFSD_TRUSTED_PROXY` |  | reverse proxy whose `X-Forwarded-For` is trusted |
 | `--fsd-max-clients N` | `OPENFSD_FSD_MAX_CLIENTS` | `1024` | FSD connections in total |
-| `--fsd-max-per-ip N` | `OPENFSD_FSD_MAX_PER_IP` | `16` | FSD connections per address (IPv6 per /64) |
-| `--fsd-logins-per-min N` | `OPENFSD_FSD_LOGINS_PER_MIN` | `10` | FSD login attempts per address per minute |
+| `--fsd-max-per-ip N` | `OPENFSD_FSD_MAX_PER_IP` | `512` | FSD connections per address (IPv6 per /64; a /48 may have four times as many, but at most half of all) |
+| `--fsd-logins-per-min N` | `OPENFSD_FSD_LOGINS_PER_MIN` | `10` | wrong FSD logins per address per minute |
 | `--fsd-flush-ms N` | `OPENFSD_FSD_FLUSH_MS` | `25` | relayed positions and broadcasts wait up to N ms to share one write per client; `0` writes at once |
 | `--fsd-flush-leading 0\|1` | `OPENFSD_FSD_FLUSH_LEADING` | `1` | `1`: a client that has been written nothing for N ms gets its next relayed line at once; only the lines that follow it within N ms wait |
 | `--fsd-tiers SPEC` | `OPENFSD_FSD_TIERS` | `default` | fast positions (`^`) to pilots by 3D distance: `default` is `2:0,5:400,15:1200,*:2400` (every line within 2 nm, at most one per 400 ms to 5 nm, per 1.2 s to 15 nm, per 2.4 s beyond); `off` relays every line to everyone in range; or your own `NM:MS,…,*:MS` list. Controllers always get every line |
-| `--fsd-write-threads N` | `OPENFSD_FSD_WRITE_THREADS` | one per CPU beyond the first, at most 7 | threads that share each flush's socket writes with the event loop; `0` keeps every write on the loop thread |
-| `--workers N` |  | `4` | threads for password hashing and database work |
+| `--fsd-write-threads N` | `OPENFSD_FSD_WRITE_THREADS` | one per CPU beyond the first, at most 7 | at most this many [threads](operations.md#threads) share each flush's socket writes with the event loop; `0` keeps every write on the loop thread |
+| `--workers N` |  | `4` | at most this many [threads](operations.md#threads) for password checks and database work |
 | `--log-level LVL` |  | `info` | `debug`, `info`, `warn` or `error` |
 | `--log-file PATH` | `OPENFSD_LOG_FILE` |  | append the log to a file instead of stderr |
 | `--metrics-token T` | `OPENFSD_METRICS_TOKEN` |  | bearer token for `/metrics` and `/metrics/live`; without it, loopback only |
@@ -71,8 +71,8 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--core LINK` | `OPENFSD_CORE` |  | edge, relay: the core's join link (repeat for each core node) |
 | `--edge-keys KEYS` | `OPENFSD_EDGE_KEYS` |  | core: the key texts of the edges and relays that may register |
 
-Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where many pilots share
-one address.
+Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where more than 500 people
+share one address.
 
 ### Settings of an older openfsd
 

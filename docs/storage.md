@@ -71,7 +71,7 @@ copies identical through the group's Raft log (`src/cluster/replstore.c`, `rsm.c
 |---|---|---|
 | `--db PATH\|URL` | `OPENFSD_DB` | the database: a SQLite file, or with a `PG=1` build a PostgreSQL URL |
 | `--store URL` | `OPENFSD_STORE` | the same as `--db`; `OPENFSD_STORE` wins over `OPENFSD_DB` |
-| `--workers N` | | threads that check passwords and use the database (default 4) |
+| `--workers N` | | at most this many threads check passwords and use the database (default 4); they [start when there is work](operations.md#threads) |
 
 Database work runs on the worker threads, never on the event loop. With PostgreSQL each
 worker gets its own connection from a pool of `workers + 2`.

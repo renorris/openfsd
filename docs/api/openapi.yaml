@@ -23,14 +23,26 @@ info:
     * **Compatibility.** Request and response shapes for every endpoint that existed in openfsd v1.0
       (Go) are unchanged. JWTs are interchangeable with v1.0 (HS256, issuer `openfsd`, same claims).
       Endpoints marked *new* did not exist in v1.0.
-    * **Limits.** Request head ≤ 16 KiB, body ≤ 1 MiB, no chunked request bodies (`411`). Header names
-      must be tokens and duplicate `Content-Length` or `Host` headers are rejected (`400`). At most 64
-      connections per client address and 1024 in total; extra connections are closed on accept.
+    * **Limits.** Request head ≤ 16 KiB; body ≤ 16 KiB, for `/api/v1/flightplans` and
+      `/api/v1/config/update` ≤ 64 KiB (`413` above it); no chunked request bodies (`411`). Header names
+      must be tokens and duplicate `Content-Length` or `Host` headers are rejected (`400`). At most 1024
+      connections per client address and 4096 in total; above that, the connection that has been idle for
+      longest is closed for a new one, and the new one if there is none.
+    * **Request rate.** A client address (per /64 for IPv6) may ask for 200 pages or API calls a second,
+      2000 at once, and besides that for five times as many of the feeds under `/api/v1/data/` and
+      `/api/v1/online`, and of `/healthz` and `/readyz`: many times what a person, a program that polls
+      every second, or 300 people behind one address need. Each of the three is counted by itself. Over
+      it, the endpoint answers `429` with `Retry-After` in seconds; nothing was done, and the same request
+      is right after that time. While very many requests wait for the server, one may be
+      answered `503` with `Retry-After`: again nothing was done. Requests from the server's own machine
+      are not counted.
     * **Password attempts.** Endpoints that check a password (`/api/v1/fsd-jwt`, `/j`,
-      `/api/v1/auth/login` and the web sign-in and password forms) allow a burst of 10 attempts per client
-      address (per /64 for IPv6), refilled at 10 per minute. Over the limit they answer `429` with
-      `Retry-After: 60`, and `503` while 16 password checks are already running. When more addresses are
-      active than the server tracks (2048), the extra ones share a single budget. Behind a reverse
+      `/api/v1/auth/login` and the web sign-in and password forms) allow a burst of 10 wrong attempts per client
+      address (per /64 for IPv6), refilled at 10 per minute; right ones do not count. An account at which
+      many wrong passwords were tried from new addresses also refuses further ones from such addresses,
+      without looking at the password. Over a limit they answer `429` with
+      `Retry-After: 60`, and `503` while 256 passwords already wait for their check. A refused password takes
+      as long as a check, also for an account that does not exist. Behind a reverse
       proxy, start the server with `--trusted-proxy <proxy address>` so the limit applies to the last
       address in `X-Forwarded-For`.
     * **Revocation.** Changing a password, or lowering a rating, invalidates every JWT issued for that
@@ -88,6 +100,7 @@ paths:
         "400": { $ref: "#/components/responses/FsdJwtError" }
         "401": { $ref: "#/components/responses/FsdJwtError" }
         "403": { $ref: "#/components/responses/FsdJwtError" }
+        "413": { $ref: "#/components/responses/PasswordTooLong" }
         "429": { $ref: "#/components/responses/FsdJwtError" }
         "500": { $ref: "#/components/responses/FsdJwtError" }
         "503": { $ref: "#/components/responses/BusyFsdJwt" }
@@ -112,7 +125,9 @@ paths:
         "400": { $ref: "#/components/responses/FsdJwtError" }
         "401": { $ref: "#/components/responses/FsdJwtError" }
         "403": { $ref: "#/components/responses/FsdJwtError" }
+        "413": { $ref: "#/components/responses/PasswordTooLong" }
         "429": { $ref: "#/components/responses/FsdJwtError" }
+        "500": { $ref: "#/components/responses/FsdJwtError" }
         "503": { $ref: "#/components/responses/BusyFsdJwt" }
 
   /api/v1/auth/login:
@@ -149,7 +164,9 @@ paths:
                           refresh_token: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/PasswordTooLong" }
         "429": { $ref: "#/components/responses/TooManyAttempts" }
+        "500": { $ref: "#/components/responses/ServerError" }
         "503": { $ref: "#/components/responses/BusyApi" }
   /api/v1/auth/refresh:
     post:
@@ -181,6 +198,8 @@ paths:
                           access_token: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
 
   /api/v1/user/load:
     post:
@@ -204,6 +223,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/user/update:
     patch:
       tags: [users]
@@ -237,6 +258,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/user/create:
     post:
       tags: [users]
@@ -263,6 +286,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/user/{cid}:
     delete:
       tags: [users]
@@ -278,6 +303,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/users:
     get:
       tags: [users]
@@ -310,6 +337,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
 
   /api/v1/config/load:
     get:
@@ -337,6 +366,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/config/update:
     post:
       tags: [config]
@@ -368,7 +399,9 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "500": { $ref: "#/components/responses/ServerError" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/config/resetsecretkey:
     post:
       tags: [config]
@@ -381,6 +414,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/airports:
     get:
       tags: [config]
@@ -488,6 +523,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
 
   /api/v1/account/language:
     get:
@@ -502,7 +539,9 @@ paths:
         "200": { $ref: "#/components/responses/LanguageOk" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "500": { $ref: "#/components/responses/ServerError" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
     put:
       tags: [users]
       operationId: setLanguage
@@ -531,7 +570,9 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "500": { $ref: "#/components/responses/ServerError" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
 
   /api/v1/tokens:
     get:
@@ -555,6 +596,8 @@ paths:
                           tokens: { type: array, items: { $ref: "#/components/schemas/ApiToken" } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
     post:
       tags: [tokens]
       operationId: createToken
@@ -596,6 +639,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
               example: { version: v1, err: "token limit reached; delete an unused token first", data: null }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/tokens/{id}:
     delete:
       tags: [tokens]
@@ -609,6 +654,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
 
   /api/v1/flightplans:
     get:
@@ -640,6 +687,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
     post:
       tags: [flightplans]
       operationId: prefileFlightPlan
@@ -701,6 +750,8 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
               example: { version: v1, err: "flight plan limit reached; delete one first", data: null }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/flightplans/{callsign}:
     parameters:
       - name: callsign
@@ -727,6 +778,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
     delete:
       tags: [flightplans]
       operationId: deleteFlightPlan
@@ -739,6 +792,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
 
   /api/v1/fsdconn/kickuser:
     post:
@@ -769,6 +824,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/fsdconn/message:
     post:
       tags: [fsd]
@@ -794,6 +851,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
   /api/v1/fsdconn/broadcast:
     post:
       tags: [fsd]
@@ -814,6 +873,8 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServerBusy" }
 
   /api/v1/online:
     get:
@@ -829,6 +890,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/LiveSnapshot" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/live:
     get:
       tags: [data]
@@ -838,8 +900,9 @@ paths:
         `text/event-stream`. The first event is `snapshot` (data: `LiveSnapshot`). After that, at most one
         `delta` event per second (data: `LiveDelta`) when something changed, and a `: ping` comment every
         15 seconds otherwise. If changes overflow the server's buffer, a fresh `snapshot` is sent instead.
-        At most 256 concurrent subscribers, and 8 per client address (per /64 for IPv6); `503` beyond
-        that. `HEAD` answers with the headers only and does not subscribe.
+        At most 1024 concurrent subscribers. When all places are taken, an address with fewer streams than
+        another gets one of the other's (IPv6: a /48 counts as one, and in it each /64); if there is none,
+        `503` with `Retry-After`. `HEAD` answers with the headers only and does not subscribe.
       responses:
         "200":
           description: Event stream.
@@ -855,6 +918,7 @@ paths:
                 event: delta
                 data: {"upsert":[{"kind":"pilot","callsign":"ADA1", "...": "..."}],"remove":[]}
 
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { description: Too many subscribers. }
   /api/v1/data/openfsd-data.json:
     get:
@@ -875,6 +939,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Datafeed" }
         "304": { description: Not modified. }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/data/status.json:
     get:
       tags: [data]
@@ -897,6 +962,7 @@ paths:
                       servers: { type: array, items: { type: string, format: uri } }
                       servers_sweatbox: { type: array, items: { type: string, format: uri } }
                       servers_all: { type: array, items: { type: string, format: uri } }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/data/status.txt:
     get:
       tags: [data]
@@ -908,6 +974,7 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/data/openfsd-servers.txt:
     get:
       tags: [data]
@@ -919,6 +986,7 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/data/openfsd-servers.json:
     get:
       tags: [data]
@@ -926,6 +994,7 @@ paths:
       summary: Server list
       responses:
         "200": { $ref: "#/components/responses/Servers" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/data/all-servers.json:
     get:
       tags: [data]
@@ -933,6 +1002,7 @@ paths:
       summary: Server list (same as openfsd-servers.json)
       responses:
         "200": { $ref: "#/components/responses/Servers" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
   /api/v1/data/sweatbox-servers.json:
     get:
       tags: [data]
@@ -940,6 +1010,7 @@ paths:
       summary: Server list flagged as sweatbox
       responses:
         "200": { $ref: "#/components/responses/Servers" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
 
   /healthz:
     get:
@@ -956,6 +1027,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Healthz" }
+        "429": { $ref: "#/components/responses/TooManyRequestsText" }
   /readyz:
     get:
       tags: [operations]
@@ -968,7 +1040,8 @@ paths:
         shutdown; the event-loop lag over the last 5 s is above `--overload-loop-lag-ms` (500); more than
         `--overload-queue` (256) jobs wait for a worker; more than `--overload-backlog-mb` (256) MiB of
         FSD output is queued; FSD is at its connection limit. Computed from in-memory state: cheap enough
-        to poll every second. Unauthenticated. `HEAD` is supported. On a node of a cluster
+        to poll every second. Whether the server is ready is looked at for every answer; the numbers in `v2`
+        and `sweatbox` may be 250 ms old. Unauthenticated. `HEAD` is supported. On a node of a cluster
         (docs/clustering.md) also not ready while the group has no leader with a majority (read-only),
         and the response carries `cluster`.
       responses:
@@ -982,6 +1055,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Readyz" }
+        "429": { $ref: "#/components/responses/TooManyRequestsText" }
   /metrics:
     get:
       tags: [operations]
@@ -1005,6 +1079,7 @@ paths:
                 openfsd_ready 1
         "401": { description: A token is configured and the request did not carry it. }
         "403": { description: No token is configured and the client is not on loopback (or came through a proxy). }
+        "429": { $ref: "#/components/responses/TooManyRequestsText" }
   /metrics/live:
     get:
       tags: [operations]
@@ -1035,6 +1110,7 @@ paths:
         "400": { description: "`after` is not a number." }
         "401": { description: A token is configured and the request did not carry it. }
         "403": { description: No token is configured and the client is not on loopback (or came through a proxy). }
+        "429": { $ref: "#/components/responses/TooManyRequestsText" }
 
 components:
   securitySchemes:
@@ -1134,8 +1210,42 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    TooManyRequests:
+      description: |
+        Too many requests from this address (new). Nothing was done. Try again after the `Retry-After`
+        seconds.
+      headers:
+        Retry-After: { schema: { type: integer, example: 1 } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: "too many requests; try again in a few seconds", data: null }
+    TooManyRequestsText:
+      description: Too many requests from this address. Try again after the `Retry-After` seconds.
+      headers:
+        Retry-After: { schema: { type: integer, example: 1 } }
+      content:
+        text/plain:
+          schema: { type: string }
+    ServerBusy:
+      description: |
+        Too many requests wait for the server (new). Nothing was done. Try again after the `Retry-After`
+        seconds.
+      headers:
+        Retry-After: { schema: { type: integer, example: 2 } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: "the server is busy; try again in a moment", data: null }
+    PasswordTooLong:
+      description: The body of a request with a password is longer than 8 KiB.
+      content:
+        text/plain:
+          schema: { type: string }
     TooManyAttempts:
-      description: Too many password attempts from this address. Retry after the `Retry-After` seconds.
+      description: |
+        Too many wrong passwords from this address or for this account, or (new) too many requests of any
+        kind. Retry after the `Retry-After` seconds.
       headers:
         Retry-After: { schema: { type: integer, example: 60 } }
       content:
@@ -1150,7 +1260,8 @@ components:
     BusyFsdJwt:
       description: |
         Too many password checks in progress (text), or (new) a clustered server without a majority is
-        read-only and cannot check credentials (JSON, in /fsd-jwt's own shape). Try again shortly.
+        read-only and cannot check credentials, or too many requests wait for the server (JSON, in
+        /fsd-jwt's own shape). Try again shortly.
       content:
         text/plain:
           schema: { type: string }
@@ -1159,7 +1270,8 @@ components:
     BusyApi:
       description: |
         Too many password checks in progress (text), or (new) a clustered server without a majority is
-        read-only and cannot check credentials (JSON error). Try again shortly.
+        read-only and cannot check credentials, or too many requests wait for the server (JSON error). Try
+        again shortly.
       content:
         text/plain:
           schema: { type: string }

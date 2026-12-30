@@ -22,7 +22,7 @@ core of a larger network as soon as edges point at it.
 |---|---|---|---|
 | **0. LAN** | friends on one network, a training room, tests | 1 | `./openfsd` |
 | **1. Small community** | a group on the internet: one small VPS or a home PC | 1 | `./openfsd` |
-| **2. One big box** | a large community or an event | 1 | `./openfsd`: snapshot, write, receive and handshake threads size themselves to the CPU |
+| **2. One big box** | a large community or an event | 1 | `./openfsd`: snapshot, write, receive and handshake [threads](operations.md#threads) come with the load, as many as there are CPUs for |
 | **3. A few regions** | users on several continents | 1 core (or a core group of 3) + edges near the users | the existing server stays; `./openfsd serve --role edge --core LINK` on each new box |
 | **4. Massive** | very large networks | a core group of 3 or 5 + N edges per region + 2 relays per continent | as level 3, plus `--role relay` and `--region` |
 
@@ -213,7 +213,10 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   an edge's answers `404`.
 - **Kills and bans** are pushed to the edge that has the session.
 - **Subscriptions.** Each edge subscribes to the sim-area cells its clients can see, plus a
-  margin. The core pushes the subscription map to every edge.
+  margin: for a controller, around the position and every visibility centre, and at least a tenth of
+  the range beyond it, because so far out an aircraft stays in view. An edge sends what changed once a
+  second, and keeps a cell for 10 s after its last use, so scopes that move all the time cost some kB
+  a second. The core pushes the subscription map to every edge.
 - **Directory and edge list.** The core pushes the list of live edges and relays (with
   addresses, keys and regions) to edges, and a signed `EDGE_LIST` that edges hand to their
   clients.
@@ -236,6 +239,8 @@ to the aircraft's cell, from the cached subscription map:
 - **Per-tier forwarding.** A receiving edge asks for each aircraft at the tightest budget any of
   its clients needs (the same Demand tiers as clients). The sending edge forwards only when that
   view changes. An aircraft it has no state for yet is asked for at tier E until a state arrives.
+  For scopes it asks for what their [rings](protocol-v2-motion.md#demand-and-tiers) need. An edge of a
+  release without rings asks for the near ring's precision at any distance, and gets it.
 - **A session that moves** may be bound by two edges for a moment. A receiving edge shows the one
   at the location the core published (failing that, the newer binding) and keeps the other, so
   the aircraft stays in view whichever of the two lets go first.

@@ -1408,6 +1408,7 @@
     {
       "type": "timeseries",
       "title": "Threads",
+      "description": "How many there are now: they start when there is too much work for those that run, and end when they are not needed.",
       "id": 25,
       "datasource": {
         "type": "prometheus",
@@ -2062,6 +2063,15 @@
           "expr": "sum by (code) (rate(openfsd_http_requests_total{job=\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "E",
           "legendFormat": "http {{code}}/s"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (rate(openfsd_web_refused_total{job=\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "refId": "F",
+          "legendFormat": "http refused: {{reason}}/s"
         }
       ]
     },

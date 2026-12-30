@@ -19,7 +19,8 @@ StartLimitBurst=10
 [Service]
 # openfsd sends READY=1 once it listens, STOPPING=1 when it drains, and
 # WATCHDOG=1 from its event loop: a hung loop stops the pings and systemd
-# restarts it (SIGABRT, then SIGKILL).
+# restarts it (SIGABRT, then SIGKILL). A server with nobody on it sleeps and
+# sends none: it asks systemd for a longer time first (WATCHDOG_USEC=).
 Type=notify
 NotifyAccess=main
 WatchdogSec=5s

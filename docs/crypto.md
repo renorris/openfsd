@@ -2,7 +2,8 @@
 
 This page covers the primitives and the handshake behind the v2 transport: what openfsd uses, where it
 comes from, the key file and join-link formats, and notes for anyone reviewing it. The FSD (v1)
-protocol is unchanged and uses none of this.
+protocol is unchanged and uses none of this. How passwords are checked, for every kind of login, is
+under [Passwords](#passwords).
 
 Status: the code is in `src/crypto/` and `src/app/keys.c`, with tests. Nothing on the network uses it
 yet; the UDP transport and the v2 server come later.
@@ -173,6 +174,77 @@ Since the key sits in the fragment, browsers and proxies never send it to a serv
 follows a link should refuse a server that proves a different key; it should not fall back to
 trusting the first key it sees.
 
+## Passwords
+
+The store has a bcrypt hash of each password (cost 10, a random salt), and nothing else of it. bcrypt takes 40
+to 60 ms of CPU for each check, on purpose: whoever gets a copy of the store has to spend that on every guess.
+
+**Remembered passwords** (`src/app/pwmem.c`). When bcrypt has found a password right, the server keeps a
+fingerprint of it in memory: HMAC-SHA256 with a key of 32 random bytes made when the server starts, over the CID,
+the stored hash and the password, each with its length. The next check of that account against the same stored
+hash compares fingerprints (`crypto_ct_equal`) and does not run bcrypt, whether they are equal or not.
+
+- The answer is always bcrypt's. bcrypt takes the password and a NUL, repeated until there are 72 bytes, so
+  several strings are one password to it. The fingerprint is over those 72 bytes (`bcrypt_key`), which are also
+  all that our bcrypt computes a hash from.
+- A new password means a new stored hash, which fits no fingerprint. The account is read from the store at every
+  check, so nothing else about it is remembered.
+- An entry ends 24 hours after bcrypt last ran for it, however often it was used, and when 16,384 other accounts
+  have logged in since. Entries are wiped when they go, and all of them when the server stops. Nothing of them is
+  written to the store, the log or an answer.
+
+What this costs: **somebody who can read the memory of the running process** gets the key and the fingerprints, and
+can try passwords against them far faster than against bcrypt. The same person sees every password as it arrives, and
+the key that signs login tokens. A swap file or a core dump can hold that memory too (see "Limits of wiping" below).
+**A copy of the store alone is worth exactly what it was before.**
+
+**A refusal takes as long as a check** (`src/app/pwpace.c`). An account that does not exist needs no bcrypt, and neither does
+a wrong password for one that is remembered. If that showed, anybody could find out which accounts there are. So every
+refused password takes one place among the checks, on a thread of its own and for the time of a check, whatever the reason.
+Either bcrypt runs, or the thread sleeps for as long as bcrypt would have taken: one of the last eight times that were
+measured, a little longer or shorter. When the last bcrypt was 10 seconds ago or more, nobody knows how long one takes now. Then
+the refusal runs one for nothing, and that is measured. So however many passwords somebody tries for accounts that do not
+exist, they cost about one bcrypt in 10 seconds.
+
+**What needs no check does not wait for one** (`src/net/gate.c`). Every login first looks at the account, in a job of its own in
+front of the checks. That look answers a right password that is remembered, a login token or device key, good or bad, and
+"the store does not answer". It takes as long for an account that does not exist, but for some microseconds. So whoever
+has logged in within 24 hours is let in at once, also while others guess passwords. All the rest waits for the
+checks in the order it came, but whoever comes from an address where people logged in before goes ahead of the others. A login for which there is no place there is refused as busy, before anything about its account shows.
+
+This holds for plaintext FSD, v2, logins that edges forward to a core, and the website and API. A suspended account is
+told so only with the right password. The website's login does not say it at all.
+
+Guesses go at bcrypt's pace, for every account and for all addresses together: about 20 a second for each thread that does checks
+([how many there are](operations.md#threads)). The limit for each address comes first ([abuse limits](abuse-limits.md)).
+
+What it does not hide:
+
+- **The time of one answer**, on a server without other load, says next to nothing: 840 refusals of each kind, one after the
+  other, took the same to 0.2 ms. Somebody who makes checks of their own all the time and knows the last eight times to 0.05 ms could guess right
+  in about 58 to 63 of 100 cases, and in 52 to 55 with 1 ms of noise from the network. Many attempts for one account make that
+  surer, but how many there can be is limited ([password attempts](abuse-limits.md#password-attempts)).
+- **A sleeping thread leaves the CPU free.** On a server with one CPU, somebody can keep it busy with other requests and try a password
+  at the same moment. In a test the server answered a third fewer of those requests while a bcrypt ran than while a thread
+  slept, so a few attempts tell whether an account exists. With four CPUs there was no difference.
+- **Load that comes in pulses** shorter than 10 seconds. A refusal without a bcrypt takes the time of the last bcrypts, not of one that
+  would run now. Whoever can make the server busy from outside for a second can find out with one or two attempts whether an
+  account exists. In tests with one CPU a bcrypt then took 65 to 110 ms and a sleep 55 ms, with four CPUs 67 and 55 ms. Load that
+  lasts longer is measured, and does not show in this way.
+- **A stored hash with a higher cost than 10**, from an imported database, takes longer than any refusal without a bcrypt. That
+  shows that the account exists. It ends when the account gets a new password.
+- Who is online is public anyway, with the CID.
+
+**Guessing** (`src/net/pwguard.c`). How many wrong passwords may be tried from an address and for an account:
+[password attempts](abuse-limits.md#password-attempts). An attempt beyond that is refused before anybody looks at the
+password, in the same words whether it was right, wrong, or there is no such account. Addresses and accounts are kept in
+memory only as hashes with a key of 32 random bytes made when the server starts.
+
+**What a neighbour can find out.** An account has more attempts at an address from which it logged in before. So somebody
+at the same address can learn, by trying wrong passwords for a CID until they are refused, whether that account logged in
+from there in the last 30 days. They learn nothing about other addresses, nor about the password. We accept that: without the
+difference, whoever guesses at an account could keep its owner out at home, and who is online is public anyway.
+
 ## Constant-time review notes
 
 C promises nothing about timing, so this is a review of the source, not a guarantee. Everything that
@@ -279,6 +351,11 @@ for production servers.
   handshake message rejected with nothing left in the payload buffer; wrong server key, wrong
   prologue, low-order ephemeral; message 1 replay; truncation to every length; the largest payload and
   one byte over; misuse of roles and order; HKDF against its definition.
+- `tests/unit/test_pwmem.c`: remembered passwords: random passwords and their neighbours (repeated, cut, longer, with
+  NULs) judged as by bcrypt; other hashes and accounts, 24 hours, the size of the table, many threads at once. Whether
+  bcrypt ran is counted. With a clock of its own: every kind of refusal is on the thread for the checks once, and as long as a
+  bcrypt; one bcrypt in 10 seconds is enough; stopping. What needs a check and what does not, the order of the answers and
+  "busy" are in `test_net.c`, `test_fsd_sec.c`, `test_v2srv.c`, `test_roles.c` and `test_web.c`.
 - `tests/unit/test_keys.c`: key text and join links, key file format, creation, mode, refusal of
   readable files, wrong kinds.
 - `tests/fuzz/fuzz.c`: targets `noise` (both handshake messages), `aead` and `link`. Anything other

@@ -54,16 +54,20 @@ the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules
 | ATC visibility range (`%` field 4) | Clamped to 1500 nm; not refused |
 | ATC frequency | Stored only if it is five digits (`28550`) or digits and dots; anything else is stored empty |
 | Client name (`$ID`) and real name | Control bytes (below 0x20 and DEL) are dropped; Latin-1 is kept |
-| Connections | 1024 in total and 16 per address (IPv6 grouped by /64); extra connections get `$ER` 012 and are closed |
-| Login attempts | 10 per address per minute, as a burst and refill; a successful login gives its attempt back. Over the limit: `$ER` 012 |
-| Credential checks | At most 8 bcrypt checks on the worker pool at once, shared with v2 logins; up to 256 further logins wait (`--auth-queue`), more get `$ER` 012 "Server busy" and are closed |
+| Connections | 1024 in total and 512 per address (IPv6 grouped by /64; a /48 at most half of all). When all are taken, one that has not logged in is closed for a new one; if there is none, the new one gets `$ER` 012 and is closed |
+| Wrong logins | 10 per address per minute, as a burst and refill, and a limit for each account ([password attempts](abuse-limits.md#password-attempts)). Over a limit: `$ER` 012, and the password is not looked at |
+| Credential checks | At most 8 bcrypt checks on the worker pool at once, shared with v2 logins; up to 256 further logins wait (`--auth-queue`), more get `$ER` 012 "Server busy" and are closed. An account that has logged in within 24 hours takes no bcrypt |
+| Wrong password or unknown CID | `$ER` 006, after the time of a password check, for a CID that does not exist too ([why](crypto.md#passwords)) |
 | Input rate | 16 KiB/s per client with a 128 KiB burst. Over it, the server stops reading that socket (TCP pushes back); nothing is dropped |
+| Text messages (`#TM`) | 20/s per client with a burst of 100. Over it, lines are dropped, and the client gets a `#TM` from `server` that says so, at most every 10 s |
+| Positions, flight plans, and `$CQ`, `$CR` and `#PC` to `@…` or `*` | 100/s per client with a burst of 1000. Over it, lines are dropped |
+| A client that goes on all the same | `$ER` and closed, once 600 texts or 1000 other lines more were dropped than its rate has made up for since |
 | `$AX` METAR requests | At most 8 in flight per client and 32 in total; extras get `$ER` 009, as does a station that is not four letters or digits |
 | Server-built packets over 8 KiB (for example a very long MOTD line) | Dropped with a warning in the log, never sent truncated |
 
 The connection and login limits can be changed with `--fsd-max-clients`, `--fsd-max-per-ip` and
 `--fsd-logins-per-min` (or `OPENFSD_FSD_MAX_CLIENTS`, `OPENFSD_FSD_MAX_PER_IP`, `OPENFSD_FSD_LOGINS_PER_MIN`);
-0 disables a limit. Raise the per-address limit for events where many pilots share one NAT address.
+0 disables a limit. Raise the per-address limit for events where more than 500 people share one address.
 
 Relayed positions and other broadcasts are written to each client in batches: a line waits up to
 25 ms (`--fsd-flush-ms` or `OPENFSD_FSD_FLUSH_MS`; 0 disables the wait) so that the many lines a

@@ -60,10 +60,14 @@ VOLUME /data
 # server's LISTEN_ADDR or FSD_LISTEN_ADDRS still counts when they are not set.
 ENV OPENFSD_DB=/data/openfsd.db
 EXPOSE 6810/udp 8000 6809
-# /healthz answers from the event loop: no answer within the timeout means
+# /healthz answers from the event loop: no answer within 3 s, twice, means
 # the loop is stuck. (/readyz is for load balancers; see docs/operations.md.)
-HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
-    CMD a=${OPENFSD_HTTP_ADDR:-${LISTEN_ADDR:-:8000}}; wget -q -O /dev/null "http://127.0.0.1:${a##*:}/healthz" || exit 1
+# Each check starts a process in the container, which costs more than an empty
+# server does. So it asks seldom, and asks a second time by itself: a stuck
+# server is noticed within 40 s, as with three checks 10 s apart.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=1 \
+    CMD a=${OPENFSD_HTTP_ADDR:-${LISTEN_ADDR:-:8000}}; u="http://127.0.0.1:${a##*:}/healthz"; \
+        wget -q -T 3 -O /dev/null "$u" || { sleep 1; wget -q -T 3 -O /dev/null "$u"; } || exit 1
 # SIGTERM drains for up to 5 s (--shutdown-grace-ms); docker waits 10 s.
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/openfsd"]
