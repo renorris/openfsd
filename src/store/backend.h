@@ -16,9 +16,10 @@
 
 typedef struct store_ops store_ops;
 
-/* Every backend's handle starts with this. */
+/* Every backend's handle starts with this, zeroed but for ops. */
 struct store {
     const store_ops *ops;
+    struct store_gate *gate; /* store.c's: store_freeze */
 };
 
 struct store_ops {

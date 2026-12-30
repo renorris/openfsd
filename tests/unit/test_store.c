@@ -874,9 +874,64 @@ static void test_open_race(void)
     }
 }
 
+/* A store that is handed over: writes wait, reads do not. */
+typedef struct {
+    store *d;
+
+    int rc;
+    a32 at;
+} frozen_write;
+
+static void frozen_run(void *arg)
+{
+    frozen_write *w = arg;
+    w->rc = store_config_set(w->d, "frozen", "written");
+    a32_store(&w->at, 1);
+}
+
+static void test_freeze(void)
+{
+    store *d = store_open(":memory:");
+    frozen_write w;
+    char v[32];
+    int i;
+    T_CASE("a frozen store: writes wait, reads go on");
+    T_ASSERT(d != NULL);
+    T_EQ_INT(store_freeze(d), -1); /* nobody prepared it */
+    T_EQ_INT(store_config_set(d, "frozen", "before"), 0);
+    T_EQ_INT(store_freeze_prepare(d), 0);
+    for (i = 0; i < 2; i++) {
+        thread_t t;
+        memset(&w, 0, sizeof w);
+        w.d = d;
+        T_EQ_INT(store_freeze(d), 0);
+        T_EQ_INT(store_freeze(d), -1);
+        T_EQ_INT(thread_start(&t, frozen_run, &w), 0);
+        thread_sleep_ms(50);
+        T_EQ_INT((int)a32_load(&w.at), 0);
+        T_EQ_INT(store_config_get(d, "frozen", v, sizeof v), 0);
+        T_EQ_STR(v, i == 0 ? "before" : "written");
+        T_ASSERT(store_unavailable(d) == NULL);
+        if (i == 0)
+            store_thaw(d);
+        else
+            store_moved_away(d);
+        thread_join(t);
+        T_EQ_INT(w.rc, i == 0 ? 0 : -1);
+    }
+    T_ASSERT(store_unavailable(d) != NULL);
+    T_EQ_INT(store_config_set(d, "frozen", "after"), -1);
+    T_EQ_INT(store_config_get(d, "frozen", v, sizeof v), 0);
+    T_EQ_STR(v, "written");
+    store_thaw(d); /* there is no way back */
+    T_EQ_INT(store_config_set(d, "frozen", "after"), -1);
+    store_close(d);
+}
+
 void suite_store(void)
 {
     int i;
+    test_freeze();
     test_open_race();
     for (i = 0; i < tstore_backends(); i++)
         run_backend(i);

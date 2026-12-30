@@ -7,10 +7,12 @@
 #include "store/store.h"
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "core/log.h"
+#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "db/db.h"
 #include "store/backend.h"
@@ -78,6 +80,104 @@ const store_table store_tables[] = {
 };
 const size_t store_n_tables = sizeof store_tables / sizeof store_tables[0];
 
+/* ---- handing the store over ---- */
+
+enum { GATE_OPEN = 0, GATE_FROZEN, GATE_GONE };
+
+struct store_gate {
+    mutex_t mu;
+    cond_t cv;
+    int state;
+    unsigned writing; /* writes under way */
+};
+
+/* Every write goes through here. */
+#define WRITE(s, call) (write_begin(s) != 0 ? -1 : write_end((s), (call)))
+
+static int write_begin(store *s)
+{
+    struct store_gate *g = s->gate;
+    int ok;
+    if (g == NULL)
+        return 0;
+    mutex_lock(&g->mu);
+    while (g->state == GATE_FROZEN)
+        cond_wait(&g->cv, &g->mu);
+    ok = g->state == GATE_OPEN;
+    g->writing += (unsigned)ok;
+    mutex_unlock(&g->mu);
+    return ok ? 0 : -1;
+}
+
+static int write_end(store *s, int rc)
+{
+    struct store_gate *g = s->gate;
+    if (g == NULL)
+        return rc;
+    mutex_lock(&g->mu);
+    if (--g->writing == 0)
+        cond_broadcast(&g->cv);
+    mutex_unlock(&g->mu);
+    return rc;
+}
+
+int store_freeze_prepare(store *s)
+{
+    if (s->gate != NULL)
+        return 0;
+    s->gate = calloc(1, sizeof *s->gate);
+    if (s->gate == NULL)
+        return -1;
+    mutex_init(&s->gate->mu);
+    cond_init(&s->gate->cv);
+    return 0;
+}
+
+int store_freeze(store *s)
+{
+    struct store_gate *g = s->gate;
+    if (g == NULL)
+        return -1;
+    mutex_lock(&g->mu);
+    if (g->state != GATE_OPEN) {
+        mutex_unlock(&g->mu);
+        return -1;
+    }
+    g->state = GATE_FROZEN;
+    while (g->writing > 0)
+        cond_wait(&g->cv, &g->mu);
+    mutex_unlock(&g->mu);
+    return 0;
+}
+
+static void unfreeze(store *s, int state)
+{
+    struct store_gate *g = s->gate;
+    if (g == NULL)
+        return;
+    mutex_lock(&g->mu);
+    if (g->state == GATE_FROZEN) {
+        g->state = state;
+        cond_broadcast(&g->cv);
+    }
+    mutex_unlock(&g->mu);
+}
+
+void store_thaw(store *s) { unfreeze(s, GATE_OPEN); }
+void store_moved_away(store *s) { unfreeze(s, GATE_GONE); }
+
+static int moved_away(store *s)
+{
+    struct store_gate *g = s->gate;
+    int gone;
+    if (g == NULL)
+        return 0;
+    mutex_lock(&g->mu);
+    gone = g->state == GATE_GONE;
+    mutex_unlock(&g->mu);
+    return gone;
+}
+
 /* ---- opening ---- */
 
 static int has_prefix(const char *s, const char *p) { return strncmp(s, p, strlen(p)) == 0; }
@@ -124,14 +224,29 @@ store *store_open_ex(const store_options *o)
 
 void store_close(store *s)
 {
-    if (s)
-        s->ops->close(s);
+    struct store_gate *g;
+    if (s == NULL)
+        return;
+    g = s->gate;
+    s->ops->close(s);
+    if (g != NULL) {
+        cond_destroy(&g->cv);
+        mutex_destroy(&g->mu);
+        free(g);
+    }
 }
 
 const char *store_backend(const store *s) { return s->ops->name; }
 
 int store_ping(store *s) { return s->ops->ping(s); }
-const char *store_unavailable(store *s) { return s && s->ops->unavailable ? s->ops->unavailable(s) : NULL; }
+
+const char *store_unavailable(store *s)
+{
+    if (s != NULL && moved_away(s))
+        return TE(server_store_moved_away);
+    return s && s->ops->unavailable ? s->ops->unavailable(s) : NULL;
+}
+
 int store_begin(store *s) { return s->ops->begin(s); }
 int store_commit(store *s) { return s->ops->commit(s); }
 int store_rollback(store *s) { return s->ops->rollback(s); }
@@ -172,7 +287,7 @@ int store_user_create(store *s, store_user *u)
                                0x3fffffffu) + 1;
     }
     u->created_at = u->updated_at = now_unix();
-    return s->ops->user_insert(s, u);
+    return WRITE(s, s->ops->user_insert(s, u));
 }
 
 int store_user_import(store *s, const store_user *u)
@@ -180,17 +295,17 @@ int store_user_import(store *s, const store_user *u)
     store_user copy = *u;
     if (u->cid <= 0)
         return -1;
-    return s->ops->user_insert(s, &copy);
+    return WRITE(s, s->ops->user_insert(s, &copy));
 }
 
 int store_user_update(store *s, const store_user *u)
 {
     store_user copy = *u;
     copy.updated_at = now_unix();
-    return s->ops->user_update(s, &copy);
+    return WRITE(s, s->ops->user_update(s, &copy));
 }
 
-int store_user_delete(store *s, int cid) { return s->ops->user_delete(s, cid); }
+int store_user_delete(store *s, int cid) { return WRITE(s, s->ops->user_delete(s, cid)); }
 int store_user_count(store *s, int *out) { return s->ops->user_count(s, out); }
 
 int store_user_list(store *s, const char *query, int offset, store_user *out, int cap, int *n, int *total)
@@ -211,7 +326,7 @@ int store_config_get(store *s, const char *key, char *out, size_t cap)
     return s->ops->config_get(s, key, out, cap);
 }
 
-int store_config_set(store *s, const char *key, const char *value) { return s->ops->config_set(s, key, value); }
+int store_config_set(store *s, const char *key, const char *value) { return WRITE(s, s->ops->config_set(s, key, value)); }
 
 int store_config_each(store *s, void (*fn)(void *ctx, const char *key, const char *value), void *ctx)
 {
@@ -260,7 +375,7 @@ int store_config_prefix(store *s, const char *prefix, void (*fn)(void *ctx, cons
 int store_session_create(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
                          long long expires_at)
 {
-    return s->ops->session_create(s, id_hash, cid, csrf, expires_at);
+    return WRITE(s, s->ops->session_create(s, id_hash, cid, csrf, expires_at));
 }
 
 int store_session_get(store *s, const unsigned char id_hash[32], int *cid, unsigned char csrf[32],
@@ -269,16 +384,16 @@ int store_session_get(store *s, const unsigned char id_hash[32], int *cid, unsig
     return s->ops->session_get(s, id_hash, cid, csrf, expires_at);
 }
 
-int store_session_delete(store *s, const unsigned char id_hash[32]) { return s->ops->session_delete(s, id_hash); }
-int store_session_delete_cid(store *s, int cid) { return s->ops->session_delete_cid(s, cid); }
+int store_session_delete(store *s, const unsigned char id_hash[32]) { return WRITE(s, s->ops->session_delete(s, id_hash)); }
+int store_session_delete_cid(store *s, int cid) { return WRITE(s, s->ops->session_delete_cid(s, cid)); }
 
 int store_session_delete_cid_except(store *s, int cid, const unsigned char keep[32])
 {
     static const unsigned char none[32];
-    return s->ops->session_delete_cid_except(s, cid, keep ? keep : none);
+    return WRITE(s, s->ops->session_delete_cid_except(s, cid, keep ? keep : none));
 }
 
-int store_session_purge(store *s, long long now) { return s->ops->session_purge(s, now); }
+int store_session_purge(store *s, long long now) { return WRITE(s, s->ops->session_purge(s, now)); }
 
 /* ---- API tokens ---- */
 
@@ -286,13 +401,13 @@ int store_token_create(store *s, int cid, const char *name, const unsigned char 
                        long long *id)
 {
     long long ignored;
-    return s->ops->token_create(s, cid, name, hash, now_unix(), expires_at > 0 ? expires_at : 0,
-                                id ? id : &ignored);
+    return WRITE(s, s->ops->token_create(s, cid, name, hash, now_unix(), expires_at > 0 ? expires_at : 0,
+                                id ? id : &ignored));
 }
 
 int store_token_find(store *s, const unsigned char hash[32], long long now, store_token *out)
 {
-    return s->ops->token_find(s, hash, now, out);
+    return WRITE(s, s->ops->token_find(s, hash, now, out)); /* it notes when the token was used */
 }
 
 int store_token_list(store *s, int cid, store_token *out, int cap, int *n)
@@ -301,9 +416,9 @@ int store_token_list(store *s, int cid, store_token *out, int cap, int *n)
     return cap < 0 ? -1 : s->ops->token_list(s, cid, out, cap, n);
 }
 
-int store_token_delete(store *s, long long id, int cid) { return s->ops->token_delete(s, id, cid); }
-int store_token_delete_cid(store *s, int cid) { return s->ops->token_delete_cid(s, cid); }
-int store_token_purge(store *s, long long now) { return s->ops->token_purge(s, now); }
+int store_token_delete(store *s, long long id, int cid) { return WRITE(s, s->ops->token_delete(s, id, cid)); }
+int store_token_delete_cid(store *s, int cid) { return WRITE(s, s->ops->token_delete_cid(s, cid)); }
+int store_token_purge(store *s, long long now) { return WRITE(s, s->ops->token_purge(s, now)); }
 int store_token_count(store *s, int cid, int *out) { return s->ops->token_count(s, cid, out); }
 
 /* ---- flight plans ---- */
@@ -328,7 +443,7 @@ int store_fp_put(store *s, store_flightplan *fp, long long now)
     memcpy(fp->callsign, k, sizeof k);
     if (fp->changed_ms <= 0)
         fp->changed_ms = now * 1000;
-    return s->ops->fp_put(s, fp, now);
+    return WRITE(s, s->ops->fp_put(s, fp, now));
 }
 
 int store_fp_get(store *s, int cid, const char *callsign, store_flightplan *out)
@@ -362,7 +477,7 @@ int store_fp_touch(store *s, int cid, const char *callsign, long long session, l
     char k[STORE_CALLSIGN_MAX];
     if (cid <= 0 || fp_key(callsign, k) != 0)
         return -1;
-    return s->ops->fp_touch(s, cid, k, session, now);
+    return WRITE(s, s->ops->fp_touch(s, cid, k, session, now));
 }
 
 int store_fp_delete(store *s, int cid, const char *callsign)
@@ -370,10 +485,10 @@ int store_fp_delete(store *s, int cid, const char *callsign)
     char k[STORE_CALLSIGN_MAX];
     if (cid <= 0 || fp_key(callsign, k) != 0)
         return -1;
-    return s->ops->fp_delete(s, cid, k);
+    return WRITE(s, s->ops->fp_delete(s, cid, k));
 }
 
-int store_fp_purge(store *s, long long before) { return s->ops->fp_purge(s, before); }
+int store_fp_purge(store *s, long long before) { return WRITE(s, s->ops->fp_purge(s, before)); }
 
 /* ---- sectors ---- */
 
@@ -382,12 +497,12 @@ int store_sector_claim(store *s, const store_sector *c, long long now, store_sec
     if (!fits(c->name, sizeof c->name) || c->name[0] == '\0' || c->owner_cid <= 0 ||
         !fits(c->callsign, sizeof c->callsign) || c->lease_until <= now)
         return -1;
-    return s->ops->sector_claim(s, c, now, out);
+    return WRITE(s, s->ops->sector_claim(s, c, now, out));
 }
 
 int store_sector_release(store *s, const char *name, long long session)
 {
-    return s->ops->sector_release(s, name, session);
+    return WRITE(s, s->ops->sector_release(s, name, session));
 }
 
 int store_sector_get(store *s, const char *name, store_sector *out) { return s->ops->sector_get(s, name, out); }
@@ -405,10 +520,10 @@ int store_booking_create(store *s, store_booking *b)
     if (b->cid <= 0 || b->ends_at <= b->starts_at || !fits(b->callsign, sizeof b->callsign) ||
         b->callsign[0] == '\0')
         return -1;
-    return s->ops->booking_create(s, b);
+    return WRITE(s, s->ops->booking_create(s, b));
 }
 
-int store_booking_delete(store *s, long long id, int cid) { return s->ops->booking_delete(s, id, cid); }
+int store_booking_delete(store *s, long long id, int cid) { return WRITE(s, s->ops->booking_delete(s, id, cid)); }
 
 int store_booking_list(store *s, long long from, long long to, store_booking *out, int cap, int *n)
 {
@@ -424,10 +539,10 @@ int store_ban_add(store *s, store_ban *b)
         !fits(b->reason, sizeof b->reason) || b->target[0] == '\0' ||
         (strcmp(b->kind, "cid") != 0 && strcmp(b->kind, "ip") != 0))
         return -1;
-    return s->ops->ban_add(s, b);
+    return WRITE(s, s->ops->ban_add(s, b));
 }
 
-int store_ban_lift(store *s, long long id) { return s->ops->ban_lift(s, id); }
+int store_ban_lift(store *s, long long id) { return WRITE(s, s->ops->ban_lift(s, id)); }
 
 int store_ban_find(store *s, const char *kind, const char *target, long long now, store_ban *out)
 {
@@ -440,7 +555,7 @@ int store_block_set(store *s, int cid, int blocked_cid, int on, long long now)
 {
     if (cid <= 0 || blocked_cid <= 0 || cid == blocked_cid)
         return -1;
-    return s->ops->block_set(s, cid, blocked_cid, on != 0, now);
+    return WRITE(s, s->ops->block_set(s, cid, blocked_cid, on != 0, now));
 }
 
 int store_block_list(store *s, int cid, int *out, int cap, int *n)
@@ -462,7 +577,7 @@ int store_language_set(store *s, int cid, const char *tag)
             !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'))
             return -1;
     }
-    return s->ops->language_set(s, cid, tag);
+    return WRITE(s, s->ops->language_set(s, cid, tag));
 }
 
 int store_language_get(store *s, int cid, char *out, size_t cap)
@@ -487,7 +602,7 @@ int store_audit_append(store *s, store_audit *a)
     if (!fits(a->action, sizeof a->action) || a->action[0] == '\0' || !fits(a->target, sizeof a->target) ||
         !fits(a->detail, sizeof a->detail))
         return -1;
-    return s->ops->audit_append(s, a);
+    return WRITE(s, s->ops->audit_append(s, a));
 }
 
 int store_audit_list(store *s, long long before_id, store_audit *out, int cap, int *n)
@@ -503,7 +618,7 @@ int store_dump(store *s, const store_table *t, int (*fn)(void *ctx, const store_
     return s->ops->dump(s, t, fn, ctx);
 }
 
-int store_load(store *s, const store_table *t, const store_value *row) { return s->ops->load(s, t, row); }
+int store_load(store *s, const store_table *t, const store_value *row) { return WRITE(s, s->ops->load(s, t, row)); }
 
 typedef struct {
     sha256_ctx h;

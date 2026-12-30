@@ -1329,6 +1329,10 @@ slow_reader = "http: {client} does not take the answer; connection closed"
 no_answer = "http: a request of {client} was not answered within {ms:d} ms; connection closed"
 bad_header = "http: the answer for {path:.*s} has a header that cannot be sent; sent status 500 instead"
 bad_stream_header = "http: the stream for {path:.*s} has a header that cannot be sent"
+# Shown on the website in place of an answer, for the few seconds until it is reached on the other machine.
+[server.store]
+moved_away = "This server has moved to another machine. Please try again in a moment."
+
 stream_behind = "http: {client} is {bytes:lu} bytes behind on the live page; connection closed"
 stream_overflow = "http: {client} is too far behind on the live page; connection closed"
 

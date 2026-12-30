@@ -94,6 +94,17 @@ int store_ping(store *s);
  * shows this text instead of a generic error. */
 const char *store_unavailable(store *s);
 
+/* Handing the store over to another server (src/handoff/). prepare: before
+ * other threads use s, by whoever means to freeze it later (0 ok). freeze:
+ * writes wait from now on, and none is under way when it returns; reads go
+ * on. 0, or -1 (not prepared, or frozen already). Whoever froze it must soon
+ * call one of the others, also when the program ends: thaw, and the writes go
+ * on; moved_away, and they fail, those that waited too, for good. */
+int store_freeze_prepare(store *s);
+int store_freeze(store *s);
+void store_thaw(store *s);
+void store_moved_away(store *s);
+
 /* An explicit transaction around several calls, for tools that own the
  * store (openfsd migrate). Single-threaded use only: while it is open, no
  * other thread may use the store. Not retried: on error, roll back. */
