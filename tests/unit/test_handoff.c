@@ -355,8 +355,15 @@ static void remove_all(const char *db)
     for (i = 0; i < sizeof x / sizeof x[0]; i++) {
         snprintf(p, sizeof p, "%s%s", db, x[i]);
         (void)remove(p);
+        (void)rmdir(p); /* test_undo makes one a folder */
     }
 }
+
+/* How long the old server waits for the new one. A machine with much to do can
+ * need seconds for the copy, so only the cases that are about it wait less. */
+#define READY_LONG 8000u
+#define READY_SHORT 2500u
+static unsigned ready_ms = READY_LONG;
 
 /* The server on its database, as main.c starts one. */
 static void srv_start(duo *u, srv *s, int on)
@@ -375,7 +382,7 @@ static void srv_start(duo *u, srv *s, int on)
     gc.db_path = s->db;
     memcpy(gc.pub, u->key.pub, 32);
     gc.edge_id = 1;
-    gc.ready_ms = 1500;
+    gc.ready_ms = ready_ms;
     s->g = handoff_giver_new(&gc);
     T_ASSERT(s->g != NULL);
     v2srv_config_defaults(&vc);
@@ -676,7 +683,7 @@ static void test_moves(void)
     t0 = loop_now_ms();
     UNTIL(&u, u.b.opened, 3000);
     UNTIL(&u, pilot->online == 2 && atc->online == 2, 3000);
-    T_ASSERT(loop_now_ms() - t0 < 1500);
+    T_ASSERT(loop_now_ms() - t0 < 2500); /* a server that only went silent takes 3 s */
     T_ASSERT(handoff_giver_moved(u.a.g));
     T_ASSERT(pilot->resumed == 1 && atc->resumed == 1);
     T_ASSERT(pilot->session == was_p && atc->session == was_a);
@@ -738,6 +745,7 @@ static void test_dies(void)
     for (i = 0; i < 3; i++) {
         cl *p;
         long long t0;
+        ready_ms = i == 2 ? READY_SHORT : READY_LONG;
         duo_begin(&u, "dies", 1);
         p = client(&u, &u.a, "EIN1", 1001, NULL, "pw");
         UNTIL(&u, p->online, 5000);
@@ -748,7 +756,7 @@ static void test_dies(void)
             T_EQ_INT(fetch_it(&u, &u.b, 5000), 0);
             if (i == 2) { /* it only takes too long */
                 srv_start(&u, &u.b, 0);
-                UNTIL(&u, u.b.back, 4000);
+                UNTIL(&u, u.b.back, 8000);
                 srv_stop(&u.b);
             }
         }
@@ -776,6 +784,7 @@ static void test_dies(void)
         }
         duo_end(&u);
     }
+    ready_ms = READY_LONG;
 }
 
 /* It dies when it has said that it is ready, or did not hear the answer. */
