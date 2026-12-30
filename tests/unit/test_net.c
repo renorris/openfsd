@@ -12,9 +12,11 @@
 #include <string.h>
 
 #ifndef _WIN32
+#include <errno.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
@@ -226,10 +228,8 @@ static void test_gate(void)
         h[i] = held_new(i + 1, &latch, i == 3 ? (void *)&o2 : (void *)&o1, log, &nlog);
     T_EQ_INT(jobgate_submit(g, &h[0]->g), JOBGATE_OK);
     T_EQ_INT(jobgate_submit(g, &h[1]->g), JOBGATE_OK);
-    T_EQ_INT(jobgate_check(g), JOBGATE_OK); /* room to wait */
     T_EQ_INT(jobgate_submit(g, &h[2]->g), JOBGATE_OK);
     T_EQ_INT(jobgate_submit(g, &h[3]->g), JOBGATE_OK);
-    T_EQ_INT(jobgate_check(g), JOBGATE_FULL);
     T_EQ_INT(jobgate_submit(g, &h[4]->g), JOBGATE_FULL); /* the caller keeps it */
     jobgate_get_stats(g, &st);
     T_EQ_INT(st.running, 2);
@@ -312,6 +312,263 @@ static void test_gate(void)
     jobgate_free(g);
     mutex_destroy(&latch.mu);
     cond_destroy(&latch.cv);
+}
+
+/* ---- a job in several runs ---- */
+
+typedef struct {
+    gate_job g; /* must be first */
+    int id, stale;
+    int asks[3];       /* what each run asks for; 0: nothing more */
+    int kinds[4], n;   /* what the runs were (1: a check), and how many */
+    gate_latch *holds; /* a check waits for it */
+    gate_latch *looks; /* the first run does, unless it is a check */
+    int *log, *nlog;
+    int *busy;
+} steps_job;
+
+static void latch_wait(gate_latch *t)
+{
+    if (t == NULL)
+        return;
+    mutex_lock(&t->mu);
+    while (!t->open)
+        cond_wait(&t->cv, &t->mu);
+    mutex_unlock(&t->mu);
+}
+
+static void latch_set(gate_latch *t, int open)
+{
+    mutex_lock(&t->mu);
+    t->open = open;
+    cond_broadcast(&t->cv);
+    mutex_unlock(&t->mu);
+}
+
+static void steps_run(job *j)
+{
+    steps_job *s = (steps_job *)j;
+    int n = s->n;
+    latch_wait(j->no_grow ? s->holds : n == 0 ? s->looks : NULL);
+    s->kinds[n] = j->no_grow;
+    s->g.then = n < 3 ? s->asks[n] : JOBGATE_END;
+    s->n = n + 1;
+}
+
+/* log: id * 10 and how many runs there were, or that less than 0 if it was not finished */
+static void steps_done(job *j)
+{
+    steps_job *s = (steps_job *)j;
+    s->log[(*s->nlog)++] = s->g.ran ? s->id * 10 + s->n : -(s->id * 10 + s->n);
+    *s->busy += s->g.busy;
+    if (s->n > 0)
+        T_EQ_INT(s->kinds[0], 0);
+    if (s->n > 1)
+        T_EQ_INT(s->kinds[1], 1);
+    if (s->n > 2)
+        T_EQ_INT(s->kinds[2], 0);
+    free(s);
+}
+
+static int steps_stale(gate_job *g) { return ((steps_job *)g)->stale; }
+
+/* runs: 1 looks and knows, 2 needs a check, 3 and the database again */
+static steps_job *steps_new(int id, int runs, void *owner, int *log, int *nlog, int *busy)
+{
+    steps_job *s = calloc(1, sizeof *s);
+    T_ASSERT(s != NULL);
+    s->g.base.run = steps_run;
+    s->g.base.done = steps_done;
+    s->g.owner = owner;
+    s->g.stale = steps_stale;
+    s->g.then = JOBGATE_PLAIN;
+    s->id = id;
+    s->asks[0] = runs > 1 ? JOBGATE_CHECK : JOBGATE_END;
+    s->asks[1] = runs > 2 ? JOBGATE_PLAIN : JOBGATE_END;
+    s->log = log;
+    s->nlog = nlog;
+    s->busy = busy;
+    return s;
+}
+
+static void turn(loop *l, workers *w, long long *t)
+{
+    loop_run_once(l, 1);
+    workers_tick(w, *t += 5);
+}
+
+static void test_gate_runs(void)
+{
+    loop *l;
+    workers *w;
+    jobgate *g;
+    jobgate_stats st;
+    gate_latch hold, look;
+    int o, log[32], nlog = 0, busy = 0, i, n;
+    long long t = 1000;
+    steps_job *s;
+
+    mutex_init(&hold.mu);
+    cond_init(&hold.cv);
+    mutex_init(&look.mu);
+    cond_init(&look.cv);
+    hold.open = look.open = 0;
+
+    T_CASE("job gate, runs: a job is run again as it asks, and its check is a check");
+    g = jobgate_new(NULL, 1, 0);
+    for (i = 1; i <= 3; i++)
+        T_EQ_INT(jobgate_submit(g, &steps_new(i, i, &o, log, &nlog, &busy)->g), JOBGATE_OK);
+    T_EQ_INT(nlog, 3);
+    T_ASSERT(log[0] == 11 && log[1] == 22 && log[2] == 33);
+    jobgate_free(g);
+
+    T_CASE("job gate, runs: whoever needs no check does not wait for those of others, nor for a place");
+    l = loop_new();
+    w = workers_start(l, 4);
+    g = jobgate_new(w, 1, 1);
+    nlog = 0;
+    for (i = 1; i <= 3; i++) { /* one checks, one waits, and the third finds no place */
+        s = steps_new(i, 3, &o, log, &nlog, &busy);
+        s->holds = &hold;
+        T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+    }
+    for (i = 0; i < 2000 && nlog < 1; i++)
+        turn(l, w, &t);
+    T_EQ_INT(nlog, 1);
+    T_EQ_INT(log[0], -31);
+    T_EQ_INT(busy, 1);
+    jobgate_get_stats(g, &st);
+    T_EQ_INT(st.running, 1);
+    T_EQ_INT(st.waiting, 1);
+    T_EQ_INT((int)st.refused_full, 1);
+    T_EQ_INT((int)st.cancelled, 0);
+    T_EQ_INT(jobgate_check(g), JOBGATE_OK);
+    T_EQ_INT(jobgate_submit(g, &steps_new(4, 1, &o, log, &nlog, &busy)->g), JOBGATE_OK);
+    for (i = 0; i < 2000 && nlog < 2; i++)
+        turn(l, w, &t);
+    T_EQ_INT(nlog, 2);
+    T_EQ_INT(log[1], 41);
+    T_CASE("job gate, runs: what a check found is dealt with, however full it is");
+    latch_set(&hold, 1);
+    for (i = 0; i < 2000 && nlog < 4; i++)
+        turn(l, w, &t);
+    T_EQ_INT(nlog, 4);
+    T_ASSERT(log[2] == 13 && log[3] == 23);
+    T_EQ_INT(busy, 1);
+
+    T_CASE("job gate, runs: only a few look at once, as many wait as there may be checks, and the rest is refused");
+    nlog = 0;
+    n = 0;
+    for (i = 0; i < 8; i++) {
+        s = steps_new(i, 1, &o, log, &nlog, &busy);
+        s->looks = &look;
+        if (jobgate_submit(g, &s->g) == JOBGATE_OK)
+            n++;
+        else
+            free(s);
+    }
+    T_EQ_INT(n, (int)JOBGATE_PLAIN_MAX + 2);
+    T_EQ_INT(jobgate_check(g), JOBGATE_FULL);
+    latch_set(&look, 1);
+    for (i = 0; i < 2000 && nlog < n; i++)
+        turn(l, w, &t);
+    T_EQ_INT(nlog, n);
+    T_EQ_INT(jobgate_check(g), JOBGATE_OK);
+
+    T_CASE("job gate, runs: the checks of those who go first come first, and take the last places of others");
+    latch_set(&hold, 0);
+    jobgate_free(g);
+    g = jobgate_new(w, 1, 3);
+    nlog = busy = 0;
+    for (i = 1; i <= 8; i++) { /* 1 checks, 2 to 4 wait; 5 to 7 go first, and for the 8th no other is left */
+        s = steps_new(i, 2, &o, log, &nlog, &busy);
+        s->holds = &hold;
+        s->g.first = i >= 5;
+        T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+        for (n = 0; n < 2000; n++) {
+            turn(l, w, &t);
+            jobgate_get_stats(g, &st);
+            if (st.running == 1 && (int)st.waiting + nlog == i - 1)
+                break;
+        }
+        T_ASSERT(n < 2000);
+    }
+    T_ASSERT(nlog == 4 && log[0] == -41 && log[1] == -31 && log[2] == -21 && log[3] == -81);
+    T_EQ_INT(busy, 4);
+    latch_set(&hold, 1);
+    for (i = 0; i < 2000 && nlog < 8; i++)
+        turn(l, w, &t);
+    T_ASSERT(nlog == 8 && log[4] == 12 && log[5] == 52 && log[6] == 62 && log[7] == 72);
+    latch_set(&hold, 0);
+    nlog = busy = 0;
+    for (i = 1; i <= 4; i++) { /* with places for all: 3 and 4 go first, among themselves in their order */
+        s = steps_new(i, 2, &o, log, &nlog, &busy);
+        s->holds = &hold;
+        s->g.first = i >= 3;
+        T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+        for (n = 0; n < 2000; n++) {
+            turn(l, w, &t);
+            jobgate_get_stats(g, &st);
+            if (st.running == 1 && (int)st.waiting == i - 1)
+                break;
+        }
+        T_ASSERT(n < 2000);
+    }
+    latch_set(&hold, 1);
+    for (i = 0; i < 2000 && nlog < 4; i++)
+        turn(l, w, &t);
+    T_ASSERT(nlog == 4 && log[0] == 12 && log[1] == 32 && log[2] == 42 && log[3] == 22);
+    T_EQ_INT(busy, 0);
+
+    T_CASE("job gate, runs: whoever left after the look takes no place");
+    nlog = 0;
+    s = steps_new(1, 2, &o, log, &nlog, &busy);
+    s->stale = 1; /* seen when the look is over: before, it was not asked, having had no wait */
+    s->g.stale = NULL;
+    latch_set(&look, 0);
+    s->looks = &look;
+    T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+    s->g.stale = steps_stale;
+    latch_set(&look, 1);
+    for (i = 0; i < 2000 && nlog < 1; i++)
+        turn(l, w, &t);
+    T_EQ_INT(log[0], -11);
+    T_EQ_INT(busy, 0);
+
+    T_CASE("job gate, runs: a gate that stops lets nothing begin that is under way");
+    nlog = 0;
+    latch_set(&hold, 0);
+    latch_set(&look, 0);
+    for (i = 1; i <= 2; i++) { /* one in its check, one that waits */
+        s = steps_new(i, 3, &o, log, &nlog, &busy);
+        s->holds = &hold;
+        T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+    }
+    for (i = 0; i < 2000; i++) {
+        turn(l, w, &t);
+        jobgate_get_stats(g, &st);
+        if (st.running == 1 && st.waiting == 1)
+            break;
+    }
+    T_EQ_INT(st.waiting, 1);
+    s = steps_new(3, 2, &o, log, &nlog, &busy);
+    s->looks = &look;
+    T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+    jobgate_stop(g);
+    T_EQ_INT(nlog, 1);
+    T_EQ_INT(log[0], -21);
+    latch_set(&hold, 1);
+    latch_set(&look, 1);
+    workers_stop(w);
+    T_EQ_INT(nlog, 3);
+    T_ASSERT((log[1] == -12 && log[2] == -31) || (log[1] == -31 && log[2] == -12));
+    T_EQ_INT(busy, 0);
+    jobgate_free(g);
+    loop_free(l);
+    mutex_destroy(&hold.mu);
+    cond_destroy(&hold.cv);
+    mutex_destroy(&look.mu);
+    cond_destroy(&look.cv);
 }
 
 typedef struct {
@@ -514,6 +771,236 @@ static void test_loop_times(void)
             T_ASSERT(strcmp(loop_part_name(i), loop_part_name(k)) != 0);
     }
     T_EQ_STR(loop_part_name(LOOP_T_N), "");
+    loop_remove(l, p[0]);
+    sock_close(p[0]);
+    sock_close(p[1]);
+    loop_free(l);
+}
+
+/* ---- a loop that sleeps for a long time ---- */
+
+typedef struct {
+    loop *l;
+    int n;
+    long long at_us, before;
+} woke_state;
+
+static void on_woke(void *ud, long long now_us)
+{
+    woke_state *w = ud;
+    w->n++;
+    w->at_us = now_us;
+}
+
+static void woke_first(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    woke_state *w = ud;
+    char b[8];
+    (void)l;
+    (void)ev;
+    (void)sock_recv(s, b, sizeof b);
+    w->before = w->n;
+}
+
+static void waker_thread(void *ud)
+{
+    thread_sleep_ms(50);
+    loop_wake(ud);
+}
+
+#ifndef _WIN32
+static loop *volatile signalled;
+static volatile sig_atomic_t signals;
+static void on_alarm(int sig)
+{
+    (void)sig;
+    signals++;
+    loop_wake(signalled);
+}
+#endif
+
+static void test_loop_wake(void)
+{
+    loop *l = loop_new();
+    thread_t t;
+    long long t0;
+    int i;
+
+    T_CASE("loop wake: without loop_wakeable, and without a loop, nothing happens");
+    loop_wake(NULL);
+    loop_wake(l);
+    T_EQ_INT(loop_wakeable(l), 0);
+    T_EQ_INT(loop_wakeable(l), 0); /* once is enough */
+    T_EQ_INT(loop_run_once(l, 0), 0);
+
+    T_CASE("loop wake: another thread ends a long wait");
+    T_EQ_INT(thread_start(&t, waker_thread, l), 0);
+    t0 = loop_now_ms();
+    (void)loop_run_once(l, 20000);
+    T_ASSERT(loop_now_ms() - t0 < 10000);
+    thread_join(t);
+
+    T_CASE("loop wake: before the wait, it does not begin; many wakes are one, and errno stays");
+#ifndef _WIN32
+    errno = EDOM;
+#endif
+    for (i = 0; i < 100000; i++)
+        loop_wake(l); /* more than any socket holds */
+#ifndef _WIN32
+    T_EQ_INT(errno, EDOM);
+#endif
+    t0 = loop_now_ms();
+    (void)loop_run_once(l, 20000);
+    T_ASSERT(loop_now_ms() - t0 < 10000);
+    for (i = 0; i < 100 && loop_run_once(l, 0) > 0; i++) {
+    }
+    T_ASSERT(i < 100);
+    t0 = loop_now_ms();
+    T_EQ_INT(loop_run_once(l, 30), 0); /* asleep again */
+    T_ASSERT(loop_now_ms() - t0 >= 25);
+
+#ifndef _WIN32
+    T_CASE("loop wake: a signal, whether it comes in the wait or just before it");
+    {
+        struct sigaction sa, was;
+        struct itimerval it, none;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_alarm;
+        sa.sa_flags = SA_RESTART;
+        sigaction(SIGALRM, &sa, &was);
+        signalled = l;
+        memset(&none, 0, sizeof none);
+        for (i = 0; i < 40; i++) { /* the signal comes anywhere around the beginning of the wait */
+            int had = signals;
+            long long from = loop_now_us();
+            it = none;
+            it.it_value.tv_usec = 400;
+            setitimer(ITIMER_REAL, &it, NULL);
+            while (loop_now_us() - from < 380 + i)
+                ;
+            t0 = loop_now_ms();
+            while (signals == had && loop_now_ms() - t0 < 10000)
+                (void)loop_run_once(l, 20000);
+            T_ASSERT(loop_now_ms() - t0 < 10000);
+        }
+        raise(SIGALRM);
+        t0 = loop_now_ms();
+        (void)loop_run_once(l, 20000);
+        T_ASSERT(loop_now_ms() - t0 < 10000);
+        setitimer(ITIMER_REAL, &none, NULL);
+        signalled = NULL;
+        sigaction(SIGALRM, &was, NULL);
+    }
+#endif
+    loop_free(l);
+
+    T_CASE("loop wake: what is to be done after a sleep comes before the first callback");
+    {
+        woke_state w;
+        sock_t p[2];
+        l = loop_new();
+        memset(&w, 0, sizeof w);
+        w.before = -1;
+        T_EQ_INT(sock_pair(p), 0);
+        loop_add(l, p[0], LOOP_READ, woke_first, &w);
+        loop_on_woke(l, on_woke, &w);
+        T_EQ_INT(loop_run_once(l, 5), 0); /* nothing came: all the same */
+        T_EQ_INT(w.n, 1);
+        sock_send(p[1], "x", 1);
+        t0 = loop_now_us();
+        T_EQ_INT(loop_run_once(l, 1000), 1);
+        T_EQ_INT(w.n, 2);
+        T_EQ_INT(w.before, 2);
+        T_ASSERT(w.at_us >= t0 && w.at_us <= loop_now_us());
+        loop_on_woke(l, NULL, NULL);
+        T_EQ_INT(loop_run_once(l, 1), 0);
+        T_EQ_INT(w.n, 2);
+        loop_remove(l, p[0]);
+        sock_close(p[0]);
+        sock_close(p[1]);
+        loop_free(l);
+    }
+}
+
+static void test_loop_look(void)
+{
+    loop *l = loop_new();
+    loop_times a, b;
+    long long t, was;
+    unsigned long long sum = 0;
+    unsigned i;
+    sock_t p[2];
+    part_state st;
+
+    T_CASE("loop time: one look serves until something is done");
+    t = loop_look(l);
+    busy_us(300);
+    T_ASSERT(loop_time_us(l) == t); /* nobody told of any work */
+    T_ASSERT(loop_last_us(l) == t);
+    (void)loop_part(l, LOOP_T_WEB); /* begins with that look */
+    T_ASSERT(loop_last_us(l) == t);
+    busy_us(300);
+    T_ASSERT(loop_last_us(l) == t);
+    was = loop_time_us(l); /* work was done: looks again */
+    T_ASSERT(was >= t + 300);
+    (void)loop_part(l, LOOP_T_OTHER);
+    T_ASSERT(loop_last_us(l) == was);
+    T_ASSERT(loop_look(l) >= was);
+    T_ASSERT(loop_time_us(NULL) >= was && loop_last_us(NULL) >= was && loop_look(NULL) >= was);
+
+    T_CASE("loop time: a part that found nothing to do gives its look back");
+    was = loop_look(l);
+    T_EQ_INT(loop_part(l, LOOP_T_SEND), LOOP_T_OTHER);
+    loop_part_none(l, LOOP_T_OTHER);
+    T_ASSERT(loop_time_us(l) == was);
+    T_EQ_INT(loop_part(l, LOOP_T_OTHER), LOOP_T_OTHER);
+    loop_part_none(NULL, LOOP_T_OTHER);
+
+    T_CASE("loop time: a wait ends with a look, which holds if nothing came");
+    T_EQ_INT(sock_pair(p), 0);
+    memset(&st, 0, sizeof st);
+    st.part = LOOP_T_OTHER; /* works 4 ms without a word */
+    loop_add(l, p[0], LOOP_READ, on_part, &st);
+    t = loop_now_us();
+    T_EQ_INT(loop_run_once(l, 5), 0);
+    was = loop_time_us(l);
+    T_ASSERT(was >= t + 4000 && was <= loop_now_us());
+    busy_us(300);
+    T_ASSERT(loop_time_us(l) == was);
+    sock_send(p[1], "x", 1);
+    t = loop_now_us();
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_ASSERT(loop_time_us(l) >= t + 4000);
+    sock_send(p[1], "x", 1);
+    (void)loop_look(l); /* in front of a wait that does not wait */
+    t = loop_now_us();
+    T_EQ_INT(loop_run_once(l, 0), 1);
+    T_ASSERT(loop_time_us(l) >= t + 4000);
+
+    T_CASE("loop time: all of it is still counted, once");
+    was = loop_now_us(); /* a little more than what is counted, and t a little less, however busy the machine is */
+    (void)loop_look(l);
+    loop_get_times(l, &a);
+    t = loop_now_us();
+    for (i = 0; i < 20; i++) {
+        (void)loop_look(l);
+        (void)loop_part(l, LOOP_T_FSD);
+        busy_us(200);
+        (void)loop_part(l, LOOP_T_OTHER);
+        (void)loop_time_us(l);
+        (void)loop_run_once(l, 1);
+        (void)loop_part(l, LOOP_T_WEB);
+        loop_part_none(l, LOOP_T_OTHER);
+        busy_us(100);
+    }
+    t = loop_now_us() - t;
+    (void)loop_look(l);
+    loop_get_times(l, &b);
+    was = loop_now_us() - was;
+    for (i = 0; i < LOOP_T_N; i++)
+        sum += b.us[i] - a.us[i];
+    T_ASSERT((long long)sum <= was && (long long)sum >= t);
+    T_ASSERT(b.us[LOOP_T_FSD] - a.us[LOOP_T_FSD] >= 4000);
     loop_remove(l, p[0]);
     sock_close(p[0]);
     sock_close(p[1]);
@@ -1075,11 +1562,14 @@ void suite_net(void)
     test_workers();
     test_workers_stop_in_flight();
     test_gate();
+    test_gate_runs();
     test_fjpool();
     test_sendpool();
     test_loop_lifetimes();
     test_loop_events();
     test_loop_times();
+    test_loop_wake();
+    test_loop_look();
     test_listen_addr();
     test_dual_stack();
     test_ip_same();

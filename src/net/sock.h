@@ -6,6 +6,7 @@
 #define OPENFSD_NET_SOCK_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -33,6 +34,9 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port);
  * is out of descriptors, the pending connection is accepted and dropped so
  * the listener does not stay readable forever. */
 sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len);
+/* For tests, which can only connect from this computer: changes the address that
+ * sock_accept tells. NULL: nothing does. */
+void sock_test_peers(void (*as)(char *peer_ip, size_t peer_ip_len));
 /* Key for per-address accounting: an IPv4 address as is, an IPv6 address
  * truncated to its /64 (one subscriber usually holds a whole /64). */
 void sock_ip_group(const char *ip, char *out, size_t out_len);
@@ -40,6 +44,13 @@ void sock_ip_group(const char *ip, char *out, size_t out_len);
  * All addresses of this computer to itself (127.x, ::1) are: a program that
  * connects to "localhost" may come from either. */
 int sock_ip_same(const char *a, const char *b);
+/* The bytes of an address given as text: 4 (IPv4, also when mapped into IPv6; 4
+ * bytes) or 6 (IPv6; 16 bytes); 0 if it is neither. */
+int sock_ip_bytes(const char *ip, unsigned char out[16]);
+/* The same as a number: 0 for IPv4, 1 for IPv6. -1 if ip is no address; then
+ * *net is 0. */
+int sock_ip_net(const char *ip, uint64_t *net);
+#define SOCK_NET_48(net) ((net) & ~(uint64_t)0xffff) /* of an IPv6 one: the /48 that it is in */
 /* Connect to 127.0.0.1:port (blocking). Used by tests and the Windows wakeup pair. */
 sock_t sock_connect_loopback(int port);
 

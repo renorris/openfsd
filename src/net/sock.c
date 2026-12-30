@@ -351,6 +351,10 @@ static void drop_one(sock_t listener)
 }
 #endif
 
+static void (*test_peers)(char *, size_t);
+
+void sock_test_peers(void (*as)(char *, size_t)) { test_peers = as; }
+
 sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
 {
     struct sockaddr_storage ss;
@@ -396,6 +400,8 @@ sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
             else
                 inet_ntop(AF_INET6, a, peer_ip, NTOPLEN(peer_ip_len));
         }
+        if (test_peers != NULL)
+            test_peers(peer_ip, peer_ip_len);
     }
     return c;
 }
@@ -408,6 +414,37 @@ int sock_ip_same(const char *a, const char *b)
     if (strcmp(a, b) == 0 || (to_itself(a) && to_itself(b)))
         return 1;
     return inet_pton(AF_INET6, a, x) == 1 && inet_pton(AF_INET6, b, y) == 1 && memcmp(x, y, sizeof x) == 0;
+}
+
+int sock_ip_bytes(const char *ip, unsigned char out[16])
+{
+    static const unsigned char mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    if (strchr(ip, ':') == NULL)
+        return inet_pton(AF_INET, ip, out) == 1 ? 4 : 0;
+    if (inet_pton(AF_INET6, ip, out) != 1)
+        return 0;
+    if (memcmp(out, mapped, sizeof mapped) != 0)
+        return 6;
+    memmove(out, out + 12, 4);
+    return 4;
+}
+
+int sock_ip_net(const char *ip, uint64_t *net)
+{
+    unsigned char a[16];
+    int i, family = sock_ip_bytes(ip, a);
+    *net = 0;
+    if (family == 0)
+        return -1;
+    if (family == 6) {
+        for (i = 0; i < 8; i++)
+            *net = *net << 8 | a[i];
+        return 1;
+    }
+    *net = 0xffff; /* no network of IPv6 is 0:ffff:: */
+    for (i = 0; i < 4; i++)
+        *net = *net << 8 | a[i];
+    return 0;
 }
 
 void sock_ip_group(const char *ip, char *out, size_t out_len)

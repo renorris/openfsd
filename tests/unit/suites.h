@@ -15,6 +15,7 @@
     X(noise)        \
     X(keys)         \
     X(net)          \
+    X(ipbudget)     \
     X(clock)        \
     X(threads)      \
     X(http)         \
@@ -29,6 +30,7 @@
     X(airports)         \
     X(metar)        \
     X(migrate)      \
+    X(pwguard)      \
     X(store)        \
     X(web)          \
     X(ops)          \
