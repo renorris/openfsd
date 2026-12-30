@@ -531,7 +531,8 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 77 | `atc_squawk` | vu | The squawk code that a controller entered for it last, digits as a decimal number; 0: none. |
 | 78 | `atc_temp_ft` | vu | The temporary altitude that a controller entered for it last, feet; 0: none. |
 | 79 | `atc_cruise_ft` | vu | The final altitude that a controller entered for it last, feet; 0: none. |
-| 80 | `at` | str TEXT, 0..7 bytes | The ICAO code of the airport it belongs to. Left out while that is the primary one, the `icao` of `SESSION`. |
+| 80 | `at` | str TEXT, 0..7 bytes | The ICAO code of the airport it belongs to. Empty, or left out at the end of the record, while that is the primary one, the `icao` of `SESSION`. |
+| 81 | `tod_nm10` | svu | While it cruises along its flight plan: how far it is to its top of descent, where it has to begin its descent or does so by itself, tenths of a nautical mile along the plan. Below 0: it is past that point and waits to be told to descend. Left out or 0: there is none, or an older server. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 

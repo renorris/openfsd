@@ -645,6 +645,8 @@ void sbn_chart_of(const v2_sbx_leg *l, int trans_ft, sbn_chart *o)
 
 /* The best way to share out the pieces: the sum of all distances is the least, and nobody goes back. A leg that is farther from
  * the line than `off` is left out, for that price. */
+#define CORNER 3.0 /* times as far from the line as another fix may be */
+
 void sbn_ends(const sbv_xy *line, size_t n, const sbv_xy *fix, size_t nfix, double off, double *end)
 {
     unsigned short from[LEGS_MOST][PIECES_MOST]; /* which piece the leg before had, for the best way that ends here */
@@ -689,6 +691,25 @@ void sbn_ends(const sbv_xy *line, size_t n, const sbv_xy *fix, size_t nfix, doub
         if (end[i] >= 0.0 && end[i] < t)
             end[i] = t;
         t = end[i] >= 0.0 ? end[i] : t;
+    }
+    /* A sharp turn at a high speed cuts the corner by more than that. Where the line goes on to a later leg it has passed this one all the
+     * same: nearest to it, between the two beside it. */
+    for (i = 0, t = 0.0; i < nfix; i++) {
+        double to = -1.0, d, k, near_by = CORNER * off, a = t;
+        if (end[i] >= 0.0) {
+            t = end[i];
+            continue;
+        }
+        for (j = i + 1u; j < nfix && to < 0.0; j++)
+            to = end[j];
+        for (j = (size_t)a; to >= 0.0 && (double)j < to && j + 1u < n; j++) {
+            d = sbv_dist(fix[i], line[j], line[j + 1u], &k);
+            k = fmin(fmax((double)j + k, a), to);
+            if (d < near_by) {
+                near_by = d;
+                end[i] = t = k;
+            }
+        }
     }
 }
 
@@ -828,6 +849,25 @@ static double feet_of(const sbv_xy *a, size_t n, double from, double to)
     }
     q = sbn_on(a, n, to);
     return sum + hypot(q.x - p.x, q.y - p.y);
+}
+
+double sbn_top(const v2_sbx_aircraft *a, const v2_sbx_fms *f, const sbv_xy *line, size_t n, const double *end, double from)
+{
+    double left = a->tod_nm10, all = a->next_nm10, to; /* tenths of a mile: of that leg, and of what is to come of it */
+    size_t i = a->fms_leg >= 0 ? (size_t)a->fms_leg : f->nleg;
+    if (a->tod_nm10 <= 0 || a->next_nm10 < 0 || n < 2u)
+        return -1.0;
+    /* by its share of the leg that it is on: far from the airport the map's miles are a little longer or shorter */
+    for (; i < f->nleg && end[i] >= 0.0; i++) {
+        to = end[i];
+        if (left <= all && to > from)
+            return sbn_ahead(line, n, from, feet_of(line, n, from, to) * left / fmax(all, 1.0));
+        left -= all;
+        from = fmax(from, to);
+        if (i + 1u < f->nleg)
+            all = f->leg[i + 1u].flags & V2_SBX_L_HOLD ? 0.0 : f->leg[i + 1u].nm10;
+    }
+    return -1.0;
 }
 
 size_t sbn_same(const sbv_xy *a, size_t na, const sbv_xy *b, size_t nb, double off, sbn_span *out, size_t cap)

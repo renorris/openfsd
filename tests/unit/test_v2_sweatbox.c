@@ -329,6 +329,32 @@ static void test_one_airport(void)
     T_EQ_STR(rec_of("aircraft-elsewhere").u.ac.at, "XXDB");
 }
 
+/* The top of descent came later still, behind the airport: that is written then, though it is the primary one. */
+static void test_top_of_descent(void)
+{
+    slice g = gold_of("aircraft-cruise");
+    v2_sbx_record r = rec_of("aircraft-cruise");
+    size_t at = 0;
+    buf b;
+    T_CASE("sweatbox records: the top of descent of an aircraft");
+    T_EQ_INT(r.u.ac.tod_nm10, 137);
+    T_EQ_STR(r.u.ac.at, "");
+    T_EQ_INT(r.u.ac.waits, V2_SBX_WAITS_YOU);
+    T_ASSERT(memcmp(g.p + g.n - 3u, "\x00\x92\x02", 3) == 0); /* no airport; 137, zigzag */
+    T_EQ_INT(rec_of("aircraft-cruise-past").u.ac.tod_nm10, -22);
+    T_EQ_STR(rec_of("aircraft-cruise-past").u.ac.at, "XXDB");
+    T_EQ_INT(rec_of("aircraft-arrival").u.ac.tod_nm10, 0); /* an older server, or it has none */
+    T_EQ_INT(rec_of("aircraft-elsewhere").u.ac.tod_nm10, 0);
+    /* without it the record ends where it did */
+    r.u.ac.tod_nm10 = 0;
+    buf_init(&b, 4096);
+    T_EQ_INT(v2_sbx_put(&b, &r), 0);
+    T_EQ_INT(b.len, g.n - 3u);
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_ASSERT(r.u.ac.tod_nm10 == 0 && r.u.ac.at[0] == '\0');
+    buf_free(&b);
+}
+
 /* The motion of an aircraft: the fields of a FULL state, out of the record and in again. */
 static void test_motion(void)
 {
@@ -1854,6 +1880,7 @@ void suite_v2_sweatbox(void)
     gold_load();
     test_golden();
     test_one_airport();
+    test_top_of_descent();
     test_motion();
     test_lenient();
     test_names();

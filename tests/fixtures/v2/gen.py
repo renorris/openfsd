@@ -629,8 +629,8 @@ FLAG = "u8"
 
 
 class Record:
-    """lone_end: the last field is left out of a record when it says nothing (0, empty)."""
-    def __init__(self, num, name, purpose, fields, lone_end=False):
+    """lone_end: so many fields at the end of a record are left out, from the last one on, while they say nothing (0, empty)."""
+    def __init__(self, num, name, purpose, fields, lone_end=0):
         self.num, self.name, self.purpose, self.fields, self.lone_end = num, name, purpose, fields, lone_end
 
 
@@ -660,7 +660,7 @@ SBX_RECORDS = [
         S("max_aircraft", "vu", "Aircraft in one session."),
         S("max_navdata", "vu", "Bytes that a file with navigation data may have; 0: this server knows no such files."),
         S("max_airports", "vu", "Airports that one session may have. Only to a client that sent `watch` with `airports`; to others it is left out. Left out or 0: `AIRPORT` records do not come, the session has one airport, and `SESSION` tells of it."),
-    ], lone_end=True),
+    ], lone_end=1),
     Record(2, "SESSION", "One of the training sessions running: new, or changed.", [
         S("id", "vu", "Its number, 1.."),
         S("name", T(0, 32), "Its name."),
@@ -695,11 +695,11 @@ SBX_RECORDS = [
         S("report_min", "svu", "Minutes since the airport's weather report was made; -1: there is none."),
         sbx_winds("The wind above its airport, from low to high: at the standard altitudes and at those set by hand. Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows."),
         S("airports", T(0, 127), "The ICAO codes of the airports that are worked, the primary one first, a blank between. Left out while that is `icao` alone."),
-    ], lone_end=True),
+    ], lone_end=1),
     Record(3, "CURRENT", "The session this operator is in now.", [
         S("id", "vu", "Its number, 0: none."),
         S("at", T(0, 7), "The airport of the session where this operator works, by its ICAO code: commands that name none are about that one. Only to a client that sent `watch` with `airports`, and again when it changes. Left out or empty: the primary one."),
-    ], lone_end=True),
+    ], lone_end=1),
     Record(4, "SESSION_GONE", "A session was closed.", [
         S("id", "vu", "Its number."),
     ]),
@@ -783,8 +783,9 @@ SBX_RECORDS = [
         S("atc_squawk", "vu", "The squawk code that a controller entered for it last, digits as a decimal number; 0: none."),
         S("atc_temp_ft", "vu", "The temporary altitude that a controller entered for it last, feet; 0: none."),
         S("atc_cruise_ft", "vu", "The final altitude that a controller entered for it last, feet; 0: none."),
-        S("at", T(0, 7), "The ICAO code of the airport it belongs to. Left out while that is the primary one, the `icao` of `SESSION`."),
-    ], lone_end=True),
+        S("at", T(0, 7), "The ICAO code of the airport it belongs to. Empty, or left out at the end of the record, while that is the primary one, the `icao` of `SESSION`."),
+        S("tod_nm10", "svu", "While it cruises along its flight plan: how far it is to its top of descent, where it has to begin its descent or does so by itself, tenths of a nautical mile along the plan. Below 0: it is past that point and waits to be told to descend. Left out or 0: there is none, or an older server."),
+    ], lone_end=2),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
     ]),
@@ -919,8 +920,11 @@ def sbx_record(record, values, last=None):
     fields = r.fields
     if last is not None:
         fields = fields[:[f.name for f in fields].index(last) + 1]
-    elif r.lone_end and not values.get(fields[-1].name):
-        fields = fields[:-1]
+    else:
+        for _ in range(r.lone_end):
+            if values.get(fields[-1].name):
+                break
+            fields = fields[:-1]
     body = encode_fields(fields, values)
     return bytes([r.num]) + varint(len(body)) + body
 
@@ -1439,6 +1443,12 @@ def build_sweatbox_fixtures():
            **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1, sid_top=0, sid_top_by=0, ias_kt=253, **no_clr)
     sbx_fx("aircraft-arrival", "On an arrival with made-up names, cleared for the approach.", "AIRCRAFT", arrival)
     sbx_fx("aircraft-elsewhere", "The same when that airport is not the primary one of the session.", "AIRCRAFT", dict(arrival, at="XXDB"))
+    sbx_fx("aircraft-cruise", "It cruises, and is near its top of descent: it waits to be told to descend.", "AIRCRAFT", dict(
+           arrival, alt_ft=24000, vs_fpm=0, status="Top of descent in 14 NM", todo="Maintain 24000 ft", want_alt=24000, vnav=0, app_cleared=0,
+           exit="", exit_side=0, contact="", waits=2, waits_s=714, at="", tod_nm10=137))
+    sbx_fx("aircraft-cruise-past", "The same past that point, at an airport that is not the primary one.", "AIRCRAFT", dict(
+           arrival, alt_ft=24000, vs_fpm=0, status="Past its top of descent", todo="Maintain 24000 ft", want_alt=24000, vnav=0, app_cleared=0,
+           exit="", exit_side=0, contact="", waits=2, waits_s=714, at="XXDB", tod_nm10=-22))
     sbx_fx("aircraft-departure", "It climbs on a departure with a made-up name, to the top altitude that was set for that.", "AIRCRAFT", dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
            dep="XXDB", arr="EGLL", cruise_ft=24000, route="ALPHO1X ALPHO", remarks="", squawk=2141, xpdr=1,

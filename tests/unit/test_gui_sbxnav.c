@@ -712,6 +712,16 @@ static void test_course(void)
     T_ASSERT(fabs(end[3] - 4.0) < 1e-6 || end[3] >= 4.0);  /* before the hold, */
     T_ASSERT(end[4] < 0.0);                                /* nowhere near the line, */
     T_ASSERT(end[5] >= end[3]);                            /* and never backwards */
+    { /* a corner that is cut by more than that: passed where the line is nearest, as it goes on to the next one; else not */
+        static const sbv_xy cut_line[] = {{0, 0}, {2000, 0}, {2400, 400}, {2400, 3000}}, on_it[] = {{3000, 0}, {2400, 2500}}, off_it[] = {{2400, 2500}, {3000, 3400}};
+        double e[2];
+        sbn_ends(cut_line, 4, on_it, 2, 200.0, e);
+        T_ASSERT(e[0] < 0.0 && e[1] > 2.0); /* 707 of them: too far */
+        sbn_ends(cut_line, 4, on_it, 2, 300.0, e);
+        T_ASSERT(e[0] > 1.0 && e[0] < 2.2 && e[1] > 2.0);
+        sbn_ends(cut_line, 4, off_it, 2, 300.0, e);
+        T_ASSERT(e[0] > 2.0 && e[1] < 0.0); /* nothing comes after it */
+    }
     { /* a hold: over its fix, round, and over it again; then on. And a way that does not come back */
         static const sbv_xy round[] = {{0, 0}, {5000, 0}, {5000, 2000}, {1000, 2000}, {1000, 0}, {5000, 0}, {9000, 0}};
         static const sbv_xy at = {5000, 0}, passed = {9000, 0};
@@ -733,6 +743,35 @@ static void test_course(void)
     p = sbn_on(line, n, sbn_ahead(line, n, 0.0, 450.0));
     T_ASSERT(fabs(p.x - 450.0) < 1e-6 && fabs(p.y) < 1e-6);
     T_ASSERT(sbn_ahead(line, n, 0.5, 1e9) == (double)(n - 1u));
+    { /* the top of descent, on the way to the first leg's end or behind it: 60, 90 and 100 tenths of a mile a leg */
+        static v2_sbx_fms f;
+        v2_sbx_aircraft a;
+        static const sbv_xy path[] = {{0, 0}, {6000, 0}, {15000, 0}, {25000, 0}};
+        const double to[] = {1.0, 2.0, 3.0}, gone[] = {1.0, -1.0, -1.0};
+        memset(&f, 0, sizeof f);
+        memset(&a, 0, sizeof a);
+        f.nleg = 3;
+        f.leg[1].nm10 = 90;
+        f.leg[2].nm10 = 100;
+        a.next_nm10 = 60;
+        a.tod_nm10 = 30;
+        T_ASSERT(fabs(sbn_on(path, 4, sbn_top(&a, &f, path, 4, to, 0.0)).x - 3000.0) < 1e-6);
+        a.tod_nm10 = 105;
+        T_ASSERT(fabs(sbn_on(path, 4, sbn_top(&a, &f, path, 4, to, 0.0)).x - 10500.0) < 1e-6);
+        T_ASSERT(sbn_top(&a, &f, path, 4, gone, 0.0) < 0.0); /* the line does not lead there */
+        a.next_nm10 = 30; /* half way to the first */
+        a.tod_nm10 = 75;
+        T_ASSERT(fabs(sbn_on(path, 4, sbn_top(&a, &f, path, 4, to, 0.5)).x - 10500.0) < 1e-6);
+        a.tod_nm10 = 900; /* behind the end of its plan */
+        T_ASSERT(sbn_top(&a, &f, path, 4, to, 0.5) < 0.0);
+        a.tod_nm10 = -5; /* past it */
+        T_ASSERT(sbn_top(&a, &f, path, 4, to, 0.5) < 0.0);
+        a.tod_nm10 = 0;
+        T_ASSERT(sbn_top(&a, &f, path, 4, to, 0.5) < 0.0);
+        a.tod_nm10 = 30;
+        a.fms_leg = -1;
+        T_ASSERT(sbn_top(&a, &f, path, 4, to, 0.5) < 0.0);
+    }
     /* another way that comes to the same line: from where on it is that */
     k = sbn_same(other, m, line, n, 5.0, span, 4);
     T_EQ_INT((int)k, 1);

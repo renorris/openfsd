@@ -169,6 +169,8 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     uint32_t atc_squawk;         /* digits as a decimal number */
     uint32_t atc_temp_ft, atc_cruise_ft; /* temporary and final altitude */
     char at[8];                  /* the ICAO of the airport it belongs to. "": the primary one, v2_sbx_session.icao (or an older server) */
+    int32_t tod_nm10;            /* while it cruises along its plan: tenths of a mile to its top of descent, where it has to begin to go
+                                  * down, or does so by itself. < 0: it is past it and waits to be told. 0: none, or an older server */
 } v2_sbx_aircraft;
 
 enum { V2_SBX_CLR_OLD = 0,       /* an older server, which has no IFR clearances */

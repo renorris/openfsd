@@ -465,7 +465,8 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
 - **`efc TIME|off`** (*new*): leave the hold by itself, in so many minutes, or at a time in UTC (`1435z`). Example: `efc 10`.
 - **`fix FIX`** (*new*): what a fix is, and its bearing and distance from the aircraft or the airport. When the navigation data
   is another account's and not shared, only for [what the flight plans have](sweatbox.md#navigation-data). Example: `fix dub`.
-- **`where`** (*new*): where the aircraft is, by miles and radial from the nearest navigation aid, and its next fix. This one
+- **`where`** (*new*): where the aircraft is, by miles and radial from the nearest navigation aid, its next fix, and how far it is to its
+  [top of descent](sweatbox.md#top-of-descent). This one
   works without navigation data as well. With another account's that is not shared, it goes by the points of the flight plans.
   Example: `where`.
 - **`at FIX|ALTITUDE|MILESnm|TIME COMMAND`** (*new*): give a command later. `at dub fh 120` when it passes DUB, `at 5000 spd 210`

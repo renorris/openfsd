@@ -61,6 +61,10 @@ enum { SBX_WAITS_NO = 0,
        SBX_WAITS_YOU,        /* nothing happens until the instructor gives an instruction */
        SBX_WAITS_HELD        /* it stands because it was told to hold position */ };
 
+enum { SBX_TOD_NONE = 0,     /* it does not cruise, or nothing leads it down */
+       SBX_TOD_ITSELF,       /* it goes down there by itself */
+       SBX_TOD_TOLD          /* only when it is told to */ };
+
 enum { SBX_CLR_NEEDS_NONE = 0, /* it flies VFR, or in the circuit, or has landed, or took off without one */
        SBX_CLR_WAITS,        /* it is going to leave by instruments, and has no clearance yet */
        SBX_CLR_GIVEN };
@@ -123,6 +127,10 @@ typedef struct {
     int missed;              /* 1: it flies the missed approach of its plan */
     double sid_top;          /* with a departure that it has not flown yet: feet, where its climb on it ends; 0: none */
     int sid_top_by;          /* and why there: FTOP_* (fms.h) */
+    /* the top of descent, while it cruises along its plan (fmsvert.c): */
+    int tod;                 /* SBX_TOD_* */
+    double tod_nm;           /* so many miles ahead along the plan; < 0: it is past it, and still waits for its descent */
+    int tod_due;             /* 1: near or past it, and nobody has told it to go down */
     /* where it leaves the runway after the landing, as it was told, until it has left it: */
     char exit[SBX_NAME_MAX + 1]; /* along that taxiway, "": it was told none */
     int exit_side;           /* to that side: -1 left, 1 right; 0: it was told none */

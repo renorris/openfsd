@@ -185,6 +185,22 @@ Each pilot has habits of their own, and nobody is faster than a limit for that.
 `back 60` is worth knowing: it takes the whole session a minute back (15 at most) and pauses, so that a student can try
 again.
 
+### Top of descent
+
+For an aircraft that cruises along its flight plan, openfsd works out where it has to begin its descent: its **top of descent**, T/D. It counts back
+from the altitudes of the arrival and the approach, or from what is usual so far from the airport, with the descent rate of the type and the wind that
+the aircraft feels.
+
+- **On the map** it is a ring with *T/D* on the line of the selected aircraft. In the list of its flight plan it is a row, with the miles and
+  minutes to it. `where` tells them too.
+- **Two minutes before it**, an aircraft that has not been told to descend waits for you: it turns amber, moves to *Waiting for you*, and its pilot
+  says so. It stays there until you give it a descent: `dvia`, or an altitude such as `cm 11000`.
+- **It does not go down by itself.** Without an instruction it flies on at its altitude, and the list says that it is past its top of descent.
+- **Some never ask**, because they do go down by themselves: aircraft that fly as filed, that were told `dvia` or `pd`, or that fly to an airport
+  where nobody works. Their ring shows where they will begin.
+
+There is none on a heading, in a hold, for VFR flights, or when an aircraft levels off low on its way down.
+
 ## Sessions
 
 A session is aircraft at one or more airports, and one or more instructors, called operators. Several sessions run at the same time,

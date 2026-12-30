@@ -1201,6 +1201,13 @@ static void status_line(sbx_sim *s, const ac *c, wording *t)
     text_lang l = t->lang;
     const char *rw = c->pub.runway;
     sbx_status st = c->pub.st;
+    if (c->pub.tod_due) { /* why it waits */
+        if (c->pub.tod_nm >= 0.5)
+            put(t, TL(l, sweatbox_status_top_of_descent), (int)floor(c->pub.tod_nm + 0.5));
+        else
+            put_text(t, TL(l, sweatbox_status_past_top_of_descent));
+        return;
+    }
     if (c->nav == NAV_FMS && c->plan != NULL && !c->pub.on_ground) {
         along_plan(s, t, c);
         maneuver(t, c);
@@ -1613,6 +1620,7 @@ void ac_refresh(sbx_sim *s, ac *c)
     c->pub.want_kt = c->pub.on_ground && c->taxi_kt > 0 ? c->taxi_kt : c->hold_kt > 0.0 ? c->hold_kt : -1.0;
     fms_publish(c);
     c->pub.sid_top = fmax(fms_climbs_to(s, c, &c->pub.sid_top_by), 0.0);
+    fms_top_of_descent(s, c);
     c->pub.todo_told = !c->pub.on_ground && c->nav != NAV_LEG && c->nav != NAV_PATH && c->nav != NAV_SPOT;
     c->pub.cleared_land = obey_cleared_to_land(s, c);
     if (!c->pub.cleared_land)

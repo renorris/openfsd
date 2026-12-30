@@ -42,6 +42,7 @@ static sbx_sim *sky(void)
     sbx_sim *s = fly_world();
     fms_holding h;
     uint32_t id;
+    size_t i;
     ac *c;
     memset(&h, 0, sizeof h);
     c = lined_up(s, "A320", "28L");
@@ -76,6 +77,9 @@ static sbx_sim *sky(void)
     c = fly_ac(s, "A320", off(s, "XDB", 180, 30), 35000, 0, 430);
     DOES(fms_direct(s, c, "XDB", 40, &a));
     DOES(fms_mach(s, c, 0.76, &a));
+    for (i = 0; i < s->st.n; i++) /* as after every command */
+        ac_refresh(s, &s->st.a[i]);
+    sim_waits(s);
     return s;
 }
 

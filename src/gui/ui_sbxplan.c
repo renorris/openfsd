@@ -621,7 +621,7 @@ static float legs(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x
     size_t i, flown = 0, last = 0, ahead = sbn_over(f); /* what is behind that is left out */
     unsigned sec = 0;
     int ends, gap = 0, known = 1, off = sbn_off(a, f, t->icao), cleared = a->app_cleared || sbn_lands(a, f, t->icao);
-    double nm = 0.0;
+    double nm = 0.0, top = a->tod_nm10 > 0 ? a->tod_nm10 / 10.0 : 1e9;
     if (n->leg_fms != f->fms) { /* another plan: what was open is not the same leg any more */
         n->leg_fms = f->fms;
         n->leg_open = 0;
@@ -683,6 +683,17 @@ static float legs(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x
             nm = a->next_nm10 / 10.0;
         else if (!done && !(l->flags & V2_SBX_L_HOLD))
             nm += l->nm10 / 10.0;
+        if (!done && known && top <= nm) { /* before that point it leaves its cruising altitude */
+            const struct nk_color c = sca_wants_down(a) ? GW_WARN : NAV_GIVEN;
+            line_down(t, x + LINE_X, from, y + LEG_H / 2.0f, how);
+            from = y + LEG_H / 2.0f;
+            nk_fill_circle(cv, nk_rect(x + LINE_X - 4.0f, from - 4.0f, 8.0f, 8.0f), GW_PANEL);
+            nk_stroke_circle(cv, nk_rect(x + LINE_X - 4.0f, from - 4.0f, 8.0f, 8.0f), 1.8f, c);
+            ctl_text(t, x + NAME_X, y + 4.0f, LIMIT_X - NAME_X - 2.0f, T(gui_sweatbox_navigation_top_of_descent), q->mono, c);
+            miles_to(t, a, top, x, y + 5.0f, w, GW_DIM);
+            y += LEG_H;
+            top = 1e9;
+        }
         if (sec != SEC_MISSED || !n->missed_shut || active) {
             r = nk_rect(x + NAME_X - 6.0f, y, w - NAME_X + 11.0f, LEG_H);
             lit = named && (n->on[0] != '\0' ? strcmp(n->on, l->name) == 0 : over(t, r));

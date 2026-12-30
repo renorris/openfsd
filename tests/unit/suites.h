@@ -132,6 +132,7 @@
     X(sbx_waits)         \
     X(sbx_holds)         \
     X(sbx_top)           \
+    X(sbx_descent)       \
     X(sbx_fields)        \
     X(sbx_several)       \
     X(sbx_clearance)     \

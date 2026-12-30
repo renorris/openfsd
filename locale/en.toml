@@ -5100,6 +5100,12 @@ leaving = "Leaving {runway}"
 # Along its flight plan. {fix}: the fix it flies to, or where the leg ends: DUB, (3000) for an altitude
 # max 40
 to_fix = "To {fix}"
+# It cruises, and so many nautical miles ahead it has to begin its descent. It waits for that instruction.
+# max 40
+top_of_descent = "Top of descent in {miles:d} NM"
+# It has flown past that point, and was not told to descend.
+# max 40
+past_top_of_descent = "Past its top of descent"
 # Straight there, not along the lines of the plan
 # max 40
 direct_to = "Direct to {fix}"
@@ -5894,6 +5900,8 @@ over = "It is over {fix}, at {feet:.0f} ft."
 position = "It is {miles:.1f} NM from {fix} on radial {radial:03d}, at {feet:.0f} ft."
 position_airport = "It is {miles:.1f} NM from the airport on bearing {bearing:03.0f}, at {feet:.0f} ft."
 next = "Next: {fix} in {miles:.1f} NM, {minutes:.1f} minutes."
+# Where it has to leave its cruising altitude.
+top_of_descent = "Top of descent in {miles:.1f} NM, {minutes:.1f} minutes."
 
 # Commands that wait, as the answer to at and in the list of info. {command}: fh 120
 when_fix = "At {fix}: {command}"
@@ -5947,6 +5955,8 @@ sid_instead = "The departure {departure} is not for runway {runway}. Flying {ins
 cannot_cross = "Cannot cross {fix} at {feet:d} ft."
 # It has reached the end of its arrival and waits there, in a hold.
 no_approach = "Holding at {fix}: no approach clearance."
+# It cruises, and comes near the point where it has to begin its descent. Nobody has told it to descend.
+top_of_descent = "Approaching the top of descent: no descent clearance."
 # It waited for headings at the end of its departure, and nobody gave any. It flies along its flight plan again, first to {fix}.
 on_course = "No vectors received. On course, joins at {fix}."
 
@@ -8556,6 +8566,8 @@ s_turns_right = "S-turns, right first"
 
 # Altitudes. `when_ready`: the pilot begins to descend when it suits them.
 altitude = "Climb or descend to"
+# The same command for an aircraft that is near its top of descent.
+descend = "Descend to"
 level = "Stop here"
 expedite = "Expedite"
 rate = "Climb or descend at"
@@ -9320,6 +9332,10 @@ drag_to = "Direct to {fix}"
 
 # At a point where the aircraft will fly a holding pattern.
 hold = "hold"
+
+# On the line of a flight, and in the list of its points: the top of descent, where the aircraft has to leave its cruising altitude.
+# As charts and flight computers write it, about 5 characters.
+top_of_descent = "T/D"
 
 # Buttons for one fix. About 14 characters fit. The program puts "…" behind those that need more typed: "cross": at an
 # altitude; "intercept": a course to or from the fix; "then heading": the heading to fly after the fix.

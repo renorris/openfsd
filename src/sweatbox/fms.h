@@ -186,6 +186,7 @@ void fms_told_altitude(ac *c, double alt);
 /* It was told to climb via its SID to that altitude, which is above where the path of the SID ends: that end is the SID's top altitude,
  * for which it has another one now, and no restriction. */
 void fms_over_top(sbx_sim *s, ac *c, double alt);
+void fms_top_of_descent(const sbx_sim *s, ac *c);                     /* pub.tod: where it leaves its cruising altitude, or has to */
 int fms_on_glide(sbx_sim *s, const ac *c);                             /* on the way down the last part of its approach */
 void fms_told_and_cross(sbx_sim *s, ac *c, double alt);                /* the same, but what `cfix` said about fixes on the way counts */
 
@@ -313,6 +314,9 @@ void fdest_complete(sbx_sim *s, const ac *c, fdraft *d, fms_answer *a); /* to wh
 int fms_there(sbx_sim *s, ac *c, int ended);               /* it has landed where nobody works and leaves the session: 1. ended: its plan has */
 void fms_adrift(sbx_sim *s, ac *c);                        /* nobody leads it, and it is far away: it leaves too */
 void fms_down_in_time(sbx_sim *s, ac *c);                  /* by itself, when that is its own business */
+/* Where its descent is to end, along the legs before `end`: as high as it is usual so far from the airport, but within what is published.
+ * away: nobody controls it there. */
+double fms_down_to(const sbx_sim *s, const ac *c, size_t end, int away);
 void fms_no_vectors(sbx_sim *s, ac *c);                    /* every step on a leg that the instructor ends */
 int fms_end_hold(const sbx_sim *s, const ac *c, size_t done, fleg *out); /* behind leg `done` it waits in a hold for its approach: 1, that one */
 

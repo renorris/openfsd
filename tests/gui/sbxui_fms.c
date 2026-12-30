@@ -17,6 +17,7 @@
 #include "desk.h"
 #include "gui/input.h"
 #include "gui/platform.h"
+#include "gui/sbxact.h"
 #include "gui/ui_sbxctl.h"
 #include "gui/ui_sbxnav.h"
 #include "sbxui.h"
@@ -836,6 +837,65 @@ static void around(void)
     bn_close();
 }
 
+/* It cruises towards its top of descent: that is a ring on its line and a row in the list, and turns amber when it asks to go down. The
+ * button for that is the first one, and what is told takes it off the list of those who wait. */
+static void descends(void)
+{
+    const v2_sbx_aircraft *a;
+    ctl_nav *n;
+    sbv_xy was;
+    int k;
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    n = tab()->nav;
+    add("add i l j KUGAN 36000 B738");
+    pick(desk_ac[0].callsign);
+    say("star lumi2r.lumix 28l");
+    say("dct lumix");
+    say("skip 60");
+    bn_wait(1.0);
+    away();
+    a = sbxc_aircraft(sbw_box(bn_w), tab()->sel);
+    CHECK(a != NULL && a->tod_nm10 > 150 && a->waits == V2_SBX_WAITS_NO);
+    CHECK(n->now.end[a->fms_leg] >= 0.0); /* the turn at LUMIX is sharp, and cuts the corner by miles */
+    CHECK(!bn_sees(T(gui_sweatbox_action_descend)));
+    sbc_look(tab()->c, fix("LUMIX"), 150.0);
+    bn_wait(0.5);
+    CHECK(n->top_fms != 0 && bn_count(T(gui_sweatbox_navigation_top_of_descent)) == 2); /* on the map, and in the list */
+    clean("descent-ahead");
+    /* it stays where it is while the aircraft comes nearer */
+    was = n->top_at;
+    for (k = 0; k < 4; k++) {
+        say("skip 8");
+        bn_wait(0.5);
+        CHECK(n->top_fms != 0 && hypot(n->top_at.x - was.x, n->top_at.y - was.y) < 0.6 * SBV_FT_PER_NM);
+    }
+    for (k = 0; k < 20 && (a = sbxc_aircraft(sbw_box(bn_w), tab()->sel)) != NULL && a->waits != V2_SBX_WAITS_YOU; k++)
+        say("skip 8");
+    bn_wait(1.0);
+    away();
+    a = sbxc_aircraft(sbw_box(bn_w), tab()->sel);
+    CHECK(a != NULL && a->waits == V2_SBX_WAITS_YOU && a->tod_nm10 > 0);
+    CHECK(bn_says(a->status) && bn_sees(T(gui_sweatbox_action_descend)));
+    clean("descent-due");
+    /* past it, it has no place ahead any more, and still waits */
+    say("skip 150");
+    bn_wait(1.0);
+    away();
+    a = sbxc_aircraft(sbw_box(bn_w), tab()->sel);
+    CHECK(a != NULL && a->waits == V2_SBX_WAITS_YOU && a->tod_nm10 < 0 && n->top_fms == 0);
+    CHECK(bn_count(T(gui_sweatbox_navigation_top_of_descent)) == 0);
+    clean("descent-past");
+    say("dvia");
+    bn_wait(1.0);
+    a = sbxc_aircraft(sbw_box(bn_w), tab()->sel);
+    CHECK(a != NULL && a->waits == V2_SBX_WAITS_NO && a->tod_nm10 == 0 && !sca_wants_down(a));
+    bn_close();
+}
+
 /* On final it lands by itself: that is its plan too, and nothing asks to bring it back. Others near it keep their names. A hold is
  * a line of its own, round once, to the side that was said; and the first leg says how far it is. */
 static void finals(void)
@@ -1500,6 +1560,7 @@ static void all_of_it(void)
     departure();
     around();
     finals();
+    descends();
     unmeant();
     gliding();
     sizes();

@@ -105,7 +105,8 @@ void sbn_chart_of(const v2_sbx_leg *l, int trans_ft, sbn_chart *out);
 int sbn_trans_ft(const sbx_nav *n, const char *apt); /* an airport's transition altitude; 18000 where nothing says it */
 
 /* Where each leg of a plan ends on the line that is flown: the number of the piece of the line, and how far along that. < 0: the
- * line does not lead there. The legs come in their order along it. off: feet from the line that are too many. */
+ * line does not lead there. The legs come in their order along it. off: feet from the line that are too many; three times that at a corner
+ * that is cut, where the line goes on to a later leg. */
 void sbn_ends(const sbv_xy *line, size_t n, const sbv_xy *fix, size_t nfix, double off, double *end);
 /* A hold ends where the line comes to its fix for the last time, before the leg behind it ends at `to`. It is over the fix at
  * `from`, and does not come back: from. */
@@ -127,6 +128,9 @@ int sbn_hold(const v2_sbx_fms *f, int around, const char *fix, int *first);
 /* The part of a line between two such places: at most cap points. */
 size_t sbn_cut(const sbv_xy *line, size_t n, double from, double to, sbv_xy *out, size_t cap);
 double sbn_ahead(const sbv_xy *line, size_t n, double from, double feet); /* the place so much farther along it */
+/* The top of descent of an aircraft on the line that it flies. end: where each leg of its plan ends on that (sbn_ends), from: where it
+ * is itself. < 0: it has none ahead, or the line does not lead there. */
+double sbn_top(const v2_sbx_aircraft *a, const v2_sbx_fms *f, const sbv_xy *line, size_t n, const double *end, double from);
 /* The stretches of line a where line b goes too, the same way and not farther than `off` from it: places on a, in their order; at
  * most cap of them. Short ones are left out: two lines that only cross have none. */
 typedef struct {

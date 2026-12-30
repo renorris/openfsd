@@ -1586,6 +1586,8 @@ static const pick
     PARKED_HELO[] = {{I_LIFT, FIRST, NULL}, {I_LIFT_HDG, 0, NULL}, {I_TAXI, 0, L(air_taxi)}, {-1, 0, NULL}},
     PUSHED[] = {{I_TAXI, FIRST, L(then_taxi)}, {I_HOLD, 0, NULL}, {-1, 0, NULL}},
     STANDS[] = {{I_TAXI, FIRST, NULL}, {I_PUSH, 0, NULL}, {-1, 0, NULL}},
+    DESCENDS[] = {{I_DVIA, FIRST | IF_OFF, NULL}, {I_ALT, FIRST | IF_FIRST, L(descend)}, {I_ALT, 0, L(descend)}, {I_DIRECT, 0, NULL}, {I_XHOLD, IF_GIVEN, NULL},
+                  {I_HOLD_FIX, IF_OFF, NULL}, {-1, 0, NULL}},
     TAXIES[] = {{I_HOLD, 0, NULL}, {I_TAXI, 0, L(taxi_other)}, {I_CROSS, 0, NULL}, {I_LINE_UP, IF_OFF, NULL}, {I_CTO, IF_OFF, NULL}, {I_CTOC, 0, NULL},
                 {I_HS, 0, NULL}, {I_GIVE_WAY, 0, NULL}, {-1, 0, NULL}},
     HELD[] = {{I_GO_ON, FIRST, NULL}, {I_TAXI, 0, L(taxi_other)}, {I_PUSH, 0, NULL}, {-1, 0, NULL}},
@@ -1619,10 +1621,14 @@ static const pick
     V_FINAL[] = {{I_LAND, FIRST | IF_OFF, NULL}, {I_EXIT, 0, NULL}, {I_TAXI, 0, L(then_taxi)}, {I_S_LEFT, 0, L(s_turns)}, {-1, 0, NULL}},
     SPOT[] = {{I_PRESENT, 0, NULL}, {-1, 0, NULL}};
 
+int sca_wants_down(const v2_sbx_aircraft *a) { return a->tod_nm10 != 0 && a->waits == V2_SBX_WAITS_YOU && a->lnav == LNAV_ON; }
+
 static const pick *list_of(const facts *k)
 {
-    int v = !k->ifr;
-    switch (state(k)) {
+    int v = !k->ifr, st = state(k);
+    if (sca_wants_down(k->a) && (st == SCA_ENROUTE || st == SCA_ARRIVES))
+        return DESCENDS;
+    switch (st) {
     case SCA_PARKED: return k->helo ? PARKED_HELO : v || k->t->weight == 'S' ? PARKED_VFR : PARKED_IFR;
     case SCA_PUSHED: return PUSHED;
     case SCA_STANDS: return STANDS;

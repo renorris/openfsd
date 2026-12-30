@@ -55,6 +55,7 @@ enum { SCA_NONE = 0,
        SCA_SPOT /* a helicopter comes down to a place */,
        SCA_STATES };
 int sca_state(const sca_seen *s);
+int sca_wants_down(const v2_sbx_aircraft *a); /* it cruises, is near its top of descent or past it, and waits to be told to descend */
 
 /* Would the simulation do this now? A line of one command. One that is still to be completed ("dct ") counts as its command. What
  * the server has not said yet counts as no. */

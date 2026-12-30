@@ -120,6 +120,8 @@ typedef struct ctl_nav {
     float lead_x, lead_y;    /* the way its line leaves it, in the window; 0 0: none */
     int trans_ft;            /* the transition altitude for its limits, */
     uint32_t trans_fms;      /* of this plan */
+    sbv_xy top_at;           /* the top of descent of that plan, on that plane of the map: it moves only when it is somewhere else, */
+    uint32_t top_fms, top_plane; /* not with every tenth of a mile that is rounded. 0: none */
     int hot, hot_next;       /* the leg under the mouse in the panel, + 1 */
     char on[12];             /* the fix under the mouse, "" none */
     sbx_pt on_at;

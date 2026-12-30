@@ -1201,6 +1201,10 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *fir
     r->missed = ac->missed != 0;
     r->sid_top = (uint32_t)clamp(ac->sid_top + 0.5, 200000.0);
     r->sid_top_by = (uint8_t)ac->sid_top_by;
+    if (ac->tod != SBX_TOD_NONE) { /* 0 says that there is none */
+        r->tod_nm10 = clamp(ac->tod_nm * 10.0 + (ac->tod_nm < 0.0 ? -0.5 : 0.5), 1e6);
+        r->tod_nm10 = r->tod_nm10 != 0 ? r->tod_nm10 : ac->tod_nm < 0.0 ? -1 : 1;
+    }
 }
 
 static void put_point(v2_sbx_point *o, sbx_pt p)

@@ -80,7 +80,7 @@ At the right of the map is the **briefing**: what the author of the scenario wro
 **The wind** at the top, such as *280/12G24*, is the real one at the airport now. For this first lesson, click it, press **No wind**, and close it
 with Esc. Then it is never too strong for the runways that you use here.
 
-**Amber means "waiting for you"**: for a clearance to taxi, to cross a runway, to take off or to land. F2 goes to the next aircraft that waits.
+**Amber means "waiting for you"**: for a clearance to taxi, to cross a runway, to take off, to descend or to land. F2 goes to the next aircraft that waits.
 
 ### 4. Push it back
 
@@ -345,6 +345,9 @@ Select an aircraft in the air. Its flight plan is at the right, below the button
 - **The bright line** is what it flies now, the calmer green one is what comes. **Dashes** are what it is not cleared for yet.
 - **Amber dots** are a gap: the arrival ends there, and it waits for your heading or **Direct to...**.
 - **Under a name** are its limits. A line under the number is *at or above*, a line over it is *at or below*.
+- **A ring with T/D** is the top of descent: where the aircraft has to leave its cruising altitude. Two minutes before it, an aircraft that nobody has
+  told to descend turns amber. Press **Descend via...** or **Descend to...**. Tell it earlier if you like: with **Descend via...** it stays up until the
+  ring, and then goes down by itself.
 
 ### Give the IFR clearance
 

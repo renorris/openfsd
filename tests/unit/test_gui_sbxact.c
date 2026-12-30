@@ -426,6 +426,15 @@ static void test_land_behind(void)
 
 /* ---- by a flight plan ----------------------------------------------------------------------- */
 
+static int label_is(const char *label)
+{
+    size_t i, n = sca_actions(&w.s, v);
+    for (i = 0; i < n; i++)
+        if (strcmp(v[i].label, label) == 0)
+            return 1;
+    return 0;
+}
+
 static void test_plan(void)
 {
     sca_action x;
@@ -481,6 +490,20 @@ static void test_plan(void)
     w.f.leg[4].sec = 2;
     w.f.leg[4].flags = V2_SBX_L_HOLD | V2_SBX_L_DONE;
     T_ASSERT(button("xhold") == 0 && !in_menu("xhold"));
+
+    arrival(); /* near its top of descent, and nobody has told it to go down: that is what comes next */
+    w.a.tod_nm10 = 137;
+    T_ASSERT(!sca_wants_down(&w.a) && button("dvia") > 1); /* not yet */
+    w.a.waits = V2_SBX_WAITS_YOU;
+    T_ASSERT(sca_wants_down(&w.a) && button("dvia") == 1 && v[0].kind == SCT_FIRST);
+    T_ASSERT(button("dm ") > 0 || button("cm ") > 0 || label_is(T(gui_sweatbox_action_descend)));
+    w.a.tod_nm10 = -22; /* past it */
+    T_ASSERT(sca_wants_down(&w.a) && button("dvia") == 1);
+    w.f.star[0] = '\0'; /* no arrival to descend by: an altitude */
+    T_ASSERT(button("dvia") == 0 && v[0].kind == SCT_FIRST);
+    T_EQ_STR(v[0].label, T(gui_sweatbox_action_descend));
+    w.a.lnav = LNAV_OFF; /* on a heading its plan says nothing */
+    T_ASSERT(!sca_wants_down(&w.a));
 
     arrival(); /* beside its course: not just before a hold, nor once it has missed the approach */
     T_ASSERT(in_menu("offset "));

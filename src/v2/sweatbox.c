@@ -114,7 +114,7 @@ static const field f_aircraft[] = {
     F_VU(v2_sbx_aircraft, ias_kt),      F_U8(v2_sbx_aircraft, clearance),
     F_STR(v2_sbx_aircraft, clr),        F_VU(v2_sbx_aircraft, atc_squawk),
     F_VU(v2_sbx_aircraft, atc_temp_ft), F_VU(v2_sbx_aircraft, atc_cruise_ft),
-    F_STR(v2_sbx_aircraft, at), /* lone_end */
+    F_STR(v2_sbx_aircraft, at),         F_SVU(v2_sbx_aircraft, tod_nm10), /* lone_end, both */
 };
 static const field f_route[] = {
     F_U64(v2_sbx_route, session),       F_VU(v2_sbx_route, way),
@@ -362,13 +362,17 @@ static void put_fields(buf *b, const field *f, size_t n, const char *base)
     }
 }
 
-/* The last field of these came with sessions of several airports. It is left out when it says nothing, and the record is
- * what it was before that. (A field that comes later goes behind it, and this one is always written then.) */
-static int lone_end(uint8_t kind, const field *last, const char *base)
+/* The last field of these came with sessions of several airports, and another one of an aircraft with its top of descent. At the end of
+ * a record they are left out when they say nothing, and it is what it was before that. n: the fields; returns how many are written. */
+static size_t lone_end(uint8_t kind, const field *f, size_t n, const char *base)
 {
-    if (kind != V2_SBX_K_SERVER && kind != V2_SBX_K_SESSION && kind != V2_SBX_K_CURRENT && kind != V2_SBX_K_AIRCRAFT)
-        return 0;
-    return last->kind == R_STR ? base[last->off] == '\0' : *(const uint32_t *)(const void *)(base + last->off) == 0;
+    size_t some = kind == V2_SBX_K_AIRCRAFT ? 2u : kind == V2_SBX_K_SERVER || kind == V2_SBX_K_SESSION || kind == V2_SBX_K_CURRENT ? 1u : 0u;
+    for (; some > 0; some--, n--) {
+        const field *last = &f[n - 1u];
+        if (last->kind == R_STR ? base[last->off] != '\0' : *(const uint32_t *)(const void *)(base + last->off) != 0)
+            break;
+    }
+    return n;
 }
 
 int v2_sbx_put(buf *b, const v2_sbx_record *r)
@@ -379,8 +383,7 @@ int v2_sbx_put(buf *b, const v2_sbx_record *r)
     int rc = -1;
     if (f == NULL || b->err)
         return -1;
-    if (n > 0 && lone_end(r->kind, &f[n - 1u], (const char *)&r->u))
-        n--;
+    n = lone_end(r->kind, f, n, (const char *)&r->u);
     buf_init(&t, V2_SBX_BODY_MAX);
     put_fields(&t, f, n, (const char *)&r->u);
     len = 1u + v2_msg_varint_len(t.len) + t.len;

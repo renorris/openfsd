@@ -355,6 +355,23 @@ void fdest_complete(sbx_sim *s, const ac *c, fdraft *d, fms_answer *a)
 
 /* ---- down ------------------------------------------------------------------------------------ */
 
+double fms_down_to(const sbx_sim *s, const ac *c, size_t end, int away)
+{
+    const fplan *p = c->plan;
+    size_t i;
+    double nm = 0.0, up = 1e9, least = away ? -1.0 : fms_via_end(c, 0);
+    const sbx_field *to = arrives_at(s, p);
+    for (i = (size_t)c->fms.leg; i < end && i <= p->app_at; i++) /* the approach's own altitudes come with its clearance */
+        if (p->v[i].d.alt == SBX_ALT_AT || p->v[i].d.alt == SBX_ALT_BELOW || p->v[i].d.alt == SBX_ALT_BETWEEN)
+            up = fmin(up, fmax(p->v[i].d.alt1, least));
+    i = end - 1u;
+    while (i > (size_t)c->fms.leg && !fleg_ends_at_fix(&p->v[i]))
+        i--;
+    if (fleg_ends_at_fix(&p->v[i]))
+        nm = sbx_dist_nm(p->v[i].fix.pos, away ? p->there.pos : to != NULL ? to->g.pl.o : s->f->g.pl.o);
+    return fmin(fmax(ceil((fms_field(s, c, p) + 3000.0 + 250.0 * nm) / 1000.0) * 1000.0, least), up);
+}
+
 void fms_down_in_time(sbx_sim *s, ac *c)
 {
     fmsstate *f = &c->fms;
@@ -382,20 +399,7 @@ void fms_down_in_time(sbx_sim *s, ac *c)
             f->filed = FFILED_DOWN;
         return;
     }
-    { /* as high as it is usual so far from the airport, but within what is published */
-        size_t i;
-        double nm = 0.0, up = 1e9, least = away ? -1.0 : fms_via_end(c, 0);
-        const sbx_field *to = arrives_at(s, p);
-        for (i = (size_t)f->leg; i < end && i <= p->app_at; i++) /* the approach's own altitudes come with its clearance */
-            if (p->v[i].d.alt == SBX_ALT_AT || p->v[i].d.alt == SBX_ALT_BELOW || p->v[i].d.alt == SBX_ALT_BETWEEN)
-                up = fmin(up, fmax(p->v[i].d.alt1, least));
-        i = end - 1u;
-        while (i > (size_t)f->leg && !fleg_ends_at_fix(&p->v[i]))
-            i--;
-        if (fleg_ends_at_fix(&p->v[i]))
-            nm = sbx_dist_nm(p->v[i].fix.pos, away ? p->there.pos : to != NULL ? to->g.pl.o : s->f->g.pl.o);
-        low = fmin(fmax(ceil((fms_field(s, c, p) + 3000.0 + 250.0 * nm) / 1000.0) * 1000.0, least), up);
-    }
+    low = fms_down_to(s, c, end, away);
     f->filed = FFILED_DOWN;
     if (low >= c->hold_alt)
         return;

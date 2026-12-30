@@ -210,13 +210,15 @@ static double cruises_kt(const ac *c, double alt)
     return alt < 10000.0 ? fmin(k, 250.0) : k;
 }
 
-/* The tailwind on its way to the end of that leg: with what it feels here, not on the course that it happens to fly now. */
-static double tail_to(const ac *c, const fleg *l)
+/* The tailwind on its way from there to the end of that leg: with what it feels here, not on the course that it happens to fly now. */
+static double tail_from(const ac *c, sbx_pt at, const fleg *l)
 {
-    if (!air_blows(c) || !fleg_ends_at_fix(l) || sbx_dist_nm(c->pub.pos, l->fix.pos) < 1.0)
+    if (!air_blows(c) || !fleg_ends_at_fix(l) || sbx_dist_nm(at, l->fix.pos) < 1.0)
         return air_tail(c);
-    return air_gs(c, sbx_bearing(c->pub.pos, l->fix.pos), c->tas_kt) - c->tas_kt;
+    return air_gs(c, sbx_bearing(at, l->fix.pos), c->tas_kt) - c->tas_kt;
 }
+
+static double tail_to(const ac *c, const fleg *l) { return tail_from(c, c->pub.pos, l); }
 
 /* Knots over the ground with that indicated airspeed at that altitude. */
 static double over_kt(const ac *c, double ias, double alt, double tail) { return air_true_at(c, ias, alt) + tail; }
@@ -246,15 +248,21 @@ typedef struct {
     double d, ft;
 } low_at;
 
+/* So high it is at that fix on its way down to h, gap feet behind it. */
+static double over_low(const ac *c, const low_at *low, double h, double gap, double slope, double v, double tail)
+{
+    double x = h + gap * slope;
+    if (x < low->ft)
+        x = fmax(x, fmin(low->ft, h + gap * 0.92 * air_descend_fpm(c, 0.5 * (h + low->ft)) / 60.0 / fps_at(c, 0.5 * (h + low->ft), v, tail)));
+    return x;
+}
+
 /* How high it may be now, to be at h after d feet: down the usual slope. Where that would pass a fix too low, it stays up
  * until there and goes down more steeply after it, as far as it can. v: feet a second over the ground now, in that tailwind. */
 static double way_down(const ac *c, const low_at *low, int n, double h, double d, double slope, double v, double tail)
 {
     while (n-- > 0) {
-        double gap = fmax(0.0, d - low[n].d), x = h + gap * slope;
-        if (x < low[n].ft)
-            x = fmax(x, fmin(low[n].ft, h + gap * 0.92 * air_descend_fpm(c, 0.5 * (h + low[n].ft)) / 60.0 / fps_at(c, 0.5 * (h + low[n].ft), v, tail)));
-        h = x;
+        h = over_low(c, &low[n], h, fmax(0.0, d - low[n].d), slope, v, tail);
         d = fmin(d, low[n].d);
     }
     return h + fmax(0.0, d) * slope;
@@ -432,6 +440,141 @@ int fms_on_glide(sbx_sim *s, const ac *c)
         return 0;
     run = fms_to_runway(c);
     return run >= 0.0 && fms_glide_at(s, c, run) < c->pub.alt_ft + 200.0;
+}
+
+/* ---- the top of descent ---------------------------------------------------------------------- */
+
+#define HIGH_FT 18000.0     /* level so high it cruises, also below the level it has filed */
+#define NOTICE_S 120.0      /* so long before it has to go down its pilot asks for that */
+#define NOWHERE 1e18
+
+/* The same way down, backwards: how many feet ahead it leaves alt, to be at h after d feet. < 0: it should have. */
+static double leaves_at(const ac *c, const low_at *low, int n, double alt, double h, double d, double slope, double v, double tail)
+{
+    while (n-- > 0) {
+        double gap = fmax(0.0, d - low[n].d), x = over_low(c, &low[n], h, gap, slope, v, tail);
+        if (h + gap * slope >= alt)
+            break;
+        if (x >= alt)
+            return low[n].d; /* not before that fix */
+        h = x;
+        d = fmin(d, low[n].d);
+    }
+    return d - (alt - h) / slope;
+}
+
+/* Where it is so many feet ahead, about: as if it turned right over each fix. */
+static sbx_pt place_ahead(const ac *c, double ft)
+{
+    const fplan *p = c->plan;
+    sbx_pt was = c->pub.pos;
+    double d = this_leg(c);
+    size_t i;
+    for (i = (size_t)c->fms.leg; i < p->n; i++) {
+        const fleg *l = &p->v[i];
+        if (i > (size_t)c->fms.leg)
+            d += whole_leg(c, i);
+        if (!fleg_ends_at_fix(l))
+            continue;
+        if (d >= ft) {
+            double back = fmin((d - ft) / NM_FT, sbx_dist_nm(l->fix.pos, was));
+            return back > 0.0 ? sbx_offset(l->fix.pos, sbx_bearing(l->fix.pos, was), back) : l->fix.pos;
+        }
+        was = l->fix.pos;
+    }
+    return was;
+}
+
+/* How many feet ahead it leaves alt when it flies like that (VNAV_*) down to `end`: what fms_vertical does then, there (`at`). NOWHERE: it
+ * stays at that altitude. */
+static double top_from(const sbx_sim *s, const ac *c, int vnav, double alt, double end, sbx_pt at)
+{
+    const fmsstate *f = &c->fms;
+    const fplan *p = c->plan;
+    double now = fmax(ac_fps(c), 60.0), v = now, tail = air_tail(c), slope = usual_slope(c, v, tail), d = this_leg(c), first = NOWHERE, run;
+    low_at lows[LOWS];
+    size_t i;
+    int glide = vnav == VNAV_GLIDE, nlow = 0;
+    for (i = (size_t)f->leg; i < p->n; i++) {
+        const fleg *l = &p->v[i];
+        double up, low;
+        if (i > (size_t)f->leg)
+            d += whole_leg(c, i);
+        if (l->sec == FSEC_MISSED || (l->sec == FSEC_APPROACH && !glide && !l->told_alt) || fleg_open(l) || (glide && i >= p->map))
+            break;
+        if ((vnav == VNAV_CROSS || fms_climbing(l)) && !l->told_alt)
+            continue;
+        tail = tail_from(c, at, l);
+        v = fmax(now + (tail - air_tail(c)) * KT, 60.0);
+        slope = usual_slope(c, v, tail);
+        limits_of(l, &up, &low);
+        if (up < alt - 50.0)
+            first = fmin(first, leaves_at(c, lows, nlow, alt, up, fmax(0.0, d - 0.3 * NM_FT - turns_before(c, i)), slope, v, tail));
+        if (low > 0.0 && nlow < LOWS) {
+            lows[nlow].d = d;
+            lows[nlow++].ft = low;
+        }
+        if (fleg_is_hold(l) && l->d.term == SBX_PT_HM)
+            break;
+    }
+    run = glide && (size_t)f->leg < p->faf ? fms_to_runway(c) : -1.0;
+    if (run >= 0.0) {
+        double at_faf = run - fms_ahead(c, p->faf), gp = fms_glide_at(s, c, at_faf);
+        if (gp < alt - 50.0)
+            first = fmin(first, leaves_at(c, lows, nlow, alt, gp, fmax(0.0, run - at_faf - 0.3 * NM_FT), slope, v, tail));
+    } else if (vnav == VNAV_VIA && end < alt - 50.0)
+        first = fmin(first, leaves_at(c, lows, nlow, alt, end, fmax(0.0, fms_ahead(c, (size_t)f->leg <= p->app_at && p->app_at < p->n ? p->app_at : p->n - 1u) - 2.0 * NM_FT),
+                                      slope, v, tail));
+    return first;
+}
+
+static double top_of(const sbx_sim *s, const ac *c, int vnav, double alt, double end)
+{
+    double d = top_from(s, c, vnav, alt, end, c->pub.pos);
+    return d == NOWHERE || d <= 0.0 || !air_blows(c) ? d : top_from(s, c, vnav, alt, end, place_ahead(c, d)); /* the wind blows on another course there */
+}
+
+/* Level, and high enough that its descent is still to come: the altitude, or < 0. */
+static double cruises_at(const sbx_sim *s, const ac *c)
+{
+    const fmsstate *f = &c->fms;
+    const fplan *p = c->plan;
+    double alt = c->pub.alt_ft, level = c->hold_alt < alt - 250.0 && f->vnav != VNAV_OFF ? f->level : c->hold_alt;
+    const fleg *l;
+    if (c->pub.on_ground || c->nav != NAV_FMS || p == NULL || f->leg < 0 || (size_t)f->leg >= p->n || p->arr[0] == '\0' || c->pub.rules == 'V' || f->around || f->hold_n > 0)
+        return -1.0;
+    l = &p->v[f->leg];
+    if (l->sec == FSEC_SID || l->sec >= FSEC_APPROACH || fleg_open(l) || fabs(alt - level) > 250.0 || fabs(c->pub.vs_fpm) > 400.0)
+        return -1.0;
+    return fabs(alt - c->pub.cruise_ft) <= 300.0 || alt >= fms_field(s, c, p) + HIGH_FT ? level : -1.0;
+}
+
+void fms_top_of_descent(const sbx_sim *s, ac *c)
+{
+    const fmsstate *f = &c->fms;
+    const fplan *p = c->plan;
+    double alt = cruises_at(s, c), d = NOWHERE;
+    int away, how = SBX_TOD_ITSELF, was = c->pub.waits == SBX_WAITS_YOU; /* that is in a saved session too */
+    c->pub.tod = SBX_TOD_NONE;
+    c->pub.tod_nm = 0.0;
+    c->pub.tod_due = 0;
+    if (alt < 0.0)
+        return;
+    if (f->vnav != VNAV_OFF && f->filed != FFILED_UP)
+        d = top_of(s, c, f->vnav, alt, c->hold_alt);
+    if (d == NOWHERE) { /* nothing takes it down yet: as it will be when it is told to, or when it does by itself (fms_down_in_time) */
+        size_t end = p->missed_at < p->n ? p->missed_at : p->n;
+        away = fms_elsewhere(s, c, p);
+        if ((away && p->there.kind == 0) || (size_t)f->leg >= end)
+            return;
+        d = top_of(s, c, away && p->app_at < p->n ? VNAV_GLIDE : VNAV_VIA, alt, fms_down_to(s, c, end, away));
+        how = away || f->filed == FFILED_UP ? SBX_TOD_ITSELF : SBX_TOD_TOLD;
+    }
+    if (d == NOWHERE || (d <= 0.0 && how == SBX_TOD_ITSELF))
+        return;
+    c->pub.tod = how;
+    c->pub.tod_nm = d / NM_FT;
+    c->pub.tod_due = how == SBX_TOD_TOLD && d < NOTICE_S * (was ? 1.2 : 1.0) * fmax(ac_fps(c), 60.0); /* once it has asked, a gust takes nothing back */
 }
 
 void fms_goal(sbx_sim *s, ac *c)

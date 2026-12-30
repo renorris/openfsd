@@ -981,6 +981,7 @@ static void from_sim(void)
         o->cleared_land = a->cleared_land != 0;
         o->sid_top = (uint32_t)whole(a->sid_top);
         o->sid_top_by = (uint8_t)a->sid_top_by;
+        o->tod_nm10 = a->tod == SBX_TOD_NONE ? 0 : a->tod_nm > -0.1 && a->tod_nm < 0.1 ? 1 : whole(a->tod_nm * 10.0);
         gw_copy(o->contact, sizeof o->contact, a->contact);
         if (desk_old) /* V2_SBX_CLR_OLD */
             continue;

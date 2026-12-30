@@ -3059,6 +3059,8 @@ static int do_where(call *k)
     }
     if (c->pub.next[0] != '\0' && c->pub.next_nm >= 0.0 && c->pub.next_s >= 0.0)
         tell(k, TL(lang(k), sweatbox_navcmd_next), c->pub.next, c->pub.next_nm, c->pub.next_s / 60.0);
+    if (c->pub.tod != SBX_TOD_NONE && c->pub.tod_nm > 0.0)
+        tell(k, TL(lang(k), sweatbox_navcmd_top_of_descent), c->pub.tod_nm, c->pub.tod_nm / fmax(c->pub.gs_kt, 1.0) * 60.0);
     return 0;
 }
 

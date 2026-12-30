@@ -5,6 +5,7 @@
  * not that nothing will happen any more until somebody gives an instruction. */
 #include "fms.h"
 #include "internal.h"
+#include "text/sweatbox.h"
 
 #define PATIENCE_S 20.0 /* so long it stands behind one that will not go on, before that is said (as in ground.c) */
 
@@ -68,7 +69,7 @@ static int waits(sbx_sim *s, const ac *c)
     case SBX_ST_CLEAR: return c->stop ? SBX_WAITS_HELD : SBX_WAITS_YOU;
     case SBX_ST_FINAL: return obey_wants_landing(s, c) ? SBX_WAITS_YOU : SBX_WAITS_NO; /* it lands without, too */
     case SBX_ST_DEPARTING:
-    case SBX_ST_FLYING: return plan_over(c) ? SBX_WAITS_YOU : SBX_WAITS_NO;
+    case SBX_ST_FLYING: return c->pub.tod_due || plan_over(c) ? SBX_WAITS_YOU : SBX_WAITS_NO;
     default: return SBX_WAITS_NO;
     }
 }
@@ -90,6 +91,8 @@ void sim_waits(sbx_sim *s)
         /* that nobody can move is found out late: it has stood since it stopped */
         if (w == SBX_WAITS_NO || c->pub.waits == SBX_WAITS_NO || c->pub.st != SBX_ST_FOLLOW)
             c->pub.waits_s = w == SBX_WAITS_NO ? 0 : s->st.ms / 1000u;
+        if (w == SBX_WAITS_YOU && c->pub.tod_due)
+            sim_report(s, c, "%s", TL(s->cfg.lang, sweatbox_fmsreport_top_of_descent));
         c->pub.waits = w;
     }
     sim_about_slot(s, at);

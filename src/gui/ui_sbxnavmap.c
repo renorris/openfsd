@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "gui/model.h"
+#include "gui/sbxact.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/fmstype.h"
 
@@ -28,9 +29,9 @@
 #define LAYERS_LOW 108.0f /* two and two side by side */
 #define OFFER_W 264.0f /* what is said where the switches would be, while the session has no data */
 #define TRY_S 1.0          /* what a command would do is worked out again after this: the aircraft flies on */
-#define OFF_LINE (3.0 * NM) /* a fix this far from the line is not on it; a turn before it cuts the corner by less */
+#define OFF_LINE (3.0 * NM) /* a fix this far from the line is not on it, but where a sharp turn cuts the corner (sbn_ends) */
 #define KEY(kind, id) ((1ull << 47) | (1ull << 46) | (uint64_t)(kind) << 40 | (uint64_t)(id))
-enum { K_POINT = 1, K_AIRWAY, K_PROC, K_LEG, K_NEXT };
+enum { K_POINT = 1, K_AIRWAY, K_PROC, K_LEG, K_NEXT, K_TOP };
 
 static const struct nk_color C_MAP = {15, 18, 23, 255};
 static const struct nk_color C_FIX = {112, 126, 150, 255};
@@ -442,6 +443,35 @@ static void draw_fixes(ctl *t, const nav_course *c, const v2_sbx_fms *f, int loo
         said(t, l->name, c->fix[i]);
         before = &c->fix[i];
     }
+}
+
+/* Where it has to leave its cruising altitude: a ring on its line, amber when it waits for that. from: where the aircraft is on it. */
+static void draw_top(ctl *t, const nav_course *c, const v2_sbx_aircraft *a, const v2_sbx_fms *f, double from)
+{
+    ctl_nav *n = t->nav;
+    const uint32_t plane = sbc_plane(t->c);
+    const struct nk_color col = sca_wants_down(a) ? GW_WARN : NAV_GIVEN;
+    double at = sbn_top(a, f, c->p, c->n, c->end, from), x, y;
+    float to_x, to_y;
+    sbv_xy p, before, after;
+    if (at < 0.0) {
+        n->top_fms = 0;
+        return;
+    }
+    p = sbn_on(c->p, c->n, at);
+    if (n->top_fms == f->fms && n->top_plane == plane && hypot(p.x - n->top_at.x, p.y - n->top_at.y) < 0.25 * NM)
+        p = n->top_at;
+    n->top_at = p;
+    n->top_fms = f->fms;
+    n->top_plane = plane;
+    before = sbn_on(c->p, c->n, at - 0.01);
+    after = sbn_on(c->p, c->n, at + 0.01);
+    sbc_symbol(t->c, SBC_OVER, p, SBC_DOT, 5.0f, 0.0f, C_MAP);
+    sbc_symbol(t->c, SBC_OVER, p, SBC_RING, 5.0f, 2.0f, col);
+    sbv_screen(sbc_view(t->c), p, &x, &y);
+    sbc_avoid(t->c, nk_rect((float)x - 6.0f, (float)y - 6.0f, 12.0f, 12.0f));
+    outside(t, &before, p, &after, &to_x, &to_y);
+    name_tag(t, T(gui_sweatbox_navigation_top_of_descent), NULL, p, KEY(K_TOP, 0), 97, 0, 5.0f, col, NAV_LIMIT, to_x, to_y);
 }
 
 /* ---- the layers ------------------------------------------------------------------------------ */
@@ -1156,6 +1186,8 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int how, uint64_t over)
         draw_flight(t, &n->now, f, look, from, flies ? &at : NULL, n->try_stays, told ? n->try_nstays : 0, old_same, a->app_cleared || lands, missed && !told);
         if (!told)
             draw_fixes(t, &n->now, f, look, NULL, 0, 0, a->app_cleared || lands, missed);
+        if (!told && flies)
+            draw_top(t, &n->now, a, f, from);
         if (n->now.n >= 2u && !a->on_ground)
             leads(t, told && n->try_is > 0 && n->next.n >= 2u ? &n->next : &n->now, at); /* what comes of it may have no line */
         for (i = 0; !told && n->leg_open > 0 && n->leg_fms == f->fms && i < f->nleg; i++)
