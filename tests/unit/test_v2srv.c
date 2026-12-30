@@ -1878,6 +1878,64 @@ static void test_node_switch(void)
     node_switch(0, 1, 0, 14);
 }
 
+/* The same after a restart: the list is in the store. */
+static void test_killed_restart(void)
+{
+    h2 h;
+    tcl *a, *b;
+    v2c_resume tok, other;
+    uint8_t priv[32], priv2[32];
+    uint64_t as, bs;
+    char row[64];
+    int i;
+    T_CASE("v2srv a killed session's tokens are good for nothing after a restart either");
+    h_init(&h, 23);
+    memset(priv, 0x5b, sizeof priv);
+    memset(priv2, 0x5c, sizeof priv2);
+    client_priv = priv;
+    a = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    client_priv = priv2;
+    b = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
+    client_priv = NULL;
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), fake_unix(&h) / 1000, &tok), 0);
+    T_EQ_INT(v2c_resume_get(b->c, sim_node_now(b->n), fake_unix(&h) / 1000, &other), 0);
+    as = a->session;
+    bs = b->session;
+    T_EQ_INT(v2srv_kick(h.v, as, "Account changed"), 0);
+    for (i = 0; i < 2; i++) {
+        tcl *x;
+        h.sn->ep = NULL;
+        v2srv_stop(h.v);
+        h_server(&h);
+        T_ASSERT(v2srv_killed_at(h.v, 0) == as);
+        T_ASSERT(v2srv_killed_at(h.v, 1) == 0);
+        client_priv = priv;
+        client_resume = &tok;
+        x = h_client(&h, 1004, "wrong", "DLH1", V2_ROLE_PILOT, 1);
+        client_priv = NULL;
+        client_resume = NULL;
+        run_for(&h, 5 * SEC);
+        T_ASSERT(!v2c_online(x->c));
+        T_EQ_INT(x->resumed, 0);
+        v2c_stop(x->c, sim_node_now(x->n));
+        T_ASSERT(v2c_online(b->c)); /* everybody else is back */
+        T_EQ_INT((long long)b->session, (long long)bs);
+    }
+    /* Nothing that has expired comes back, and neither does what nobody can read. */
+    T_EQ_INT(store_config_set(h.db, "v2.killed.7", "1f:1,,:,zz:5,2f:99999999999,3f,:7,2f:99999999999"), 0);
+    h.unix_ms += 3600 * 1000;
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h_server(&h);
+    T_ASSERT(v2srv_killed_at(h.v, 0) == 0x2f);
+    T_ASSERT(v2srv_killed_at(h.v, 1) == 0);
+    v2srv_session_killed(h.v, 0xabcdef0123456789ull); /* the next one takes the old ones' place in the store */
+    T_EQ_INT(store_config_get(h.db, "v2.killed.1", row, sizeof row), 0);
+    T_ASSERT(strncmp(row, "2f:99999999999,abcdef0123456789:18000", 37) == 0);
+    h_free(&h);
+}
+
 /* ---- a server that moves, and its name with it ---------------------------------------------- */
 
 static uint64_t name_wait(h2 *h, tcl *p, uint64_t max)
@@ -3988,6 +4046,7 @@ void suite_v2srv(void)
     run_case("time", test_time);
     run_case("resume reuse", test_resume_reuse);
     run_case("killed token", test_killed_token);
+    run_case("killed restart", test_killed_restart);
     run_case("client token", test_client_token);
     run_case("client time", test_client_time);
     run_case("admin notice", test_admin_notice);

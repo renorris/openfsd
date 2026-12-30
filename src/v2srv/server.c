@@ -19,7 +19,6 @@
 #include "core/thread.h"
 
 #define LOGIN_TOKENS_PER_MS (1.0 / 6000.0) /* 10 per minute */
-#define TOKEN_REFRESH_MS 60000
 #define CLOSE_GRACE_MS 1000
 #define GOODBYE_MS 100 /* a stop may wait this long for a full socket */
 #define TOKEN_VERSION 1u
@@ -467,7 +466,6 @@ static void login_fail(v2s_sess *s, uint8_t code, text_ref message)
 /* ---- closing -------------------------------------------------------------------------- */
 
 static void notify_session(v2s_sess *s, int event, int resumed, int held);
-static int killed_add(v2srv *v, uint64_t id);
 static void count_online(v2s_sess *s, int on);
 static void count_session(v2s_sess *s, int on);
 
@@ -477,7 +475,7 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
     if (s->closing_queued)
         return;
     s->closing_queued = 1;
-    if (unbind_reason == V2_UNBIND_KILLED && s->id != 0 && s->conn != NULL && killed_add(v, s->id) &&
+    if (unbind_reason == V2_UNBIND_KILLED && s->id != 0 && s->conn != NULL && v2s_killed_add(v, s->id) &&
         v->cfg.hooks.killed != NULL)
         v->cfg.hooks.killed(v->cfg.hooks.ud, s->id);
     s->unbind_reason = unbind_reason;
@@ -600,7 +598,7 @@ size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32])
 static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
 {
     uint8_t mac[32];
-    uint64_t expiry = (uint64_t)(v2s_unix_ms(v) / 1000) + v->cfg.resume_lifetime_s + TOKEN_REFRESH_MS / 1000u;
+    uint64_t expiry = (uint64_t)(v2s_unix_ms(v) / 1000) + v->cfg.resume_lifetime_s + V2S_TOKEN_REFRESH_MS / 1000u;
     uint64_t nonce = 0;
     size_t n = 0, i, ll = strlen(s->label);
     (void)crypto_random(&nonce, sizeof nonce);
@@ -679,52 +677,6 @@ static int token_check(v2srv *v, slice t, token_info *ti)
     ti->label[ll] = '\0';
     return 0;
 }
-
-/* ---- killed sessions --------------------------------------------------------------------- */
-
-static int was_killed(const v2srv *v, uint64_t id)
-{
-    size_t i;
-    for (i = 0; i < v->nkilled; i++)
-        if (v->killed[i].id == id)
-            return 1;
-    return 0;
-}
-
-/* The tokens of a killed session (it may have had several, on any edge) are
- * good for nothing from now on. They say what its account might do when they
- * were made, and nobody asks the store again. 1 if that is new. */
-static int killed_add(v2srv *v, uint64_t id)
-{
-    if (was_killed(v, id))
-        return 0;
-    if (v->nkilled == v->capkilled) {
-        size_t ncap = v->capkilled ? v->capkilled * 2u : 16u;
-        void *n = realloc(v->killed, ncap * sizeof *v->killed);
-        if (n == NULL) {
-            log_error(TE(server_v2_log_no_memory_killed), (unsigned long long)id);
-            return 0;
-        }
-        v->killed = n;
-        v->capkilled = ncap;
-    }
-    v->killed[v->nkilled].id = id;
-    /* As long as its newest token, and a minute for clocks that differ. */
-    v->killed[v->nkilled].until =
-        v2s_unix_ms(v) / 1000 + (long long)v->cfg.resume_lifetime_s + TOKEN_REFRESH_MS / 1000 + 60;
-    v->nkilled++;
-    return 1;
-}
-
-void v2srv_session_killed(v2srv *v, uint64_t id)
-{
-    v2s_sess *s = v2s_find(v, id);
-    (void)killed_add(v, id);
-    if (s != NULL && s->conn != NULL && s->state == VS_ONLINE)
-        (void)v2srv_kick(v, id, "");
-}
-
-uint64_t v2srv_killed_at(const v2srv *v, size_t i) { return i < v->nkilled ? v->killed[i].id : 0; }
 
 static void send_token(v2s_sess *s)
 {
@@ -1355,7 +1307,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
     token_info ti;
     v2s_sess *old;
     if (token_check(v, lg->secret, &ti) != 0 || (uint64_t)(v2s_unix_ms(v) / 1000) > ti.expiry ||
-        ti.cid != (int)lg->cid || was_killed(v, ti.id)) {
+        ti.cid != (int)lg->cid || v2s_was_killed(v, ti.id)) {
         v->st.resume_failures++;
         login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_expired));
         return;
@@ -1810,7 +1762,7 @@ static void housekeep(v2srv *v)
                 v2s_fatal(s, V2_EC_AUTH_TIMEOUT, 0, TR(server_v2_login_timed_out));
             else
                 v2s_close(s, V2_UNBIND_LOGOFF, TE(server_v2_log_closed_auth_timeout));
-        } else if (s->state == VS_ONLINE && s->conn && now - s->token_ms >= TOKEN_REFRESH_MS) {
+        } else if (s->state == VS_ONLINE && s->conn && now - s->token_ms >= V2S_TOKEN_REFRESH_MS) {
             send_token(s);
         }
         if (s->state == VS_ONLINE && s->pd.due)
@@ -2131,6 +2083,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
+    v2s_killed_load(v);
     if (v2s_demo_start(v) != 0) {
         log_error(TE(server_v2_log_no_demo));
         v2srv_stop(v);

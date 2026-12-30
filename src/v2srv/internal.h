@@ -31,6 +31,7 @@
 #define V2S_MAX_SECTORS 4               /* sectors one session may own */
 #define V2S_SECTOR_MAX 32
 #define V2S_TOKEN_MAX 96
+#define V2S_TOKEN_REFRESH_MS 60000
 #define V2S_FSD_POS_MS 5000u            /* @ and % to plaintext clients */
 #define V2S_FSD_FAST_MS 200u            /* ^ after $SF */
 #define V2S_FSD_IDLE_POS_PER_S 400u     /* peer positions a second while no plaintext client is online: the
@@ -311,6 +312,7 @@ struct v2srv {
      * refused until the last of them has expired (until, Unix s). */
     struct { uint64_t id; long long until; } *killed;
     size_t nkilled, capkilled;
+    int killed_saving, killed_dirty; /* killed.c: the list goes to the store */
     v2s_addr *addrs;
     size_t naddrs, capaddrs;
     /* Open-addressing indexes of the two arrays (entry + 1, 0 empty; a
@@ -514,6 +516,14 @@ void v2s_voice_stats(v2srv *v, v2srv_stats *out);
 void v2s_voice_scraped(v2srv *v); /* its longest times begin again */
 /* The longest a frame can have waited in this server since the last call, us. */
 uint32_t v2s_voice_wait_take(v2srv *v);
+
+/* killed.c: sessions that were killed, whose tokens count no more. add: 1 if
+ * that is new. text: the list, for another server (read: how many are new). */
+int v2s_was_killed(const v2srv *v, uint64_t id);
+int v2s_killed_add(v2srv *v, uint64_t id);
+void v2s_killed_load(v2srv *v);
+void v2s_killed_text(const v2srv *v, buf *out);
+size_t v2s_killed_read(v2srv *v, slice text);
 
 /* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All
  * do nothing on a server without one. */

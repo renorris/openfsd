@@ -264,7 +264,8 @@ again with the same token from the same transport key, and gets its session.
 A session that is **killed** loses its tokens: a supervisor kicked it, or the account got a new password or a lower rating, or was
 deleted. A token says what its account might do when the token was made, so it could bring back a rating that has been
 taken away. Whoever was kicked can log in again with the password, and gets a new session with what the account may do now.
-The server keeps this in memory for as long as a token lasts. A server that restarts within that time has forgotten it.
+The server remembers this for as long as a token lasts, also across a restart: the list is in the store, in the configuration table
+(`v2.killed.<edge>`).
 
 ### In a cluster
 
