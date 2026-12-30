@@ -626,14 +626,19 @@ size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32])
 }
 
 /* version(1) id(8) cid(4) role(1) rating(1) max_rating(1) expiry_s(8) nonce(8) label_len(1) label
- * mac(16) */
+ * mac(16)
+ *
+ * The first half of the nonce is the account's epoch (killed.c), where a server
+ * of an older release has random bits too: so either takes the other's. */
 static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
 {
     uint8_t mac[32];
     uint64_t expiry = (uint64_t)(v2s_unix_ms(v) / 1000) + v->cfg.resume_lifetime_s + V2S_TOKEN_REFRESH_MS / 1000u;
-    uint64_t nonce = 0;
+    uint64_t nonce;
+    uint32_t once = 0;
     size_t n = 0, i, ll = strlen(s->label);
-    (void)crypto_random(&nonce, sizeof nonce);
+    (void)crypto_random(&once, sizeof once);
+    nonce = (uint64_t)s->epoch << 32 | once;
     out[n++] = TOKEN_VERSION;
     for (i = 0; i < 8; i++)
         out[n++] = (uint8_t)(s->id >> (56u - 8u * i));
@@ -661,6 +666,7 @@ static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
 
 typedef struct {
     uint64_t id, expiry, nonce;
+    uint32_t epoch;
     int cid, rating, max_rating;
     uint8_t role;
     char label[V2_LABEL_MAX + 1];
@@ -702,6 +708,7 @@ static int token_check(v2srv *v, slice t, token_info *ti)
         ti->expiry = ti->expiry << 8 | p[16 + i];
     for (i = 0; i < 8; i++)
         ti->nonce = ti->nonce << 8 | p[24 + i];
+    ti->epoch = (uint32_t)(ti->nonce >> 32);
     ll = p[32];
     if (ll < V2_LABEL_MIN || ll > V2_LABEL_MAX || 33u + ll != n)
         return -1;
@@ -1066,6 +1073,18 @@ typedef struct {
     uint8_t dev_pub[32]; /* the device key, kept past the secret's wipe (peer to peer) */
 } auth_job;
 
+int v2srv_banned(store *db, int cid, const char *ip, long long now_s)
+{
+    store_ban b;
+    char num[16];
+    int rc;
+    v2s_putu(num, sizeof num, 0, (unsigned long long)(cid > 0 ? cid : 0), 10);
+    rc = store_ban_find(db, "cid", num, now_s, &b);
+    if (rc == STORE_NOT_FOUND && ip[0])
+        rc = store_ban_find(db, "ip", ip, now_s, &b);
+    return rc == 0 ? 1 : rc == STORE_NOT_FOUND ? 0 : -1;
+}
+
 static void auth_run(job *j)
 {
     auth_job *a = (auth_job *)j;
@@ -1077,16 +1096,23 @@ static void auth_run(job *j)
     else if (a->fn)
         a->fn(a->ctx, a->cid, a->secret, a->secret_len, &a->res);
     a->g.then = a->res.then;
-    if (a->res.ok && a->db != NULL) {
-        store_ban b;
-        char cid[16];
-        v2s_putu(cid, sizeof cid, 0, (unsigned long long)(a->cid > 0 ? a->cid : 0), 10);
-        a->banned = store_ban_find(a->db, "cid", cid, a->now_s, &b) == 0 ||
-                    (a->ip[0] && store_ban_find(a->db, "ip", a->ip, a->now_s, &b) == 0);
+    if (a->res.ok && a->db != NULL && (a->banned = v2srv_banned(a->db, a->cid, a->ip, a->now_s)) < 0) {
+        a->banned = a->res.ok = 0;
+        a->res.unavailable = 1;
     }
 }
 
 static int over_session_limits(v2s_sess *s, int cid);
+
+/* The account was changed after this login read it, and those who were online
+ * have been sent away already: refused, and its client asks again by itself. */
+static int changed_meanwhile(v2s_sess *s, uint32_t epoch)
+{
+    if (!v2srv_login_old(s->srv, s->cid, epoch))
+        return 0;
+    login_fail(s, V2_EC_UNAVAILABLE, v2s_login_old_text(s->srv, s->cid));
+    return 1;
+}
 
 /* A waiting check whose session has gone (timed out, closed) is not run. */
 static int auth_stale(gate_job *g)
@@ -1142,7 +1168,10 @@ static void auth_done(job *j)
         login_fail(s, V2_EC_RATING_TOO_HIGH, TR(server_v2_login_level_too_high));
         return;
     }
+    if (changed_meanwhile(s, res.epoch))
+        return;
     s->max_rating = res.max_rating;
+    s->epoch = res.epoch;
     if (v->stopping || v->draining) {
         login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_shutting_down));
         return;
@@ -1207,7 +1236,10 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
         login_fail(s, V2_EC_RATING_TOO_HIGH, TR(server_v2_login_level_too_high));
         return;
     }
+    if (r->has_epoch && changed_meanwhile(s, r->epoch))
+        return;
     s->max_rating = r->max_rating;
+    s->epoch = v2s_login_epoch(v, s->cid, r->has_epoch, r->epoch);
     if (v->stopping || v->draining) {
         login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_shutting_down));
         return;
@@ -1434,7 +1466,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
     v2s_sess *old;
     char ip[64];
     if (token_check(v, lg->secret, &ti) != 0 || (uint64_t)(v2s_unix_ms(v) / 1000) > ti.expiry ||
-        ti.cid != (int)lg->cid || v2s_was_killed(v, ti.id)) {
+        ti.cid != (int)lg->cid || v2s_was_killed(v, ti.id) || v2s_account_old(v, ti.cid, ti.epoch)) {
         v->st.resume_failures++;
         login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_expired));
         return;
@@ -1453,7 +1485,8 @@ static void resume(v2s_sess *s, const v2_login *lg)
         login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_too_often));
         return;
     }
-    if (!nonce_take(v, ti.nonce, ti.expiry, v2s_p2p_conn_key(s))) {
+    /* With its session: half of the nonce is the same in all tokens of an epoch. */
+    if (!nonce_take(v, ti.nonce ^ mix64(ti.id), ti.expiry, v2s_p2p_conn_key(s))) {
         v->st.resume_failures++;
         login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_used));
         return;
@@ -1465,6 +1498,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
     s->role = ti.role;
     s->rating = ti.rating;
     s->max_rating = ti.max_rating;
+    s->epoch = ti.epoch;
     memcpy(s->label, ti.label, sizeof s->label);
     old = v2s_find(v, ti.id);
     if (old != NULL && old->closing_queued) {
@@ -2004,6 +2038,10 @@ static void housekeep(v2srv *v)
         if (v->killed[i].until >= unix_now)
             v->killed[k++] = v->killed[i];
     v->nkilled = k;
+    for (i = 0, k = 0; i < v->naccounts; i++)
+        if (v->accounts[i].until >= unix_now)
+            v->accounts[k++] = v->accounts[i];
+    v->naccounts = k;
     for (i = 0, k = 0; i < v->naddrs; i++)
         if (v->addrs[i].n[AC_SESSIONS] > 0 || v->addrs[i].n[AC_ONLINE] > 0 || v->addrs[i].n[AC_QUIET] > 0)
             v->addrs[k++] = v->addrs[i];
@@ -2571,6 +2609,7 @@ void v2srv_stop(v2srv *v)
     free(v->sectors);
     free(v->nonces);
     free(v->killed);
+    free(v->accounts);
     free(v->addrs);
     free(v->nonce_ix);
     free(v->addr_ix);
@@ -2747,7 +2786,7 @@ void v2srv_open(v2srv *v, slice killed)
 {
     v2s_sess *s;
     v->cfg.hold = 0;
-    if (v2s_killed_read(v, killed) == 0)
+    if (v2s_killed_read(v, killed, 0) == 0)
         return;
     v2s_killed_save(v);
     for (s = v->all; s; s = s->all_next) /* closing only marks them */

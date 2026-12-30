@@ -139,6 +139,26 @@ int fsd_disconnect_cid(fsd_server *srv, int cid, text_ref reason)
     return n;
 }
 
+int fsd_disconnect_older(fsd_server *srv, int cid, unsigned epoch, text_ref reason)
+{
+    session *s, *next;
+    int n = 0;
+    for (s = srv->all; s; s = next) {
+        next = s->all_next;
+        if (s->cid != cid || s->is_peer || (s->state == SESS_ONLINE && s->epoch == epoch))
+            continue;
+        if (s->state == SESS_ONLINE)
+            kill_session(srv, s, text_get(s->lang, reason));
+        else if (s->state == SESS_AUTH)
+            sess_close(s, text_get(TEXT_ENGLISH, reason)); /* nobody knows yet which one it read */
+        else
+            continue;
+        srv->st.kicks++;
+        n++;
+    }
+    return n;
+}
+
 static void send_text(fsd_server *srv, session *s, const char *text)
 {
     if (s->is_peer && srv->hooks.text && srv->hooks.text(srv->hooks.ud, s->peer_user, text) == 0)

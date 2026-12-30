@@ -31,6 +31,8 @@ typedef struct {
     int unavailable;      /* not ok because the account store cannot answer now (a cluster without
                              a majority is read-only): the client is told to retry later */
     int max_rating;       /* highest network rating the account holds */
+    unsigned epoch;       /* ok: the account's token_epoch (store/store.h) when it was read for this. An
+                             account that has another one by now was changed meanwhile */
     char language[36];    /* the language the account holder chose, as a tag; "" = none. Sessions on
                              plaintext FSD do not use it: they are in English */
     char first_name[64];

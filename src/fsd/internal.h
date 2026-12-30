@@ -180,6 +180,7 @@ struct session {
     int cid;
     char real_name[NAME_MAX_LEN];
     int rating, max_rating;
+    unsigned epoch;            /* its account's when it logged in (fsd_auth_result) */
     int sim_type;
 
     /* from $ID */

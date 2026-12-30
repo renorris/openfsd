@@ -838,6 +838,7 @@ static void auth_done(job *j)
         return;
     }
     s->max_rating = res.max_rating;
+    s->epoch = res.epoch;
     s->id = peer_new_id(srv);
     if (!s->is_atc)
         s->range_m = srv->cfg.pilot_range_nm * METERS_PER_NM;

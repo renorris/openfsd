@@ -758,12 +758,23 @@ int web_password(wreq *q, int cid, const char *pw, int below, store_user *u)
     return q->pw.rc;
 }
 
+void account_gone(wreq *q)
+{
+    const web_deps *d = &q->w->dep;
+    if (q->gone_cid == 0 || (d->v2 != NULL && v2srv_cfg(d->v2)->hooks.login != NULL))
+        return; /* on an edge the accounts here are not those that people connect with */
+    (void)fsd_disconnect_cid(d->fsd, q->gone_cid, v2srv_account_text(q->gone_why));
+    v2srv_account_changed(d->v2, q->gone_cid, q->gone_epoch, q->gone_why);
+}
+
 static void job_run(job *j)
 {
     wreq *q = (wreq *)j;
     if (q->pw_job && q->pw.rc == AUTH_NEXT_CHECK) { /* the check alone: no store, no page */
         q->pw.rc = auth_password(q->w->dep.a, &q->pw.state, q->pw.cid, slice_cstr(q->pw.text), q->pw.below, &q->user);
         crypto_wipe_mem(q->pw.text, sizeof q->pw.text);
+        if (q->pw.rc == AUTH_WRONG)
+            q->pw_outcome = PWG_WRONG; /* it was tried, whatever becomes of the request */
         q->g.then = JOBGATE_PLAIN; /* right or wrong */
         return;
     }

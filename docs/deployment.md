@@ -198,6 +198,11 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   first key. The tokens of a session that was killed are refused on every edge: the edge where it was tells
   the core, and the core tells the others, also those that register later. An edge without its core tells it
   when it is back. An edge of an older release does not know of this and still takes them.
+- **Accounts that change** ([what counts as one](v2-server.md#accounts-that-change)): the core tells every edge. The edge ends the sessions
+  of that account and refuses its tokens from before. An edge that registers hears it before it gets the keys
+  for tokens, so there is no moment in which it takes an old one. An edge that is cut off from its core keeps its people
+  and their tokens until it is back, for up to a day. Servers of v2.0.0-rc.1 or older: see
+  [upgrades](upgrades.md#accounts-that-change-while-servers-differ).
 - **The network's name** in the core's settings goes to every edge, at registration and when it
   changes: an edge has no settings of its own to tell its clients the name from.
 - **Sectors** are claimed through the core, which uses the group's fenced sector store. An owner
@@ -211,7 +216,10 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   the edge it reconnects to. The core deletes expired plans; give it and every edge the same
   `--flight-plan-relink`. Prefiling (`/api/v1/flightplans`) works on the core's web interface;
   an edge's answers `404`.
-- **Kills and bans** are pushed to the edge that has the session.
+- **Kills** are pushed to the edge that has the session, also from the website of a core that has no clients itself.
+  **Bans** are looked up at each login: a new one does not end a session.
+- **Accounts are the core's.** An edge that has a website of its own signs people in there with the accounts of its own
+  database. They are not those that people connect with, and a change to them disconnects nobody.
 - **Subscriptions.** Each edge subscribes to the sim-area cells its clients can see, plus a
   margin: for a controller, around the position and every visibility centre, and at least a tenth of
   the range beyond it, because so far out an aircraft stays in view. An edge sends what changed once a

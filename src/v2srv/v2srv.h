@@ -116,6 +116,8 @@ typedef struct {
     int result;              /* V2SRV_LOGIN_* */
     int max_rating;
     char language[36];       /* the account's, as a tag; "" = none */
+    int has_epoch;           /* a core of an older release does not say it */
+    uint32_t epoch;          /* the account's (fsd_auth_result) */
 } v2srv_login_res;
 typedef void (*v2srv_login_done)(void *ctx, const v2srv_login_res *r);
 /* A stored plan (rc 0), STORE_NOT_FOUND, or -1. */
@@ -199,6 +201,19 @@ typedef void (*v2srv_voice_rx_fn)(void *ctx, uint32_t channel_khz, const v2srv_v
 typedef struct v2srv_session_view v2srv_session_view;
 typedef void (*v2srv_each_fn)(void *ctx, const v2srv_session_view *s);
 
+/* An account was changed so that whoever is online with it has to go, and no
+ * resume token from before counts. No time says what "before" is, since the
+ * clocks of servers differ: sessions and tokens carry the token_epoch
+ * (store/store.h) of the account that logged in, and an epoch below this one is
+ * from before. */
+enum { V2SRV_ACCOUNT_CHANGED = 1, V2SRV_ACCOUNT_PASSWORD = 2, V2SRV_ACCOUNT_DELETED = 3 }; /* on the wire: only add */
+typedef struct {
+    int cid;
+    uint32_t epoch;
+    uint8_t why;             /* V2SRV_ACCOUNT_*: what its people are told */
+    long long until;         /* remembered so long, Unix s */
+} v2srv_account;
+
 typedef struct {
     void *ud;
     /* Foreign connections: accept returns 0 (accept, *user set) or -1
@@ -220,6 +235,9 @@ typedef struct {
     /* A session here was killed: no edge may take its resume tokens
      * (v2srv_session_killed there). */
     void (*killed)(void *ud, uint64_t id);
+    /* An account was changed (v2srv_account_changed): for the servers that
+     * have their accounts from this one. */
+    void (*account)(void *ud, const v2srv_account *a);
     /* An encoded message for a session that is not on this server: 0 if it
      * is routed (to the edge that has it), -1 if nobody knows it. */
     int (*route)(void *ud, uint64_t to, const uint8_t *msg, size_t n);
@@ -236,9 +254,10 @@ typedef struct {
     /* The same session's role (V2_ROLE_*) and rating. 1, or 0 if unknown. */
     int (*remote_info)(void *ud, uint64_t id, uint8_t *role, uint8_t *rating);
     /* DEVICE_KEY_REGISTER with the keys kept elsewhere (the core's store):
-     * the proof is checked here; done gets a V2_EC_* code. */
-    void (*devkey_put)(void *ud, int cid, const uint8_t pub[32], const char *name, void (*done)(void *ctx, int rc),
-                       void *ctx);
+     * the proof is checked here; epoch: of the session's login (v2srv_account);
+     * done gets a V2_EC_* code. */
+    void (*devkey_put)(void *ud, int cid, uint32_t epoch, const uint8_t pub[32], const char *name,
+                       void (*done)(void *ctx, int rc), void *ctx);
     /* Peer to peer with sessions on other edges (docs/p2p.md). want: mine
      * is in standing and in range of other (a WE_REMOTE entity) and holds no
      * ticket with it (ticket 0), or holds one that needs renewing. end: a
@@ -622,7 +641,10 @@ typedef struct {
 /* scrape: for the metrics; the largest step starts again. */
 void v2srv_get_sweatbox(v2srv *v, int scrape, v2srv_sweatbox_stats *out);
 /* A row of the store's settings changed behind this server's back (another
- * member of its group): key NULL for any. The sweatbox reads its files again. */
+ * member of its group): key NULL for any. The sweatbox reads its files again.
+ * V2SRV_KILLED_ROWS: sessions were killed or accounts changed there, and that
+ * counts here too. */
+#define V2SRV_KILLED_ROWS "v2.killed."
 void v2srv_config_changed(v2srv *v, const char *key);
 
 /* Changes nothing: anyone may look, at any time. */
@@ -674,6 +696,16 @@ int v2srv_kick(v2srv *v, unsigned long long id, const char *reason);
  * server follow at once, those on other edges at their next login. */
 void v2srv_account_language(v2srv *v, int cid, const char *tag);
 
+/* An account of this server's store was changed (its password, a lower rating)
+ * or deleted: epoch is its token_epoch now, or one that it never had. All its
+ * v2 sessions end, here and on every other server of the network, each told why
+ * in its language, and their resume tokens count nowhere. Whoever logs in from
+ * now on is not affected. Loop thread. Does nothing on a server whose accounts
+ * are its core's: the ones in its own store are for its own website only. */
+void v2srv_account_changed(v2srv *v, int cid, uint32_t epoch, int why);
+/* What a person is told for V2SRV_ACCOUNT_*. */
+text_ref v2srv_account_text(int why);
+
 /* v2srv_config.listen in parts: "host:port", "[v6]:port", "host", ":port". 0, or -1. */
 int v2srv_split_listen(const char *listen, char *host, size_t cap, uint16_t *port);
 
@@ -684,9 +716,9 @@ int v2srv_split_listen(const char *listen, char *host, size_t cap, uint16_t *por
  * killed: the list of the server before (v2srv_killed_list there). Again, if
  * that list has grown: who is on it and came here already is thrown out. */
 void v2srv_open(v2srv *v, slice killed);
-/* How many sessions were killed here: another number, another list. */
+/* How many sessions were killed here, and accounts changed: another number, another list. */
 uint32_t v2srv_kills(const v2srv *v);
-/* The sessions that were killed, as text, the newest that fit into max bytes. */
+/* The sessions that were killed and the accounts that were changed, as text, the newest that fit into max bytes. */
 void v2srv_killed_list(const v2srv *v, buf *out, size_t max);
 /* Writes what is only in memory (the sweatbox's sessions) to the store, while
  * everything goes on. saving: 1 while it is not there yet. */
@@ -707,6 +739,16 @@ void v2srv_session_killed(v2srv *v, uint64_t id);
 /* The i-th session whose tokens are refused for that, for an edge that tells
  * a new core; 0: no more. */
 uint64_t v2srv_killed_at(const v2srv *v, size_t i);
+/* An account that was changed, as the core says: as v2srv_account_changed, but
+ * hooks.account is not called. */
+void v2srv_account_told(v2srv *v, const v2srv_account *a);
+/* The i-th account that was changed, for an edge that registers: 1, or 0: no more. */
+int v2srv_account_at(const v2srv *v, size_t i, v2srv_account *out);
+/* Was this account changed after a login read it? Then the login does not count. */
+int v2srv_login_old(const v2srv *v, int cid, uint32_t epoch);
+/* Is the account or the address (ip, may be "") banned? 1, 0, or -1: the store
+ * does not say. Blocks on the store. */
+int v2srv_banned(store *db, int cid, const char *ip, long long now_s);
 /* The endpoint clock (us) and network time (ms) of the last service call. */
 uint64_t v2srv_now_us(const v2srv *v);
 /* Network time minus the clock (net_epoch), microseconds. */
@@ -742,6 +784,10 @@ int v2srv_moved(v2srv *v, uint64_t id);
 int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
                        fsd_auth_result *res);
 int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s);
+/* The same for a session whose login had this epoch (NULL: not known): AUTH_FAILED
+ * if the account was changed since. */
+int v2srv_devkey_store_of(store *db, int cid, const uint32_t *epoch, const uint8_t pub[32], const char *name,
+                          long long now_s);
 /* Peer to peer across edges. ticket_in: a signed PEER_TICKET from the core
  * for a pair with one party here: verified, given to that party, and its
  * addresses released to the other (through hooks.route). 0 or -1 (then the

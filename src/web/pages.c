@@ -785,6 +785,7 @@ static void login_post_work(wreq *q)
     char pw[256], sid[48];
     unsigned char raw[32], csrf[32], h[32];
     int cid = q->guard.cid, rc = AUTH_WRONG; /* cid: login_post_cid's */
+    store_user now;
     q->status = 0;
     if (cid == 0 || http_form_get(http_body(q->r), "password", pw, sizeof pw) != 0 ||
         (rc = web_password(q, cid, pw, FSD_RATING_OBSERVER, &q->user)) != 0) {
@@ -798,6 +799,15 @@ static void login_post_work(wreq *q)
     sha256(raw, 32, h);
     if (store_session_create(q->w->dep.d, h, cid, csrf, now_unix() + SESSION_TTL) != 0)
         return;
+    /* Whoever changes the account from here on deletes this session too. Was it
+     * changed before, after the password was looked at? */
+    if (store_user_get(q->w->dep.d, cid, &now) != 0 || now.token_epoch != q->user.token_epoch ||
+        strcmp(now.password_hash, q->user.password_hash) != 0) {
+        (void)store_session_delete(q->w->dep.d, h);
+        q->pw_outcome = PWG_UNCHECKED;
+        q->why = TR(web_login_failed);
+        return;
+    }
     store_session_purge(q->w->dep.d, now_unix());
     store_session_trim(q->w->dep.d, cid, SESSIONS_PER_ACCOUNT);
     sid[base64_encode(raw, 32, sid, 1)] = '\0';
@@ -1116,7 +1126,9 @@ static void user_post_work(wreq *q)
         /* Keep the editor's own session when they edit themselves. */
         auth_revoke_sessions(q->w->dep.a, q->user.cid,
                              q->user.cid == q->v.u.cid && q->v.via_session ? q->v.sid_hash : NULL, pw_changed);
-        q->disconnect_cid = q->user.cid;
+        q->gone_cid = q->user.cid;
+        q->gone_epoch = (unsigned)q->user.token_epoch;
+        q->gone_why = V2SRV_ACCOUNT_CHANGED;
     }
     q->status = 1;
 }
@@ -1138,8 +1150,7 @@ static void user_post_finish(wreq *q)
         send_page(q, 400);
         return;
     }
-    if (q->disconnect_cid)
-        fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, TR(web_disconnect_account_changed));
+    account_gone(q);
     buf_init(&loc, 64);
     buf_puts(&loc, "/users/");
     buf_put_i64(&loc, q->user.cid);
@@ -1173,7 +1184,10 @@ static void user_delete_finish(wreq *q)
     if (!gate(q, FSD_RATING_SUPERVISOR))
         return;
     if (q->status == 1) {
-        fsd_disconnect_cid(q->w->dep.fsd, q->cid, TR(web_disconnect_account_deleted));
+        q->gone_cid = q->cid;
+        q->gone_epoch = (unsigned)q->user.token_epoch + 1u; /* it never had that one */
+        q->gone_why = V2SRV_ACCOUNT_DELETED;
+        account_gone(q);
         redirect_msg(q, "/users", TR(web_flash_user_deleted), NULL);
     } else {
         redirect_msg(q, "/users", q->why, NULL);
@@ -1614,8 +1628,8 @@ static void tokens_post_work(wreq *q)
         http_form_get(http_body(q->r), "days", days_s, sizeof days_s);
         if (days_s[0] && slice_to_int(slice_cstr(days_s), 1, 3650, &days) != 0) {
             q->why = TR(web_tokens_bad_days);
-        } else if (auth_api_token_create(q->w->dep.a, q->v.u.cid, name, days ? now_unix() + days * 86400LL : 0,
-                                         q->str2, &q->id) == 0) {
+        } else if (auth_api_token_create_for(q->w->dep.a, &q->v.u, name, days ? now_unix() + days * 86400LL : 0,
+                                             q->str2, &q->id) == 0) {
             q->status = 1;
         }
     }
@@ -1778,6 +1792,9 @@ static void password_work(wreq *q)
     } else {
         /* Sign out everywhere else; API tokens go too. */
         auth_revoke_sessions(q->w->dep.a, u.cid, q->v.via_session ? q->v.sid_hash : NULL, 1);
+        q->gone_cid = u.cid;
+        q->gone_epoch = (unsigned)u.token_epoch;
+        q->gone_why = V2SRV_ACCOUNT_PASSWORD;
         q->status = 1;
     }
 }
@@ -1786,8 +1803,7 @@ static void password_finish(wreq *q)
 {
     if (!gate(q, FSD_RATING_INACTIVE))
         return;
-    if (q->status == 1)
-        fsd_disconnect_cid(q->w->dep.fsd, q->v.u.cid, TR(web_disconnect_password_changed));
+    account_gone(q);
     redirect_msg(q, "/account", q->status == 1 ? TR(web_flash_password_changed) : q->why, NULL);
 }
 

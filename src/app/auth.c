@@ -330,6 +330,18 @@ int auth_api_token_create(auth *a, int cid, const char *name, long long expires_
     return store_token_create(a->d, cid, name, hash, expires_at, id);
 }
 
+int auth_api_token_create_for(auth *a, const store_user *u, const char *name, long long expires_at, char out[64],
+                              long long *id)
+{
+    store_user now;
+    if (auth_api_token_create(a, u->cid, name, expires_at, out, id) != 0)
+        return -1;
+    if (store_user_get(a->d, u->cid, &now) == 0 && now.token_epoch == u->token_epoch)
+        return 0;
+    (void)store_token_delete(a->d, *id, u->cid);
+    return -1;
+}
+
 int auth_api_token_check(auth *a, slice token, store_user *u)
 {
     unsigned char hash[32];
@@ -376,12 +388,14 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
             return;
         /* Unlike main, re-read the account: a token minted before a
          * suspension or demotion must not outlive it. */
-        if (store_user_get(a->d, cid, &u) != 0 || u.token_epoch != c.epoch) {
-            out->unavailable = store_unavailable(a->d) != NULL;
+        rc = account(a, cid, &u);
+        if (rc != 0 || u.token_epoch != c.epoch) {
+            out->unavailable = rc == AUTH_NO_ANSWER || store_unavailable(a->d) != NULL;
             return;
         }
         out->ok = 1;
         out->max_rating = u.network_rating < c.network_rating ? u.network_rating : c.network_rating;
+        out->epoch = (unsigned)u.token_epoch;
         fill_person(a->d, out, &u);
         return;
     }
@@ -396,6 +410,7 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
     }
     out->ok = 1;
     out->max_rating = u.network_rating;
+    out->epoch = (unsigned)u.token_epoch;
     fill_person(a->d, out, &u);
 }
 

@@ -75,6 +75,7 @@ int v2s_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t ha
         return -1; /* registered before the account's credentials changed */
     res->ok = 1;
     res->max_rating = u.network_rating;
+    res->epoch = (unsigned)u.token_epoch;
     v2s_strcpy(res->first_name, sizeof res->first_name, u.first_name);
     v2s_strcpy(res->last_name, sizeof res->last_name, u.last_name);
     (void)store_language_get(db, cid, res->language, sizeof res->language); /* unread: none */
@@ -90,6 +91,7 @@ typedef struct {
     store *db;
     uint64_t session;
     int cid;
+    uint32_t epoch;
     uint8_t pub[32];
     char name[33];
     long long now_s;
@@ -117,6 +119,12 @@ static void count_key(void *ctx, const char *key, const char *value)
 
 int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s)
 {
+    return v2srv_devkey_store_of(db, cid, NULL, pub, name, now_s);
+}
+
+int v2srv_devkey_store_of(store *db, int cid, const uint32_t *epoch, const uint8_t pub[32], const char *name,
+                          long long now_s)
+{
     char key[DEVKEY_ROW_MAX], val[DEVKEY_ROW_MAX];
     store_user u;
     size_t n;
@@ -124,6 +132,8 @@ int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *na
         return V2_EC_INTERNAL;
     if (store_user_get(db, cid, &u) != 0)
         return V2_EC_AUTH_FAILED; /* not an account of this server's store (e.g. an external auth backend) */
+    if (epoch != NULL && v2s_epoch_before(*epoch, (uint32_t)u.token_epoch))
+        return V2_EC_AUTH_FAILED; /* its session is about to end: with the key it would be back */
     if (store_config_get(db, key, val, sizeof val) != 0) {
         /* A new key: at most V2SRV_DEVKEYS_PER_ACCOUNT live ones. The rows
          * of one account sit under one prefix: an index range, not a scan. */
@@ -151,7 +161,7 @@ int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *na
 static void reg_run(v2s_job *vj)
 {
     reg_job *r = (reg_job *)vj;
-    r->rc = v2srv_devkey_store(r->db, r->cid, r->pub, r->name, r->now_s);
+    r->rc = v2srv_devkey_store_of(r->db, r->cid, &r->epoch, r->pub, r->name, r->now_s);
 }
 
 static void reg_finish(reg_job *r)
@@ -224,6 +234,7 @@ void v2s_devkey_register(v2s_sess *s, const v2_msg *m)
     r->db = v2s_db(v);
     r->session = s->id;
     r->cid = s->cid;
+    r->epoch = s->epoch;
     memcpy(r->pub, k->key.p, 32);
     /* The name goes into a space-separated row: printable bytes only. */
     for (i = 0, n = 0; i < k->name.n && n < sizeof r->name - 1u; i++) {
@@ -234,7 +245,7 @@ void v2s_devkey_register(v2s_sess *s, const v2_msg *m)
     r->now_s = v2s_unix_ms(v) / 1000;
     if (v->cfg.hooks.devkey_put != NULL) {
         r->j.v = v;
-        v->cfg.hooks.devkey_put(v->cfg.hooks.ud, r->cid, r->pub, r->name, reg_hook_done, r);
+        v->cfg.hooks.devkey_put(v->cfg.hooks.ud, r->cid, r->epoch, r->pub, r->name, reg_hook_done, r);
         return;
     }
     v2s_submit(v, &r->j);

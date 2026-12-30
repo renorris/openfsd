@@ -2510,6 +2510,8 @@ void v2srv_get_sweatbox(v2srv *v, int scrape, v2srv_sweatbox_stats *out)
 void v2srv_config_changed(v2srv *v, const char *key)
 {
     sbox *b = v != NULL ? v->sbx : NULL;
+    if (v != NULL && (key == NULL || strcmp(key, V2SRV_KILLED_ROWS) == 0))
+        v2s_killed_again(v);
     if (b == NULL || (key != NULL && strncmp(key, "sweatbox.", 9) != 0))
         return;
     b->index_again = 1; /* within a few seconds: a file is many rows */

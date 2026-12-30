@@ -174,10 +174,11 @@ static ctl_link *link_new(ctl *c, int kind)
     return l;
 }
 
-/* What we take on links between edges and relays. */
+/* What we take: voice on links between edges and relays, accounts from the core. */
 static uint32_t our_caps(const ctl *c)
 {
-    return (c->relay != NULL ? c->cfg.voice_out != NULL : c->edge != NULL && c->edge->voice != NULL) ? CTL_CAP_VOICE : 0u;
+    int voice = c->relay != NULL ? c->cfg.voice_out != NULL : c->edge != NULL && c->edge->voice != NULL;
+    return (voice ? CTL_CAP_VOICE : 0u) | (c->edge != NULL && c->relay == NULL ? CTL_CAP_ACCOUNT : 0u);
 }
 
 ctl_link *link_open(ctl *c, const tp_peer *to, uint8_t lk, int role, void *user)
@@ -630,6 +631,13 @@ static void hook_each(void *ud, v2srv_each_fn fn, void *ctx)
         core_each_remote(c->core, c->edge ? edge_id(c->edge) : 0, fn, ctx);
 }
 
+static void hook_account(void *ud, const v2srv_account *a) { core_account(((ctl *)ud)->core, a); }
+
+static int hook_core_kick(void *ud, uint64_t id, const char *reason)
+{
+    return core_kick(((ctl *)ud)->core, id, reason);
+}
+
 void ctl_v2srv_config(ctl *c, v2srv_config *vc)
 {
     vc->hooks.ud = c;
@@ -639,12 +647,16 @@ void ctl_v2srv_config(ctl *c, v2srv_config *vc)
     vc->hooks.busy = hook_busy;
     vc->hooks.pass = hook_pass;
     vc->net_epoch = 1; /* clients on different edges share network time (P2P, failover) */
-    if (c->core)
+    if (c->core) {
         vc->hooks.each = hook_each;
+        vc->hooks.account = hook_account;
+    }
     if (c->edge)
         edge_hooks(c->edge, vc, c->core == NULL);
-    if (c->core && !c->edge)
+    if (c->core && !c->edge) {
         vc->no_clients = 1;
+        vc->hooks.kick = hook_core_kick;
+    }
     if (c->core && vc->token_keys == NULL) {
         /* Sign resume tokens with the keys the core hands its edges, so
          * they verify on every edge. */

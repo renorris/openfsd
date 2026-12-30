@@ -169,6 +169,23 @@ static void on_void(ctl_edge *e, cr *r)
     }
 }
 
+static void on_account(ctl_edge *e, cr *r)
+{
+    unsigned n = cr_u16(r), i;
+    for (i = 0; i < n; i++) {
+        v2srv_account a;
+        memset(&a, 0, sizeof a);
+        a.cid = (int)(cr_u32(r) & 0x7fffffffu);
+        a.epoch = cr_u32(r);
+        a.why = (uint8_t)cr_u8(r);
+        a.until = cr_i64(r);
+        if (r->err)
+            break;
+        if (e->v != NULL)
+            v2srv_account_told(e->v, &a);
+    }
+}
+
 /* u8 n, n x fix32: the network's token keys, all of them or (-1) none. */
 static int take_keys(ctl_edge *e, cr *r)
 {
@@ -432,6 +449,8 @@ static void on_reply(ctl_edge *e, unsigned type, cr *r)
             cr_str(r, res.language, sizeof res.language);
         if (!r->err && r->pos < r->n && cr_u8(r) != 0 && res.result == V2SRV_LOGIN_BUSY)
             res.result = V2SRV_LOGIN_GUESSED;
+        res.has_epoch = !r->err && r->pos < r->n;
+        res.epoch = res.has_epoch ? cr_u32(r) : 0;
         if (r->err)
             return;
         if (p->done)
@@ -817,8 +836,8 @@ static int h_remote_info(void *ud, uint64_t id, uint8_t *role, uint8_t *rating)
     return plane_remote_info(((ctl *)ud)->edge, id, role, rating);
 }
 
-static void h_devkey_put(void *ud, int cid, const uint8_t pub[32], const char *name, void (*done)(void *ctx, int rc),
-                         void *ctx)
+static void h_devkey_put(void *ud, int cid, uint32_t epoch, const uint8_t pub[32], const char *name,
+                         void (*done)(void *ctx, int rc), void *ctx)
 {
     ctl_edge *e = ((ctl *)ud)->edge;
     ctl_pending *p = pending_new(e, PQ_DEVKEY, CTL_REQ_TIMEOUT_MS);
@@ -835,6 +854,7 @@ static void h_devkey_put(void *ud, int cid, const uint8_t pub[32], const char *n
     cw_u32(b, (uint32_t)cid);
     cw_fix(b, pub, 32);
     cw_str(b, name ? name : "");
+    cw_u32(b, epoch);
     pending_commit(e, p, b);
 }
 
@@ -1169,6 +1189,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     case CT_MOVED_ALL: on_moved(e, &r, 0); break;
     case CT_KILL: on_kill(e, &r); break;
     case CT_VOID: on_void(e, &r); break;
+    case CT_ACCOUNT: on_account(e, &r); break;
     case CT_P2P_TICKET: on_p2p_ticket(e, &r); break;
     case CT_P2P_REVOKE: {
         uint64_t t = cr_u64(&r);

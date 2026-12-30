@@ -97,6 +97,7 @@ struct v2s_sess {
     uint8_t lang_known;     /* the account was read here: a resume on another edge does not */
     char account_lang[V2_LANGUAGE_MAX + 1u]; /* the account's, as a tag; "" none */
     int cid, rating, max_rating;
+    uint32_t epoch;         /* the account's when it logged in, or its token's (killed.c) */
     int asked_cid;           /* the LOGIN's cid, for logging a refusal before cid is set */
     uint8_t role;
     uint32_t sim_type, fsd_rev;
@@ -324,8 +325,11 @@ struct v2srv {
      * refused until the last of them has expired (until, Unix s). */
     struct { uint64_t id; long long until; } *killed;
     size_t nkilled, capkilled;
-    uint32_t kills; /* added here, ever */
+    v2srv_account *accounts; /* that were changed, the oldest first */
+    size_t naccounts, capaccounts;
+    uint32_t kills; /* added here to either, ever */
     int killed_saving, killed_dirty; /* killed.c: the list goes to the store */
+    int killed_reading, killed_again; /* and is read again */
     v2s_sess *quiet_head, *quiet_tail; /* handshake done, no LOGIN yet: the oldest first */
     size_t nquiet, quiet_max;
     size_t nhello; /* of nsess, those without a LOGIN: the quiet ones, and those whose handshake or end is under way */
@@ -543,12 +547,22 @@ void v2s_voice_scraped(v2srv *v); /* its longest times begin again */
 uint32_t v2s_voice_wait_take(v2srv *v);
 
 /* killed.c: sessions that were killed, whose tokens count no more. add: 1 if
- * that is new. read: the list of another server; how many are new. */
+ * that is new. read: the list of another server; how many are new, which the
+ * network is told if tell. again: the rows were changed by somebody else. */
 int v2s_was_killed(const v2srv *v, uint64_t id);
 int v2s_killed_add(v2srv *v, uint64_t id);
 void v2s_killed_load(v2srv *v);
 void v2s_killed_save(v2srv *v);
-size_t v2s_killed_read(v2srv *v, slice text);
+size_t v2s_killed_read(v2srv *v, slice text, int tell);
+void v2s_killed_again(v2srv *v);
+/* Accounts that were changed (v2srv_account). old: a session or token of this
+ * epoch is from before the change. login_epoch: the epoch of a session whose
+ * login was right just now; known 0: the core did not say it. login_old_text:
+ * why, for one that v2srv_login_old refuses. */
+int v2s_epoch_before(uint32_t epoch, uint32_t now); /* of the same account, a change or some earlier */
+int v2s_account_old(const v2srv *v, int cid, uint32_t epoch);
+uint32_t v2s_login_epoch(const v2srv *v, int cid, int known, uint32_t epoch);
+text_ref v2s_login_old_text(const v2srv *v, int cid);
 
 /* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All
  * do nothing on a server without one. */

@@ -16,6 +16,7 @@
 #include "net/gate.h"
 #include "suites.h"
 #include "text/server.h"
+#include "text/web.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 /* ---- helpers ---- */
@@ -1041,6 +1042,44 @@ static void login_cases(void)
     loop_free(e.l);
     tc_close(&t[0]);
     tc_close(&t[1]);
+
+    T_CASE("sec: whose account is changed while the password is checked does not come in");
+    env_config(&c);
+    c.auth = gated_auth;
+    auth_calls = 0;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    mutex_lock(&gate);
+    login_pilot(&e, &t[0], "AC1", 1000, 101);
+    for (i = 0; i < 200 && read_counter(&auth_calls) == 0; i++)
+        pump(&e, 1);
+    T_EQ_INT(fsd_disconnect_older(e.srv, 1001, 5, TR(web_disconnect_account_changed)), 0);
+    T_EQ_INT(fsd_disconnect_cid(e.srv, 1001, TR(web_disconnect_account_changed)), 0);
+    T_EQ_INT(fsd_disconnect_cid(e.srv, 1000, TR(web_disconnect_account_changed)), 1);
+    mutex_unlock(&gate);
+    T_ASSERT(tc_closed(&e, &t[0]));
+    T_EQ_INT((long long)fsd_count(e.srv), 0);
+    tc_close(&t[0]);
+    mutex_lock(&gate);
+    login_pilot(&e, &t[0], "AC2", 1000, 101);
+    for (i = 0; i < 200 && read_counter(&auth_calls) == 1; i++)
+        pump(&e, 1);
+    T_EQ_INT(fsd_disconnect_older(e.srv, 1000, 5, TR(web_disconnect_account_changed)), 1);
+    mutex_unlock(&gate);
+    T_ASSERT(tc_closed(&e, &t[0]));
+    tc_close(&t[0]);
+
+    T_CASE("sec: who logged in after a change to their account stays when it is heard of, who did before goes");
+    login_pilot(&e, &t[0], "AC3", 1000, 101); /* with epoch 0 */
+    T_ASSERT(online(&e, &t[0], "AC3"));
+    T_EQ_INT(fsd_disconnect_older(e.srv, 1000, 0, TR(web_disconnect_account_changed)), 0);
+    T_EQ_INT((long long)fsd_count(e.srv), 1);
+    T_EQ_INT(fsd_disconnect_older(e.srv, 1000, 1, TR(web_disconnect_account_changed)), 1);
+    T_ASSERT(tc_closed(&e, &t[0]));
+    tc_close(&t[0]);
+    env_stop(&e);
 
     mutex_destroy(&gate);
     mutex_destroy(&counter_mu);

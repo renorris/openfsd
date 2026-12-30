@@ -30,6 +30,7 @@
 #include "ctl/vwire.h"
 #include "net/loop.h"
 #include "net/gate.h"
+#include "store/backend.h"
 #include "store/store.h"
 #include "transport/driver.h"
 #include "v2/filter.h"
@@ -66,6 +67,7 @@ typedef struct {
     int relay_policy;
     int no_voice;                /* like a server of an older release */
     int rest;                    /* its ticks stop while nobody is there (all-in-one, as main does it) */
+    int clock_s;                 /* its clock is so many seconds ahead */
 } node;
 
 #define HEARD 6
@@ -134,6 +136,7 @@ struct rn {
     jobgate *gate;               /* the core's password-check gate (NULL: its own) */
     pwguard *guard;              /* the core's limits on password attempts, or NULL */
     int checks;                  /* password checks so far */
+    int meanwhile;               /* this account is changed right after its next login was read */
     const char *network;         /* its name, in the core's settings */
     int group_keys;              /* its cores have the token keys of a group: */
     uint8_t tkeys[CTL_MAX_KEYS][32];
@@ -162,9 +165,23 @@ static void amend_other(cl *t)
     T_EQ_INT(v2c_send(t->c, &m), 0);
 }
 
+static node *core_node(rn *r);
+
+/* What the website of the core does: another password, or another rating. */
+static void change_account(rn *r, int cid, int rating, int why)
+{
+    store_user u;
+    T_EQ_INT(store_user_get(r->db, cid, &u), 0);
+    u.token_epoch++;
+    u.network_rating = rating;
+    T_EQ_INT(store_user_update(r->db, &u), 0);
+    v2srv_account_changed(core_node(r)->v, cid, (uint32_t)u.token_epoch, why);
+}
+
 static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
 {
     rn *r = ctx;
+    store_user u;
     /* A wrong password takes a check, and so does a right one the first time. */
     if (out->state.step++ == 0 && len == 5 && (memcmp(secret, "wrong", 5) == 0 || memcmp(secret, "first", 5) == 0)) {
         out->then = JOBGATE_CHECK;
@@ -179,6 +196,14 @@ static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_au
         return;
     out->ok = 1;
     out->max_rating = 5;
+    if (store_user_get(r->db, cid, &u) == 0) {
+        out->max_rating = u.network_rating;
+        out->epoch = (unsigned)u.token_epoch;
+    }
+    if (r->meanwhile == cid) {
+        r->meanwhile = 0;
+        change_account(r, cid, out->max_rating, V2SRV_ACCOUNT_PASSWORD);
+    }
     if (cid == 1777) /* reads the last language there is: with PSEUDO=1, not English */
         snprintf(out->language, sizeof out->language, "%s", text_langs[TEXT_LANGS - 1].tag);
 }
@@ -193,6 +218,12 @@ static long long fake_unix(void *ud)
 {
     rn *r = ud;
     return r->unix_ms + (long long)(r->sm.now / 1000u);
+}
+
+static long long node_unix(void *ud)
+{
+    node *n = ud;
+    return fake_unix(n->r) + n->clock_s * 1000;
 }
 
 static void node_emit(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
@@ -254,8 +285,8 @@ static void node_start(node *x)
     cc.clock_ud = x;
     cc.random = sim_random_cb;
     cc.random_ud = &r->sm;
-    cc.unix_ms = fake_unix;
-    cc.unix_ud = r;
+    cc.unix_ms = node_unix;
+    cc.unix_ud = x;
     cc.keys = &x->keys;
     cc.relay_policy = x->relay_policy;
     if (x->kind == NK_AIO || x->kind == NK_CORE) {
@@ -319,9 +350,11 @@ static void node_start(node *x)
         vc->random = sim_random_cb;
         vc->random_ud = &r->sm;
         vc->build_threads = 0;
-        vc->unix_ms = fake_unix;
-        vc->unix_ud = r;
+        vc->unix_ms = node_unix;
+        vc->unix_ud = x;
         vc->login_burst = 0;
+        if (x->kind == NK_CORE)
+            vc->db = r->db;
         if (x->kind == NK_AIO) {
             vc->db = r->db;
             vc->auth = test_auth;
@@ -2438,6 +2471,257 @@ static void test_partition(void)
     rn_free(&r);
 }
 
+static int mute_ban_find(store *s, const char *kind, const char *target, long long now, store_ban *out)
+{
+    (void)s;
+    (void)kind;
+    (void)target;
+    (void)now;
+    (void)out;
+    return -1;
+}
+
+/* A token that has to be refused there; nothing else would let them in. */
+static void refused_token(rn *r, node *at, int cid, const v2c_resume *tok)
+{
+    cl *x;
+    g_secret = "no";
+    x = come_with(r, at, cid, "TKN", tok);
+    g_secret = "pw";
+    T_EQ_INT(x->online, 0);
+    T_EQ_INT(x->fail_code, V2_EC_AUTH_FAILED);
+}
+
+static void token_of(rn *r, cl *c, v2c_resume *tok)
+{
+    T_EQ_INT(v2c_resume_get(c->c, sim_node_now(c->n), fake_unix(r) / 1000, tok), 0);
+}
+
+/* Like a server of an older release: it does not say that it takes CT_ACCOUNT. */
+static void older_edge(node *core, const node *edge)
+{
+    ctl_link *l;
+    int n = 0;
+    for (l = core->c->links; l != NULL; l = l->next) {
+        if (l->opener || l->hello.link != CTL_LINK_CORE || l->hello.id != edge->id)
+            continue;
+        T_ASSERT(l->hello.caps & CTL_CAP_ACCOUNT);
+        l->hello.caps &= ~CTL_CAP_ACCOUNT;
+        n++;
+    }
+    T_EQ_INT(n, 1);
+}
+
+static void account_case(int kind)
+{
+    rn r;
+    node *n1, *n2, *n3, *n4;
+    cl *a, *b, *c, *d, *x;
+    v2c_resume ta, tb, tc, tx;
+    T_CASE(kind == NK_AIO ? "roles: an account is changed on the core: it counts on every edge"
+                          : "roles: an account is changed on a core without clients: it counts on every edge");
+    rn_init(&r, 71);
+    n1 = add_node(&r, kind, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    n2->clock_s = 40; /* what is before and after does not depend on clocks */
+    n3->clock_s = -40;
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n2, 1004, "ACC1", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1005, "ACC2", V2_ROLE_PILOT);
+    c = add_client(&r, n3, 1006, "ACC3", V2_ROLE_PILOT);
+    d = add_client(&r, n3, 1004, "ACC4", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    T_ASSERT(a->online && b->online && c->online && d->online);
+    token_of(&r, a, &ta);
+    token_of(&r, b, &tb);
+    token_of(&r, c, &tc);
+    v2c_stop(b->c, sim_node_now(b->n)); /* left before the change */
+    run_for(&r, 1 * SEC);
+    change_account(&r, 1004, 0, V2SRV_ACCOUNT_CHANGED);
+    change_account(&r, 1005, 5, V2SRV_ACCOUNT_PASSWORD);
+    run_for(&r, 200 * MS);
+    T_ASSERT(!v2c_online(a->c) && !v2c_online(d->c)); /* wherever they are */
+    T_ASSERT(v2c_online(c->c));
+    x = add_client(&r, n2, 1005, "ACC2", V2_ROLE_PILOT); /* with the new password */
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(x->online, 1);
+    token_of(&r, x, &tx);
+    refused_token(&r, n2, 1004, &ta);
+    refused_token(&r, n3, 1004, &ta);
+    refused_token(&r, n2, 1005, &tb);
+    refused_token(&r, n3, 1005, &tb);
+    if (kind == NK_AIO)
+        refused_token(&r, n1, 1005, &tb);
+    a = add_client(&r, n3, 1004, "ACC1", V2_ROLE_PILOT);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_SUSPENDED);
+
+    x->n->out.down = 1;
+    d = come_with(&r, n3, 1005, "ACC2", &tx); /* the new token is good, on another server too */
+    T_EQ_INT(d->resumed, 1);
+    T_EQ_INT((long long)d->session, (long long)x->session);
+    c->n->out.down = 1;
+    d = come_with(&r, n2, 1006, "ACC3", &tc); /* and so is everybody else's */
+    T_EQ_INT(d->resumed, 1);
+
+    /* After the core's restart, on an edge that comes only then. */
+    node_crash(n1);
+    run_for(&r, 1 * SEC);
+    node_restart(n1);
+    run_for(&r, 1 * SEC);
+    n4 = add_node(&r, NK_EDGE, 4, NULL);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(stats_of(n4).registered, 1);
+    refused_token(&r, n4, 1005, &tb);
+    refused_token(&r, n4, 1004, &ta);
+    if (kind == NK_AIO)
+        refused_token(&r, n1, 1005, &tb);
+    rn_free(&r);
+}
+
+static void test_account(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *c;
+    v2c_resume ta, tb;
+    const store_ops *real;
+    static store_ops mute;
+    store_ban ban;
+    int i;
+
+    account_case(NK_AIO);
+    account_case(NK_CORE);
+
+    T_CASE("roles: an edge that is cut off from the core keeps its people, and hears of a changed account when it is back");
+    rn_init(&r, 72);
+    n1 = add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n3, 1004, "CUT1", V2_ROLE_PILOT);
+    b = add_client(&r, n3, 1005, "CUT2", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    token_of(&r, b, &tb);
+    g_cut_a = &n1->addr;
+    g_cut_b = &n3->addr;
+    r.sm.pass = cut_pass;
+    run_for(&r, 8 * SEC);
+    change_account(&r, 1004, 5, V2SRV_ACCOUNT_PASSWORD);
+    run_for(&r, 5 * SEC);
+    T_ASSERT(v2c_online(a->c) && v2c_online(b->c));
+    b->n->out.down = 1;
+    b = come_with(&r, n3, 1005, "CUT2", &tb); /* a resume asks nobody */
+    T_EQ_INT(b->resumed, 1);
+    token_of(&r, a, &ta);
+    r.sm.pass = NULL;
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(stats_of(n3).registered, 1);
+    T_ASSERT(!v2c_online(a->c));
+    T_ASSERT(v2c_online(b->c));
+    refused_token(&r, n3, 1004, &ta);
+    refused_token(&r, n2, 1004, &ta);
+    rn_free(&r);
+
+    T_CASE("roles: an account is changed while the core checks its login, for an edge of this release and of an older one");
+    for (i = 0; i < 2; i++) {
+        rn_init(&r, 73);
+        n1 = add_node(&r, NK_AIO, 1, NULL);
+        n2 = add_node(&r, NK_EDGE, 2, NULL);
+        run_for(&r, 2 * SEC);
+        if (i == 1)
+            older_edge(n1, n2);
+        r.meanwhile = 1004;
+        a = add_client(&r, n2, 1004, "MWH1", V2_ROLE_PILOT);
+        run_for(&r, 300 * MS);
+        T_EQ_INT(r.meanwhile, 0);
+        T_EQ_INT(a->online + a->failed, 0);
+        run_for(&r, 10 * SEC);
+        T_EQ_INT(a->online, 1); /* it asked again, and that password is right */
+        rn_free(&r);
+    }
+
+    T_CASE("roles: the core has said yes to a login, and the account is changed before the edge knows");
+    rn_init(&r, 74);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    n1->sn->out.delay_us = 400 * MS;
+    a = add_client(&r, n2, 1004, "YES1", V2_ROLE_PILOT);
+    run_for(&r, 300 * MS);
+    change_account(&r, 1004, 0, V2SRV_ACCOUNT_CHANGED);
+    run_for(&r, 15 * SEC);
+    T_ASSERT(!v2c_online(a->c));
+    rn_free(&r);
+
+    T_CASE("roles: an edge of an older release: who is online there with a changed account goes too");
+    rn_init(&r, 75);
+    n1 = add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    older_edge(n1, n2);
+    a = add_client(&r, n2, 1004, "OLD1", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1005, "OLD2", V2_ROLE_PILOT);
+    c = add_client(&r, n3, 1004, "OLD3", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    token_of(&r, a, &ta);
+    change_account(&r, 1004, 5, V2SRV_ACCOUNT_PASSWORD);
+    run_for(&r, 1 * SEC);
+    T_ASSERT(!v2c_online(a->c) && !v2c_online(c->c));
+    T_ASSERT(v2c_online(b->c));
+    refused_token(&r, n3, 1004, &ta);
+
+    T_CASE("roles: a kick from the website of a core without clients");
+    T_EQ_INT(v2srv_kick(n1->v, b->session, "Behave"), 0);
+    T_ASSERT(v2srv_kick(n1->v, 12345, "Nobody") != 0);
+    run_for(&r, 1 * SEC);
+    T_ASSERT(!v2c_online(b->c));
+    rn_free(&r);
+
+    T_CASE("roles: bans and ratings count for a login on an edge, and nobody comes in while the store does not say");
+    rn_init(&r, 76);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    memset(&ban, 0, sizeof ban);
+    snprintf(ban.kind, sizeof ban.kind, "cid");
+    snprintf(ban.target, sizeof ban.target, "1004");
+    T_EQ_INT(store_ban_add(r.db, &ban), 0);
+    memset(&ban, 0, sizeof ban);
+    snprintf(ban.kind, sizeof ban.kind, "ip");
+    snprintf(ban.target, sizeof ban.target, "10.0.1.2");
+    T_EQ_INT(store_ban_add(r.db, &ban), 0);
+    change_account(&r, 1007, 3, V2SRV_ACCOUNT_CHANGED);
+    a = add_client(&r, n2, 1004, "BAN1", V2_ROLE_PILOT); /* from 10.0.1.1 */
+    b = add_client(&r, n2, 1005, "BAN2", V2_ROLE_PILOT); /* from 10.0.1.2 */
+    c = add_client(&r, n2, 1005, "BAN3", V2_ROLE_PILOT);
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_SUSPENDED);
+    T_EQ_INT(b->fail_code, V2_EC_SUSPENDED);
+    T_EQ_INT(c->online, 1);
+    a = add_client(&r, n2, 1007, "RAT_TWR", V2_ROLE_ATC); /* asks for 4, and may have 3 */
+    b = add_client(&r, n2, 1007, "RAT1", V2_ROLE_PILOT);
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_RATING_TOO_HIGH);
+    T_EQ_INT(b->online, 1);
+    real = r.db->ops;
+    mute = *real;
+    mute.ban_find = mute_ban_find;
+    r.db->ops = &mute;
+    a = add_client(&r, n2, 1004, "BAN4", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1006, "BAN5", V2_ROLE_PILOT);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(a->online + a->failed, 0);
+    T_EQ_INT(b->online + b->failed, 0);
+    r.db->ops = real;
+    run_for(&r, 10 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_SUSPENDED);
+    T_EQ_INT(b->online, 1);
+    rn_free(&r);
+}
+
 static void test_relay(void)
 {
     rn r;
@@ -2886,6 +3170,7 @@ void suite_roles(void)
     run_case("rest", test_rest);
     run_case("failover", test_failover);
     run_case("killed", test_killed);
+    run_case("account", test_account);
     run_case("drain", test_drain);
     run_case("core_busy", test_core_busy);
     run_case("stop_waiting", test_stop_waiting);

@@ -81,8 +81,8 @@ and all clients. The key alone is enough to pose as the server in any case, so k
    serves this database again, also after a crash.
 6. The new server opens. The old one tells its clients where to go, with the message that networks of
    several servers use ([`EDGE_LIST`](protocol-v2.md#0x0a-edge_list)), and after three seconds closes the connections
-   that are left. Whoever was thrown out in the last minutes stays out, also if that happens in these three seconds: the
-   list goes over as well.
+   that are left. Whoever was thrown out in the last minutes stays out, and so does everybody whose
+   [account changed](v2-server.md#accounts-that-change), also if that happens in these three seconds: the list goes over as well.
 
 ## When something goes wrong
 

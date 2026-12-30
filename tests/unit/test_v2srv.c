@@ -29,6 +29,7 @@
 #include "net/gate.h"
 #include "net/loop.h"
 #include "net/sock.h"
+#include "store/backend.h"
 #include "store/store.h"
 #include "text/server.h"
 #include "transport/driver.h"
@@ -40,7 +41,7 @@
 
 #define SEC 1000000ull
 #define MS 1000ull
-#define MAXC 28
+#define MAXC 32
 
 /* ---- harness --------------------------------------------------------------------------- */
 
@@ -2183,6 +2184,441 @@ static void test_killed_restart(void)
     h_free(&h);
 }
 
+/* ---- an account that is changed ------------------------------------------------------------- */
+
+/* As app/auth.h: the account in the store says what it may do, and which epoch it has. */
+static struct {
+    h2 *h;
+    int meanwhile;               /* its password is changed right after this one's login was read */
+} acct;
+
+static void change_account(h2 *h, int cid, int rating, int why)
+{
+    store_user u;
+    T_EQ_INT(store_user_get(h->db, cid, &u), 0);
+    u.token_epoch++;
+    u.network_rating = rating;
+    T_EQ_INT(store_user_update(h->db, &u), 0);
+    v2srv_account_changed(h->v, cid, (uint32_t)u.token_epoch, why);
+}
+
+static void store_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
+{
+    store_user u;
+    (void)ctx;
+    memset(out, 0, sizeof *out);
+    if (len != 2 || memcmp(secret, "pw", 2) != 0 || store_user_get(acct.h->db, cid, &u) != 0)
+        return;
+    out->ok = 1;
+    out->max_rating = u.network_rating;
+    out->epoch = (unsigned)u.token_epoch;
+    if (acct.meanwhile == cid) {
+        acct.meanwhile = 0;
+        change_account(acct.h, cid, u.network_rating, V2SRV_ACCOUNT_PASSWORD);
+    }
+}
+
+static void acct_init(h2 *h, uint64_t seed)
+{
+    h_init(h, seed);
+    acct.h = h;
+    acct.meanwhile = 0;
+    h->cfg.auth = store_auth;
+    h_restart(h);
+}
+
+/* Somebody comes with this token, and a password. */
+static tcl *with_token(h2 *h, int cid, const char *pw, const char *label, const v2c_resume *tok)
+{
+    tcl *t;
+    client_resume = tok;
+    t = h_client(h, cid, pw, label, V2_ROLE_PILOT, 1);
+    client_resume = NULL;
+    run_for(h, 3 * SEC);
+    return t;
+}
+
+static void token_of(h2 *h, tcl *t, v2c_resume *tok)
+{
+    T_EQ_INT(v2c_resume_get(t->c, sim_node_now(t->n), fake_unix(h) / 1000, tok), 0);
+}
+
+static void refused_token(h2 *h, int cid, const char *label, const v2c_resume *tok)
+{
+    tcl *x = with_token(h, cid, "no", label, tok);
+    T_EQ_INT(x->online, 0);
+    T_EQ_INT(x->fail_code, V2_EC_AUTH_FAILED); /* the token first, then the password */
+}
+
+static void test_account(void)
+{
+    static const struct { int cid, rating, why; } CHANGE[] = {
+        {1004, 5, V2SRV_ACCOUNT_PASSWORD}, {1005, 0, V2SRV_ACCOUNT_CHANGED}, {1006, 5, V2SRV_ACCOUNT_DELETED}};
+    h2 h;
+    tcl *on[3], *left[3], *other, *gone, *x;
+    v2c_resume ton[3], tleft[3], tnew, tgone;
+    buf list;
+    char label[16];
+    int i, round;
+
+    T_CASE("v2srv an account is changed: who is online with it goes, and learns why");
+    acct_init(&h, 61);
+    for (i = 0; i < 3; i++) {
+        snprintf(label, sizeof label, "ON%d", i);
+        on[i] = h_client(&h, CHANGE[i].cid, "pw", label, V2_ROLE_PILOT, 1);
+        snprintf(label, sizeof label, "LEFT%d", i);
+        left[i] = h_client(&h, CHANGE[i].cid, "pw", label, V2_ROLE_PILOT, 1);
+    }
+    other = h_client(&h, 1007, "pw", "OTHER", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    for (i = 0; i < 3; i++) {
+        token_of(&h, on[i], &ton[i]);
+        token_of(&h, left[i], &tleft[i]);
+        v2c_stop(left[i]->c, sim_node_now(left[i]->n));
+    }
+    run_for(&h, 1 * SEC);
+    for (i = 0; i < 3; i++)
+        change_account(&h, CHANGE[i].cid, CHANGE[i].rating, CHANGE[i].why);
+    run_for(&h, 1 * SEC);
+    for (i = 0; i < 3; i++) {
+        T_EQ_INT(on[i]->killed, 1);
+        T_EQ_STR(on[i]->kill_why, text_get(TEXT_ENGLISH, v2srv_account_text(CHANGE[i].why)));
+        T_EQ_INT(left[i]->killed, 0);
+    }
+    T_ASSERT(strcmp(on[0]->kill_why, on[1]->kill_why) != 0 && strcmp(on[1]->kill_why, on[2]->kill_why) != 0);
+    T_ASSERT(v2c_online(other->c));
+    gone = h_client(&h, 1008, "pw", "GONE", V2_ROLE_PILOT, 1); /* nobody is online with this one */
+    run_for(&h, 2 * SEC);
+    token_of(&h, gone, &tgone);
+    v2c_stop(gone->c, sim_node_now(gone->n));
+    run_for(&h, 1 * SEC);
+    change_account(&h, 1008, 5, V2SRV_ACCOUNT_PASSWORD);
+    h_restart(&h);
+    refused_token(&h, 1008, "GONE", &tgone);
+
+    T_CASE("v2srv an account is changed: no token from before counts, a new one does, also after a restart and a move");
+    x = h_client(&h, 1004, "pw", "NEW", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(x->online, 1);
+    token_of(&h, x, &tnew);
+    x->n->out.down = x->n->in_down = 1; /* it crashes */
+    buf_init(&list, 65536);
+    for (round = 0; round < 3; round++) {
+        for (i = 0; i < 3; i++) {
+            refused_token(&h, CHANGE[i].cid, "TKN", &ton[i]);
+            refused_token(&h, CHANGE[i].cid, "TKL", &tleft[i]);
+        }
+        if (round == 0) { /* what is in the store */
+            h_restart(&h);
+        } else if (round == 1) { /* what the server before says: nothing is in the store */
+            v2srv_killed_list(h.v, &list, 65536);
+            T_EQ_INT(store_config_set(h.db, "v2.killed.1", ""), 0);
+            h_restart(&h);
+            T_EQ_INT((long long)h.v->naccounts, 0);
+            v2srv_open(h.v, buf_slice(&list));
+            T_EQ_INT((long long)h.v->naccounts, 4);
+        }
+    }
+    buf_free(&list);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(v2c_online(other->c)); /* came back by itself, each time with its token */
+    T_EQ_INT(other->resumed, 3);
+    x = with_token(&h, 1004, "no", "NEW", &tnew);
+    T_EQ_INT(x->online, 1);
+    T_EQ_INT(x->resumed, 1);
+    h_free(&h);
+}
+
+static void test_account_login(void)
+{
+    h2 h;
+    tcl *a, *b, *c;
+    held_logins hl;
+    v2srv_login_res r;
+    v2srv_account got;
+    store_user u;
+    uint32_t was;
+    int i;
+
+    T_CASE("v2srv an account is changed while its login is checked: it does not count, and the client asks again");
+    acct_init(&h, 62);
+    acct.meanwhile = 1004;
+    a = h_client(&h, 1004, "pw", "MW1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "MW2", V2_ROLE_PILOT, 1);
+    for (i = 0; i < 100 && acct.meanwhile != 0; i++)
+        run_for(&h, 10 * MS);
+    run_for(&h, 100 * MS);
+    T_EQ_INT(a->online, 0);
+    T_EQ_INT(a->failed, 0);
+    run_for(&h, 10 * SEC);
+    T_EQ_INT(a->online, 1); /* the test's password is still right */
+    T_EQ_INT(b->online, 1);
+    T_EQ_INT(store_user_get(h.db, 1004, &u), 0);
+    T_EQ_INT((long long)v2s_find(h.v, a->session)->epoch, u.token_epoch);
+    h_free(&h);
+
+    T_CASE("v2srv the same on an edge, where the core has said yes just before");
+    acct_init(&h, 63);
+    memset(&hl, 0, sizeof hl);
+    h.cfg.hooks.ud = &hl;
+    h.cfg.hooks.login = hold_login;
+    h_restart(&h);
+    T_EQ_INT(store_user_get(h.db, 1004, &u), 0);
+    was = (uint32_t)u.token_epoch;
+    v2srv_account_changed(h.v, 1004, was + 1u, V2SRV_ACCOUNT_CHANGED); /* its own store's: not the network's */
+    T_EQ_INT(v2srv_account_at(h.v, 0, &got), 0);
+    a = h_client(&h, 1004, "pw", "MW1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "MW2", V2_ROLE_PILOT, 1);
+    c = h_client(&h, 1006, "pw", "MW3", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(hl.n, 3);
+    memset(&got, 0, sizeof got);
+    got.epoch = was + 1u;
+    got.why = V2SRV_ACCOUNT_CHANGED;
+    got.until = fake_unix(&h) / 1000 + 1000;
+    for (got.cid = 1004; got.cid <= 1006; got.cid++)
+        v2srv_account_told(h.v, &got);
+    memset(&r, 0, sizeof r);
+    r.result = V2SRV_LOGIN_OK;
+    r.max_rating = 5;
+    for (i = 0; i < 3; i++) { /* read before the change; after it; by a core that does not say */
+        r.has_epoch = i < 2;
+        r.epoch = i == 0 ? was : was + 1u;
+        hl.done[i](hl.ctx[i], &r);
+    }
+    hl.n = 0;
+    run_for(&h, 200 * MS);
+    T_EQ_INT(a->online + a->failed, 0);
+    T_EQ_INT(b->online, 1);
+    T_EQ_INT(c->online, 1);
+    for (i = 0; i < 100 && hl.n == 0; i++)
+        run_for(&h, 100 * MS);
+    T_EQ_INT(hl.n, 1); /* a's client asks again, and the core says what is the case now */
+    answer_logins(&hl, V2SRV_LOGIN_BAD);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_AUTH_FAILED);
+
+    T_CASE("v2srv on an edge: what the core says of a login counts");
+    {
+        static const struct { int result, rating, code; } SAYS[] = {
+            {V2SRV_LOGIN_BANNED, 5, V2_EC_SUSPENDED}, {V2SRV_LOGIN_OK, 0, V2_EC_SUSPENDED},
+            {V2SRV_LOGIN_OK, 1, V2_EC_RATING_TOO_HIGH}, {V2SRV_LOGIN_BAD, 5, V2_EC_AUTH_FAILED}};
+        for (i = 0; i < 4; i++) {
+            a = h_client(&h, 1007, "pw", "SAY", V2_ROLE_ATC, 4);
+            run_for(&h, 1 * SEC);
+            T_EQ_INT(hl.n, 1);
+            r.result = SAYS[i].result;
+            r.max_rating = SAYS[i].rating;
+            hl.n = 0;
+            hl.done[0](hl.ctx[0], &r);
+            run_for(&h, 1 * SEC);
+            T_EQ_INT(a->online, 0);
+            T_EQ_INT(a->fail_code, SAYS[i].code);
+        }
+    }
+    h_free(&h);
+}
+
+/* What the rest of the network is told. */
+static struct { int accounts, killed; v2srv_account last; } net_told;
+
+static void told_account(void *ud, const v2srv_account *a)
+{
+    (void)ud;
+    net_told.accounts++;
+    net_told.last = *a;
+}
+
+static void told_killed(void *ud, uint64_t id)
+{
+    (void)ud;
+    (void)id;
+    net_told.killed++;
+}
+
+static void test_account_rows(void)
+{
+    h2 h;
+    tcl *a, *b, *c, *x;
+    v2c_resume ta;
+    v2srv_account e;
+    store_user u;
+    uint8_t pub[32];
+    uint32_t epoch, before;
+    char row[256];
+    int i;
+
+    T_CASE("v2srv another member of the group ends sessions and changes accounts: that counts here too");
+    acct_init(&h, 64);
+    h.cfg.hooks.account = told_account;
+    h.cfg.hooks.killed = told_killed;
+    h_restart(&h);
+    a = h_client(&h, 1004, "pw", "GRP1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "GRP2", V2_ROLE_PILOT, 1);
+    c = h_client(&h, 1006, "pw", "GRP3", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    token_of(&h, a, &ta);
+    T_EQ_INT(store_user_get(h.db, 1004, &u), 0);
+    memset(&net_told, 0, sizeof net_told);
+    snprintf(row, sizeof row, "@1004/%x/2:%lld,%llx:%lld,@,@1006,@1006/1:9,@0/1/1:99999999999,@1006/zz/1:99999999999,"
+             "@1006/123456789/1:99999999999,@1006/%x/1:5", (unsigned)u.token_epoch + 1u, fake_unix(&h) / 1000 + 500,
+             (unsigned long long)b->session, fake_unix(&h) / 1000 + 100, 7u);
+    T_EQ_INT(store_config_set(h.db, "v2.killed.9", row), 0);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(v2c_online(a->c)); /* nobody said that it changed */
+    v2srv_config_changed(h.v, "sweatbox.x");
+    run_for(&h, 1 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    for (i = 0; i < 2; i++) { /* the second time nothing is new */
+        v2srv_config_changed(h.v, i ? NULL : V2SRV_KILLED_ROWS);
+        run_for(&h, 1 * SEC);
+        T_EQ_INT(net_told.accounts, 1);
+        T_EQ_INT(net_told.killed, 2); /* b's, and a's own */
+    }
+    T_EQ_INT(net_told.last.cid, 1004);
+    T_EQ_INT(a->killed, 1);
+    T_EQ_STR(a->kill_why, text_get(TEXT_ENGLISH, v2srv_account_text(V2SRV_ACCOUNT_PASSWORD)));
+    T_ASSERT(!v2c_online(b->c));
+    T_ASSERT(v2c_online(c->c));
+    refused_token(&h, 1004, "GRP1", &ta);
+
+    T_CASE("v2srv of two changes to an account the later one counts, in whatever order they are heard of");
+    T_EQ_INT(store_user_get(h.db, 1007, &u), 0);
+    epoch = (uint32_t)u.token_epoch;
+    memset(&e, 0, sizeof e);
+    e.cid = 1007;
+    e.why = V2SRV_ACCOUNT_CHANGED;
+    e.until = fake_unix(&h) / 1000 + 500;
+    e.epoch = epoch + 2u;
+    v2srv_account_told(h.v, &e);
+    e.epoch = epoch + 1u;
+    e.until += 100;
+    v2srv_account_told(h.v, &e);
+    T_ASSERT(v2srv_login_old(h.v, 1007, epoch + 1u) && !v2srv_login_old(h.v, 1007, epoch + 2u));
+    e.epoch = epoch + 3u;
+    e.until -= 300; /* a clock that is slow */
+    v2srv_account_told(h.v, &e);
+    T_ASSERT(v2srv_login_old(h.v, 1007, epoch + 2u) && !v2srv_login_old(h.v, 1007, epoch + 3u));
+    T_ASSERT(!v2srv_login_old(h.v, 1007, epoch + 4u) && !v2s_account_old(h.v, 1007, epoch + 4u)); /* a change not heard of yet */
+    e.epoch = epoch ^ 0x40000000u; /* deleted, and imported again under the same CID */
+    v2srv_account_told(h.v, &e);
+    T_ASSERT(!v2s_account_old(h.v, 1007, epoch + 3u));
+    e.until += 1000;
+    v2srv_account_told(h.v, &e);
+    T_ASSERT(v2s_account_old(h.v, 1007, epoch + 3u) && !v2s_account_old(h.v, 1007, e.epoch));
+
+    T_CASE("v2srv a token of a server of an older release: good until the account is changed");
+    x = h_client(&h, 1008, "pw", "OLDR", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->online, 1);
+    v2s_find(h.v, x->session)->epoch = 0x9e3779b9u; /* as random as that server's */
+    run_for(&h, 70 * SEC); /* a new token */
+    token_of(&h, x, &ta);
+    x->n->out.down = x->n->in_down = 1;
+    run_for(&h, 1 * SEC);
+    x = with_token(&h, 1008, "no", "OLDR", &ta);
+    T_EQ_INT(x->resumed, 1);
+    run_for(&h, 70 * SEC);
+    token_of(&h, x, &ta);
+    change_account(&h, 1008, 5, V2SRV_ACCOUNT_PASSWORD);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->killed, 1);
+    refused_token(&h, 1008, "OLDR", &ta);
+
+    T_CASE("v2srv a device key that a session from before the change registers is refused");
+    memset(pub, 9, sizeof pub);
+    T_EQ_INT(store_user_get(h.db, 1009, &u), 0);
+    before = (uint32_t)u.token_epoch;
+    T_EQ_INT(v2srv_devkey_store_of(h.db, 1009, &before, pub, "pc", 100), V2_EC_OK);
+    u.token_epoch++;
+    T_EQ_INT(store_user_update(h.db, &u), 0);
+    T_EQ_INT(v2srv_devkey_store_of(h.db, 1009, &before, pub, "pc", 100), V2_EC_AUTH_FAILED);
+    epoch = before + 1u;
+    T_EQ_INT(v2srv_devkey_store_of(h.db, 1009, &epoch, pub, "pc", 100), V2_EC_OK);
+    T_EQ_INT(v2srv_devkey_store_of(h.db, 1009, NULL, pub, "pc", 100), V2_EC_OK); /* an edge that does not say */
+
+    T_CASE("v2srv accounts that were changed: how many are remembered, and how long");
+    for (i = 0; i < 3000; i++)
+        v2srv_account_changed(h.v, 5000 + i, 7, V2SRV_ACCOUNT_CHANGED);
+    T_ASSERT(v2srv_login_old(h.v, 5000, 6)); /* tokens could still be good: every one is kept */
+    T_ASSERT(h.v->naccounts >= 3000);
+    h.unix_ms += 3600 * 1000;
+    for (i = 0; i < 2000; i++)
+        v2srv_account_changed(h.v, 9000 + i, 7, V2SRV_ACCOUNT_CHANGED);
+    T_ASSERT(!v2srv_login_old(h.v, 5000, 6)); /* the oldest go */
+    T_ASSERT(v2srv_login_old(h.v, 9000, 6) && v2srv_login_old(h.v, 10999, 6));
+    T_ASSERT(h.v->naccounts <= 2100);
+    {
+        buf few;
+        buf_init(&few, 4096);
+        v2srv_killed_list(h.v, &few, 1000); /* the newest that fit */
+        T_ASSERT(few.len <= 1000 && few.len > 200);
+        buf_putc(&few, '\0');
+        T_ASSERT(strstr(few.p, "@10999/7/1:") != NULL && strstr(few.p, "@9000/") == NULL);
+        buf_free(&few);
+    }
+    run_for(&h, 3 * SEC);
+    h.unix_ms += 90000 * 1000ll;
+    run_for(&h, 30 * SEC);
+    T_EQ_INT((long long)h.v->naccounts, 0);
+    h_free(&h);
+}
+
+/* The store as it is, but for who is banned: it does not say. */
+static store_ops mute_ops;
+static int mute_ban_find(store *s, const char *kind, const char *target, long long now, store_ban *out)
+{
+    (void)s;
+    (void)kind;
+    (void)target;
+    (void)now;
+    (void)out;
+    return -1;
+}
+
+static void test_bans(void)
+{
+    h2 h;
+    tcl *a, *b, *c;
+    store_ban ban;
+    const store_ops *real;
+    T_CASE("v2srv a ban counts, of an account and of an address");
+    h_init(&h, 65);
+    memset(&ban, 0, sizeof ban);
+    snprintf(ban.kind, sizeof ban.kind, "cid");
+    snprintf(ban.target, sizeof ban.target, "1004");
+    T_EQ_INT(store_ban_add(h.db, &ban), 0);
+    memset(&ban, 0, sizeof ban);
+    snprintf(ban.kind, sizeof ban.kind, "ip");
+    snprintf(ban.target, sizeof ban.target, "10.0.1.2");
+    T_EQ_INT(store_ban_add(h.db, &ban), 0);
+    a = h_client(&h, 1004, "pw", "BAN1", V2_ROLE_PILOT, 1); /* from 10.0.1.1 */
+    b = h_client(&h, 1005, "pw", "BAN2", V2_ROLE_PILOT, 1); /* from 10.0.1.2 */
+    c = h_client(&h, 1005, "pw", "BAN3", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_SUSPENDED);
+    T_EQ_INT(b->fail_code, V2_EC_SUSPENDED);
+    T_EQ_INT(c->online, 1);
+
+    T_CASE("v2srv nobody comes in while the store does not say who is banned, and everybody once it does");
+    real = h.db->ops;
+    mute_ops = *real;
+    mute_ops.ban_find = mute_ban_find;
+    h.db->ops = &mute_ops;
+    a = h_client(&h, 1004, "pw", "BAN4", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1006, "pw", "BAN5", V2_ROLE_PILOT, 1);
+    c = h_client(&h, 1006, "no", "BAN6", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(a->online + a->failed, 0);
+    T_EQ_INT(b->online + b->failed, 0);
+    T_EQ_INT(c->fail_code, V2_EC_AUTH_FAILED);
+    h.db->ops = real;
+    run_for(&h, 10 * SEC);
+    T_EQ_INT(a->fail_code, V2_EC_SUSPENDED);
+    T_EQ_INT(b->online, 1);
+    h_free(&h);
+}
+
 static void test_split_listen(void)
 {
     static const struct {
@@ -2582,6 +3018,58 @@ static void test_fsd_demo(void)
     workers_stop(f.e.w);
     v2srv_stop(f.v); /* the remaining peers leave with it */
     T_EQ_INT((int)fsd_peer_count(f.e.srv), 0);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+}
+
+/* Another member of the group changed an account: this one ends its plaintext
+ * sessions too, those of before. */
+static void test_fsd_account(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient gone, stays;
+    v2srv_account a;
+    uint8_t priv[32];
+    int i;
+    T_CASE("v2srv an account changed on another server: its plaintext FSD clients here go too");
+    memset(&f, 0, sizeof f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    v2srv_config_defaults(&vc);
+    noise_keypair_from_private(&vc.key, priv);
+    vc.listen = "127.0.0.1:0";
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        return;
+    }
+    login_pilot(&f.e, &gone, "GONE1", 1001, 100);
+    login_pilot(&f.e, &stays, "STAYS1", 1000, 100);
+    for (i = 0; i < 500 && fsd_count(f.e.srv) < 2; i++)
+        fx_pump(&f, 1);
+    T_EQ_INT((long long)fsd_count(f.e.srv), 2);
+    memset(&a, 0, sizeof a);
+    a.cid = 1001;
+    a.epoch = 0; /* the one it logged in with: it did so after the change */
+    a.why = V2SRV_ACCOUNT_CHANGED;
+    a.until = 99999999999ll;
+    v2srv_account_told(f.v, &a);
+    fx_pump(&f, 5);
+    T_EQ_INT((long long)fsd_count(f.e.srv), 2);
+    a.epoch = 1;
+    v2srv_account_told(f.v, &a);
+    T_ASSERT(tc_closed(&f.e, &gone));
+    T_EQ_INT((long long)fsd_count(f.e.srv), 1);
+    tc_close(&gone);
+    tc_close(&stays);
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
     fsd_server_stop(f.e.srv);
     loop_free(f.e.l);
 }
@@ -4887,6 +5375,10 @@ void suite_v2srv(void)
     run_case("resume reuse", test_resume_reuse);
     run_case("killed token", test_killed_token);
     run_case("killed restart", test_killed_restart);
+    run_case("account", test_account);
+    run_case("account login", test_account_login);
+    run_case("account rows", test_account_rows);
+    run_case("bans", test_bans);
     run_case("client token", test_client_token);
     run_case("client time", test_client_time);
     run_case("admin notice", test_admin_notice);
@@ -4909,6 +5401,7 @@ void suite_v2srv_fsd(void)
 {
     log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
     run_case("fsd", test_fsd_interop);
+    run_case("fsd_account", test_fsd_account);
     run_case("goodbye", test_goodbye);
     run_case("name_lookup", test_name_lookup);
     run_case("fsd_pressure", test_fsd_pressure);

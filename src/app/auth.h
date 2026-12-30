@@ -88,6 +88,11 @@ int auth_hash_password(slice password, char out[STORE_HASH_MAX]);
 
 /* Create an opaque API token for cid: writes "ofsd_<43 chars>" into out. */
 int auth_api_token_create(auth *a, int cid, const char *name, long long expires_at, char out[64], long long *id);
+/* The same for somebody who asks for one, u: as they were signed in. If their
+ * account was changed meanwhile (token_epoch), its tokens may have been revoked
+ * already: there is none, and -1. */
+int auth_api_token_create_for(auth *a, const store_user *u, const char *name, long long expires_at, char out[64],
+                              long long *id);
 /* Resolve an opaque API token to its user. Worker thread. */
 int auth_api_token_check(auth *a, slice token, store_user *u);
 

@@ -49,6 +49,9 @@ enum {
 /* VOICE frames (transport.h): sent only when both ends say this, since an
  * older one closes the connection that brings one. */
 #define CTL_CAP_VOICE 0x01u
+/* An edge that takes CT_ACCOUNT. To one that does not, the core sends a CT_KILL
+ * for each session of the account. */
+#define CTL_CAP_ACCOUNT 0x02u
 
 typedef struct {
     uint8_t role, link;
@@ -82,7 +85,9 @@ enum {
     CT_LOAD = 12,      /* u32 sessions, u32 max_sessions, u32 rx_pps, u8 flags, u32 peers_up; also the lease heartbeat */
     CT_SEARCH = 13,    /* u32 req, str label, u8 max */
     CT_KILL_REQ = 14,  /* u64 target, str reason: a supervisor elsewhere kicks a session (web, API) */
-    CT_DEVKEY = 16,    /* u32 req, u32 cid, fix32 key, str name: DEVICE_KEY_REGISTER (proof checked at the edge) */
+    CT_DEVKEY = 16,    /* u32 req, u32 cid, fix32 key, str name: DEVICE_KEY_REGISTER (proof checked at the edge); appended:
+                          u32 epoch of the session's login: refused if the account was changed since (an older edge
+                          does not send it) */
     CT_CANARY = 15,    /* str path ("a>b"), u8 ok, u32 latency_ms (canary results, for the core's metrics) */
     /* peer to peer across edges (docs/p2p.md): the core issues, each edge rendezvous */
     CT_P2P_WANT = 17,  /* u64 session (here), u64 other (elsewhere), u64 ticket (0: new; else renew),
@@ -101,7 +106,8 @@ enum {
     CT_AUTH_R = 37,    /* u32 req, u8 result (V2SRV_LOGIN_*), i32 max_rating; appended: str language (the
                           account's tag, or empty: also when it is refused after the right password; an older edge ignores it, an older core does not send it),
                           then u8 1 if the result is BUSY because too many wrong passwords came in for the account: this one
-                          was not checked (V2SRV_LOGIN_GUESSED; to an older edge it is BUSY) */
+                          was not checked (V2SRV_LOGIN_GUESSED; to an older edge it is BUSY),
+                          then u32 the account's epoch (v2srv_account; an older core does not send it) */
     CT_CLAIM_R = 38,   /* u32 req, i32 rc, sector row */
     CT_HELD_R = 39,    /* u32 req, u8 n, n x sector row */
     CT_FP_R = 40,      /* u32 req, i32 rc, flight plan (i64 id, u32 cid, i64 session, str callsign,
@@ -123,6 +129,9 @@ enum {
                           changes (an older edge ignores it and says none) */
     CT_VOID = 52,      /* as CT_KILLED: sessions killed on any edge; the ones still remembered at registration
                           (an older edge ignores it) */
+    CT_ACCOUNT = 53,   /* u16 n, n x (u32 cid, u32 epoch, u8 why (V2SRV_ACCOUNT_*), i64 until (Unix s)): accounts that
+                          were changed: what is online or has a token of an epoch before is out. The ones still
+                          remembered come at registration, before CT_WELCOME. Only to an edge with CTL_CAP_ACCOUNT */
     /* edge <-> edge, inside CT_E2E */
     CT_E2E = 64,       /* u32 inc32, u32 seq, u32 ack, inner message */
     CT_RELAY = 65,     /* u16 edge (to the relay: destination; from it: source), payload */

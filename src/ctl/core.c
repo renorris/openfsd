@@ -667,6 +667,79 @@ static void send_killed(ctl_core *k, ctl_link *l)
     }
 }
 
+/* ---- accounts that were changed: the v2 server here remembers them (v2srv/killed.c) ----------- */
+
+static void put_account(buf *b, const v2srv_account *a)
+{
+    cw_u32(b, (uint32_t)a->cid);
+    cw_u32(b, a->epoch);
+    cw_u8(b, a->why);
+    cw_i64(b, a->until);
+}
+
+static int kill_at(ctl_core *k, uint64_t id, uint16_t edge, const char *reason)
+{
+    core_edge *t = edge_by_id(k, edge);
+    buf *b = &k->c->mb2;
+    if (t == NULL || t->link == NULL)
+        return -1;
+    buf_reset(b);
+    cw_u8(b, CT_KILL);
+    cw_u64(b, id);
+    cw_str(b, reason ? reason : "");
+    return link_send_buf(t->link, b);
+}
+
+int core_kick(ctl_core *k, uint64_t id, const char *reason)
+{
+    const core_sess *s = sess_get(k, id);
+    return s != NULL ? kill_at(k, id, s->edge, reason) : -1;
+}
+
+void core_account(ctl_core *k, const v2srv_account *a)
+{
+    buf *b = &k->c->mb2;
+    size_t i, j;
+    for (i = 0; i < k->ne; i++) {
+        const core_edge *e = &k->e[i];
+        if (!e->used || e->local || e->link == NULL || e->role != CTL_ROLE_EDGE)
+            continue; /* the local one has told us */
+        if (e->link->hello.caps & CTL_CAP_ACCOUNT) {
+            buf_reset(b);
+            cw_u8(b, CT_ACCOUNT);
+            cw_u16(b, 1);
+            put_account(b, a);
+            (void)link_send_buf(e->link, b);
+            continue;
+        }
+        for (j = 0; j < k->ns; j++) /* it does not say in which language its people read */
+            if (k->s[j].used && !k->s[j].orphan && k->s[j].edge == e->id && k->s[j].cid == a->cid)
+                (void)kill_at(k, k->s[j].id, e->id, text_get(TEXT_ENGLISH, v2srv_account_text(a->why)));
+    }
+}
+
+static void send_accounts(ctl_core *k, ctl_link *l)
+{
+    buf *b = &k->c->mb2;
+    v2srv_account a;
+    size_t i = 0, at;
+    unsigned n;
+    if (k->c->v2 == NULL || !(l->hello.caps & CTL_CAP_ACCOUNT))
+        return;
+    do {
+        buf_reset(b);
+        cw_u8(b, CT_ACCOUNT);
+        at = b->len;
+        cw_u16(b, 0);
+        for (n = 0; n < 500u && v2srv_account_at(k->c->v2, i, &a); n++, i++)
+            put_account(b, &a);
+        b->p[at] = (char)(n >> 8);
+        b->p[at + 1u] = (char)n;
+        if (n > 0)
+            (void)link_send_buf(l, b);
+    } while (n == 500u);
+}
+
 static void on_register(ctl_core *k, ctl_link *l, cr *r)
 {
     uint16_t id = (uint16_t)cr_u16(r);
@@ -779,6 +852,8 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     k->dir_dirty = 1;
     k->el_serial++;
     k->el_dirty = 1;
+    if (e->role == CTL_ROLE_EDGE && !e->local)
+        send_accounts(k, l); /* before the keys, without which it takes no token */
     send_keys(k, l, 1, id);
     if (k->n_core_links > 0) {
         buf_reset(b);
@@ -825,6 +900,8 @@ typedef struct {
     uint8_t hash[64];
     uint8_t pub[32];             /* DEVKEY */
     char name[33];
+    int has_epoch;
+    uint32_t epoch;
     long long now, takeover, session;
     int rc, banned;
     int blocked, on;             /* BLOCK */
@@ -848,20 +925,9 @@ static void job_run(job *j)
         else if (a->auth)
             a->auth(a->auth_ctx, a->cid, a->secret, a->secret_len, &a->ares);
         a->base.then = a->ares.then;
-        if (a->ares.ok && a->db != NULL) {
-            store_ban b;
-            char cid[16];
-            int n = 0, v = a->cid > 0 ? a->cid : 0;
-            char t[16];
-            do {
-                t[n++] = (char)('0' + v % 10);
-                v /= 10;
-            } while (v);
-            for (v = 0; v < n; v++)
-                cid[v] = t[n - 1 - v];
-            cid[n] = '\0';
-            a->banned = store_ban_find(a->db, "cid", cid, a->now / 1000, &b) == 0 ||
-                        (a->ip[0] && store_ban_find(a->db, "ip", a->ip, a->now / 1000, &b) == 0);
+        if (a->ares.ok && a->db != NULL && (a->banned = v2srv_banned(a->db, a->cid, a->ip, a->now / 1000)) < 0) {
+            a->banned = a->ares.ok = 0;
+            a->ares.unavailable = 1;
         }
         break;
     case JOB_CLAIM:
@@ -914,7 +980,7 @@ static void job_run(job *j)
         a->rc = a->db ? store_fp_get(a->db, a->fp.cid, a->fp.callsign, &a->fp) : -1;
         break;
     case JOB_DEVKEY:
-        a->rc = v2srv_devkey_store(a->db, a->cid, a->pub, a->name, a->now / 1000);
+        a->rc = v2srv_devkey_store_of(a->db, a->cid, a->has_epoch ? &a->epoch : NULL, a->pub, a->name, a->now / 1000);
         break;
     case JOB_BLOCKS:
         a->cids = calloc(256, sizeof *a->cids);
@@ -999,12 +1065,15 @@ static void job_done(job *j)
             res = a->ares.unavailable ? V2SRV_LOGIN_UNAVAILABLE : V2SRV_LOGIN_BAD;
         else if (a->banned)
             res = V2SRV_LOGIN_BANNED;
+        else if (k->c->v2 != NULL && v2srv_login_old(k->c->v2, a->cid, a->ares.epoch))
+            res = V2SRV_LOGIN_UNAVAILABLE; /* changed meanwhile: it asks again (a newer edge would see it too) */
         cw_u8(b, CT_AUTH_R);
         cw_u32(b, a->req);
         cw_u8(b, (unsigned)res);
         cw_u32(b, (uint32_t)a->ares.max_rating);
         cw_str(b, a->base.ran && a->ares.ok ? a->ares.language : "");
         cw_u8(b, a->asked == PWG_ACCOUNT ? 1u : 0u);
+        cw_u32(b, a->ares.epoch);
         break;
     }
     case JOB_RELEASE:
@@ -1294,17 +1363,9 @@ static void on_kill_req(ctl_core *k, cr *r)
 {
     uint64_t target = cr_u64(r);
     char reason[257];
-    core_sess *s;
-    core_edge *t;
-    buf *b = &k->c->mb;
     cr_str(r, reason, sizeof reason);
-    if (r->err || (s = sess_get(k, target)) == NULL || (t = edge_by_id(k, s->edge)) == NULL || t->link == NULL)
-        return;
-    buf_reset(b);
-    cw_u8(b, CT_KILL);
-    cw_u64(b, target);
-    cw_str(b, reason);
-    (void)link_send_buf(t->link, b);
+    if (!r->err)
+        (void)core_kick(k, target, reason);
 }
 
 /* ---- peer to peer across edges -------------------------------------------------------------- */
@@ -1641,6 +1702,8 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         a->cid = (int)cr_u32(&r);
         cr_fix(&r, a->pub, 32);
         cr_str(&r, a->name, sizeof a->name);
+        a->has_epoch = !r.err && r.pos < r.n;
+        a->epoch = a->has_epoch ? cr_u32(&r) : 0;
         if (r.err) {
             free(a);
             break;

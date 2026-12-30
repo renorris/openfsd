@@ -26,8 +26,7 @@ static const char *why_text(const wreq *q)
 
 static void api_finish(wreq *q)
 {
-    if (q->disconnect_cid > 0)
-        fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, q->told);
+    account_gone(q);
     if (q->new_language > 0 && q->w->dep.v2 != NULL)
         v2srv_account_language(q->w->dep.v2, q->new_language, q->str2);
     if (q->status >= 200 && q->status < 300)
@@ -395,8 +394,9 @@ static void user_update_work(wreq *q)
     }
     if (pw_changed || q->user.network_rating < old_rating) {
         auth_revoke_sessions(q->w->dep.a, q->user.cid, NULL, pw_changed);
-        q->disconnect_cid = q->user.cid;
-        q->told = TR(web_disconnect_account_changed);
+        q->gone_cid = q->user.cid;
+        q->gone_epoch = (unsigned)q->user.token_epoch;
+        q->gone_why = V2SRV_ACCOUNT_CHANGED;
     }
     put_user(&q->out, &q->user, 0);
     q->status = 200;
@@ -477,8 +477,9 @@ static void user_delete_work(wreq *q)
         fail(q, 500, TR(web_api_internal));
         return;
     }
-    q->disconnect_cid = q->cid;
-    q->told = TR(web_disconnect_account_deleted);
+    q->gone_cid = q->cid;
+    q->gone_epoch = (unsigned)q->user.token_epoch + 1u; /* it never had that one */
+    q->gone_why = V2SRV_ACCOUNT_DELETED;
     q->status = 200;
 }
 
@@ -703,7 +704,7 @@ static void config_createtoken_work(wreq *q)
         fail(q, 400, TR(web_api_expiry_past));
         return;
     }
-    if (auth_api_token_create(q->w->dep.a, q->v.u.cid, "api (config/createtoken)", exp, tok, &q->id) != 0) {
+    if (auth_api_token_create_for(q->w->dep.a, &q->v.u, "api (config/createtoken)", exp, tok, &q->id) != 0) {
         fail(q, 500, TR(web_api_internal));
         return;
     }
@@ -822,7 +823,7 @@ static void tokens_create_work(wreq *q)
             return;
         }
     }
-    if (auth_api_token_create(q->w->dep.a, q->v.u.cid, name, days ? now_unix() + days * 86400 : 0, tok, &q->id) !=
+    if (auth_api_token_create_for(q->w->dep.a, &q->v.u, name, days ? now_unix() + days * 86400 : 0, tok, &q->id) !=
         0) {
         fail(q, 500, TR(web_api_internal));
         return;

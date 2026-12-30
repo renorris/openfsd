@@ -60,7 +60,8 @@ connection is lost, the client reconnects (new transport session) and sends `LOG
 session ID, label, handles and sector ownership (held for resume, `SECTOR_RESULT` result 5). A token
 is single-use: every successful resume is answered with a fresh `RESUME_TOKEN`. An expired or
 reused token gets `LOGIN_RESULT` with error 38 (`RESUME_EXPIRED`), and the client logs in normally.
-So does a token of a session that ended with [`KILL`](#0x09-kill).
+So does a token of a session that ended with [`KILL`](#0x09-kill), and one from before its account got another password or a
+lower rating.
 One reuse is accepted: by the client that used the token, on its same transport static key. That
 client's answer and its fresh token were lost with the connection, so it asks again with the token
 it has.

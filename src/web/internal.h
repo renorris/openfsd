@@ -156,8 +156,9 @@ struct wreq {
     int rc;
     int cid;
     long long id;
-    int disconnect_cid;
-    text_ref told;             /* with disconnect_cid: what those clients are told, each in its language */
+    int gone_cid;              /* cid (0: none) was changed, or deleted: account_gone */
+    unsigned gone_epoch;       /* v2srv_account_changed's: its token_epoch now */
+    int gone_why;              /* V2SRV_ACCOUNT_* */
     int new_language;          /* cid (0: none) has the language str2 now: its clients are told */
     text_ref why;              /* why it was not done: at the top of the page, or the API's "err" */
     const char *store_why;     /* instead of why: store_unavailable()'s own text */
@@ -224,6 +225,10 @@ text_lang request_lang(const http_req *r, int *chosen);
 /* The browser's language alone, or English. */
 text_lang browser_lang(const http_req *r);
 void language_tag(text_lang l, char *out); /* STORE_LANGUAGE_MAX bytes */
+/* An account was changed so that whoever is online with it has to go (q->gone_*):
+ * they do, on every server of the network, and no resume token from before
+ * counts. Loop thread. */
+void account_gone(wreq *q);
 /* May the viewer edit/delete target? Admins: anyone. Others: themselves or
  * users rated strictly below them. */
 int viewer_can_manage(const viewer *v, const store_user *target);

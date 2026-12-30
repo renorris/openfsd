@@ -13,6 +13,7 @@
 #include "core/thread.h"
 #include "crypto/crypto.h"
 #include "harness.h"
+#include "store/backend.h"
 #include "store/store.h"
 #include "store_env.h"
 #include "suites.h"
@@ -43,6 +44,155 @@ static void fsd_login(auth *a, int cid, const char *secret, size_t n, fsd_auth_r
         auth_fsd_callback(a, cid, secret, n, r);
     while (r->then != 0 && ++runs < 3);
     T_EQ_INT(r->then, 0);
+}
+
+/* The store as it is, with one call of the test's own (store.h: the store does
+ * not answer; something else happens at the same moment). */
+static store_ops my_ops;
+static const store_ops *real_ops;
+static int nget, nget_ok; /* user_get: so many of them answer, then none does; -1: all */
+static int lower_at;      /* before this one the rating is taken away */
+
+static int my_user_get(store *s, int cid, store_user *out)
+{
+    nget++;
+    if (nget_ok >= 0 && nget > nget_ok)
+        return -1;
+    if (lower_at == nget) {
+        store_user u;
+        T_EQ_INT(real_ops->user_get(s, cid, &u), 0);
+        u.network_rating = 0;
+        u.token_epoch++;
+        T_EQ_INT(real_ops->user_update(s, &u), 0);
+    }
+    return real_ops->user_get(s, cid, out);
+}
+
+static void ops_mine(store *d)
+{
+    real_ops = d->ops;
+    my_ops = *d->ops;
+    my_ops.user_get = my_user_get;
+    d->ops = &my_ops;
+    nget = lower_at = 0;
+    nget_ok = -1;
+}
+
+/* One token login: 1 it is right, 0 wrong, -1 nobody knows. */
+static int token_login(auth *a, const char *secret, const auth_claims *c, int cid, fsd_auth_result *r)
+{
+    buf jb;
+    buf_init(&jb, 4096);
+    T_ASSERT(auth_jwt_sign(secret, c, (long long)time(NULL), 300, &jb) == 0);
+    fsd_login(a, cid, jb.p, jb.len, r);
+    buf_free(&jb);
+    return r->ok ? 1 : r->unavailable ? -1 : 0;
+}
+
+/* What an account has to be when somebody logs in with it. */
+static void account_checks(store *d, auth *a, settings *st)
+{
+    settings_data sd;
+    store_user u, other;
+    fsd_auth_result r;
+    auth_claims c, x;
+    fsd_auth_state t;
+    int i;
+
+    memset(&u, 0, sizeof u);
+    u.cid = 1200;
+    u.network_rating = 5;
+    T_EQ_INT(auth_hash_password(slice_cstr("correct horse"), u.password_hash), 0);
+    T_EQ_INT(store_user_create(d, &u), 0);
+    other = u; /* with the same epoch, as all have that were imported */
+    other.cid = 1201;
+    T_EQ_INT(store_user_create(d, &other), 0);
+    settings_get(st, &sd);
+    memset(&c, 0, sizeof c);
+    memcpy(c.token_type, "fsd", 4);
+    c.cid = 1200;
+    c.network_rating = 5;
+    c.epoch = u.token_epoch;
+
+    T_CASE("fsd auth: a token is right only for its account, for connecting, and until the account is changed");
+    T_EQ_INT(token_login(a, sd.jwt_secret, &c, 1200, &r), 1);
+    T_EQ_INT(r.epoch, u.token_epoch);
+    T_EQ_INT(token_login(a, sd.jwt_secret, &c, 1201, &r), 0);
+    x = c;
+    memcpy(x.token_type, "access", 7);
+    T_EQ_INT(token_login(a, sd.jwt_secret, &x, 1200, &r), 0);
+    x = c;
+    x.epoch = u.token_epoch - 1;
+    T_EQ_INT(token_login(a, sd.jwt_secret, &x, 1200, &r), 0);
+    x = c;
+    x.network_rating = 2; /* the lower one counts, whichever it is */
+    T_EQ_INT(token_login(a, sd.jwt_secret, &x, 1200, &r), 1);
+    T_EQ_INT(r.max_rating, 2);
+    u.network_rating = 1;
+    T_EQ_INT(store_user_update(d, &u), 0);
+    T_EQ_INT(token_login(a, sd.jwt_secret, &c, 1200, &r), 1);
+    T_EQ_INT(r.max_rating, 1);
+    u.network_rating = 5;
+    T_EQ_INT(store_user_update(d, &u), 0);
+
+    T_CASE("fsd auth: the epoch is the one that was read with the password");
+    fsd_login(a, 1200, "correct horse", 13, &r);
+    T_EQ_INT(r.ok, 1);
+    T_EQ_INT(r.epoch, u.token_epoch);
+
+    T_CASE("fsd auth: a store that does not answer is not a wrong password, nor a wrong token");
+    ops_mine(d);
+    for (i = 0; i < 2; i++) { /* at the first look, and after the check */
+        nget = 0;
+        nget_ok = i;
+        fsd_login(a, 1200, "correct horse", 13, &r);
+        T_EQ_INT(r.ok, 0);
+        T_EQ_INT(r.unavailable, 1);
+    }
+    nget = 0;
+    nget_ok = 1;
+    fsd_login(a, 1200, "wrong horse", 11, &r); /* the check said so before the store was gone */
+    T_EQ_INT(r.ok, 0);
+    T_EQ_INT(r.unavailable, 0);
+    nget_ok = 0;
+    T_EQ_INT(token_login(a, sd.jwt_secret, &c, 1200, &r), -1);
+    nget = 0;
+    nget_ok = -1;
+    fsd_login(a, 424242, "correct horse", 13, &r); /* it answers: there is no such account */
+    T_EQ_INT(r.ok, 0);
+    T_EQ_INT(r.unavailable, 0);
+    T_EQ_INT(token_login(a, sd.jwt_secret, &x, 1000, &r), 0);
+
+    T_CASE("account checks: a rating that is taken away while the password is checked counts");
+    nget = 0;
+    lower_at = 2;
+    memset(&t, 0, sizeof t);
+    T_EQ_INT(auth_password(a, &t, 1200, slice_cstr("correct horse"), 1, &u), AUTH_NEXT_CHECK);
+    T_EQ_INT(auth_password(a, &t, 1200, slice_cstr("correct horse"), 1, &u), AUTH_NEXT_PLAIN);
+    T_EQ_INT(auth_password(a, &t, 1200, slice_cstr("correct horse"), 1, &u), AUTH_WRONG);
+    T_EQ_INT(nget, 2);
+    lower_at = 0;
+
+    T_CASE("api tokens: none for somebody whose account was changed meanwhile");
+    {
+        char tok[64];
+        long long id;
+        int n;
+        store_token toks[2];
+        T_EQ_INT(store_user_get(d, 1200, &u), 0);
+        nget = 0;
+        T_EQ_INT(auth_api_token_create_for(a, &u, "ci", 0, tok, &id), 0);
+        T_EQ_INT(auth_api_token_check(a, slice_cstr(tok), &u), 0);
+        T_EQ_INT(store_token_delete(d, id, 1200), 0);
+        nget = 0;
+        lower_at = 1;
+        T_EQ_INT(auth_api_token_create_for(a, &u, "ci", 0, tok, &id), -1);
+        T_EQ_INT(store_token_list(d, 1200, toks, 2, &n), 0);
+        T_EQ_INT(n, 0);
+    }
+    d->ops = real_ops;
+    T_EQ_INT(store_user_delete(d, 1200), 0);
+    T_EQ_INT(store_user_delete(d, 1201), 0);
 }
 
 static void test_accounts_and_auth(store *d)
@@ -236,6 +386,8 @@ static void test_accounts_and_auth(store *d)
     fsd_login(&a, cid, jb.p, jb.len, &r);
     T_EQ_INT(r.ok, 0);
     buf_free(&jb);
+
+    account_checks(d, &a, st);
 
     T_CASE("a recreated CID does not inherit the deleted account's tokens");
     {

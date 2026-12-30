@@ -108,23 +108,38 @@ static int cluster_main(int argc, char **argv)
 typedef struct {
     mutex_t mu;
     int dirty;
+    int killed; /* V2SRV_KILLED_ROWS: another member ended sessions, for the v2 server */
+    loop *l;    /* woken for that; NULL before there is one, and after */
 } config_watch;
 
 static void on_cluster_config(void *ctx, const char *key)
 {
     config_watch *cw = ctx;
-    (void)key;
+    int killed = key != NULL && strncmp(key, V2SRV_KILLED_ROWS, sizeof V2SRV_KILLED_ROWS - 1u) == 0;
     mutex_lock(&cw->mu);
-    cw->dirty = 1;
+    if (killed || key == NULL) /* NULL: any row, from a snapshot */
+        cw->killed = 1;
+    if (!killed)
+        cw->dirty = 1;
+    else /* who it is about may be on their way back at this moment */
+        loop_wake(cw->l);
     mutex_unlock(&cw->mu);
 }
 
-static int config_watch_take(config_watch *cw)
+static void config_watch_loop(config_watch *cw, loop *l)
+{
+    mutex_lock(&cw->mu);
+    cw->l = l;
+    mutex_unlock(&cw->mu);
+}
+
+/* Reads one of its flags and clears it. */
+static int config_watch_take(config_watch *cw, int *flag)
 {
     int d;
     mutex_lock(&cw->mu);
-    d = cw->dirty;
-    cw->dirty = 0;
+    d = *flag;
+    *flag = 0;
     mutex_unlock(&cw->mu);
     return d;
 }
@@ -1225,7 +1240,8 @@ static int server_main(int argc, char **argv)
     cluster_flags_env(&cf);
     roles_opts_env(&ro);
     mutex_init(&cw.mu);
-    cw.dirty = 0;
+    cw.dirty = cw.killed = 0;
+    cw.l = NULL;
 
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
@@ -1630,6 +1646,7 @@ static int server_main(int argc, char **argv)
     if (w == NULL || loop_wakeable(l) != 0)
         goto out;
     main_loop = l;
+    config_watch_loop(&cw, l);
     log_info(TE(server_log_event_loop), loop_backend());
 
     fsd_config_defaults(&fc);
@@ -2104,6 +2121,8 @@ static int server_main(int argc, char **argv)
         if (!pt.empty)
             (void)svc_watchdog(now);
         v2srv_watchers(v2, wb ? web_watchers(wb) : 0);
+        if (grp != NULL && config_watch_take(&cw, &cw.killed))
+            v2srv_config_changed(v2, V2SRV_KILLED_ROWS);
         v2srv_service(v2);
         if (v2 && handing_turn(&ho, v2, fsd, hl, now))
             break;
@@ -2134,9 +2153,9 @@ static int server_main(int argc, char **argv)
             health_tick(hl, now, &load);
             if (!draining)
                 backup_tick(bk, now);
-            if (config_watch_take(&cw)) {
+            if (config_watch_take(&cw, &cw.dirty)) {
                 settings_reload(st);
-                v2srv_config_changed(v2, NULL);
+                v2srv_config_changed(v2, "sweatbox.");
                 airports_reload(ap); /* an administrator on another server accepted the licence, or took it back */
             }
             if (!pt.empty && now - last_status >= 10000) {
@@ -2181,6 +2200,7 @@ out:
     jobgate_free(auth_gate);
     pwg_free(guard);
     main_loop = NULL;
+    config_watch_loop(&cw, NULL);
     if (l)
         loop_free(l);
     settings_free(st);

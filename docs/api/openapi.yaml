@@ -233,8 +233,8 @@ paths:
       description: |
         Only fields present are changed. Supervisors can edit themselves and users rated below them;
         administrators can edit anyone. Nobody can grant a rating above their own. Changing the password
-        or lowering the rating disconnects the user's FSD sessions, invalidates their JWTs and signs them
-        out of the web; a password change also deletes their API tokens. (v1.0 let a supervisor edit
+        or lowering the rating disconnects the user on every server of the network, invalidates their JWTs and
+        signs them out of the web; a password change also deletes their API tokens. (v1.0 let a supervisor edit
         another supervisor, including resetting their password.)
       security: [{ bearer: [] }]
       requestBody:
@@ -293,7 +293,7 @@ paths:
       tags: [users]
       operationId: deleteUser
       summary: Delete a user (SUP+, new)
-      description: Disconnects the user's FSD sessions. You cannot delete yourself; supervisors can delete only users rated below them.
+      description: Disconnects the user on every server of the network. You cannot delete yourself; supervisors can delete only users rated below them.
       security: [{ bearer: [] }]
       parameters:
         - { name: cid, in: path, required: true, schema: { type: integer, minimum: 1 } }

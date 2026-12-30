@@ -237,14 +237,16 @@ gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connect
 **Passwords that are known.** bcrypt takes 40 to 60 ms of CPU. After it has found an account's password
 right, the server keeps a fingerprint of that password in memory for 24 hours, and the account's next
 logins, right or wrong, are answered from it. The account itself is read from the store every time, so a
-new password, another rating, a suspension, a ban or a deleted account counts at once. After a restart
-bcrypt runs again for everybody. What the fingerprint is worth to somebody who can read the server's
+new password, another rating, a suspension, a ban or a deleted account counts for every login from then on. What
+happens to people who are online already: [accounts that change](#accounts-that-change). If the store does not
+answer, also when it is asked who is banned, nobody is let in: the client hears `UNAVAILABLE` and asks again by
+itself. After a restart bcrypt runs again for everybody. What the fingerprint is worth to somebody who can read the server's
 memory: [cryptography](crypto.md#passwords).
 
 **A refused password** takes as long as a check of one, about 50 ms, and waits its turn among the checks,
 whether the password is wrong or the account does not exist: the time of the answer must not tell which
-accounts there are ([how](crypto.md#passwords)). A remembered password is answered at once. So are a
-suspension and a bad token.
+accounts there are ([how](crypto.md#passwords)). A remembered password is answered at once, also with "suspended".
+So is a token, good or bad. The website does not say that an account is suspended: it answers as to a wrong password.
 
 **Welcome text.** After a login (not a resume) the server sends the welcome message, one
 `SERVER_NOTICE` (kind MOTD) per line (blank lines are left out), or "Connected to openfsd" when none
@@ -295,6 +297,24 @@ who staffs a facility or has not sent its first position yet, like the FSD serve
 
 Everything the server says to a user, from the answer to the login on, is in the language that the user reads
 ([languages](languages.md)). Log lines are always in English.
+
+### Accounts that change
+
+When an account gets a new password or a lower rating (a suspension is one), or is deleted, on the website, by the
+API or with openfsdctl:
+
+- everybody who is online with it is disconnected and told why, on every server of the network
+- a login that is being checked at that moment does not count. The client asks again by itself, and gets the answer
+  for the account as it is now
+- [resume tokens](#resume-and-restarts) from before the change are refused on every server, also after a restart and after
+  the server has [moved](handoff.md)
+- the account is signed out of the website, also where somebody signed in with the old password at that moment. The
+  browser in which you change your own password stays signed in
+
+Whoever logs in after the change is not affected. No clock decides what is before and after: every account has a
+number, its *epoch*, which goes up with each such change, and sessions and tokens carry the one they were made with.
+
+A higher rating disconnects nobody: it counts from the next login.
 
 ## How traffic flows
 
@@ -350,11 +370,18 @@ term**, so an older owner's claim cannot win. Each token works once on a given s
 for the client that used it: if the answer to its resume (with the next token) was lost, it asks
 again with the same token from the same transport key, and gets its session.
 
-A session that is **killed** loses its tokens: a supervisor kicked it, or the account got a new password or a lower rating, or was
-deleted. A token says what its account might do when the token was made, so it could bring back a rating that has been
+A session that is **killed** loses its tokens: a supervisor kicked it, or its [account changed](#accounts-that-change).
+A token says what its account might do when the token was made, so it could bring back a rating that has been
 taken away. Whoever was kicked can log in again with the password, and gets a new session with what the account may do now.
-The server remembers this for as long as a token lasts, also across a restart: the list is in the store, in the configuration table
-(`v2.killed.<edge>`).
+
+An account that changed takes the tokens of everybody with it, also of somebody who had left before and was in no session
+that could be killed. The token has the account's epoch in it, so the server needs no look into the store to refuse it, and an
+edge can do so without its core.
+
+The server remembers killed sessions for as long as a token lasts, and changed accounts for a day, so that an edge that was
+cut off from its core still hears of them. Beyond 1,024 changed accounts it forgets the oldest, but none whose tokens could
+still be good. Both are kept across a restart: the list is in the store, in the configuration table
+(`v2.killed.<edge>`), as `<session>:<until>` and `@<cid>/<epoch>/<why>:<until>`.
 
 ### In a cluster
 
@@ -368,8 +395,9 @@ On a node of a cluster (see [clustering](clustering.md)), the v2 server uses the
   unique across the group.
 
 Single-use tokens are tracked per node, so a stolen token could be replayed once on each node
-within its 2-minute lifetime. Killed sessions are known to the node that killed them, and to all [edges](deployment.md) of a
-core, but not to the other members of a group.
+within its 2-minute lifetime. Killed sessions and changed accounts are known to every member and to all
+[edges](deployment.md) of a core: each member reads the others' lists as soon as they are replicated, and ends the
+sessions it has itself.
 
 ## Flight plans
 

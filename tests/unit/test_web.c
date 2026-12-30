@@ -13,6 +13,7 @@
 #include "app/settings.h"
 #include "core/json.h"
 #include "crypto/noise.h"
+#include "store/backend.h"
 #include "store/store.h"
 #include "fsd/server.h"
 #include "harness.h"
@@ -1771,6 +1772,45 @@ static void check_cases(void)
     req(&st, "POST", "/j", "Content-Type: application/" FORM "\r\n", "cid=2&password=anotherpass", resp, sizeof resp);
     T_EQ_INT(status_of(resp), 200);
 
+    T_CASE("web checks: a wrong password is a wrong one, also if the session of the form ended meanwhile");
+    req(&st, "POST", "/login", "Content-Type: application/" FORM "\r\n", "cid=2&password=anotherpass", resp, sizeof resp);
+    p = strstr(resp, "Set-Cookie: " SESSION_COOKIE "=");
+    T_ASSERT(p != NULL);
+    snprintf(cookie, sizeof cookie, "Cookie: %.*s\r\n", p ? (int)strcspn(p + 12, ";") : 0, p ? p + 12 : "");
+    req(&st, "GET", "/account", cookie, NULL, resp, sizeof resp);
+    T_ASSERT(csrf_of(resp, csrf) == 0);
+    for (i = 0; i < 2; i++) { /* the right one: nothing to count */
+        pwg_stats g0, g1;
+        pwmem_free(st.a.mem);
+        st.a.mem = pwmem_new(0);
+        pwg_sweep(st.wb->guard, loop_now_ms());
+        pwg_get_stats(st.wb->guard, &g0);
+        stopper_put(&st, &sp);
+        snprintf(body, sizeof body, "csrf=%s&current=%s&password=thirdpassword", csrf, i ? "nope" : "anotherpass");
+        ask(&st, &a[0], "/account/password", FORM, i ? "198.51.100.121" : "198.51.100.120", cookie, body);
+        wait_checks(&st, 1, 0);
+        store_session_delete_cid_except(st.d, 2, NULL);
+        stopper_close(&st, &sp);
+        t0 = loop_now_ms();
+        T_EQ_INT(answered(&st, a, 1, t0, t0 + 10000), 1);
+        close_all(a, 1);
+        pwg_sweep(st.wb->guard, loop_now_ms());
+        pwg_get_stats(st.wb->guard, &g1);
+        T_EQ_INT((long long)g1.places - (long long)g0.places, i); /* its address owes something */
+        if (i == 0) {
+            req(&st, "POST", "/login", "Content-Type: application/" FORM "\r\n", "cid=2&password=anotherpass", resp,
+                sizeof resp);
+            p = strstr(resp, "Set-Cookie: " SESSION_COOKIE "=");
+            T_ASSERT(p != NULL);
+            snprintf(cookie, sizeof cookie, "Cookie: %.*s\r\n", p ? (int)strcspn(p + 12, ";") : 0, p ? p + 12 : "");
+            req(&st, "GET", "/account", cookie, NULL, resp, sizeof resp);
+            T_ASSERT(csrf_of(resp, csrf) == 0);
+        }
+    }
+
+    req(&st, "POST", "/j", "Content-Type: application/" FORM "\r\n", "cid=2&password=anotherpass", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200); /* and it is remembered, for what follows */
+
     T_CASE("web checks: more than its limit is refused to an address, and far too long a form to everybody");
     for (n = 0, i = 0; i < 13; i++)
         ask(&st, &a[i], "/j", FORM, "198.51.100.106", "", "cid=2&password=nope");
@@ -1816,6 +1856,253 @@ static void check_cases(void)
     cond_destroy(&sp.cv);
     mutex_destroy(&sp.mu);
     close_all(a, 2);
+}
+
+/* ---- an account that is changed ---- */
+
+/* The store as it is, and something of the test's own right before one call. */
+static struct {
+    const store_ops *real;
+    store_ops mine;
+    int at_session, at_token; /* the account is changed right before its web session, or token, is made */
+} between;
+
+static void change_now(store *s, int cid)
+{
+    store_user u;
+    T_EQ_INT(between.real->user_get(s, cid, &u), 0);
+    u.token_epoch++;
+    T_EQ_INT(between.real->user_update(s, &u), 0);
+    T_EQ_INT(between.real->session_delete_cid(s, cid), 0);
+    T_EQ_INT(between.real->token_delete_cid(s, cid), 0);
+}
+
+static int session_create_late(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
+                               long long expires_at)
+{
+    if (between.at_session) {
+        between.at_session = 0;
+        change_now(s, cid);
+    }
+    return between.real->session_create(s, id_hash, cid, csrf, expires_at);
+}
+
+static int token_create_late(store *s, int cid, const char *name, const unsigned char hash[32], long long created_at,
+                             long long expires_at, long long *id)
+{
+    if (between.at_token) {
+        between.at_token = 0;
+        change_now(s, cid);
+    }
+    return between.real->token_create(s, cid, name, hash, created_at, expires_at, id);
+}
+
+static void between_begin(stack *st)
+{
+    between.real = st->d->ops;
+    between.mine = *st->d->ops;
+    between.mine.session_create = session_create_late;
+    between.mine.token_create = token_create_late;
+    st->d->ops = &between.mine;
+}
+
+/* Sign in: the Cookie header, and the token of its forms. */
+static void sign_in_as(stack *st, const char *form, char cookie[200], char csrf[65])
+{
+    static char r[262144];
+    const char *p;
+    req(st, "POST", "/login", "Content-Type: application/" FORM "\r\n", form, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    p = strstr(r, "Set-Cookie: " SESSION_COOKIE "=");
+    T_ASSERT(p != NULL);
+    snprintf(cookie, 200, "Cookie: %.*s\r\n", p ? (int)strcspn(p + 12, ";") : 0, p ? p + 12 : "");
+    req(st, "GET", "/account", cookie, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    T_ASSERT(csrf_of(r, csrf) == 0);
+}
+
+/* Was the v2 server told that this account was changed, and why? With the
+ * epoch that it has now (0: with one that it never had). */
+static int v2_told(stack *st, int cid, unsigned was)
+{
+    v2srv_account a;
+    store_user u;
+    size_t i;
+    for (i = 0; v2srv_account_at(st->v2, i, &a); i++) {
+        if (a.cid != cid)
+            continue;
+        if (store_user_get(st->d, cid, &u) == 0)
+            T_EQ_INT((long long)a.epoch, u.token_epoch);
+        else
+            T_EQ_INT((long long)a.epoch, (long long)was + 1);
+        return a.why;
+    }
+    return 0;
+}
+
+static void login_nobody(void *ud, const v2srv_login_req *rq, v2srv_login_done done, void *ctx)
+{
+    (void)ud;
+    (void)rq;
+    (void)done;
+    (void)ctx;
+}
+
+static void account_cases(void)
+{
+    enum { FIRST = 3, LAST = 10 };
+    static char r[262144];
+    stack st;
+    store_user u;
+    char adm[200], adm_csrf[65], cookie[200], csrf[65], hdr[300], body[400], line[200], tok[64];
+    unsigned was[LAST + 1];
+    size_t n;
+    sock_t pc;
+    int i;
+
+    T_CASE("web accounts: start");
+    with_v2 = 1;
+    i = stack_start(&st);
+    with_v2 = 0;
+    if (i != 0 || st.v2 == NULL) {
+        t_fail(__FILE__, __LINE__, "stack");
+        return;
+    }
+    for (i = FIRST; i <= LAST; i++) {
+        memset(&u, 0, sizeof u);
+        u.cid = i;
+        u.network_rating = 5;
+        T_EQ_INT(auth_hash_password(slice_cstr("thirdpass"), u.password_hash), 0);
+        T_EQ_INT(store_user_create(st.d, &u), 0);
+        was[i] = (unsigned)u.token_epoch;
+    }
+    sign_in_as(&st, "cid=1&password=adminpass", adm, adm_csrf);
+    {
+        char access[2048];
+        static char bearer[2300];
+        req(&st, "POST", "/api/v1/auth/login", "Content-Type: application/json\r\n",
+            "{\"cid\":1,\"password\":\"adminpass\"}", r, sizeof r);
+        T_ASSERT(json_field(r, "access_token", access, sizeof access) == 0);
+        snprintf(bearer, sizeof bearer, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", access);
+
+        T_CASE("web accounts: a changed account is one everywhere: by the API");
+        req(&st, "PATCH", "/api/v1/user/update", bearer, "{\"cid\":3,\"password\":\"anotherpass\"}", r, sizeof r);
+        T_EQ_INT(status_of(r), 200);
+        T_EQ_INT(v2_told(&st, 3, was[3]), V2SRV_ACCOUNT_CHANGED);
+        req(&st, "PATCH", "/api/v1/user/update", bearer, "{\"cid\":4,\"network_rating\":0}", r, sizeof r);
+        T_EQ_INT(status_of(r), 200);
+        T_EQ_INT(v2_told(&st, 4, was[4]), V2SRV_ACCOUNT_CHANGED);
+        req(&st, "PATCH", "/api/v1/user/update", bearer, "{\"cid\":5,\"network_rating\":7,\"first_name\":\"Ada\"}", r,
+            sizeof r);
+        T_EQ_INT(status_of(r), 200);
+        T_EQ_INT(v2_told(&st, 5, was[5]), 0); /* nothing that anybody has to go for */
+        req(&st, "DELETE", "/api/v1/user/6", bearer, NULL, r, sizeof r);
+        T_EQ_INT(status_of(r), 200);
+        T_EQ_INT(v2_told(&st, 6, was[6]), V2SRV_ACCOUNT_DELETED);
+    }
+
+    T_CASE("web accounts: and by the pages");
+    snprintf(hdr, sizeof hdr, "%sContent-Type: application/" FORM "\r\n", adm);
+    snprintf(body, sizeof body, "csrf=%s&network_rating=5&first_name=Ada", adm_csrf);
+    req(&st, "POST", "/users/7", hdr, body, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    T_EQ_INT(v2_told(&st, 7, was[7]), 0);
+    snprintf(body, sizeof body, "csrf=%s&network_rating=2", adm_csrf);
+    req(&st, "POST", "/users/7", hdr, body, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    T_EQ_INT(v2_told(&st, 7, was[7]), V2SRV_ACCOUNT_CHANGED);
+    snprintf(body, sizeof body, "csrf=%s&confirm=yes", adm_csrf);
+    req(&st, "POST", "/users/8/delete", hdr, body, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    T_EQ_INT(v2_told(&st, 8, was[8]), V2SRV_ACCOUNT_DELETED);
+
+    T_CASE("web accounts: somebody who changes their own password is disconnected, whoever else is them");
+    snprintf(line, sizeof line, "$IDOWN%d:SERVER:de1e:Test:1:0:9:1\r\n#APOWN%d:SERVER:9:thirdpass:1:101:2:Own\r\n", 9, 9);
+    pc = fsd_login(&st, line);
+    n = fsd_count(st.fsd);
+    T_EQ_INT((long long)n, 1);
+    sign_in_as(&st, "cid=9&password=thirdpass", cookie, csrf);
+    snprintf(hdr, sizeof hdr, "%sContent-Type: application/" FORM "\r\n", cookie);
+    snprintf(body, sizeof body, "csrf=%s&current=nope&password=anotherpass", csrf);
+    req(&st, "POST", "/account/password", hdr, body, r, sizeof r);
+    T_EQ_INT((long long)fsd_count(st.fsd), 1);
+    T_EQ_INT(v2_told(&st, 9, was[9]), 0);
+    snprintf(body, sizeof body, "csrf=%s&current=thirdpass&password=anotherpass", csrf);
+    req(&st, "POST", "/account/password", hdr, body, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    pump(&st, 20);
+    T_EQ_INT((long long)fsd_count(st.fsd), 0);
+    T_EQ_INT(v2_told(&st, 9, was[9]), V2SRV_ACCOUNT_PASSWORD);
+    sock_close(pc);
+    req(&st, "GET", "/account", cookie, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200); /* the browser it was changed in stays signed in */
+
+    T_CASE("web accounts: nobody signs in with the password from before a change that came meanwhile");
+    between_begin(&st);
+    between.at_session = 1;
+    req(&st, "POST", "/login", "Content-Type: application/" FORM "\r\n", "cid=10&password=thirdpass", r, sizeof r);
+    T_EQ_INT(between.at_session, 0);
+    T_EQ_INT(status_of(r), 401);
+    T_ASSERT(strstr(r, "Set-Cookie: " SESSION_COOKIE "=") == NULL);
+    sign_in_as(&st, "cid=10&password=thirdpass", cookie, csrf); /* here it is still the right one */
+
+    T_CASE("web accounts: nor gets an API token for good");
+    snprintf(hdr, sizeof hdr, "%sContent-Type: application/" FORM "\r\n", cookie);
+    snprintf(body, sizeof body, "csrf=%s&name=ci", csrf);
+    between.at_token = 1;
+    req(&st, "POST", "/tokens", hdr, body, r, sizeof r);
+    T_EQ_INT(between.at_token, 0);
+    T_ASSERT(strstr(r, "ofsd_") == NULL || strstr(r, "ofsd_session") != NULL);
+    {
+        store_token toks[2];
+        int k = -1;
+        T_EQ_INT(store_token_list(st.d, 10, toks, 2, &k), 0);
+        T_EQ_INT(k, 0);
+        T_EQ_INT(store_user_get(st.d, 10, &u), 0);
+        T_EQ_INT(auth_api_token_create_for(&st.a, &u, "ci", 0, tok, &toks[0].id), 0);
+    }
+    st.d->ops = between.real;
+
+    T_CASE("web accounts: a suspended account can do nothing here with what it has, not even with a token");
+    snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\n", tok);
+    req(&st, "GET", "/api/v1/tokens", hdr, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    sign_in_as(&st, "cid=10&password=thirdpass", cookie, csrf);
+    u.network_rating = 0;
+    T_EQ_INT(store_user_update(st.d, &u), 0);
+    req(&st, "GET", "/api/v1/tokens", hdr, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 401);
+    req(&st, "GET", "/account", cookie, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+
+    T_CASE("web accounts: on an edge they are its website's alone, and nobody who flies there goes for them");
+    u.network_rating = 5;
+    T_EQ_INT(store_user_update(st.d, &u), 0);
+    pc = fsd_login(&st, "$IDEDG1:SERVER:de1e:Test:1:0:10:1\r\n#APEDG1:SERVER:10:thirdpass:1:101:2:Own\r\n");
+    T_EQ_INT((long long)fsd_count(st.fsd), 1);
+    {
+        v2srv_config vc;
+        uint8_t priv[32];
+        memset(priv, 7, sizeof priv);
+        v2srv_stop(st.v2);
+        v2srv_config_defaults(&vc);
+        vc.listen = "127.0.0.1:0";
+        noise_keypair_from_private(&vc.key, priv);
+        vc.build_threads = 1;
+        vc.hs_threads = 0;
+        vc.hooks.login = login_nobody;
+        st.wb->dep.v2 = st.v2 = v2srv_start(&vc, st.l, NULL, NULL);
+        T_ASSERT(st.v2 != NULL);
+    }
+    snprintf(hdr, sizeof hdr, "%sContent-Type: application/" FORM "\r\n", adm);
+    snprintf(body, sizeof body, "csrf=%s&network_rating=2", adm_csrf);
+    req(&st, "POST", "/users/10", hdr, body, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    pump(&st, 20);
+    T_EQ_INT((long long)fsd_count(st.fsd), 1);
+    T_EQ_INT(v2_told(&st, 10, was[10]), 0);
+    sock_close(pc);
+    stack_stop(&st);
 }
 
 void suite_web(void)
@@ -2857,6 +3144,7 @@ void suite_web(void)
 
     stack_stop(&st);
     check_cases();
+    account_cases();
     rate_cases();
     rate_kinds();
     proxy_forms();

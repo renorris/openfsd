@@ -64,6 +64,10 @@ int fsd_kick_id(fsd_server *s, unsigned long long id, const char *reason);
  * password change); each is told `reason` in its language. Returns how
  * many were disconnected. */
 int fsd_disconnect_cid(fsd_server *s, int cid, text_ref reason);
+/* The same on a server that hears of the change later than others: only
+ * plaintext sessions, and not those that logged in with the account as it is
+ * now (epoch: fsd_auth_result). */
+int fsd_disconnect_older(fsd_server *s, int cid, unsigned epoch, text_ref reason);
 /* #TM from "server" to everyone online. */
 void fsd_broadcast(fsd_server *s, const char *text);
 /* #TM from "server" to one callsign. 0 if found. */
