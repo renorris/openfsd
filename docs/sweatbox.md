@@ -187,7 +187,7 @@ again.
 
 ## Sessions
 
-A session is one airport with its aircraft, and one or more instructors, called operators. Several run at the same time,
+A session is aircraft at one or more airports, and one or more instructors, called operators. Several sessions run at the same time,
 each with a frequency of its own for commands. `airport` or `scenario` opens one if you are in none, `open NAME` opens an empty one.
 
 - **Yours are the ones you opened**, and those whose operator let you in: `allow EIDW_I_GND` lets that person `join`. Accounts
@@ -208,11 +208,43 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
   and the server's log names it and says why. It is tried again at each start, and each time the sweatbox is switched on.
   A file that is on its way to the server at that moment is given up, so that the sessions are safe in time. Send it again.
 
+### Airports
+
+A session begins at one airport. Others come into it, up to 16 at a time:
+
+- **By themselves**, when an aircraft that flies there is less than 40 NM away, or has just left it.
+- **When somebody goes there**: `airport EICK` loads it, and you work there from then on. `center EICK` only looks at it.
+- **When a command names one**: `add i l j eick/16 8`. The command waits until the airport is there.
+- **With a scenario**, which brings all that it needs.
+
+**Each instructor is at an airport of their own.** A command that names neither an aircraft nor an airport is about that one, so two instructors at two
+airports do not disturb each other. Who leaves the session and comes back is at the same airport again; the prompt of the terminal client says
+which one it is. A command to an aircraft is about [the airport that the aircraft belongs to](sweatbox-commands.md#at-another-airport).
+
+**At an airport where somebody works,** aircraft wait for clearances. All others run by themselves: aircraft land there and leave the session.
+`airport EICK off` leaves one to itself again. `airports` lists those of the session.
+
+**An airport goes again** when nothing has had to do with it for ten minutes, and `back` cannot reach the time when something had. The first one stays.
+As long as a session has no aircraft, `airport` with another name changes the first one instead of adding to it.
+
+**The layout of an airport** (runways, taxiways, stands) comes from:
+
+1. **The files on this server**: first those of whoever opened the session, then those of others. The airport that you edited always comes first.
+2. **The airports of the world** from X-Plane 12, when an administrator has added them to the server.
+
+If there is no layout of an airport, a notice says so once. Aircraft that fly there land and leave by themselves. When you store an airport again
+after you edited it, `airport EICK` takes the new layout, as long as no aircraft is there.
+
+A window of an older version shows the first airport alone, with the aircraft of all of them. As text, everything works.
+
+All sessions together may have 128 MB of layouts in memory. An airport that several sessions have counts once. If there is no room for one more,
+the answer says so.
+
 ## Wind
 
 Every session has the real wind, where its aircraft are, unless you set another. What you do not set stays real:
 
-- **On the ground** it is that of the airport's weather report (METAR), with its gusts. The server looks for a new one every ten
+- **On the ground** it is that of the airport's weather report (METAR), with its gusts, at each airport of the session. The server looks for a new one every ten
   minutes, and the wind turns to that of the new one within five minutes.
 - **Above** it is a forecast for the whole world, NOAA's GFS, with one value for each 2 degrees of latitude and longitude at ten altitudes
   between the ground and 45,000 ft. In between, the wind changes evenly, also over time. Around an airport, the lowest 2000 ft lead from one
@@ -279,12 +311,14 @@ Whoever stored a file, or an administrator, can replace or delete it.
   is doubtful in it. [Sweatbox files](sweatbox-files.md) describes the formats, and how to make an airport from X-Plane's
   data.
 - The name is the file's name without the extension, up to 48 letters.
-- A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its
-  airport if none is loaded. Commands that its aircraft begin with follow at once, also while it is paused. If some are
+- A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings the
+  airports that it needs. The aircraft of one that cannot be had are left out, and the answer says why. Commands that its aircraft begin with follow at once, also while it is paused. If some are
   refused, you get a notice, and one line for all others of the same kind (`The same for 39 more (EIN1, EIN2, EIN3, ...): ...`).
   An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`), that
   of your session, or the one most of its flights go from or to.
-- A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft, and its flight plan with every leg.
+- A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft, its flight plan with every leg, and all
+  airports. When their layouts are too large for one file, it has the first one and says which files on this server the others are. If one of those is gone or
+  another one by now, the session goes on without it, and a notice says so.
 - Sending files needs a window or the terminal. Everything else works as text.
 
 ### Navigation data
@@ -373,6 +407,7 @@ The aircraft are also on the website's map and in the lists of who is online, un
 | `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all sessions, 1–2000 |
 | `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | size of all files together, 1–1024 |
 | `--winds-url URL` | `OPENFSD_WINDS_URL` | NOAA's GFS forecast | where the [winds aloft](operations.md#winds-aloft) come from; `off`: no real [wind](#wind) |
+| `--airports SETTING` | `OPENFSD_AIRPORTS` | `ask` | the [airports of the whole world](operations.md#airports-for-the-sweatbox), from X-Plane: once an administrator has accepted their licence. Also `--airports-file` and `--airports-url` |
 
 A file may be 1 MB, and navigation data 4 MB; most of it is 1 to 2.5 MB. An account may use an eighth of the library, and a
 quarter of its 1000 places; an administrator's may use all of it. Navigation data has 200 places of its own, shared out in the

@@ -89,6 +89,7 @@ Only `format` and `version` have to be there. The rest can be left out, and this
 | `runways`, `taxiways`, `holds`, `stands` | the ground, below | none |
 | `pavement` | outlines for the map, each with its `holes`. Nothing taxies by them | none |
 | `notes` | for people: text, or a list of lines | none |
+| `credits` | who made the airport's data: `source`, `license` and `authors`, each a text. Keep them when you pass the airport on: its licence may ask for it | none |
 
 **Runways** (`runways`):
 
@@ -197,9 +198,11 @@ they are spoken.
 
 | Member | | When it is missing |
 |---|---|---|
-| `format`, `version` | `openfsd scenario` and `1`, as for airports | as for airports |
+| `format` | `openfsd scenario` | as for airports |
+| `version` | `1`, or `2` with [several airports](#several-airports). An openfsd that is older than the version refuses the file | read as 1, with a warning |
 | `title` | for people, up to 255 characters | none |
 | `airport` | the airport it is for: its code, or a whole airport (`{"format": "openfsd airport", ...}`), so that one file is enough | the airport that is loaded |
+| `airports` | what there is to say about [other airports](#several-airports), up to 15 | nothing |
 | `briefing` | for the instructor: text, or a list of lines | none |
 | `top_altitudes` | how high aircraft climb on the departures of the airport, as [`topalt`](sweatbox-commands.md#simulation) says it: `{"LUMI": 14000}`, up to 64, each 100 to 60000. The name of a departure without its number, or with it: all its versions have the same | as the navigation data has it |
 | `aircraft` | up to 4000, in the order they are listed. An entry with `notes`, and nothing that belongs to an aircraft, is a heading | none |
@@ -264,6 +267,42 @@ Each may have an `altitude`, a `speed` and a `heading` where the table has somet
 
 Between 4 and 12 miles the speed goes up evenly.
 
+### Several airports
+
+A scenario can have aircraft at up to 16 airports. In `at`, `airport` says at which one: the names of stands and runways are of
+that airport then, and distances are from its field. Without `airport` it is the scenario's own.
+
+```json
+{
+  "format": "openfsd scenario",
+  "version": 2,
+  "airport": "ZZZA",
+  "airports": [
+    {"icao": "ZZZB", "run": "by itself", "top_altitudes": {"LUMI": 7000}}
+  ],
+  "aircraft": [
+    {"callsign": "EIN1", "type": "A320", "at": {"stand": "101"}},
+    {"callsign": "EIN2", "type": "A320", "at": {"airport": "ZZZB", "stand": "7"}},
+    {"callsign": "EIN3", "type": "A320", "at": {"airport": "ZZZC", "final": "28L", "distance": 8}}
+  ]
+}
+```
+
+An airport needs no entry in `airports` to have aircraft. An entry is for one about which there is more to say. It is only the
+code (`"ZZZB"`), or this:
+
+| Member | | When it is missing |
+|---|---|---|
+| `icao` | its code, up to 7 letters and digits | the entry is left out |
+| `run` | `by itself`: nobody works there, and aircraft land, taxi and leave without a clearance | instructors work there |
+| `top_altitudes` | as above, for this airport | as the navigation data has it |
+| `layout` | the whole airport (`{"format": "openfsd airport", ...}`), for one that a server may not have | the server's airport of that code |
+
+If an airport is not there, its aircraft are left out, and the answer says so for each.
+
+`version` is 2 when `airports` is there or an aircraft has `airport` in its `at`. openfsd writes 1 for all other scenarios, so that
+an older one can read them.
+
 ## Schemas
 
 Both formats have a JSON Schema (2020-12), with everything this page says about members and what a missing one stands
@@ -298,7 +337,8 @@ with the line. Then the whole is checked, and what is doubtful is a warning: the
   magnetic variation far from the real one; holds for a runway that is not there, or on no taxiway; points far from
   the field.
 - **Scenarios**: a callsign that is there twice, a stand or runway the airport does not have, two aircraft on one
-  spot, one on the ground but not on any surface, speeds and altitudes that cannot be, commands that do not exist.
+  spot, one on the ground but not on any surface, speeds and altitudes that cannot be, commands that do not exist. Of
+  aircraft at other airports than the scenario's own, only what needs no airport is checked.
 
 ## TWRTrainer's files
 
@@ -390,7 +430,7 @@ When openfsd writes one of TWRTrainer's files, it says what did not fit. Aircraf
 | `heading`, `size`, `use`, `airlines` of stands | left out |
 | `runway` and `kind` of holds | left out: name the hold in the taxi command to have aircraft stop there |
 | `title`, `briefing` | comments at the top |
-| `top_altitudes` | left out |
+| `top_altitudes`, `airports` | left out |
 | A place by name | coordinates, altitude, speed and heading |
 | `after`, `do` | the two additions, which only openfsd understands |
 | An aircraft whose altitude was left out | the field's altitude, or 0 if its airport is not there |
@@ -412,7 +452,7 @@ a file with a single airport.
 **The programs of openfsd contain none of this data.** You need a copy of your own. One airport made from it is in the
 documentation, [Dublin](examples/sweatbox/README.md), with its licence beside it. X-Plane's airports are free software
 under the GNU General Public License, version 2 or later. Treat an airport made from them the same
-way. A line in its `notes` says where it comes from: keep it there when you pass the airport on.
+way. A line in its `notes` says where it comes from, and its `credits` name who made it: keep both when you pass the airport on.
 
 What you get:
 
@@ -445,6 +485,9 @@ build/aptdat-check -v -o . apt.dat EIDW
 ```
 
 It writes `EIDW.airport.json` to the folder given with `-o`. Without an airport it goes through all of the file.
+
+A server can have the same data for all its instructors: see [Airports for the
+sweatbox](operations.md#airports-for-the-sweatbox).
 
 ## Navigation data
 

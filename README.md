@@ -199,6 +199,10 @@ independent implementation, written from public sources and study of the clients
 
 [MIT](LICENSE), with no liability of any kind: you run openfsd at your own risk.
 
+A server can download X-Plane's airport data for the sweatbox. That data is under the
+[GPL 2.0](third_party/xplane-airports/COPYING), and an administrator accepts it before anything is downloaded
+([more](docs/operations.md#airports-for-the-sweatbox)).
+
 openfsd is an independent project. It is not affiliated or associated with, nor endorsed by,
-VATSIM or any other flight simulation network. Names of networks and programs are their owners'
+VATSIM or any other flight simulation network, or Laminar Research, the maker of X-Plane. Names of networks and programs are their owners'
 trademarks, used only to describe compatibility.

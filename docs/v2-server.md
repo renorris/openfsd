@@ -163,6 +163,10 @@ server:
 - **It answers** the queries a pilot's client answers (capabilities, COM1, real name, plane type, configuration, flight plan).
 - **The simulations** run on the event loop in steps of 200 ms, for 12 ms of a tick at most. Files are read, checked and
   written on worker threads.
+- **Airports** are loaded while a session runs, up to 16 in each. A layout is in memory once, however many sessions have it, and all of them have 128 MB
+  at most. Worker threads read, check and prepare them; the event loop only puts them in. Commands that need one wait, and
+  nothing else does. What the server's airport data says is checked like a file from outside: its size, whether it is the airport that was asked
+  for, and whether that is where the data says. With no session open there is nothing to do for airports, and the list of them is not in memory.
 - **The desk**, a session labelled `SWEATBOX`, takes commands as private messages. Clients with the capability `SWEATBOX`
   use [messages of their own](protocol-v2.md#sweatbox).
 - **Stopping the server** keeps the running sessions in the database. They come back paused, and their rows

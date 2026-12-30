@@ -308,7 +308,7 @@ The settings directory holds these files, all owner-only:
   | `radio-effects on\|off`, `hf-squelch on\|off`, `mute-unfocused on\|off` | the page's boxes (on, on, off) |
   | `latency normal\|low\|safe` | the delay: *Normal*, *Short*, *Long* |
   | `push-to-talk LIST` | the keys: `tx key LeftCtrl; radio2 joy 044f:b10a 5 T.16000M` |
-- `sweatbox.conf`: how you left the sweatbox window: its size, the parts of its tabs, and the files you opened last. With
+- `sweatbox.conf`: how you left the sweatbox window: its size, the parts of its editors, and the files you opened last. With
   two of them open each writes only what was changed in it.
 
 A remembered password is in the key store under the account `<network key in hex>:<cid>`: service
@@ -501,22 +501,27 @@ an aircraft or its data block to select it.
 
 *Open sweatbox* in the launcher opens the window from which an instructor steers the
 [sweatbox](sweatbox.md)'s aircraft. What the sweatbox is, and all of its commands, are described there;
-this is about the window. [The manual](sweatbox-manual.md) shows it step by step. It has three tabs:
+this is about the window. [The manual](sweatbox-manual.md) shows it step by step.
 
-- **Control**: a session with its aircraft, for the instructor.
-- **Edit scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.
-- **Edit airport**: an editor for airports: runways, taxiways, stands.
+The window is for the instructor: a session with its [airports](#the-airports-of-a-session) and aircraft. *Session*, at the top right, has
+everything that you do not need all the time, and in it are the two editors:
 
-[The airport and scenario editors](sweatbox-editors.md) has a guide to the second and third. They work without a network too:
+- **Edit a scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.
+- **Edit an airport**: an editor for airports: runways, taxiways, stands. You rarely need it, because the airports of X-Plane 12 are good as
+  they are.
+
+[The airport and scenario editors](sweatbox-editors.md) has a guide to them. *Control*, at the top left, leads back. They work without a network too:
 `openfsd-client --sweatbox` opens the window with them alone, and files named
 on the command line, or dropped on the window, are opened: `.airport.json`, `.scenario.json`, `.apt` and `.air`
 ([sweatbox files](sweatbox-files.md)).
 
 ### Control
 
-- **The row at the top** has the tabs, *Pause* or *Continue*, the session's time, name and airport, a button with the [wind](sweatbox.md#wind) there, such as `270/15G25`, *Back 30 s*, *Add* and *Session*. The
-  arrow beside *Back 30 s* has other times, and forward. While the session is paused the time and the edge of the map are amber. The dot at
-  the end is the network: rest the pointer on it for its name. In a narrow window the numbers go first, then the session's name.
+- **The row at the top** has *Pause* or *Continue* and the session's time over the list, the airport that the map is at and the
+  [wind](sweatbox.md#wind), such as `270/15G25`, over the map, and *Back 30 s*, *Add* and *Session* over the right side. The arrow
+  beside *Back 30 s* has other times, and forward. While the session is paused the time and the edge of the map are amber. The dot is the
+  network: rest the pointer on it for its name. Rest it on the airport's button for the name of the session. In a small window that
+  button has only the airport's code, and the pointer shows its name, too.
 - **The wind** opens a small panel under its button, with a row for the ground and one for each of the usual altitudes from 3000 ft to FL390.
   What is grey there is the real wind. Type over it, direction and speed, and for the ground gusts too, and press Enter or *Set*. That sets this row alone,
   and all others stay real.
@@ -524,6 +529,8 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
   - A green edge marks what somebody has set. The cross at its end gives the real wind back. *Real wind* does that for all rows, and *No wind* makes it
     calm everywhere.
   - The last line says how old the forecast and the airport's weather report are, or why there is no real wind.
+  - In a session at [several airports](#the-airports-of-a-session) it is the wind at the airport that the map is at. What you set for the ground is for
+    that airport alone, and what you set at an altitude is for all of them.
   - All instructors in the session see the same, and each change is a [command](sweatbox-commands.md#simulation) that appears among the messages.
 - **The list** at the left has the aircraft in three groups: *Waiting for you*, *Moving* and *Parked*.
   - Who waits is on top, the longest first, with what for and since when. A button there gives the instruction that comes next, such as
@@ -532,8 +539,8 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
     it again to go back to it. The button on its row leaves the map alone.
   - Nine or more that are parked are folded away. A click on *Parked* shows them.
   - While the pointer is on the list, no row moves. The number behind a heading is always the one of now.
-  - The button beside the search has other orders: by callsign, altitude, speed or type. The search takes a callsign or words such as
-    `waiting`, `ifr` or `ground`.
+  - The button beside the search has other orders: by callsign, altitude, speed or type, and by airport when the session has several. The
+    search takes a callsign, the code of an airport, or words such as `waiting`, `ifr` or `ground`.
   - As soon as one aircraft has an [IFR clearance](#the-ifr-clearance), the others on the ground that still need one say *no clearance*. The
     word `clearance` in the search shows only these.
 - **The map** shows the airport to scale with the aircraft on it ([more about it](#the-map-of-the-sweatbox)). The aircraft move and turn
@@ -561,6 +568,40 @@ that was begun for one aircraft is ever sent to another.
 off the runway without a route, that stands nose to nose with another, that gives way to one that has not moved for 90 seconds, that is far out on
 downwind because it is to land behind another, or that has nothing left to fly by, for example at the end of its arrival. One that stands behind another, or that you told to hold, does not count. An
 older server does not say it, nor since when: then the window goes by what the aircraft does, and nobody on final counts.
+
+#### The airports of a session
+
+A session begins with one airport and can have many. The first page asks where you want to start: type the code of an airport, or a part of
+its name, and press Enter. Below it are the sessions that run already, and what is stored on the server.
+
+**The button with the airport's name**, at the top, says where the map is. Click it, or press Ctrl+K, for the list of all airports of this session.
+At each one is how many aircraft it has and how many of them wait for you.
+
+- **To go to one**, click it, or type and press Enter. One that the session did not have is loaded, and you *work* it: its aircraft wait for
+  your clearances.
+- **To look only**, press Shift+Enter. Nobody works that airport then. It *runs by itself*: aircraft land there, taxi in and park without
+  you. *Work here*, beside the button, takes it over.
+- **At the foot of the list** are *Let ... run by itself*, for the airport that the map is at, and *Whole session*, which shows all of them at once.
+- F3 goes to the next airport that you work. Dragging the map to another airport of the session changes the button, too.
+
+What the window has is for all airports together:
+
+- **The list** has who waits on top, at whatever airport, with the airport's code at the right of each aircraft.
+- **An aircraft's own airport** is what its buttons, its runways and the names in its commands are about, wherever the map is.
+- **A new aircraft** begins at the airport that the map is at. *Airport*, at the top of the form, has the others, and the map goes with it.
+- **In a command**, the code stands in front of a name at another airport: `eick/16`, `@eick/12`. The window writes it where it is
+  needed.
+
+**Where airports come from.** The server has them, and you need no other program. The files on the server come first, and of several for one airport
+your own. For all others there are the airports of the world from X-Plane 12, which an administrator adds to the server once. While there
+are none, or while the server is fetching them, the list says so.
+
+- **They come by themselves** when an aircraft is less than 40 NM away, and they go when nothing has happened there for a while.
+- **What a tip on the airport's name says** is who made the airport. X-Plane's airports are under the GNU General Public License, version 2. The names of their
+  authors stay with them in every file that you save.
+
+A server of an older release has one airport in each session. The window shows that one, and going to another one replaces it, which
+the server refuses while there are aircraft.
 
 #### The aircraft selected
 
@@ -652,7 +693,7 @@ full stop, on the landing roll and while it leaves the runway. The route begins 
 has not chosen one and you have not told it one, the route is drawn from the part of the runway where it will be slow enough to turn off.
 It can then still leave the runway somewhere else. The route is drawn again from there, to the same places.
 
-**To fly by fixes and procedures**, the session needs [navigation data](sweatbox.md#navigation-data) for its airport. See
+**To fly by fixes and procedures**, the session needs [navigation data](sweatbox.md#navigation-data) for its first airport. See
 [navigation data](#navigation-data) and [routes on the map](#routes-on-the-map) below.
 
 **To add aircraft**, press *Add*. Choose where it begins: *On a stand*, *On final*, *Inbound*, which is anywhere in the air, or
@@ -665,15 +706,18 @@ last aircraft on that final. While nobody lands yet, it is the runway where most
 - The blue button adds what you chose, selects the first new aircraft and closes the form. If the server refuses it, the form stays open.
 - **To add one after the other**, click free stands, finals or places on the map while the form is open. It stays open until you close it.
 
-**Session** opens a menu with the pages behind the map, the briefing of the scenario and the help. Esc, or *Back to the map*, closes a page.
+**Session** opens a menu with the pages behind the map, the briefing of the scenario, the two editors and the help. Esc, or *Back to the
+map*, closes a page.
 
-- *Sessions* has your session, and the others on this server to join. Without a session it is the page where you start one: press *Start*
-  beside an airport, and the form for the first aircraft opens. A scenario brings its aircraft, and a saved session goes on where it was.
-- *Airports*, *Scenarios* and *Saved sessions* are the library on the server. A file from your computer is sent and used in one step.
-  *Edit* and *Delete* are on a row while the pointer is on it.
+- *Sessions* has your session, and the others on this server to join. Without a session it is [the first page](#the-airports-of-a-session). A
+  scenario brings its aircraft, and a saved session goes on where it was.
+- *Scenarios* and *Saved sessions* are the library on the server. A file from your computer is sent and used in one step.
+  *Edit* and *Delete* are on a row while the pointer is on it. *Save the session* is the page of saved sessions, ready for a name.
+- *Edit an airport* opens the airport that the map is at. In its *File* menu are the airports on the server, *Use in the session*, and *Delete
+  on the server*.
 - *Navigation data* is described [below](#navigation-data).
-- *Settings* has what counts for the session, for example how fast aircraft taxi, and who else may give commands. Administrators also switch the
-  sweatbox on and off there.
+- *Settings* has what counts for the session, for example how fast aircraft taxi, and who else may give commands. Administrators also switch
+  the sweatbox on and off there.
 - *Commands* has all commands, in the order of a flight, with a search. A click puts one in the line at the bottom.
 
 **The briefing** of a scenario opens at the right of the map when you load it, while the session is paused. It closes when you press *Continue*,
@@ -685,7 +729,9 @@ or with *x*. Selecting an aircraft hides it until you let go of the aircraft. *S
 | Enter, Tab, Up and Down | send, complete, and choose or bring back earlier commands |
 | Esc | close what is open, clear the line, then let go of the aircraft. Every press does one of these |
 | Ctrl+Up, Ctrl+Down | the aircraft before or after on the list |
-| F2 | the next aircraft that waits for you, beginning with the one that waits longest |
+| F2 | the next aircraft that waits for you, beginning with the one that waits longest, at whatever airport |
+| Ctrl+K | go to an airport: type its code, then Enter. Shift+Enter only looks at it |
+| F3 | the next airport that you work |
 | Ctrl+P or Pause | pause, go on |
 | Ctrl+T | taxi |
 | Ctrl+L | the form for the IFR clearance |
@@ -698,9 +744,9 @@ or with *x*. Selecting an aircraft hides it until you let go of the aircraft. *S
 | Ctrl+G | the map goes to the aircraft selected |
 | Ctrl+0, Ctrl+9 | show the airport, or all aircraft |
 | + and - | the map closer or farther, while nothing is typed |
-| Ctrl+1, 2, 3 | the tabs |
+| Ctrl+1, 2, 3 | control, edit a scenario, edit an airport |
 | Ctrl+O | open an airport or scenario file |
-| F1 | the keys of the tab you are in |
+| F1 | the keys |
 
 On a Mac it is Cmd in place of Ctrl. On keyboards with other letters (Cyrillic, Greek, Hebrew, Arabic) the
 shortcuts are on the keys where these letters are on a US keyboard.
@@ -780,6 +826,15 @@ their cruise altitude or on the descent, as their flight plan has it at that pla
 The wheel, or + and - while nothing is typed, zooms. Dragging moves the map. At its upper right corner *Airport* shows the airport,
 *All aircraft* everything that flies, too, and *Layers* what is [known of the airspace](#routes-on-the-map).
 
+- **A session at several airports** has all of them on one map. From far away each is a small ring with its code. Below the code is how many
+  aircraft are there, in amber how many of them wait for you, or *runs by itself*. A ring without a dot has no layout yet. Aircraft on the
+  ground are counted at the ring, those in the air are on the map. An airport where nobody is has no ring where there is no room for its
+  code, and a small one shows only on a map that is less than 150 NM across. **Double-click a ring** to go there. From near, every airport
+  in view is drawn to scale, and what you click belongs to the airport that it is part of.
+- **The airport that the map is at** has the names of stands, taxiways and runways, the others in view only their code. The
+  button at the top says [which one that is](#the-airports-of-a-session), and *Airport* on the map shows all of it. It changes when that
+  airport is out of view and another one is in the middle, or when you look at an approach to another one. Routes on the ground are always
+  over the airport where the selected aircraft is.
 - **Labels.** In the air an aircraft has its altitude in hundreds of feet, an arrow to the altitude it was told while that is another one,
   and its speed: `025→050 210`. One that waits for you says what for, in amber. The others on the ground have only their callsign, and
   the rest under the pointer or when they are selected.
@@ -901,7 +956,7 @@ connected again, which it does by itself. Before it closes, the window asks abou
 | Option of `--sweatbox` | Meaning |
 |---|---|
 | `--link URL`, `--cid N` and the others for an account | the network, as for a map. Without `--link` there are only the editors |
-| `--tab control\|scenario\|airport` | the tab to begin with |
+| `--tab control\|scenario\|airport` | what to begin with: the session, or one of the editors |
 | `FILE...` | airports and scenarios to open, up to eight |
 
 ## The sweatbox in a terminal
@@ -1019,13 +1074,15 @@ password in the key store if the network says so.
 | `voiceset.c` | the voice page without its drawing: `voice.conf`, the sound devices, the tests, the push-to-talk keys. Devices are opened, listed and closed on a thread of their own (`src/audio/`), so nothing waits for a sound driver while the window draws | `tests/unit/test_gui_voice.c`, with files in place of devices |
 | `ui_voice.c` | that page, in Nuklear | the screenshots |
 | `mapwin.c` | a map window: its session, its status file, the main loop | |
-| `sbxwin.c`, `ui_sbx.c` | the sweatbox window: the process, and what its tabs share: tab bar, status line, questions, opening files, settings | `make sbx-check` |
-| `ui_sbxctl.c`, `ui_sbxbar.c`, `ui_sbxmap.c`, `ui_sbxlist.c`, `ui_sbxpanel.c`, `ui_sbxclear.c`, `ui_sbxmenu.c`, `ui_sbxadd.c`, `ui_sbxlog.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the Control tab with its command line, the row at the top and its menus, its map, its list, the aircraft selected, the menu with all instructions for it, adding aircraft, the messages, what those share, its pages for sessions and files | `make sbx-check` (`sbxui_frame.c`: how it is laid out), `tests/gui/live.sh` |
+| `sbxwin.c`, `ui_sbx.c` | the sweatbox window: the process, and what the session and the editors share: the row at the top, status line, questions, opening files and settings | `make sbx-check` |
+| `ui_sbxctl.c`, `ui_sbxbar.c`, `ui_sbxmap.c`, `ui_sbxlist.c`, `ui_sbxpanel.c`, `ui_sbxclear.c`, `ui_sbxmenu.c`, `ui_sbxadd.c`, `ui_sbxlog.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the session with its command line, the row at the top and its menus, its map, its list, the aircraft selected, the menu with all instructions for it, adding aircraft, the messages, what those share, its pages for sessions and files | `make sbx-check` (`sbxui_frame.c`: how it is laid out), `tests/gui/live.sh` |
 | `sbxctl.c`, `sbxview.c`, `sbxroute.c`, `sbxadd.c` | what they and the terminal work out: the list, completion; the map's view; the taxi route by clicks and by drawing; what is likely in the form for new aircraft, and its commands. No I/O | `tests/unit/test_gui_sbxctl.c`, `test_gui_sbxview.c`, `test_gui_sbxadd.c` |
 | `sbxclear.c` | the form for the IFR clearance: what it begins with, the command that comes of it, what the aircraft does with that. No I/O | `tests/unit/test_gui_sbxclear.c`, and `make sbx-check` |
 | `sbxact.c` | what can be said to an aircraft now: the buttons, the menu, numbers and instructions in one line. Never what the simulation refuses. No I/O | `tests/unit/test_gui_sbxact.c`, and `make sbx-check`, which says all of it to the real simulation |
 | `sbxpose.c` | where the map draws each aircraft: the motion contract's model from its newest record, blended from the one before. No I/O | `tests/unit/test_sbx_motion.c`: flights of the real simulation at 60 frames a second, compared with the simulation |
-| `sbxcanvas.c` | a map of an airport to scale, for all three tabs | `make sbx-check` |
+| `sbxplace.c` | finds airports by code or name, in the session and in what the server found; and which one somebody looks at. No I/O | `tests/unit/test_gui_sbxplace.c` |
+| `ui_sbxplace.c`, `sbxground.c`, `ui_sbxground.c` | the airport's button, its list and the field of the first page; the session's airports, read as they come; the aircraft's own one, and going to one with the map | `make sbx-check` (`sbxui_world.c`: sessions of one and of five airports, and how many clicks each task takes) |
+| `sbxcanvas.c` | a map to scale of all airports of a session, or of one for the editors | `make sbx-check` (`sbxui_places.c`: several airports) |
 | `ui_sbxair*.c`, `airedit.c`, `ui_sbxapt.c`, `aptedit.c`, `edkit.c`, `eddoc.c`, `edsave.c` | the editors: their screens, the documents with undo (`airedit.c`, `aptedit.c`: no I/O), and what both share | `make sbx-check`, `test_gui_airedit.c`, `test_gui_aptedit.c` |
 | `filebox.c`, `filelist.c` | the dialog to open and save files, and its lists | `make sbx-check`, `test_gui_filelist.c` |
 | `sbxcli.c`, `sbxterm.c`, `sbxfiles.c`, `lineedit.c` | the terminal: its loop, what it prints, its work on files alone, the line being typed | `tests/gui/cli.py`, `test_gui_sbxterm.c` |

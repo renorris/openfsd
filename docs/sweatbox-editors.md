@@ -1,8 +1,11 @@
 # The airport and scenario editors
 
 [The sweatbox](sweatbox.md) needs two things: an airport with its runways, taxiways and stands, and a scenario, the list of
-aircraft an exercise starts with. The openfsd client has an editor for each, in the tabs **Edit airport** and **Edit scenario** of its
-[sweatbox window](client.md#the-sweatbox-window).
+aircraft an exercise starts with. The openfsd client has an editor for each, in its
+[sweatbox window](client.md#the-sweatbox-window): press **Session**, then **Edit a scenario** or **Edit an airport**. **Control** at the top left goes
+back to the session, and the button at the top right to the other editor. What you have open stays open.
+
+You rarely need the one for airports: those of X-Plane 12 come into a session [by themselves](client.md#the-airports-of-a-session).
 
 They work without a network too: `openfsd-client --sweatbox` opens the window with them alone. If you have never used the sweatbox,
 begin with [the manual](sweatbox-manual.md).
@@ -35,12 +38,15 @@ begin with [the manual](sweatbox-manual.md).
 - **Save** puts your work on the server, in its library, where every session finds it. That goes for a new airport or scenario, for one from the
   server, and for a file that you opened from this computer: the file stays as it is. The name there is in the panel *Airport* or
   *Scenario*, under *On the server*. Before it replaces another file of yours, you are asked.
+- **An airport that the session has** is not changed by saving. The window asks whether to use the new one now. That is refused while
+  aircraft are at the airport.
+- **File > Delete on the server** deletes the file there, if it is yours. What is open stays.
 - **File > Save as a file** (Ctrl+Shift+S) writes a file on this computer, in openfsd's own format: `NAME.airport.json` or `NAME.scenario.json`.
 - **Without a connection** to a server, *Save* writes the file on this computer too. If you opened a TWRTrainer file, the new file goes
   beside it, and the `.apt` or `.air` stays as it is.
 - Before you close the window or open another file, you are asked about unsaved changes.
 - While there are any, the window keeps a copy in the folder of its settings, a few seconds behind you at most. After a crash or a power cut,
-  the tab offers it at the next start: *Restore* or *Delete work*. What was typed in a field and not taken yet is in it, too.
+  the editor offers it at the next start: *Restore* or *Delete work*. What was typed in a field and not taken yet is in it, too.
 - If a file has something that openfsd cannot read or has to read differently, the bar says so beside the name, for example
   *2 parts not read*. A click on that lists them, with the lines. Saving a file without these parts asks first.
 
@@ -48,7 +54,7 @@ begin with [the manual](sweatbox-manual.md).
 
 ### From nothing
 
-1. In the tab *Edit airport*, under *Draw it yourself*, type the airport's code and where it is, such as `EIDW` and
+1. In the airport editor, under *Draw it yourself*, type the airport's code and where it is, such as `EIDW` and
    `53.42 -6.27`, and press *Begin*. The map opens there. It shows the coast, to find the place.
 2. **Runways.** The tool *Runway* is on. Click one end, then the other. The number comes from the course and the
    magnetic variation. A click on a runway with the tool *Select* shows what is known about it: names, width, how far in the
@@ -74,11 +80,11 @@ begin with [the manual](sweatbox-manual.md).
 If you have X-Plane 11 or 12, you have a file with nearly every airport of the world, `apt.dat`. openfsd reads it and makes an
 airport from it that you can use at once or go on editing.
 
-1. Press *Find an airport* in the empty tab, or choose **File > From X-Plane's data**.
+1. Press *Find an airport* in the empty editor, or choose **File > From X-Plane's data**.
 2. If there is an X-Plane in one of the usual places, its file is used. Otherwise press *Choose the file*. In X-Plane 12 it is in
    `Global Scenery/Global Airports/Earth nav data`. Any other `apt.dat` works, also one with a single airport.
-3. The airports are listed once for a file, which takes a moment. You can stop it, and you can work in the other tabs
-   meanwhile. The next time the list is there at once.
+3. The airports are listed once for a file, which takes a moment. You can stop it, and you can go on
+   working meanwhile. The next time the list is there at once.
 4. Type a code or a part of the name. Up and Down go through the list.
 5. The airport is shown as it would be. Above the map stands what the file has and what comes of it. Below, on the left, choose what to take: gates,
    hangars, other stands, holding points, pavement, routes without a name, and how closely lines follow the curves. On the right is what
@@ -126,8 +132,8 @@ ones are far below that. What would be more, or would lay many lines on each oth
 
 ### Step by step
 
-1. In the tab *Edit scenario*, type the code of the airport, and press *Create*. The editor looks for that airport in the tab
-   *Edit airport*, beside the scenario's file, where it was the last time, in the session and in the server's library. If it finds none, choose
+1. In the scenario editor, type the code of the airport, and press *Create*. It looks for that airport in the airport
+   editor, beside the scenario's file, where it was the last time, in the session and in the server's library. If it finds none, choose
    one in the panel *Scenario*, *Taken from*, *Other*.
 2. **The first aircraft.** Type a callsign in the empty row, `EIN101`, and Tab; a type, `A320`, and Tab; a stand, `101`, and Enter. The rest is
    filled in, and can be changed.
@@ -186,9 +192,9 @@ them at the end of the table. One Undo takes all of them away again.
 ## Into the session
 
 - *Load into session* does what *Save* does and starts the scenario, in one step. The session is **paused** then: look
-  at it, and press *Continue* in the tab *Control*.
+  at it, and press *Continue*.
 - If the server has no airport of that code, the one you see goes along with the scenario. If it has one, the session takes that. So when you
-  have changed the airport, press *Use in the session*, in the File menu of its tab, before the scenario: that saves it on the server, too. Or
+  have changed the airport, press *Use in the session*, in the File menu of its editor, before the scenario: that saves it on the server, too. Or
   tick *Keep the airport in the file* in the panel *Scenario*: then the scenario always has its own.
 - *Copy the session's aircraft* makes a new scenario of what flies in the session now. Aircraft that have not joined yet are not in it.
 - A file may be 1 MB. That is far more than a session holds. If a scenario is larger, saving says so, and you make two of it.
@@ -205,7 +211,7 @@ aircraft joins and its first commands are written so that only openfsd understan
 
 ## Keys
 
-F1 shows the keys of the tab you are in.
+F1 shows the keys of the editor you are in.
 
 | Both | |
 |---|---|

@@ -9,7 +9,7 @@ air traffic control, on the client they always use.
 | You are | Read |
 |---|---|
 | an **instructor** and new here | [What you need](#what-you-need), then [your first lesson](#your-first-lesson): about 15 minutes |
-| an instructor who has done that | [Exercises to try](#exercises-to-try), [your own airport](#your-own-airport), [your own scenario](#your-own-scenario), [routes and approaches](#routes-and-approaches) |
+| an instructor who has done that | [Exercises to try](#exercises-to-try), [more than one airport](#more-than-one-airport), [your own scenario](#your-own-scenario), [routes and approaches](#routes-and-approaches) |
 | at home in **EuroScope, vatSys or VRC** | [Staying in your controller client](#staying-in-your-controller-client) |
 | a **student** | [For students](#for-students): it is short |
 | an **administrator** | [Switching it on](#switching-it-on) |
@@ -21,8 +21,8 @@ air traffic control, on the client they always use.
 - **An account** on it with the rating I1 or higher. The administrator can ask for another rating.
 - **The openfsd client**, on Windows, macOS or Linux ([getting it](client.md)). The sweatbox is part of it: there is nothing else to
   install.
-- **An airport.** The first lesson uses Dublin, from the airport data of X-Plane 12. Later you [make your own](#your-own-airport), or use
-  the `.apt` files you have from TWRTrainer.
+- **An airport.** An administrator can give the server the airports of the world. Then you type the code, and there it is. The first lesson has
+  Dublin as a file, so it works without them too. The `.apt` files you have from TWRTrainer [work as well](#coming-from-twrtrainer).
 
 ### Switching it on
 
@@ -49,28 +49,33 @@ On GitHub, open the link and press *Download raw file*, at the top right of the 
 
 ### 2. Open the sweatbox
 
-Start the openfsd client and press **Open sweatbox**. A new window opens. It has three tabs: **Control** is where you
-teach, **Edit scenario** and **Edit airport** are where you prepare.
+Start the openfsd client and press **Open sweatbox**. A new window opens, and asks where you want to start.
+
+![The first page: a field for the airport, and below it what is on the server](images/sweatbox/start.png)
+
+Later this is all you do: type the code of an airport and press Enter. For this lesson you have two files.
 
 ### 3. Load both files
 
-1. In the tab **Control**, press **Airports** at the left, then **Add from a file...**, and choose `EIDW.airport.json`. A session starts, and
+1. Drop `EIDW.airport.json` on the window. It opens in the editor for airports. Choose **File > Use in the session**. A session starts, and
    you see the airport. A form to add aircraft opens too: you do not need it yet.
 2. Press **Session** at the top right, **Scenarios**, **Add from a file...**, and choose `EIDW.scenario.json`.
 
-The next time both are on the server: press **Start** beside the one you want.
+The next time both are on the server: type `EIDW` for the airport alone, or press **Start** beside the scenario.
 
 Your aircraft are there, and everything is **paused**: the clock is amber, and so is the edge of the map. Nothing moves until you want it
 to, so take your time to look around.
 
 At the right of the map is the **briefing**: what the author of the scenario wrote for you. It closes when the lesson begins.
 
-![The Control tab: the list of aircraft, the map, and the buttons for the aircraft that is selected](images/sweatbox/control.png)
+![The window: the list of aircraft, the map, and the buttons for the aircraft that is selected](images/sweatbox/control.png)
 
 - **Left:** all aircraft, and what each one is doing. Those that wait for you are on top.
 - **Middle:** the airport. Turn the wheel to zoom, and drag to move.
 - **Right:** the aircraft you clicked: what it does, and buttons for what you can say to it now. The blue one is the likeliest.
 - **Bottom:** what the pilots report, and a line to type in. You can leave that line alone for now.
+- **Top:** pause and the time, the airport that you are looking at, and at the right **Back 30 s**, **Add** and **Session**. Everything that
+  you do not need all the time is under **Session**.
 
 **The wind** at the top, such as *280/12G24*, is the real one at the airport now. For this first lesson, click it, press **No wind**, and close it
 with Esc. Then it is never too strong for the runways that you use here.
@@ -232,9 +237,43 @@ Select it and type `return`. You can also type it as on the radio: `return to th
 
 `app 28l` alone also brings it back at once, without waiting. `dct` and the code of the airport takes it overhead, to wait there.
 
+## More than one airport
+
+A session is not tied to one airport. Dublin and Cork can be in the same one, with aircraft that fly from one to the other. You look after as
+many of them as you like, and the others run by themselves.
+
+![The list under the airport's button: the airports of this session, with their aircraft](images/sweatbox/airports.png)
+
+The other airports in this picture are invented.
+
+### Go to another airport
+
+1. Press the button with the airport's name, at the top. Ctrl+K does the same (Cmd+K on a Mac).
+2. Type its code or a part of its name, and press Enter.
+
+The map goes there. An airport that the session did not have is loaded. One that an aircraft flies to comes by itself.
+F3 goes to the next one that you work.
+
+- **To look only,** press Shift+Enter. The airport **runs by itself** then: aircraft that land there taxi in and park without you.
+- **To take it over,** press **Work here**, beside the airport's button. From then on its aircraft wait for your clearances.
+- **To give it back,** open the list again and press **Let ... run by itself**.
+- **To see everything at once,** press **Whole session** in the same list. Each airport is a small ring there. Double-click one to go to it.
+
+### Work at several of them
+
+- **The list at the left has all aircraft,** wherever they are. Those that wait for you are on top. The code of the airport is at the right of
+  each. Click one, and the map goes there. F2 goes to the next one that waits, at whatever airport.
+- **To add aircraft,** press **Add**. **Airport** is the one that you are looking at. Choose another one there, or go there first.
+- **For one airport alone,** type its code into the search over the list. The button beside it has the order **By airport**.
+- **In a command** the code stands in front of the runway or the stand: `add i l j eick/16 8`, `add i l j @eick/12`.
+
 ## Your own airport
 
-Open the tab **Edit airport**. There are three ways to begin:
+You rarely need this: the airports that a server can have are those of X-Plane 12, and good as they are. But sometimes a taxiway is missing, or your airport is in no
+simulator.
+
+Press **Session**, then **Edit an airport**. The editor opens with the airport that you were looking at. **Control** at the top left goes back.
+To begin with another one, choose **File > New**. There are three ways:
 
 | You have | Do this |
 |---|---|
@@ -251,7 +290,8 @@ Drawing one goes like this. Every tool has a key.
 3. **Stand** (P): click where aircraft park.
 4. **Try a route** (W): click a stand and then the way to the runway. Green means it works.
 5. Look at **Problems** at the right. Many of them have a button that puts them right.
-6. **Save**. It is on the server then, for every session. Without a server you get a file on this computer.
+6. **Save**. It is on the server then, for every session, and comes before the one of X-Plane. If your session has this airport, the window asks
+   whether to use the new one now. Without a server you get a file on this computer.
 
 You cannot break anything: **Undo** takes back every step, and the window keeps a copy of your work if the computer crashes.
 
@@ -259,7 +299,8 @@ You cannot break anything: **Undo** takes back every step, and the window keeps 
 
 ## Your own scenario
 
-A scenario is the list of aircraft a lesson starts with. Open the tab **Edit scenario**, type the airport's code and press **Create**.
+A scenario is the list of aircraft a lesson starts with. Press **Session**, then **Edit a scenario**, type the airport's code and press
+**Create**.
 
 ![The scenario editor: a map, and a table with one row for each aircraft](images/sweatbox/scenario.png)
 
@@ -363,7 +404,7 @@ Your student works a center or approach position? Then the aircraft should be on
 - **The next time** your route is in the list **Used before**.
 - **By text** it is `add rte SOKRA UX14 LUMIX LUMI2R XXDB` for one, and `arrivals 4 8 rte ...` for four, 8 miles apart. There are
   [more ways to say where](sweatbox-commands.md#in-the-middle-of-a-flight), such as `add lumix-20 rte ...`.
-- **To prepare such a session,** open **Edit scenario**. Give each aircraft a route, choose **Route** under **Where it is**, and write under
+- **To prepare such a session,** press **Session**, then **Edit a scenario**. Give each aircraft a route, choose **Route** under **Where it is**, and write under
   **Begins** where it is at the start: `LUMIX-20`. With **After** the next ones come later.
 
 ## Staying in your controller client
@@ -435,7 +476,10 @@ EIN123, taxi f1 e1 28l
 
 | You see | It means | Do this |
 |---|---|---|
-| *This network has no sweatbox* | the server is too old, or part of a network of several servers | ask the administrator. The tabs **Edit scenario** and **Edit airport** work all the same |
+| *This network has no sweatbox* | the server is too old, or part of a network of several servers | ask the administrator. The two editors, under **Session**, work all the same |
+| *No airport has this code or name* | the server has no such airport | type its code with four letters. Or [draw it](#your-own-airport) |
+| *This server has only the airports of its library* | nobody has added the airports of the world | an administrator adds them in the server's web settings. Airports on the server, and [your own](#your-own-airport), work without them |
+| an airport has no taxiways or stands | the server has no layout of it | [draw it](#your-own-airport) |
 | *The sweatbox is off* | nobody has switched it on | an administrator [switches it on](#switching-it-on) |
 | *Your rating is too low* | the sweatbox takes a higher rating than yours | an administrator changes your rating, or the one it takes |
 | nothing moves, and the clock is amber | the session is paused | press **Continue** |
@@ -506,6 +550,7 @@ too: `turn left heading 200, descend and maintain 4000`.
 
 | The lesson | |
 |---|---|
+| `airport eick`, `airport eick off` | work at this airport too, let it run by itself |
 | `p`, `un` | pause, go on |
 | `back 60`, `skip 60` | a minute back, a minute on |
 | `departures 6`, `arrivals 28r 6 5` | many aircraft at once |
@@ -521,6 +566,8 @@ too: `turn left heading 200, descend and maintain 4000`.
 |---|---|
 | F1 | all keys |
 | F2 | the next aircraft that waits for you |
+| F3 | the next airport that you work |
+| Ctrl+K | go to an airport |
 | Ctrl+P | pause, go on |
 | Ctrl+T | taxi |
 | Ctrl+L | the IFR clearance |
