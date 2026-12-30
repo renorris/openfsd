@@ -13,6 +13,7 @@
 #include "app/cluster_cmd.h"
 #include "app/keys.h"
 #include "app/metar.h"
+#include "app/airports.h"
 #include "app/winds.h"
 #include "crypto/crypto.h"
 #include "app/migrate.h"
@@ -420,6 +421,43 @@ static winds *start_winds(loop *l, const char *url, const char *db_path, const c
         c.dir = dir;
     }
     return winds_new(l, &c);
+}
+
+/* X-Plane's airports for the sweatbox: --airports, --airports-url and --airports-file. */
+typedef struct {
+    const char *mode, *url, *file;
+} airports_opt;
+
+/* 0, or -1 and it is said what is wrong. */
+static int check_airports(const airports_opt *o)
+{
+    if (airports_mode(o->mode) < 0) {
+        log_error(TE(server_log_bad_airports), o->mode);
+        return -1;
+    }
+    if (o->url[0] && airports_url_problem(o->url) != NULL) {
+        log_error(TE(server_log_bad_airports_url), airports_url_problem(o->url));
+        return -1;
+    }
+    return 0;
+}
+
+/* What was fetched is in airports/, beside winds/. NULL: no memory. */
+static airports *start_airports(loop *l, workers *w, store *d, const airports_opt *o, const char *db_path, const char *cluster_dir)
+{
+    char data[900] = ".", dir[1000];
+    airports_config c;
+    memset(&c, 0, sizeof c);
+    c.mode = airports_mode(o->mode);
+    c.url = o->url;
+    c.file = o->file;
+    if (cluster_dir != NULL)
+        snprintf(data, sizeof data, "%s", cluster_dir);
+    else if (!store_spec_is_pg(db_path))
+        fs_dirname(db_path, data, sizeof data);
+    snprintf(dir, sizeof dir, "%s/airports", data);
+    c.dir = dir;
+    return airports_new(l, w, d, &c);
 }
 
 /* "90", "90s", "30m", "6h", "1d" -> seconds; "off" -> 0. */
@@ -953,6 +991,7 @@ static int server_main(int argc, char **argv)
     const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
     const char *metar_url = env_or("OPENFSD_METAR_URL", "");
     const char *winds_url = env_or("OPENFSD_WINDS_URL", "");
+    airports_opt apts_opt = {env_or("OPENFSD_AIRPORTS", ""), env_or("OPENFSD_AIRPORTS_URL", ""), env_or("OPENFSD_AIRPORTS_FILE", "")};
     const char *demo_n = env_or("OPENFSD_DEMO_PILOTS", "");
     const char *demo_at = env_or("OPENFSD_DEMO_CENTER", "");
     sweatbox_opts sbx_opt = {
@@ -1004,6 +1043,7 @@ static int server_main(int argc, char **argv)
     web *wb = NULL;
     metar *mt = NULL;
     winds *wn = NULL;
+    airports *ap = NULL;
     health *hl = NULL;
     backup_sched *bk = NULL;
     auth a;
@@ -1124,6 +1164,20 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--winds-url") == 0) {
             winds_url = val;
+            i++;
+        } else if (strcmp(arg, "--airports-licence") == 0) {
+            /* what --airports accept-gpl-2.0 accepts; openfsdctl shows it */
+            slice text = airports_licence();
+            (void)fwrite(text.p, 1, text.n, stdout);
+            return 0;
+        } else if (val && strcmp(arg, "--airports") == 0) {
+            apts_opt.mode = val;
+            i++;
+        } else if (val && strcmp(arg, "--airports-url") == 0) {
+            apts_opt.url = val;
+            i++;
+        } else if (val && strcmp(arg, "--airports-file") == 0) {
+            apts_opt.file = val;
             i++;
         } else if (val && strcmp(arg, "--demo-pilots") == 0) {
             demo_n = val;
@@ -1277,6 +1331,8 @@ static int server_main(int argc, char **argv)
         log_error(TE(server_log_bad_winds_url), winds_url_problem(winds_url), WINDS_URL_DEFAULT);
         return 2;
     }
+    if (check_airports(&apts_opt) != 0)
+        return 2;
     if (metar_url[0] && strcmp(metar_url, "off") != 0 && metar_url_problem(metar_url) != NULL) {
         log_error(TE(server_log_bad_metar_url), metar_url_problem(metar_url), METAR_URL_DEFAULT);
         return 2;
@@ -1663,6 +1719,18 @@ static int server_main(int argc, char **argv)
             vc.winds = winds_get;
             vc.winds_ctx = wn;
         }
+        if (vc.sweatbox == V2SRV_SBX_AUTO || vc.sweatbox == V2SRV_SBX_ON) {
+            ap = start_airports(l, w, d, &apts_opt, db_path, grp ? (cf.dir && cf.dir[0] ? cf.dir : "cluster") : NULL);
+            if (ap == NULL) {
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.apts_state = airports_state;
+            vc.apts_index = airports_index;
+            vc.apts_index_done = airports_index_done;
+            vc.apts_text = airports_text;
+            vc.apts_ctx = ap;
+        }
         if (!grp && ro.role == ROLE_ALL) {
             handoff_giver_config gc;
             memset(&gc, 0, sizeof gc);
@@ -1792,6 +1860,7 @@ static int server_main(int argc, char **argv)
             deps.winds_metrics = winds_metrics_cb;
             deps.winds_ctx = wn;
         }
+        deps.airports = ap;
         deps.v2 = v2;
         deps.fsd_plaintext_public = fsd_public;
         deps.fp_relink_s = ro.role == ROLE_EDGE ? 0 : relink_s;
@@ -1840,6 +1909,7 @@ static int server_main(int argc, char **argv)
         wd = svc_watchdog(now);
         if (wd >= 0 && wd < wait)
             wait = wd;
+        wait = airports_threads_wait_ms(ap, now, wait);
         if (draining && wait > 20)
             wait = 20;
         if (loop_run_once(l, handoff_giver_wait_ms(ho.giver, handoff_taker_wait_ms(ho.taker, wait))) < 0) {
@@ -1856,6 +1926,7 @@ static int server_main(int argc, char **argv)
         fsd_server_flush(fsd);
         if (http)
             http_flush(http);
+        airports_threads_tick(ap, now);
         if (now - last_tick >= 1000) {
             health_load load;
             workers_stats ws;
@@ -1881,6 +1952,7 @@ static int server_main(int argc, char **argv)
             if (config_watch_take(&cw)) {
                 settings_reload(st);
                 v2srv_config_changed(v2, NULL);
+                airports_reload(ap); /* an administrator on another server accepted the licence, or took it back */
             }
             if (now - last_status >= 10000) {
                 last_status = now;
@@ -1903,6 +1975,7 @@ out:
     jobgate_stop(auth_gate); /* password checks not started yet are dropped, not run */
     metar_stop(mt); /* before the servers: whoever waits for weather is answered */
     winds_stop(wn);
+    airports_stop(ap);
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
@@ -1917,6 +1990,7 @@ out:
         fsd_server_stop(fsd);
     metar_free(mt);
     winds_free(wn);
+    airports_free(ap); /* after the v2 server, which may hold a list of it */
     jobgate_free(auth_gate);
     if (l)
         loop_free(l);

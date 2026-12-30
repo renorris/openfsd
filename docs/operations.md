@@ -196,6 +196,9 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_winds_source_up` | gauge | 0 while the [winds aloft](#winds-aloft) for the sweatbox cannot be fetched: `curl` is missing or the last fetch failed |
 | `openfsd_winds_forecasts_total{result="fetched"\|"disk"\|"failed"}` | counter | forecasts of the winds aloft: fetched, read again from the disk, not to be had |
 | `openfsd_winds_bytes_total` | counter | bytes of forecasts fetched |
+| `openfsd_airports_ready` | gauge | 1: the [airports for the sweatbox](#airports-for-the-sweatbox) are there; 0: they are on their way, or could not be fetched |
+| `openfsd_airports_fetches_total{result="fetched"\|"failed"}` | counter | downloads of that file |
+| `openfsd_airports_bytes_total` | counter | bytes of it downloaded |
 | `openfsd_http_connections` | gauge | HTTP connections open |
 | `openfsd_http_connections_accepted_total` | counter | HTTP connections accepted |
 | `openfsd_http_requests_total{code}` | counter | HTTP responses by status code |
@@ -264,6 +267,7 @@ empty otherwise:
 | `openfsd_backup*` | `--backup-dir` (SQLite store or cluster member) |
 | `openfsd_metar_*` | weather reports (on by default; absent with `--metar-url off` and on a core or relay) |
 | `openfsd_winds_*` | an all-in-one server whose sweatbox can be switched on (absent with `--winds-url off` or `--sweatbox off`) |
+| `openfsd_airports_*` | an all-in-one server whose sweatbox can be switched on, once the licence of the [airports](#airports-for-the-sweatbox) is accepted |
 | `openfsd_cluster_*` | cluster mode (`--cluster-id` ...) |
 | `openfsd_cluster_replication_lag`, `openfsd_cluster_member_last_ack_seconds` | the member that is leader at the time |
 
@@ -486,6 +490,91 @@ GRIB2 for the whole earth, packed simply or in groups (templates 5.0, 5.2 and 5.
 - The source sees the address, the user agent of `curl`, and nothing about the server or its users.
 - Without `curl` or without the internet, sessions have only the wind that instructors set. They are told so once, and the window and the
   command `wind` say why it is calm. So they do with `off`.
+
+## Airports for the sweatbox
+
+With this data, instructors can open every airport of the world in the [sweatbox](sweatbox.md), without a file of their own.
+It is the airport data of the flight simulator X-Plane 12: about 39,000 airports, made by Laminar Research and by the
+volunteers of the X-Plane Scenery Gateway. openfsd does not belong to Laminar Research, and Laminar Research does not
+support it.
+
+The data is under the [GNU General Public License, version 2](../third_party/xplane-airports/COPYING) (GPL 2.0). Everybody
+may use it. Whoever passes it on has to keep to the licence, and a server does that when it sends an airport to an instructor.
+So **nothing is downloaded before an administrator has accepted the licence**, once for a server or a cluster. There are
+three ways:
+
+- **On the website**, under **Settings**, in the section **Airports for the sweatbox**. The licence is there to read, and the
+  button is **Accept the licence and download**.
+- **With openfsdctl**: the setup asks, and so does `sudo openfsdctl` under **Configuration**, **Network**, **Sweatbox: X-Plane's
+  airports**. Both show the licence.
+- **With a setting**, for servers without either: `OPENFSD_AIRPORTS=accept-gpl-2.0` (`--airports accept-gpl-2.0`). To read
+  the licence: `openfsd --airports-licence`, or `/licences/gpl-2.0.txt` on the server's website.
+
+The database keeps who accepted it and when, and so does the audit log. The section on the website shows how far the
+download is, then what the server has. There, **Delete the airports** takes the acceptance back and deletes the file.
+
+| `OPENFSD_AIRPORTS` | |
+|---|---|
+| `ask` | the default: administrators accept the licence on the website, or take that back |
+| `accept-gpl-2.0` | whoever runs the server accepts it here; the website shows that, and has no buttons |
+| `off` | never: the website does not offer it |
+
+With `off`, and after a change from `accept-gpl-2.0` back to `ask`, a file that is there stays on the disk and is not used. You may
+delete it.
+
+### What is downloaded
+
+One file, `airports-1.bin`, 102 MB, from a [release of openfsd's own](https://github.com/renorris/openfsd/releases/tag/airports-1)
+on GitHub that holds nothing else. It has X-Plane's data word for word, only compressed. So it is also the complete source of the
+data, and the release says how to get X-Plane's own file out of it again. The server never contacts X-Plane's servers.
+
+- The file goes into the directory `airports` beside the database (in the cluster directory of a cluster's server, in the
+  working directory with PostgreSQL). Backups do not contain it. It takes no more room there than its 102 MB: the server
+  reads single airports from it.
+- The download needs `curl` and 200 MB of free disk space beside the file's own. It runs in the background, also while nobody
+  is online. If it is interrupted, it goes on where it was, also after a restart of the server.
+- The server knows the file's size and SHA-256, and uses nothing else. After a failure it tries again after a minute, then
+  after twice as long each time, up to 6 hours; after a file with a wrong checksum it waits an hour at least. **Try again**
+  on the website does not wait.
+- A new version of openfsd may have newer airports. The server then downloads the new file by itself, since the licence is the
+  same, and uses the old one until the new one is there.
+- The source sees the address and the user agent of `curl`, and nothing about the server or its users.
+- The list of airports takes about 7 MB of memory, only while somebody uses it and for a minute after that. An empty server
+  does nothing for this data.
+
+Only all-in-one servers with a sweatbox have it: a core, an edge or a relay does not, nor does a server with
+`OPENFSD_SWEATBOX=off`. In a cluster, the acceptance counts for all servers. Each all-in-one server downloads its own copy, and
+deletes it when an administrator takes the acceptance back. The setting counts only for the server that has it. Servers that
+share a PostgreSQL database without being a cluster notice a change within a minute, when somebody next looks.
+
+### Without internet access
+
+Download `airports-1.bin` from the [release](https://github.com/renorris/openfsd/releases/tag/airports-1) on another machine and
+put it into the directory `airports` described above, under the same name and readable for the server's user. Then accept the
+licence as usual. The server checks the file and uses it, and downloads nothing.
+
+Or name a web server of your own that has the same file: `OPENFSD_AIRPORTS_URL=https://files.example.org/airports-1.bin`
+(`--airports-url`). It has to be `https://`, or `http://` on the same machine.
+
+### One file for several servers
+
+`OPENFSD_AIRPORTS_FILE=/srv/openfsd/airports-1.bin` (`--airports-file`) names a file that somebody else looks after. The server only
+reads it, and puts nothing beside it. So the file and its directory can be read-only and shared by many servers. A file that is
+missing or damaged is reported in the log and on the website. To replace it, put the new one beside it and rename it: the server
+notices that when somebody next needs an airport.
+
+The licence has to be accepted all the same, on the website or with `OPENFSD_AIRPORTS=accept-gpl-2.0`: the file alone turns
+nothing on. With such a file there is no download, and the website has no button to delete it.
+
+### In Docker
+
+The image does not hold the data. Accept the licence on the website: the file goes into the data volume, `/data/airports`, and
+stays there when the container is replaced. To share one file between containers, mount it read-only:
+
+```sh
+docker run ... -v /srv/openfsd/airports-1.bin:/srv/airports-1.bin:ro \
+  -e OPENFSD_AIRPORTS_FILE=/srv/airports-1.bin -e OPENFSD_AIRPORTS=accept-gpl-2.0 ...
+```
 
 ## Backups
 

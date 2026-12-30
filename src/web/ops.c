@@ -495,6 +495,8 @@ static void render_all(web *w, buf *out, int scrape)
         w->dep.metar_metrics(w->dep.metar_ctx, &b);
     if (w->dep.winds_metrics)
         w->dep.winds_metrics(w->dep.winds_ctx, &b);
+    if (w->dep.airports)
+        airports_metrics_cb(w->dep.airports, &b);
     if (w->dep.cluster_metrics)
         w->dep.cluster_metrics(w->dep.cluster_ctx, &b);
     if (w->dep.roles_metrics)

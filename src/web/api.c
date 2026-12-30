@@ -540,6 +540,105 @@ static void config_rotate_work(wreq *q)
     q->status = 200;
 }
 
+/* ---- X-Plane's airports for the sweatbox (app/airports.h) ---- */
+
+static void put_airports(buf *b, const airports_info *i)
+{
+    static const char *const states[] = {"off", "coming", "ready", "failed"};
+    static const char *const modes[] = {"ask", AIRPORTS_ACCEPT, "off"};
+    char why[256];
+    airports_why(i, TEXT_ENGLISH, why, sizeof why);
+    buf_puts(b, "{\"state\":\"");
+    buf_puts(b, states[i->state]);
+    buf_puts(b, "\",\"percent\":");
+    buf_put_i64(b, i->percent);
+    buf_puts(b, ",\"problem\":");
+    if (why[0] != '\0')
+        json_put_string(b, why);
+    else
+        buf_puts(b, "null");
+    buf_puts(b, ",\"setting\":\"");
+    buf_puts(b, modes[i->mode]);
+    buf_puts(b, i->own_file ? "\",\"own_file\":true,\"title\":" : "\",\"own_file\":false,\"title\":");
+    json_put_string(b, i->title);
+    buf_puts(b, ",\"date\":");
+    json_put_string(b, i->date);
+    buf_puts(b, ",\"size\":");
+    buf_put_u64(b, i->size);
+    buf_puts(b, ",\"airports\":");
+    buf_put_u64(b, i->airports);
+    buf_puts(b, i->newer ? ",\"newer\":true,\"source\":" : ",\"newer\":false,\"source\":");
+    json_put_string(b, i->host);
+    buf_puts(b, ",\"licence\":{\"id\":\"" AIRPORTS_LICENCE "\",\"accepted\":");
+    buf_puts(b, i->by_setting || (i->mode == AIRPORTS_ASK && i->record.accepted) ? "true" : "false");
+    buf_puts(b, i->by_setting ? ",\"by_setting\":true,\"cid\":" : ",\"by_setting\":false,\"cid\":");
+    if (i->record.cid > 0)
+        buf_put_i64(b, i->record.cid);
+    else
+        buf_puts(b, "null");
+    buf_puts(b, ",\"at\":");
+    if (i->record.at > 0) {
+        buf_putc(b, '"');
+        put_rfc3339(b, i->record.at);
+        buf_putc(b, '"');
+    } else
+        buf_puts(b, "null");
+    buf_puts(b, "}}");
+}
+
+/* GET: only who asks is checked here; the rest is on the loop. */
+static void airports_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    char licence[16];
+    airports_record r;
+    airports *a = q->w->dep.airports;
+    int accept = slice_eq_cstr(http_method(q->r), "POST");
+    if (!require(q, FSD_RATING_ADMINISTRATOR))
+        return;
+    if (a == NULL) {
+        fail(q, 404, TR(web_api_no_airports));
+        return;
+    }
+    q->status = 200;
+    if (slice_eq_cstr(http_method(q->r), "GET"))
+        return;
+    if (accept && parse_body(q, t) != 0)
+        return;
+    if (accept && (get_str(t, "licence", licence, sizeof licence) != 0 || strcmp(licence, AIRPORTS_LICENCE) != 0)) {
+        fail(q, 400, TR(web_api_airports_licence));
+        return;
+    }
+    if (airports_setting(a) != AIRPORTS_ASK || (!accept && airports_own_file(a))) {
+        fail(q, 409, TR(web_api_airports_fixed));
+        return;
+    }
+    if (airports_record_write(q->w->dep.d, accept, q->v.u.cid, now_unix(), &r) != 0) {
+        if (!fail_store(q))
+            fail(q, 500, TR(web_api_setting_not_stored));
+        return;
+    }
+    if ((q->extra = malloc(sizeof r)) != NULL)
+        memcpy(q->extra, &r, sizeof r);
+}
+
+static void airports_api_finish(wreq *q)
+{
+    airports *a = q->w->dep.airports;
+    if (q->status == 200) {
+        const airports_record *r = q->extra;
+        airports_info i;
+        if (r != NULL) {
+            airports_set_record(a, r);
+            if (r->accepted)
+                airports_again(a);
+        }
+        airports_get(a, &i);
+        put_airports(&q->out, &i);
+    }
+    api_finish(q);
+}
+
 /* Parse "YYYY-MM-DDTHH:MM:SS[.fff]Z" to unix seconds. */
 static int parse_rfc3339(const char *s, long long *out)
 {
@@ -986,6 +1085,10 @@ int api_route(web *w, http_req *r)
         return start(w, r, config_update_work, api_finish, 0);
     if (post && slice_eq_cstr(p, "/api/v1/config/resetsecretkey"))
         return start(w, r, config_rotate_work, api_finish, 0);
+    if ((get || slice_eq_cstr(m, "DELETE")) && slice_eq_cstr(p, "/api/v1/airports"))
+        return start(w, r, airports_work, airports_api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/airports/accept"))
+        return start(w, r, airports_work, airports_api_finish, 0);
     if (post && slice_eq_cstr(p, "/api/v1/config/createtoken"))
         return start(w, r, config_createtoken_work, api_finish, 0);
     if ((get || slice_eq_cstr(m, "PUT")) && slice_eq_cstr(p, "/api/v1/account/language"))

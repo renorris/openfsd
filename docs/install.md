@@ -30,8 +30,9 @@ Docker ([configuration](configuration.md)). Moving from an older server: [below]
    build from source instead.
 3. Installs `/usr/local/bin/openfsd`, `/usr/local/bin/openfsdctl` and the systemd units, and
    creates the `openfsd` system user.
-4. Asks the setup questions (or takes them from flags). There are four: the name, the address, the
-   administrator's password, and backups, updates and the firewall. A list with all answers follows;
+4. Asks the setup questions (or takes them from flags). There are five: the name, the address, the
+   administrator's password, backups, updates and the firewall, and whether you accept the licence of
+   [X-Plane's airports](operations.md#airports-for-the-sweatbox) for the sweatbox. A list with all answers follows;
    choose one to change it.
 5. Sets up HTTPS with Caddy if you want it, writes the settings, opens the firewall (ufw or firewalld),
    starts the server, names it and sets the administrator's password. If one of these fails, everything
@@ -109,7 +110,7 @@ one is printed. Options and values are checked first: a wrong one changes nothin
 | `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, [language](languages.md), status of the last check |
 | `/etc/openfsd/old-server*` | how the older server was running that this one replaced, for `legacy-rollback` |
 | `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them); `fleet.conf.members` beside it: the highest member number given out, because none is ever used twice |
-| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin`, the [winds aloft](operations.md#winds-aloft) in `winds` |
+| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin`, the [winds aloft](operations.md#winds-aloft) in `winds`, the [airports for the sweatbox](operations.md#airports-for-the-sweatbox) in `airports` |
 | `/etc/systemd/system/openfsd.service` (+ `.d/10-openfsdctl.conf`) | the service, as the `openfsd` user |
 | `/etc/systemd/system/openfsd-update.{service,timer}` | the hourly update check |
 | `/var/log/openfsdctl.log` | what openfsdctl did |
@@ -711,7 +712,8 @@ curl -fL https://github.com/renorris/openfsd/releases/download/terrain-1/openfsd
 ## Releases
 
 The release `terrain-1` holds only [terrain](#terrain) and is no version of openfsd; `tools/terrain-pack.sh` makes its
-files. The others are versions:
+files. In the same way, `airports-1` holds only the [airports for the sweatbox](operations.md#airports-for-the-sweatbox), and
+`tools/airports-pack.sh` makes its files. The others are versions:
 
 `.github/workflows/release.yml` builds static Linux bundles for x86_64 and aarch64 (musl, in
 Alpine) and the Windows server, and once the tests have passed publishes a GitHub release with the bundles,

@@ -798,6 +798,10 @@ takes() { # KEY no|ok VALUE...
 takes OPENFSD_METAR_URL ok off 'https://example.org/{station}' 'http://h:8080/a?ids={station}&f=raw'
 takes OPENFSD_WINDS_URL ok off 'https://example.org/gfs.{date}/{hour}/f{step}' 'http://h:8080/a?run={date}{hour}&f={step}'
 takes OPENFSD_WINDS_URL no 'https://h/{date}{hour}' 'https://{date}.h/{hour}{step}' 'https://u:p@h/{date}{hour}{step}' 'ftp://h/{date}{hour}{step}' 'https:///{date}{hour}{step}' 'https://h/{date}{hour}{step} x' "https://h/{date}{hour}{step}/$(printf 'x%.0s' {1..500})"
+takes OPENFSD_AIRPORTS ok ask accept-gpl-2.0 off
+takes OPENFSD_AIRPORTS no on yes accept gpl-2.0
+takes OPENFSD_AIRPORTS_URL ok 'https://example.org/airports-1.bin' 'http://127.0.0.1:8080/a.bin' 'http://localhost/a.bin' 'http://[::1]:8080/a.bin'
+takes OPENFSD_AIRPORTS_URL no off 'http://example.org/a.bin' 'ftp://h/a.bin' 'https:///a.bin' 'https://h' 'https://u:p@h/a.bin' 'http://localhost.example.org/a' 'https://h/a b' "https://h/$(printf 'x%.0s' {1..510})"
 takes OPENFSD_METAR_URL no 'https://h/{station}/{station}' 'https://{station}.h/x' 'https://{station}/{station}' 'https://u:p@h/{station}' 'https://h/' 'ftp://h/{station}' 'https:///{station}' 'https://h/{station} x' "https://h/{station}/$(printf 'x%.0s' {1..500})"
 takes OPENFSD_FSD_TIERS ok off on 0 default '*:400' '5:400,15.5:1200,*:2400' '1:1,2:2,3:3,4:4,5:5,6:6,7:7,*:8'
 takes OPENFSD_FSD_TIERS no bogus 5:400 '5:400,*:300' '5:400,5:500,*:600' '*:400,5:500' '*:60001' '1001:1,*:2' '0:1,*:2' '5:400,,*:500' '*:400,' '1:1,2:2,3:3,4:4,5:5,6:6,7:7,8:8,*:9'
@@ -1259,6 +1263,17 @@ wz_opts
         echo "a first setup does not come to its end: ${SEEN[-1]}"
     is "$(printf '%s\n' "${SEEN[@]}" | awk '$0 != l {printf "%s|", $0; l = $0}')" "$T_setup_name_title|$T_setup_addr_title|$T_setup_admin_title|$T_setup_admin_again|$T_setup_admin_title|$T_setup_admin_again|$T_setup_extras_title|$T_setup_ready_title|" "the screens of a first setup"
     is "$W_ADMIN_PW|$W_HOST|$W_HTTPS|$W_AUTOUPD|$W_BACKUPS|$W_LEGACY" "secretss|192.168.1.5|none|1|1|0" "the answers of a first setup"
+    # X-Plane's airports are a question of their own, and Enter does not accept their licence
+    (
+        airports_licence() { echo "THE LICENCE"; }; node_role() { echo all; }
+        answers enter enter enter enter enter enter enter || echo "the question about the airports does not come to its end: ${SEEN[-1]}"
+        is "$(printf '%s\n' "${SEEN[@]}" | awk '$0 != l {printf "%s|", $0; l = $0}')" "$T_setup_name_title|$T_setup_addr_title|$T_setup_admin_title|$T_setup_extras_title|$T_airports_title|$T_setup_ready_title|" "the question about the airports"
+        sa_settings >/dev/null 2>&1; is "$W_AIRPORTS|$(env_or OPENFSD_AIRPORTS '')" "ask|" "Enter does not accept a licence"
+        rm -f "$ENVF"
+        answers enter enter enter enter enter down down enter enter || echo "accepting does not come to its end"
+        sa_settings >/dev/null 2>&1; is "$W_AIRPORTS|$(env_or OPENFSD_AIRPORTS '')" "accept-gpl-2.0|accept-gpl-2.0" "the licence is accepted in the setup"
+        rm -f "$ENVF"
+    )
     # the port another program has is found on the screen of the address
     HELD=tcp:8000 BY="nginx 5"
     answers enter enter enter enter enter enter enter || echo "a taken port ends the setup"
@@ -2815,12 +2830,70 @@ need docs/install.md "$TERRAIN_TAG/$T_NAME" "the terrain file's address in the d
 t_eq "$(grep -oE "[0-9a-f]{64}" docs/install.md | sort -u)" "$T_SHA" "the terrain file's SHA-256 in docs/install.md, and no other"
 need src/main.c '"/terrain.bin"' "the name the server looks for"
 for ch in stable beta dev; do
-    t_eq "$(ARCH=x86_64 REL_JSON_CACHE="$(rels v2.0.0 v2.0.0-rc.1:pre v2.0.0-dev.3:pre | jq -c '[{tag_name:"terrain-1",prerelease:true,draft:false,published_at:"2027-01-01T00:00:00Z",body:"",assets:[{name:"openfsd-terrain.bin.gz"}]}] + .')" rel_newest $ch)" \
-        v2.0.0 "the terrain's release is no version, on $ch"
+    t_eq "$(ARCH=x86_64 REL_JSON_CACHE="$(rels v2.0.0 v2.0.0-rc.1:pre v2.0.0-dev.3:pre | jq -c '[{tag_name:"airports-1",prerelease:true,draft:false,published_at:"2027-01-02T00:00:00Z",body:"",assets:[{name:"airports-1.bin"}]}, {tag_name:"terrain-1",prerelease:true,draft:false,published_at:"2027-01-01T00:00:00Z",body:"",assets:[{name:"openfsd-terrain.bin.gz"}]}] + .')" rel_newest $ch)" \
+        v2.0.0 "a release with data is no version, on $ch"
 done
-next=$(if [ -f tools/next-version.sh ]; then NEXT=2.0.0 sh tools/next-version.sh dev 7 v1.0-beta.9 terrain-1; else sh tools/dev-version.sh 7 v1.0-beta.9 terrain-1; fi)
-t_eq "$next" v2.0.0-dev.7 "the terrain's tag is no version for the next build"
-t_eq "$(it v2.0.0-dev.16 terrain-1)" "2 dev" "the terrain's tag is no version for the image"
+next=$(if [ -f tools/next-version.sh ]; then NEXT=2.0.0 sh tools/next-version.sh dev 7 v1.0-beta.9 terrain-1 airports-1; else sh tools/dev-version.sh 7 v1.0-beta.9 terrain-1; fi)
+t_eq "$next" v2.0.0-dev.7 "the tags of data are no version for the next build"
+t_eq "$(it v2.0.0-dev.16 terrain-1 airports-1)" "2 dev" "the tags of data are no version for the image"
+
+# ---- X-Plane's airports: the size that is said, the licence before anything else, the release's files -------
+t_eq "$AIRPORTS_MB" "$(sed -n 's/.*airports-1\.bin", \([0-9]*\),$/\1/p' src/app/airports.c | awk '{ printf "%d", $1 / 1000000 + 0.5 }')" "the size of X-Plane's airports in $S and in src/app/airports.c"
+grep -qF -- "\`$(sed -n '/PINS\[\] = {/,/^};/s/^ *"\([0-9a-f]\{64\}\)"},$/\1/p' src/app/airports.c | head -n 1)\`" third_party/xplane-airports/README.md ||
+    fail "the SHA-256 of the airports in src/app/airports.c is not in third_party/xplane-airports/README.md"
+need src/main.c '"--airports-licence"' "how the licence is shown"
+apts=$(mktemp) || exit 2
+(
+    d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+    is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    ENVF=$d/env CONF=$d/conf DATA=$d/data BIN=$d/openfsd; : >"$ENVF"; : >"$CONF"
+    as_root() { "$@"; }; is_witness() { false; }; node_role() { echo "${ROLE:-all}"; }
+    here() { airports_here && echo yes || echo no; }
+    printf '#!/bin/sh\nexit 2\n' >"$BIN"; chmod +x "$BIN"
+    is "$(here)" no "a server from before the airports is not asked"
+    printf '#!/bin/sh\n[ "$1" = --airports-licence ] && printf "THE LICENCE\\n\\fof 1991\\n"\n' >"$BIN"
+    is "$(here)" yes "a new server is asked"
+    is "$(ROLE=edge here)$(ROLE=core here)" nono "servers without a sweatbox are not asked"
+    echo OPENFSD_SWEATBOX=off >"$ENVF"; is "$(here)" no "a server whose sweatbox is off is not asked"; : >"$ENVF"
+    ui_menu() { menus+=("$3:${M_KEYS[*]}"); REPLY_KEY=${picks[0]}; picks=("${picks[@]:1}"); [ "$REPLY_KEY" != back ]; }
+    ui_view() { viewed="$1|${VIEW_LINES[*]}"; }
+    menus=() picks=(read accept-gpl-2.0) viewed=''; airports_ask t ""
+    is "$REPLY|$viewed|${menus[*]}" "accept-gpl-2.0|$T_airports_licence_title|THE LICENCE of 1991|ask:ask read accept-gpl-2.0 off read:ask read accept-gpl-2.0 off" "the licence is read, then accepted; the bar is not on accepting"
+    menus=() picks=(back); airports_ask t accept-gpl-2.0 && echo "back is an answer"
+    # it is accepted only by who chose that, and what is asked again keeps the answer
+    W_AIRPORTS=''; picks=(ask); wiz_airports; is "$W_AIRPORTS" ask "not now"
+    # uninstall takes what was fetched, and nothing else
+    mkdir -p "$DATA/airports" "$DATA/cluster/airports"; touch "$DATA/airports/airports-1.bin" "$DATA/airports/airports-2.bin.part" "$DATA/cluster/airports/airports-1.bin" "$DATA/cluster/airports/mine" "$DATA/openfsd.db"
+    airports_remove; is "$(cd "$DATA" && find . -type f | sort | paste -sd' ' -)" "./cluster/airports/mine ./openfsd.db" "after uninstall"
+    [ ! -d "$DATA/airports" ] || echo "uninstall leaves the empty folder"
+    # tools/airports-pack.sh: only what servers expect, under a tag that no version is counted from
+    if have python3; then
+        python3 -I tools/airports.py --check tests/fixtures/sweatbox/made-up.airports.bin >"$d/said" || echo "airports.py --check"
+        python3 -I tools/airports.py --fixture tests/fixtures/sweatbox --check >/dev/null || echo "tests/fixtures/sweatbox/made-up.airports.bin is not what tools/airports.py makes"
+        mkdir -p "$d/repo/tools" "$d/repo/src/app" "$d/repo/third_party"
+        cp tools/airports-pack.sh tools/airports.py "$d/repo/tools/"; cp -R third_party/xplane-airports "$d/repo/third_party/"
+        here=$PWD; pack=$PWD/tests/fixtures/sweatbox/made-up.airports.bin
+        cd "$d/repo" || exit 1
+        tools/airports-pack.sh "$pack" no >/dev/null 2>&1 && echo "airports-pack works without a pin"
+        printf 'static const airports_pin PINS[] = {\n    {"airports-7.bin", "%s", "%s",\n     "https://h.example/airports-7/airports-7.bin", %d,\n     "%s"},\n    {"airports-6.bin", "x", "y", "z", 1, "0"},\n};\n' \
+            "$(sed 's/, [0-9-]*: .*//' "$d/said")" "$(sed 's/^.*, \([0-9-]*\): .*/\1/' "$d/said")" "$(($(wc -c <"$pack")))" "$(sha256_of "$pack")" >src/app/airports.c
+        how=$(tools/airports-pack.sh "$pack" out 2>&1) || echo "airports-pack does not work: $how"
+        is "$(cd out && LC_ALL=C ls | paste -sd' ' -)" "COPYING README.md SHA256SUMS airports-7.bin airports.py" "the release's files"
+        cmp out/COPYING "$here/third_party/xplane-airports/COPYING"
+        is "$(cd out && awk '{print $1 " " $2}' SHA256SUMS)" "$(cd out && for f in airports-7.bin COPYING README.md airports.py; do echo "$(sha256_of $f) $f"; done)" "SHA256SUMS"
+        (cd out && python3 -I airports.py --unpack airports-7.bin apt.dat >/dev/null && cmp apt.dat "$here/tests/fixtures/sweatbox/made-up.apt.dat") || echo "the apt.dat does not come out of the release again"
+        printf x >>"$d/other"; tools/airports-pack.sh "$d/other" no >/dev/null 2>&1 && echo "airports-pack takes a file that servers would refuse"
+        export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org
+        git init -q . && git add . && git -c commit.gpgsign=false commit -qm one && git tag v1.0.0
+        git -c commit.gpgsign=false commit -q --allow-empty -m two
+        eval "$(grep '^  git tag' <<<"$how")" || echo "airports-pack: the command for the tag does not work"
+        git rev-parse -q --verify airports-7 >/dev/null || echo "airports-pack: no tag"
+        case $(git describe --tags --always) in v1.0.0-1-g*) ;; *) echo "a version is counted from the airports' tag" ;; esac
+    fi
+    exit 0
+) >"$apts" 2>&1 || fail "the tests of X-Plane's airports did not run to their end"
+while read -r l; do fail "airports: $l"; done <"$apts"
+rm -f "$apts"
 
 ter=$(mktemp -d) || exit 2
 cat >"$ter/github.py" <<'PY'

@@ -10,6 +10,7 @@
 
 #include "core/json.h"
 #include "crypto/crypto.h"
+#include "net/fs.h"
 #include "text/web.h"
 #include "web/internal.h"
 
@@ -186,6 +187,10 @@ static const struct {
     {"password_wrong", TR(web_flash_password_wrong), 1},
     {"password_not_saved", TR(web_flash_password_not_saved), 1},
     {"no_such_plan", TR(web_flash_no_such_plan), 1},
+    {"airports_accepted", TR(web_flash_airports_accepted), 0},
+    {"airports_deleted", TR(web_flash_airports_deleted), 0},
+    {"airports_confirm", TR(web_flash_airports_confirm), 1},
+    {"airports_not_saved", TR(web_flash_airports_not_saved), 1},
     {"language_saved", TR(web_flash_language_saved), 0},
     {"language_not_kept", TR(web_flash_language_not_kept), 1},
 };
@@ -267,7 +272,13 @@ static void page_start(wreq *q, text_ref title)
                 "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
                 "<link rel=\"icon\" href=\"" ICON "\"><link rel=\"stylesheet\" href=\"");
     buf_puts(b, asset_url("/static/app.css"));
-    buf_puts(b, "\"><title>");
+    buf_puts(b, "\">");
+    if (q->refresh_s > 0) {
+        buf_puts(b, "<meta http-equiv=\"refresh\" content=\"");
+        buf_put_i64(b, q->refresh_s);
+        buf_puts(b, "\">");
+    }
+    buf_puts(b, "<title>");
     put_text(q, title);
     buf_puts(b, " · ");
     html_put(b, sd.server_ident);
@@ -1133,6 +1144,208 @@ typedef struct {
     char v[N_SETTING_FIELDS][8192];
 } settings_form;
 
+/* ---- X-Plane's airports for the sweatbox (app/airports.h) ---- */
+
+#define AIRPORTS_PATH "/settings/airports"
+#define LICENCE_PATH "/licences/gpl-2.0.txt"
+
+static void put_minute(wreq *q, long long t)
+{
+    char s[17];
+    fs_utc_stamp(t, s); /* 20261229T180000Z */
+    buf_put(&q->out, s, 4);
+    buf_putc(&q->out, '-');
+    buf_put(&q->out, s + 4, 2);
+    buf_putc(&q->out, '-');
+    buf_put(&q->out, s + 6, 2);
+    buf_putc(&q->out, ' ');
+    buf_put(&q->out, s + 9, 2);
+    buf_putc(&q->out, ':');
+    buf_put(&q->out, s + 11, 2);
+    buf_puts(&q->out, " UTC");
+}
+
+/* The text to read before the button, with a link to it as a file. */
+static void airports_licence_box(wreq *q)
+{
+    static const char *const link[2] = {"<a href=\"" LICENCE_PATH "\">", "</a>"};
+    slice text = airports_licence();
+    put_html(q, "<p>{}</p><p>", TR(web_airports_licence));
+    put_marked(q, link, TL(q->lang, web_airports_read), MARK_1, MARK_2);
+    buf_puts(&q->out, "</p><pre class=\"licence\" tabindex=\"0\" lang=\"en\">");
+    html_put_n(&q->out, text.p, text.n);
+    buf_puts(&q->out, "</pre>");
+}
+
+/* html: what is in the form, with one text or two. */
+static void airports_form(wreq *q, const char *action, const char *html, text_ref one, text_ref two)
+{
+    buf_puts(&q->out, "<form method=\"post\" action=\"" AIRPORTS_PATH "\"><input type=\"hidden\" name=\"action\" value=\"");
+    buf_puts(&q->out, action);
+    buf_puts(&q->out, "\"><input type=\"hidden\" name=\"licence\" value=\"" AIRPORTS_LICENCE "\">");
+    csrf_field(&q->out, &q->v);
+    put_html(q, html, one, two);
+    buf_puts(&q->out, "</form>");
+}
+
+/* Who accepted it, and when. */
+static void airports_by(wreq *q, const airports_info *i)
+{
+    put_html(q, "<dt>{}</dt><dd>", TR(web_airports_accepted));
+    if (i->by_setting)
+        put_html(q, "{}", TR(web_airports_by_setting));
+    else
+        put_textf(q, TL(q->lang, web_airports_by), i->record.cid);
+    if (i->record.at > 0) {
+        buf_puts(&q->out, "<br>");
+        put_minute(q, i->record.at);
+    }
+    buf_puts(&q->out, "</dd>");
+}
+
+/* The card on the page Settings, and alone on a page that looks again by itself while the data is on its way. */
+static void airports_card(wreq *q, const airports_info *i)
+{
+    buf *b = &q->out;
+    char why[256];
+    unsigned mb = (unsigned)((i->size + 500000u) / 1000000u);
+    airports_why(i, q->lang, why, sizeof why);
+    put_html(q, "<section class=\"card\" id=\"airports\"><h2>{}</h2>", TR(web_airports_title));
+    if (i->mode == AIRPORTS_NEVER) {
+        put_html(q, "<p>{}</p></section>", TR(web_airports_never));
+        return;
+    }
+    put_html(q, "<p>{}</p><p>", TR(web_airports_about));
+    if (i->title[0] != '\0')
+        put_textf(q, TL(q->lang, web_airports_data), i->title, i->date);
+    else
+        put_text(q, TR(web_airports_data_unknown));
+    buf_puts(b, "</p>");
+    if (i->state == AIRPORTS_OFF) {
+        buf_puts(b, "<p>");
+        if (i->own_file)
+            put_text(q, TR(web_airports_file_waits));
+        else
+            put_textf(q, TL(q->lang, web_airports_download), mb, i->host);
+        buf_puts(b, "</p>");
+        airports_licence_box(q);
+        airports_form(q, "accept", "<p><button>{}</button></p>",
+                      i->own_file ? TR(web_airports_accept_file) : TR(web_airports_accept), NULL);
+        buf_puts(b, "</section>");
+        return;
+    }
+    buf_puts(b, "<dl>");
+    put_html(q, "<dt>{}</dt><dd>", TR(web_airports_state));
+    if (i->state == AIRPORTS_COMING) {
+        put_textf(q, TL(q->lang, web_airports_coming), i->percent, mb);
+        buf_puts(b, "<br><progress max=\"100\" value=\"");
+        buf_put_i64(b, i->percent);
+        buf_puts(b, "\"></progress>");
+    } else if (i->state == AIRPORTS_FAILED) {
+        put_html(q, "<strong class=\"stale\">{}</strong><br>", TR(web_airports_failed));
+        html_put(b, why);
+        if (!i->own_file && i->why != AIRPORTS_WHY_READ)
+            put_html(q, " {}", TR(web_airports_tries_again));
+    } else {
+        put_textf(q, TNL(q->lang, web_airports_ready, i->airports), i->airports, mb);
+        if (i->newer)
+            put_html(q, "<br>{}", TR(web_airports_newer));
+        if (i->newer && i->why != 0) {
+            buf_puts(b, "<br>");
+            html_put(b, why);
+        }
+    }
+    buf_puts(b, "</dd>");
+    if (i->own_file)
+        put_html(q, "<dt>{}</dt><dd>{}</dd>", TR(web_airports_source), TR(web_airports_own_file));
+    else {
+        put_html(q, "<dt>{}</dt><dd>", TR(web_airports_source));
+        html_put(b, i->host);
+        buf_puts(b, "</dd>");
+    }
+    airports_by(q, i);
+    buf_puts(b, "</dl>");
+    {
+        static const char *const link[2] = {"<a href=\"" LICENCE_PATH "\">", "</a>"};
+        buf_puts(b, "<p>");
+        put_marked(q, link, TL(q->lang, web_airports_licence_again), MARK_1, MARK_2);
+        buf_puts(b, "</p>");
+    }
+    if (i->mode == AIRPORTS_ASK && !i->own_file && (i->state == AIRPORTS_FAILED || (i->newer && i->why != 0)))
+        airports_form(q, "accept", "<p><button>{}</button></p>", TR(web_airports_try_again), NULL);
+    if (i->mode == AIRPORTS_ASK && !i->own_file) {
+        put_html(q, "<details><summary>{}</summary>", TR(web_airports_delete_title));
+        put_html(q, "<p>{}</p>", TR(web_airports_delete_warning));
+        airports_form(q, "delete",
+                      "<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> {}</label>"
+                      "<button class=\"danger\">{}</button>",
+                      TR(web_airports_delete_confirm), TR(web_airports_delete));
+        buf_puts(b, "</details>");
+    }
+    buf_puts(b, "</section>");
+}
+
+static void airports_finish(wreq *q)
+{
+    airports_info i;
+    if (!gate(q, FSD_RATING_ADMINISTRATOR))
+        return;
+    if (q->w->dep.airports == NULL) {
+        redirect_msg(q, "/settings", NULL, NULL);
+        return;
+    }
+    airports_get(q->w->dep.airports, &i);
+    q->refresh_s = i.state == AIRPORTS_COMING || (i.newer && i.why == 0) ? 3 : 0;
+    page_start(q, TR(web_airports_title));
+    airports_card(q, &i);
+    put_html(q, "<p><a href=\"/settings\">{}</a></p>", TR(web_airports_back));
+    page_end(q, NULL);
+    send_page(q, 200);
+}
+
+static void airports_post_work(wreq *q)
+{
+    char action[16] = "", licence[16] = "", confirm[8] = "";
+    airports_record r;
+    airports *a = q->w->dep.airports;
+    slice body = http_body(q->r);
+    int accept;
+    if (!viewer_at_least(&q->v, FSD_RATING_ADMINISTRATOR) || a == NULL || airports_setting(a) != AIRPORTS_ASK)
+        return;
+    (void)http_form_get(body, "action", action, sizeof action);
+    (void)http_form_get(body, "licence", licence, sizeof licence);
+    (void)http_form_get(body, "confirm", confirm, sizeof confirm);
+    accept = strcmp(action, "accept") == 0 && strcmp(licence, AIRPORTS_LICENCE) == 0;
+    if (!accept && (strcmp(action, "delete") != 0 || airports_own_file(a)))
+        return;
+    if (!accept && strcmp(confirm, "yes") != 0) {
+        q->why = TR(web_flash_airports_confirm);
+        return;
+    }
+    if (airports_record_write(q->w->dep.d, accept, q->v.u.cid, now_unix(), &r) != 0) {
+        q->why = TR(web_flash_airports_not_saved);
+        return;
+    }
+    if ((q->extra = malloc(sizeof r)) != NULL)
+        memcpy(q->extra, &r, sizeof r);
+    q->status = 1;
+}
+
+static void airports_post_finish(wreq *q)
+{
+    const airports_record *r = q->extra;
+    if (!gate(q, FSD_RATING_ADMINISTRATOR))
+        return;
+    if (q->status == 1 && r != NULL) {
+        airports_set_record(q->w->dep.airports, r);
+        if (r->accepted)
+            airports_again(q->w->dep.airports);
+        redirect_msg(q, AIRPORTS_PATH, r->accepted ? TR(web_flash_airports_accepted) : TR(web_flash_airports_deleted), NULL);
+        return;
+    }
+    redirect_msg(q, AIRPORTS_PATH, q->why, NULL);
+}
+
 static void settings_render(wreq *q, const settings_form *sf)
 {
     buf *b = &q->out;
@@ -1159,8 +1372,13 @@ static void settings_render(wreq *q, const settings_form *sf)
         put_html(q, area ? "</textarea><small>{}</small></label>" : "\"><small>{}</small></label>",
                  setting_fields[i].help);
     }
-    put_html(q, "<button>{}</button></form><form method=\"post\" action=\"/settings/rotate\" class=\"card "
-                "danger-zone\">", TR(web_settings_save));
+    put_html(q, "<button>{}</button></form>", TR(web_settings_save));
+    if (q->w->dep.airports != NULL) {
+        airports_info ai;
+        airports_get(q->w->dep.airports, &ai);
+        airports_card(q, &ai);
+    }
+    buf_puts(b, "<form method=\"post\" action=\"/settings/rotate\" class=\"card danger-zone\">");
     csrf_field(b, &q->v);
     put_html(q, "<p>{}</p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> {}</label>"
                 "<button class=\"danger\">{}</button></form>",
@@ -1807,6 +2025,15 @@ int pages_route(web *w, http_req *r)
         return start(w, r, settings_post_work, settings_post_finish, 0);
     if (post && slice_eq_cstr(p, "/settings/rotate"))
         return start(w, r, settings_rotate_work, settings_post_finish, 0);
+    if (get && slice_eq_cstr(p, AIRPORTS_PATH))
+        return start(w, r, NULL, airports_finish, 0);
+    if (post && slice_eq_cstr(p, AIRPORTS_PATH))
+        return start(w, r, airports_post_work, airports_post_finish, 0);
+    if (get && slice_eq_cstr(p, LICENCE_PATH)) {
+        slice text = airports_licence();
+        http_respond(r, 200, "text/plain; charset=utf-8", "Cache-Control: public, max-age=86400\r\n" NOSNIFF, text.p, text.n);
+        return 1;
+    }
     if (get && slice_eq_cstr(p, "/tokens"))
         return start(w, r, tokens_work, tokens_finish, 0);
     if (post && slice_eq_cstr(p, "/tokens"))

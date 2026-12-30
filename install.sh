@@ -6939,11 +6939,54 @@ fleet_set_all() {
 }
 
 # ----------------------------------------------------------------------------
+# X-Plane's airports for the sweatbox
+#
+# The server fetches them by itself (src/app/airports.c), but not before somebody accepted their licence: an
+# administrator on the website, or here whoever has the server's settings (OPENFSD_AIRPORTS=accept-gpl-2.0). Here it
+# is asked by the setup and by the settings, with the licence to read. Nothing is accepted unless it is chosen.
+# ----------------------------------------------------------------------------
+
+AIRPORTS_MB=102 # to fetch: the size in src/app/airports.c (make ctl-check compares them)
+airports_licence() { "$BIN" --airports-licence 2>/dev/null </dev/null; }
+# Has this server a use for them? Not an older program, and not a server without a sweatbox.
+airports_here() {
+    [ "$(node_role)" = all ] && ! is_witness && [ "$(env_or OPENFSD_V2_LISTEN on)" != off ] || return 1
+    [ "$(env_or OPENFSD_SWEATBOX auto)" != off ] && [ -n "$(airports_licence)" ]
+}
+airports_ask() { # TITLE VALUE [SAY]: the question, with the licence to read -> REPLY, another value or the same. 1: back
+    local at=${2:-ask} mine=''
+    [ -z "$(env_or OPENFSD_AIRPORTS_FILE "")" ] || mine=1
+    while :; do
+        menu_reset
+        menu_add ask "$T_airports_later" "$T_airports_later_hint"
+        menu_add read "$T_airports_read" "$T_airports_read_hint"
+        if [ -n "$mine" ]; then menu_add accept-gpl-2.0 "$T_airports_accept_file" "$T_airports_accept_file_hint"
+        else menu_add accept-gpl-2.0 "$T_airports_accept" "$(tf T_airports_accept_hint "$AIRPORTS_MB")"; fi
+        menu_add off "$T_airports_off" "$T_airports_off_hint"
+        ui_menu "$1" "$T_airports_about"$'\n\n'"$T_airports_licence${3:-}" "$at" || return 1
+        [ "$REPLY_KEY" = read ] || { REPLY=$REPLY_KEY; return 0; }
+        at='read'
+        mapfile -t VIEW_LINES < <(airports_licence | tr -d '\f\r' | expand)
+        if [ ${#VIEW_LINES[@]} -gt 0 ]; then ui_view "$T_airports_licence_title"; else ui_msg "$T_airports_licence_title" "$(tf T_airports_licence_at https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)"; fi
+    done
+}
+# (root) At uninstall: what the server fetched. It is data that can be fetched again, in a folder of its own.
+airports_remove() {
+    local d
+    terrain_wanted
+    for d in "${T_AT%/*}" "$(env_or OPENFSD_CLUSTER_DIR "$DATA/cluster")"; do
+        rm -f "$d"/airports/airports-*.bin "$d"/airports/airports-*.bin.part
+        [ ! -d "$d/airports" ] || rmdir "$d/airports" 2>/dev/null
+    done
+    return 0
+}
+
+# ----------------------------------------------------------------------------
 # Server settings catalog: every environment variable the server reads (make
 # ctl-check compares this list with the server's source). Fields:
 #   KEY|GROUP|TYPE|LABEL|HELP|DEFAULT
 # TYPE: text, int, num, dur (these with :MIN-MAX, dur in seconds, MAX may be left out), addr, addrs, host, ip,
-# latlon, metar, winds, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c. DEFAULT is for people:
+# latlon, metar, winds, airports, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c. DEFAULT is for people:
 # what applies while the setting is not set. A setting whose GROUP is "-" is managed by openfsdctl (roles,
 # clusters) and shown read-only. The words are in locale/ under [ctl.setting]: none of them may have a |.
 # ----------------------------------------------------------------------------
@@ -6969,6 +7012,9 @@ OPENFSD_DEMO_PILOTS|Network|int:0-1000|${T_setting_demo_pilots_label}|${T_settin
 OPENFSD_DEMO_CENTER|Network|latlon|${T_setting_demo_center_label}|${T_setting_demo_center_help}|53.42,-6.27
 OPENFSD_SWEATBOX|Network|enum:auto,on,off|${T_setting_sweatbox_label}|${T_setting_sweatbox_help}|auto
 OPENFSD_WINDS_URL|Network|winds|${T_setting_winds_url_label}|${T_setting_winds_url_help}|${T_setting_winds_url_default}
+OPENFSD_AIRPORTS|Network|enum:ask,accept-gpl-2.0,off|${T_setting_airports_label}|${T_setting_airports_help}|ask
+OPENFSD_AIRPORTS_FILE|Network|text|${T_setting_airports_file_label}|${T_setting_airports_file_help}|${T_setting_airports_file_default}
+OPENFSD_AIRPORTS_URL|Network|airports|${T_setting_airports_url_label}|${T_setting_airports_url_help}|${T_setting_airports_url_default}
 OPENFSD_SWEATBOX_MIN_RATING|Network|int:1-12|${T_setting_sweatbox_min_rating_label}|${T_setting_sweatbox_min_rating_help}|${T_setting_sweatbox_min_rating_default}
 OPENFSD_SWEATBOX_SESSIONS|Limits|int:1-64|${T_setting_sweatbox_sessions_label}|${T_setting_sweatbox_sessions_help}|16
 OPENFSD_SWEATBOX_AIRCRAFT|Limits|int:1-500|${T_setting_sweatbox_aircraft_label}|${T_setting_sweatbox_aircraft_help}|200
@@ -7043,6 +7089,11 @@ is_winds() { # as winds_url_problem in src/app/winds.c
         case $1 in *"$w"*) ;; *) return 1 ;; esac
     done
 }
+is_airports_url() { # as airports_url_problem in src/app/airports.c
+    local LC_ALL=C
+    case $1 in *[!!-~]* | *\"* | *\\*) return 1 ;; esac
+    [ ${#1} -lt 512 ] && [[ $1 =~ ^(https://[^/@]+|http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?)/ ]]
+}
 is_tiers() { # as fsd_tiers_parse in src/fsd/tiers.c
     case $1 in off | 0 | default | on) return 0 ;; esac
     awk -F, '{ for (i = 1; i <= NF; i++) {
@@ -7112,6 +7163,7 @@ validate() {
         ;;
     metar) [ "$v" = off ] || is_metar "$v" || { echo "$T_validate_metar"; return 1; } ;;
     winds) [ "$v" = off ] || is_winds "$v" || { echo "$T_validate_winds"; return 1; } ;;
+    airports) is_airports_url "$v" || { echo "$T_validate_airports"; return 1; } ;;
     tiers) is_tiers "$v" || { echo "$T_validate_tiers"; return 1; } ;;
     enum:*) list_has "${t#enum:}" "$v" || { tf_ T_validate_one_of "${t#enum:}"; echo "$R"; return 1; } ;;
     esac
@@ -7485,6 +7537,7 @@ uninstall_go() { # (with cmd_uninstall's left, data and purge)
     as_root rm -f "$UPD_SERVICE" "$UPD_TIMER" "$CTL" "$COMPLETION"
     [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl daemon-reload
     root_fn terrain_remove
+    root_fn airports_remove
     if [ $purge = 0 ]; then
         purge_dir "$SHARE" T_nodecmd_uninstall_left_programs
         as_root rm -rf "$CACHE"
@@ -8134,7 +8187,7 @@ behind_nat() { is_private_ip "${W_LAN:-}" && [ -n "${W_PUB:-}" ] && [ "$W_PUB" !
 wiz_given() { # keep|back
     local v
     [ "$1" = back ] || declare -gA GIVEN=()
-    for v in W_NAME W_HOST W_LOCATION W_LEGACY W_HTTPS W_DOMAIN W_WEB W_V2 W_FSD W_IDLE W_BACKUPS W_AUTOUPD W_FIREWALL W_DEMO W_ADMIN_PW; do
+    for v in W_NAME W_HOST W_LOCATION W_LEGACY W_HTTPS W_DOMAIN W_WEB W_V2 W_FSD W_IDLE W_BACKUPS W_AUTOUPD W_FIREWALL W_DEMO W_AIRPORTS W_ADMIN_PW; do
         if [ "$1" = back ]; then printf -v "$v" %s "${GIVEN[$v]:-}"; else GIVEN[$v]=${!v:-}; fi
     done
     W_ADDR='' W_SIGN_CID='' W_SIGN_PW='' W_SIGNED=''
@@ -8214,6 +8267,7 @@ wiz_defaults() { # PUBLIC-IP
     W_FIREWALL=${W_FIREWALL:-$([ "$(conf_or FIREWALL on)" = off ] && echo 0 || echo 1)}
     W_AUTOUPD=${W_AUTOUPD:-$([ "$(conf_or AUTO_UPDATE on)" = off ] && echo 0 || echo 1)}
     W_DEMO=${W_DEMO:-$(env_or OPENFSD_DEMO_PILOTS 0)}
+    W_AIRPORTS=${W_AIRPORTS:-$(env_or OPENFSD_AIRPORTS ask)}
     W_LEGACY=${W_LEGACY:-0} W_HTTPS=${W_HTTPS:-none} W_DOMAIN=${W_DOMAIN:-} W_ADMIN_PW=${W_ADMIN_PW:-}
     W_FSD=${W_FSD:-0.0.0.0:6809} W_IDLE=${W_IDLE:-}
 }
@@ -8435,6 +8489,11 @@ wiz_extras() { # [ITEM]
     done
 }
 
+wiz_airports() {
+    airports_ask "$T_airports_title" "$W_AIRPORTS" || return 1
+    W_AIRPORTS=$REPLY
+}
+
 wiz_row() { row_ 15 "$2" 0 "$3"; menu_add "$1" "$R" "${4:-}"; } # KEY LABEL VALUE [DESCRIPTION]
 # The answers, one in a row. Choosing one asks its question again and comes back here.
 wiz_ready() {
@@ -8473,6 +8532,10 @@ wiz_ready() {
     fwk=$(fw_kind)
     [ "$fwk" = none ] || wiz_row extras:firewall "$T_setup_ready_row_firewall" "$([ "$W_FIREWALL" = 1 ] && tf T_setup_ready_firewall_on "$fwk" || tf T_setup_ready_firewall_off "$fwk")" "$([ "$W_FIREWALL" = 1 ] || echo "$T_setup_extras_firewall_hint")"
     wiz_row extras:demo "$T_setup_ready_row_demo" "$([ "$W_DEMO" != 0 ] && tn T_setup_ready_demo_on "$W_DEMO" "$W_DEMO" || echo "$T_setup_ready_demo_off")"
+    if airports_here; then
+        case $W_AIRPORTS in accept*) v=$T_setup_ready_airports_accepted ;; off) v=$T_setup_ready_airports_off ;; *) v=$T_setup_ready_airports_ask ;; esac
+        wiz_row airports "$T_setup_ready_row_airports" "$v"
+    fi
     if [ "$IS_SET" = 1 ] && [ -z "$W_MIGRATE" ] && [ "$LG_N" -gt 0 ]; then menu_add old "$T_setup_ready_bring" "$(tf T_setup_ready_bring_hint "${LG["0|title"]}")"; fi
     menu_add quit "$T_setup_ready_quit" "$([ "$IS_SET" = 1 ] && echo "$T_setup_ready_quit_hint_set" || echo "$T_setup_ready_quit_hint_new")"
     ui_menu "$T_setup_ready_title" "$text" go
@@ -8572,6 +8635,13 @@ wiz_look() { # this machine's addresses, how this server is set up, older server
     wiz_defaults "$W_PUB"
 }
 
+wiz_asked() { # -> ask: the questions of a new server
+    ask=(name addr)
+    [ "$W_ASK_PW" = 0 ] || ask+=(admin)
+    ask+=(extras)
+    if airports_here; then ask+=(airports); fi
+}
+
 # wizard [welcome|ready]: all of it. The answers are in W_* variables; status 1 when the user quits. An older server on
 # this machine, or an earlier setup, has answered the questions already: then there is one screen, and the questions
 # only for who wants to change something. "ready": the answers are there, from a setup that failed.
@@ -8602,8 +8672,8 @@ wizard() {
             case $REPLY_KEY in go) return 0 ;; change) at=ready ;; old) at=pick-again ;; quit) return 1 ;; esac
             ;;
         ask)
-            ask=(name addr extras)
-            [ "$W_ASK_PW" = 0 ] || ask=(name addr admin extras)
+            wiz_asked
+            [ $i -lt 90 ] || i=$((${#ask[@]} - 1))
             [ $i -ge 0 ] || { at=$from; continue; }
             [ $i -lt ${#ask[@]} ] || { at=ready; continue; }
             tf_ T_setup_step_of "$((i + 1))" "${#ask[@]}"; UI_STEP=$R
@@ -8611,7 +8681,7 @@ wizard() {
             ;;
         ready)
             if ! wiz_ready; then
-                at=ask i=$((3 + W_ASK_PW - 1))
+                at=ask i=99 # the last one
                 [ "$IS_SET" = 0 ] || at=quit
                 [ -z "$W_MIGRATE" ] || at=move
                 continue
@@ -8873,6 +8943,7 @@ sa_settings() {
     0:*) sa_put OPENFSD_BACKUP_INTERVAL off 6h ;;
     esac
     sa_put OPENFSD_DEMO_PILOTS "$W_DEMO" 0
+    sa_put OPENFSD_AIRPORTS "${W_AIRPORTS:-ask}" ask
     [ "$was" = caddy ] && [ "$W_HTTPS" != caddy ] && caddy_remove
     [ -z "$W_MIGRATE" ] || as_root_kv set "$CONF" SERVER_NAME "$W_NAME" # else sa_server_settings, when it is true
     # Caddy without a certificate yet is still set up; without Caddy there is nothing
@@ -9963,6 +10034,13 @@ cfg_ask() {
     local title=$1 k=$2 cur=$3 set=$4 say=$5 t=${CAT_T[$2]} def=${CAT_D[$2]} o
     local -a opts=()
     CFG_KEY=$k
+    if [ "$k" = OPENFSD_AIRPORTS ]; then
+        cur=${cur:-$def}
+        airports_ask "$title" "$cur" "$say" || return 1
+        NEW=$REPLY
+        [ "$NEW" != "$cur" ] || [ "$set" = 2 ]
+        return
+    fi
     case $t in
     onoff | 01 | enum:*)
         menu_reset
@@ -13019,7 +13097,8 @@ cmd_fleet_set() { # NAME=VALUE... [SERVER...] [--stdin] [--yes]
 setting_shared() { # KEY
     case $1 in
     OPENFSD_V2_PUBLIC_HOST | OPENFSD_V2_LISTEN | OPENFSD_HTTP_ADDR | OPENFSD_FSD_LEGACY | OPENFSD_FSD_ADDR | OPENFSD_TRUSTED_PROXY | \
-        OPENFSD_DB | OPENFSD_STORE | OPENFSD_V2_KEY | OPENFSD_LOG_FILE | OPENFSD_BACKUP_DIR | OPENFSD_FSD_WRITE_THREADS) return 1 ;;
+        OPENFSD_DB | OPENFSD_STORE | OPENFSD_V2_KEY | OPENFSD_LOG_FILE | OPENFSD_BACKUP_DIR | OPENFSD_FSD_WRITE_THREADS | \
+        OPENFSD_AIRPORTS_FILE) return 1 ;;
     OPENFSD_DEMO_PILOTS | OPENFSD_DEMO_CENTER | OPENFSD_SWEATBOX) return 1 ;; # each flies its own, and an edge does not start with it
     esac
     [ "$(cat_field "$1" 2)" != - ]
@@ -13595,6 +13674,21 @@ texts_en() {
     T_terrain_step_other='Check that %s have the terrain file'
     T_terrain_step_title='Terrain'
     T_terrain_step_intro='On a server that has the terrain file, hills block radio.'
+    T_airports_title='Airports for the sweatbox'
+    T_airports_about='With X-Plane'\''s airports, instructors can open every airport of the world in the sweatbox (training simulator).'
+    T_airports_licence='The data is under the GNU General Public License, version 2 (GPL 2.0). Everybody may use it. Whoever passes it on has to keep to the licence, and your server passes it on: it sends airports to instructors.'
+    T_airports_later='Not now'
+    T_airports_later_hint='Nothing is downloaded. An administrator can accept the licence on the website, under Settings.'
+    T_airports_read='Read the licence'
+    T_airports_read_hint='The whole text of the GPL 2.0.'
+    T_airports_accept='Accept the licence and download'
+    T_airports_accept_hint='The server downloads the airports in the background (%s MB). The website shows how far it is, under Settings.'
+    T_airports_accept_file='Accept the licence'
+    T_airports_accept_file_hint='The server reads the airports from the file that its settings name.'
+    T_airports_off='Turn them off'
+    T_airports_off_hint='Nothing is downloaded, and the website does not offer it.'
+    T_airports_licence_title='GNU General Public License, version 2'
+    T_airports_licence_at='The text is here: %s'
     T_setting_v2_public_host_label='Public address'
     T_setting_v2_public_host_help='The name or IP address that people connect to. It is part of the join link: after a change, send everybody the new link.'
     T_setting_v2_public_host_default='this machine'\''s address'
@@ -13646,6 +13740,14 @@ texts_en() {
     T_setting_sweatbox_min_rating_label='Sweatbox: rating of instructors'
     T_setting_sweatbox_min_rating_help='The lowest account rating that can steer the aircraft: 5 is C1, 8 is I1, 11 is a supervisor. If it is set here, the command "sweatbox rating" does not count.'
     T_setting_sweatbox_min_rating_default='8 (I1), or as set by command'
+    T_setting_airports_label='Sweatbox: X-Plane'\''s airports'
+    T_setting_airports_help='With them, instructors can open every airport of the world. ask: an administrator can accept their licence on the website. accept-gpl-2.0: you accept it here, and the server downloads them. off: the server never has them.'
+    T_setting_airports_file_label='Sweatbox: file with the airports'
+    T_setting_airports_file_help='The path of a file that the server only reads, for example one for several servers. The licence has to be accepted all the same.'
+    T_setting_airports_file_default='the file that the server downloads'
+    T_setting_airports_url_label='Sweatbox: address of the airports'
+    T_setting_airports_url_help='Another web address of the same file. The server checks that nothing in it is different.'
+    T_setting_airports_url_default='openfsd'\''s release on GitHub'
     T_setting_sweatbox_sessions_label='Sweatbox: training sessions'
     T_setting_sweatbox_sessions_help='How many training sessions there can be at the same time.'
     T_setting_sweatbox_aircraft_label='Sweatbox: aircraft per session'
@@ -13767,6 +13869,7 @@ texts_en() {
     T_validate_latlon='a latitude from -80 to 80, a comma and a longitude from -180 to 180, such as 53.42,-6.27'
     T_validate_metar='off, or a web address with {station} in it once, after the host name, such as https://example.org/metar/{station}'
     T_validate_winds='off, or a web address with {date}, {hour} and {step} in it, after the host name, such as https://example.org/gfs.{date}/{hour}/f{step}'
+    T_validate_airports='a web address that begins with https://, such as https://example.org/airports-1.bin'
     T_validate_tiers='default, off, or up to 8 pairs of a distance (NM) and a time (ms), each longer than the one before and * as the last distance, such as 5:400,15:1200,*:2400'
     T_validate_one_of='one of %s'
     T_nodecmd_error='%serror:%s %s'
@@ -14119,6 +14222,10 @@ Delete everything?'
     T_setup_ready_demo_on_one='%s aircraft'
     T_setup_ready_demo_on_other='%s aircraft'
     T_setup_ready_demo_off='off'
+    T_setup_ready_row_airports='Airports'
+    T_setup_ready_airports_accepted='X-Plane'\''s, licence accepted'
+    T_setup_ready_airports_ask='X-Plane'\''s licence is not accepted here'
+    T_setup_ready_airports_off='without X-Plane'\''s'
     T_setup_ready_bring='Bring over the accounts of an older server'
     T_setup_ready_bring_hint='From %s. They replace the accounts this server has now, which are kept in a file.'
     T_setup_ready_quit='Quit'

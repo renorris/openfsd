@@ -381,6 +381,75 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/airports:
+    get:
+      tags: [config]
+      operationId: getAirports
+      summary: X-Plane's airports for the sweatbox (ADM)
+      description: |
+        Whether this server has the airports, and who accepted their licence. A server fetches them only after that. In a
+        cluster the acceptance counts for all servers and the rest is about the server that answers. See
+        [Airports for the sweatbox](../operations.md#airports-for-the-sweatbox).
+      security: [{ bearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Airports" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NoAirports" }
+    delete:
+      tags: [config]
+      operationId: deleteAirports
+      summary: Take the acceptance back and delete the airports (ADM)
+      description: |
+        Every server of the cluster stops its download, deletes its file and counts the licence as not accepted.
+      security: [{ bearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Airports" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NoAirports" }
+        "409": { $ref: "#/components/responses/AirportsFixed" }
+        "500": { $ref: "#/components/responses/ServerError" }
+  /api/v1/airports/accept:
+    post:
+      tags: [config]
+      operationId: acceptAirports
+      summary: Accept the licence of X-Plane's airports (ADM)
+      description: |
+        The data is under the GNU General Public License, version 2: its text is at `/licences/gpl-2.0.txt`. The
+        account and the time are recorded, and the download begins. If the licence is accepted already, that record
+        stays; after a download that failed, the server tries again at once.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [licence]
+              properties:
+                licence: { type: string, const: GPL-2.0, description: The licence that is accepted. }
+      responses:
+        "200": { $ref: "#/components/responses/Airports" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NoAirports" }
+        "409": { $ref: "#/components/responses/AirportsFixed" }
+        "500": { $ref: "#/components/responses/ServerError" }
+  /licences/gpl-2.0.txt:
+    get:
+      tags: [config]
+      operationId: getAirportsLicence
+      summary: The licence of X-Plane's airports
+      responses:
+        "200":
+          description: The text of the GNU General Public License, version 2.
+          content:
+            text/plain:
+              schema: { type: string }
   /api/v1/config/createtoken:
     post:
       tags: [config]
@@ -979,6 +1048,25 @@ components:
       description: The value of the server's `--metrics-token` setting (`/metrics` and `/metrics/live` only).
 
   responses:
+    Airports:
+      description: X-Plane's airports on this server.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Envelope"
+              - properties:
+                  data: { $ref: "#/components/schemas/Airports" }
+    NoAirports:
+      description: This server has no sweatbox, so it has no airports for it.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    AirportsFixed:
+      description: The server's settings decide this (`OPENFSD_AIRPORTS`, `OPENFSD_AIRPORTS_FILE`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Ok:
       description: Success with no data.
       content:
@@ -1104,6 +1192,48 @@ components:
         - $ref: "#/components/schemas/Envelope"
         - properties:
             err: { type: string }
+    Airports:
+      type: object
+      required: [state, percent, problem, setting, own_file, title, date, size, airports, newer, source, licence]
+      properties:
+        state:
+          type: string
+          enum: ["off", coming, ready, failed]
+          description: |
+            off: the licence is not accepted, or the server's settings turn the airports off. coming: the server is
+            fetching them. failed: it could not, or it cannot read the file; it tries again by itself.
+        percent: { type: integer, minimum: 0, maximum: 100, description: How much of the file has arrived. }
+        problem:
+          type: [string, "null"]
+          description: Why there are no airports, or why newer ones could not be fetched.
+        setting:
+          type: string
+          enum: [ask, accept-gpl-2.0, "off"]
+          description: "`OPENFSD_AIRPORTS`. ask: administrators decide. With the other two, accept and delete answer 409."
+        own_file:
+          type: boolean
+          description: "The server's settings name the file (`OPENFSD_AIRPORTS_FILE`): nothing is fetched or deleted."
+        title:
+          type: string
+          description: "What the data is, for example `Global Airports of X-Plane 12.4.4-r2`; empty: not known yet."
+        date: { type: string, description: "The data's date, `2026-09-02`, or empty." }
+        size: { type: integer, minimum: 0, description: "Bytes of the file that is there, else of the one to fetch." }
+        airports: { type: integer, minimum: 0, description: "How many airports are in it; 0: it is not there." }
+        newer:
+          type: boolean
+          description: The file is from an older version of openfsd, and a newer one is on its way.
+        source: { type: string, description: "The host that the file is fetched from, or empty." }
+        licence:
+          type: object
+          required: [id, accepted, by_setting, cid, at]
+          properties:
+            id: { type: string, const: GPL-2.0 }
+            accepted: { type: boolean }
+            by_setting:
+              type: boolean
+              description: "The server's settings accept it (`OPENFSD_AIRPORTS=accept-gpl-2.0`)."
+            cid: { type: [integer, "null"], description: "Who accepted it, or took that back." }
+            at: { type: [string, "null"], format: date-time, description: When. }
             data: { type: "null" }
     NetworkRating:
       type: integer

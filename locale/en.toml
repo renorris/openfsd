@@ -415,6 +415,21 @@ Where the winds aloft for the sweatbox come from: an address
 with {{date}}, {{hour}} and {{step}} in it. off: no real wind in
 the sweatbox. Needs curl. See docs/operations.md. Default:
 NOAA's GFS forecast. Env: OPENFSD_WINDS_URL"""
+airports = """
+X-Plane's airports for the sweatbox, a download of 102 MB
+under the GPL 2.0. ask: an administrator accepts the licence
+on the website's page Settings. accept-gpl-2.0: you accept
+it here. off: none. See docs/operations.md. Default: ask.
+Env: OPENFSD_AIRPORTS"""
+airports_file = """
+Take the airports from this file and fetch nothing. The server
+only reads it, and several servers can share it. The licence
+has to be accepted all the same. Env: OPENFSD_AIRPORTS_FILE"""
+airports_url = """
+Fetch the same file from another address: https, or http from
+this computer. Needs curl. Default: openfsd's releases on
+GitHub. Env: OPENFSD_AIRPORTS_URL"""
+airports_licence = "Print the licence of X-Plane's airports and exit."
 
 # "--role all" is an option.
 demo_pilots = """
@@ -773,6 +788,8 @@ bad_metar_url = "--metar-url: {why}; write an address such as {example}, or off 
 
 # {why}: a text of [server.winds.log] or [server.metar.log]. {example}: an address that works.
 bad_winds_url = "--winds-url: {why}; write an address such as {example}, or off for no real wind in the sweatbox"
+bad_airports = "--airports: \"{value}\" is not ask, accept-gpl-2.0 or off"
+bad_airports_url = "--airports-url: {why}"
 bad_overload_shed = "--overload-shed: \"{value}\" is not on or off"
 bad_flight_plan_relink = "--flight-plan-relink: \"{value}\" is not a time such as 90m, 24h or 2d, and at least 1m"
 bad_fsd_idle_timeout = "--fsd-idle-timeout: \"{value}\" is not a time from 30s to 1d, such as 5m"
@@ -1268,6 +1285,55 @@ url_words_in_host = "{{date}}, {{hour}} and {{step}} must come after the host na
 metric_source_up = "0 while the winds aloft for the sweatbox cannot be fetched: curl is missing or the last fetch failed."
 metric_forecasts = "Forecasts of the winds aloft: fetched, read again from the disk, or failed."
 metric_bytes = "Bytes of forecasts of the winds aloft that were fetched."
+
+# X-Plane's airports for the sweatbox (src/app/airports.c): one file that the server fetches once an administrator accepted its licence.
+# "the airports" are this file's.
+[server.airports.log]
+
+# {title}: "Global Airports of X-Plane 12.4.4-r2". {host}: "github.com".
+fetching = "airports: fetching {title} from {host:.*s} ({size:lu} MB)"
+ready = "airports: {title} is ready for the sweatbox ({count:lu} airports)"
+
+# {why}: a sentence of [server.airports.why]. {code}: what curl ended with.
+failed = "airports: the airports for the sweatbox could not be fetched, trying again in {minutes:d} min: {why}"
+failed_curl = "airports: the airports for the sweatbox could not be fetched, trying again in {minutes:d} min: {why} (curl {code:d})"
+damaged = "airports: the file with the airports for the sweatbox is damaged; looking at it, and fetching it again"
+
+# {cid}: an administrator's account.
+accepted = "airports: account {cid:d} accepted the licence of X-Plane's airports (GPL 2.0)"
+withdrawn = "airports: account {cid:d} no longer wants X-Plane's airports; deleting them"
+by_setting = "airports: the server's settings accept the licence of X-Plane's airports (GPL 2.0)"
+removed = "airports: the file with X-Plane's airports was deleted"
+
+# OPENFSD_AIRPORTS_FILE: a file that somebody else looks after. {path}: where it is.
+file = "airports: the airports for the sweatbox come from {path}: {title} ({count:lu} airports)"
+no_file = "airports: there are no airports for the sweatbox: the file {path} is not there, or it is damaged"
+
+# What is wrong with the address given for the file: goes into bad_airports_url of [server.log].
+url_scheme = "it must begin with https:// (http:// is only for this computer: localhost)"
+url_no_file = "it must have a host name and the path of a file"
+
+# What the metrics are (/metrics, docs/operations.md): in the monitoring program, beside the metric's name.
+metric_ready = "1 while the sweatbox has X-Plane's airports, 0 while they are being fetched or could not be."
+metric_fetches = "Downloads of X-Plane's airports that were finished, or failed."
+metric_bytes = "Bytes of X-Plane's airports that were fetched."
+
+# Why the airports are not there: on the website's page Settings, in the HTTP API and in the log. Whole sentences.
+[server.airports.why]
+no_curl = "The program curl is not installed on the server."
+connection = "The connection to the source failed. What has arrived is kept, and the next try goes on from there."
+not_there = "The source does not have the file."
+checksum = "The file that arrived is not the right one, so it was deleted."
+
+# {mb}: megabytes.
+space = "The server's disk is too full. {mb:u} MB must be free."
+write = "The file could not be written to the server's disk."
+memory = "The server has too little memory."
+read = "The file is the right one, but this version of openfsd cannot read it."
+
+# The server's settings name a file (OPENFSD_AIRPORTS_FILE).
+no_file = "The file that the server's settings name is not there, or the server is not allowed to read it."
+bad_file = "The file that the server's settings name is not a file with airports, or it is damaged."
 
 # Why the server is not ready (src/ops/health.c): in /readyz, on the website's status page, in openfsdctl.
 # openfsdctl looks for the beginnings of these, and docs/runbook.md names them: they keep their words.
@@ -2873,6 +2939,12 @@ password_length = "The password must have 8 to 72 characters. Accented letters c
 password_wrong = "The current password is wrong."
 password_not_saved = "Could not save the password. Try again."
 no_such_plan = "That flight plan no longer exists."
+# The section "Airports for the sweatbox" of the settings (web.airports).
+airports_accepted = "Licence accepted"
+airports_deleted = "Airports deleted"
+# The words in quotes are web.airports.delete_confirm.
+airports_confirm = "Nothing was deleted. Tick \"Yes, delete the airports\" first."
+airports_not_saved = "The server could not save that, so nothing was changed. Try again."
 # After "Save" in the card "Language" of the account page.
 language_saved = "Language saved"
 # The page is in the new language, but the account could not keep the choice.
@@ -3156,6 +3228,53 @@ confirm = "Yes, sign everyone out"
 # Button (verb).
 rotate = "Sign everyone out"
 
+# A section of the page Settings, and a page that shows how far the download is. The server fetches X-Plane's airports once an
+# administrator accepted their licence. X-Plane is a flight simulator, Laminar Research makes it.
+[web.airports]
+title = "Airports for the sweatbox"
+never = "The server's settings turn X-Plane's airports off (OPENFSD_AIRPORTS=off)."
+about = "With them, instructors can open every airport of the world in the sweatbox (training simulator). They do not need X-Plane or a file of their own."
+
+# {title}: "Global Airports of X-Plane 12.4.4-r2". {date}: 2026-09-02, how old the data is.
+data = "The data is \"{title}\", {date}. Laminar Research and volunteers made it. openfsd does not belong to Laminar Research, and Laminar Research is not responsible for openfsd."
+data_unknown = "The data is from the flight simulator X-Plane 12. Laminar Research and volunteers made it. openfsd does not belong to Laminar Research, and Laminar Research is not responsible for openfsd."
+
+# {host}: "github.com".
+download = "The server downloads {mb:u} MB from {host}, once. If your network has several servers, each of them downloads its own copy."
+# Instead of that, when the server's settings name a file.
+file_waits = "The server's settings name a file with the airports. The server uses it once you have accepted the licence."
+
+licence = "The data is under the GNU General Public License, version 2 (GPL 2.0). Everybody may use it. Whoever passes it on has to keep to the licence, and your server passes it on: it sends airports to instructors."
+# The words from {link_start} to {link_end} are a link to the text alone.
+read = "Read the licence here, or {link_start}as a page of its own{link_end}:"
+# Buttons (verbs). The first one starts the download at once.
+accept = "Accept the licence and download"
+accept_file = "Accept the licence"
+
+# Names of the lines in a list, once the licence is accepted.
+state = "State"
+source = "Source"
+accepted = "Licence accepted"
+
+coming = "Downloading… {percent:d}% of {mb:u} MB"
+failed = "The airports are not there."
+tries_again = "The server tries again by itself, with longer and longer pauses."
+ready = { one = "Ready: {count:lu} airport, {mb:u} MB on the server's disk", other = "Ready: {count:lu} airports, {mb:u} MB on the server's disk" }
+newer = "This version of openfsd has newer airports. They replace these once they are downloaded."
+own_file = "A file that the server's settings name. The server only reads it."
+by_setting = "By the server's settings (OPENFSD_AIRPORTS)"
+by = "By the administrator with the CID {cid:d}"
+licence_again = "The data is under the {link_start}GPL 2.0{link_end}."
+try_again = "Try again"
+
+# Behind a line to open. The checkbox has to be ticked before the button works.
+delete_title = "Delete the airports"
+delete_warning = "Instructors can no longer open them. The file is deleted from the server's disk, on every server of the network, and the licence counts as not accepted. You can accept it again at any time."
+delete_confirm = "Yes, delete the airports"
+delete = "Delete the airports"
+# A link at the bottom of the page.
+back = "Back to the settings"
+
 # Each setting has its name (label), a line under its field (help), and three answers above the form: wrong when the value
 # cannot be used, too_long, and not_stored when the server could not write it. With wrong and too_long no setting was saved.
 # The lengths are bytes: an accented letter takes two, others up to four.
@@ -3353,6 +3472,11 @@ setting_refused = "unknown key or value not allowed"
 # 400. openfsdctl looks for "too long".
 setting_too_long = "unknown key or value too long"
 setting_not_stored = "Error writing key/value into persistent storage"
+
+# 404, 400 and 409, all for /api/v1/airports: X-Plane's airports for the sweatbox. licence is the name of a field.
+no_airports = "this server has no sweatbox, so it has no airports for it"
+airports_licence = "licence must be \"GPL-2.0\", the licence that you accept"
+airports_fixed = "the settings of the server decide this (OPENFSD_AIRPORTS, OPENFSD_AIRPORTS_FILE)"
 
 # expiry_date_time is the name of a field.
 expiry_past = "expiry_date_time cannot be in the past"
@@ -14226,6 +14350,29 @@ step_intro = "On a server that has the terrain file, hills block radio."
 # install.sh (openfsdctl), the part about one server: its settings, the commands that change them, and the setup of a
 # new server. After a change: make text
 
+# X-Plane's airports for the sweatbox: a question of the setup and of the settings. X-Plane is a flight simulator. The server
+# downloads its airports once the licence is accepted.
+[ctl.airports]
+title = "Airports for the sweatbox"
+about = "With X-Plane's airports, instructors can open every airport of the world in the sweatbox (training simulator)."
+licence = "The data is under the GNU General Public License, version 2 (GPL 2.0). Everybody may use it. Whoever passes it on has to keep to the licence, and your server passes it on: it sends airports to instructors."
+# The choices. The first one is where the bar is; none of them is chosen for the user.
+later = "Not now"
+later_hint = "Nothing is downloaded. An administrator can accept the licence on the website, under Settings."
+read = "Read the licence"
+read_hint = "The whole text of the GPL 2.0."
+accept = "Accept the licence and download"
+accept_hint = "The server downloads the airports in the background ({size} MB). The website shows how far it is, under Settings."
+# When the server's settings name a file with the airports.
+accept_file = "Accept the licence"
+accept_file_hint = "The server reads the airports from the file that its settings name."
+off = "Turn them off"
+off_hint = "Nothing is downloaded, and the website does not offer it."
+# Above the text of the licence.
+licence_title = "GNU General Public License, version 2"
+# Instead of the text, when this machine does not have it. {url}: a web address.
+licence_at = "The text is here: {url}"
+
 # The settings of the server, as `openfsdctl settings` and the console's Server settings show them. For each:
 #   ..._label    its name in a list, a few words
 #   ..._help     what it does, below the list or under the field where a value is typed
@@ -14326,6 +14473,16 @@ sweatbox_help = "Controllers in training practise with aircraft that the server 
 sweatbox_min_rating_label = "Sweatbox: rating of instructors"
 sweatbox_min_rating_help = "The lowest account rating that can steer the aircraft: 5 is C1, 8 is I1, 11 is a supervisor. If it is set here, the command \"sweatbox rating\" does not count."
 sweatbox_min_rating_default = "8 (I1), or as set by command"
+
+# X-Plane is a flight simulator. ask, accept-gpl-2.0 and off are values.
+airports_label = "Sweatbox: X-Plane's airports"
+airports_help = "With them, instructors can open every airport of the world. ask: an administrator can accept their licence on the website. accept-gpl-2.0: you accept it here, and the server downloads them. off: the server never has them."
+airports_file_label = "Sweatbox: file with the airports"
+airports_file_help = "The path of a file that the server only reads, for example one for several servers. The licence has to be accepted all the same."
+airports_file_default = "the file that the server downloads"
+airports_url_label = "Sweatbox: address of the airports"
+airports_url_help = "Another web address of the same file. The server checks that nothing in it is different."
+airports_url_default = "openfsd's release on GitHub"
 
 sweatbox_sessions_label = "Sweatbox: training sessions"
 sweatbox_sessions_help = "How many training sessions there can be at the same time."
@@ -14560,6 +14717,9 @@ latlon = "a latitude from -80 to 80, a comma and a longitude from -180 to 180, s
 # Where weather reports come from. off and {station} are typed as they are, with the braces.
 metar = "off, or a web address with {{station}} in it once, after the host name, such as https://example.org/metar/{{station}}"
 winds = "off, or a web address with {{date}}, {{hour}} and {{step}} in it, after the host name, such as https://example.org/gfs.{{date}}/{{hour}}/f{{step}}"
+
+# Where X-Plane's airports come from.
+airports = "a web address that begins with https://, such as https://example.org/airports-1.bin"
 
 # default, off and the example are typed. NM: nautical miles. ms: milliseconds.
 tiers = "default, off, or up to 8 pairs of a distance (NM) and a time (ms), each longer than the one before and * as the last distance, such as 5:400,15:1200,*:2400"
@@ -15346,6 +15506,13 @@ firewall_off = "does not open ports in {firewall}"
 row_demo = "Demo traffic"
 demo_on = { one = "{count} aircraft", other = "{count} aircraft" }
 demo_off = "off"
+
+# X-Plane's airports for the sweatbox.
+# max 15
+row_airports = "Airports"
+airports_accepted = "X-Plane's, licence accepted"
+airports_ask = "X-Plane's licence is not accepted here"
+airports_off = "without X-Plane's"
 
 # Two more rows, buttons, with explanations.
 bring = "Bring over the accounts of an older server"

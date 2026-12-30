@@ -116,6 +116,7 @@ struct wreq {
     text_ref why;              /* why it was not done: at the top of the page, or the API's "err" */
     const char *store_why;     /* instead of why: store_unavailable()'s own text */
     text_ref title;            /* pages_note */
+    int refresh_s;             /* the page looks again by itself after this long; 0: it does not */
     char str[2048];
     char str2[256];
     store_user user;

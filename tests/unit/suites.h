@@ -24,6 +24,7 @@
     X(fsd_plans)    \
     X(app)          \
     X(winds)            \
+    X(airports)         \
     X(metar)        \
     X(migrate)      \
     X(store)        \
@@ -152,5 +153,6 @@ TEST_SUITES
 
 int metar_fake_curl(int argc, char **argv); /* test_metar.c */
 int winds_fake_curl(int argc, char **argv); /* test_winds.c */
+int airports_fake_curl(int argc, char **argv); /* test_airports.c */
 
 #endif

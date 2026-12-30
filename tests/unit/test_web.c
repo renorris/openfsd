@@ -41,9 +41,11 @@ typedef struct {
     http_server *http;
     int http_port, fsd_port;
     v2srv *v2;
+    airports *apts;
 } stack;
 
 static int with_v2; /* the next stack_start has a v2 server too */
+static const airports_config *with_airports; /* and X-Plane's airports, set like this */
 
 /* Is this in a page: before, the text as HTML, after? */
 static int page_says(const char *page, const char *before, const char *text, const char *after)
@@ -80,6 +82,7 @@ static void pump(stack *st, int rounds)
     int i;
     for (i = 0; i < rounds; i++) {
         loop_run_once(st->l, 5);
+        airports_threads_tick(st->apts, loop_now_ms());
         fsd_server_flush(st->fsd);
         http_flush(st->http);
     }
@@ -146,6 +149,8 @@ static int stack_start(stack *st)
         vc.hs_threads = 0;
         deps.v2 = st->v2 = v2srv_start(&vc, st->l, NULL, NULL);
     }
+    if (with_airports != NULL)
+        deps.airports = st->apts = airports_new(st->l, st->w, st->d, with_airports);
     st->wb = web_new(&deps);
     http_config_defaults(&hc);
     hc.listen_addr = "127.0.0.1:0";
@@ -159,8 +164,10 @@ static int stack_start(stack *st)
 static void stack_stop(stack *st)
 {
     http_stop(st->http);
+    airports_stop(st->apts);
     workers_stop(st->w);
     web_free(st->wb);
+    airports_free(st->apts);
     if (st->v2 != NULL)
         v2srv_stop(st->v2);
     fsd_server_stop(st->fsd);
@@ -356,6 +363,162 @@ static int api_login(stack *st, int cid, const char *pw, char *access, char *ref
     if (status_of(resp) != 200 || json_field(resp, "access_token", access, cap) != 0)
         return -1;
     return refresh ? json_field(resp, "refresh_token", refresh, cap) : 0;
+}
+
+/* Sign in with the form: "ofsd_session=..." for a Cookie header. */
+static int page_login(stack *st, int cid, const char *pw, char *cookie, size_t cap)
+{
+    static char resp[65536];
+    char body[160];
+    const char *p;
+    size_t n;
+    snprintf(body, sizeof body, "cid=%d&password=%s", cid, pw);
+    req(st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\nX-Forwarded-For: 198.19.0.1\r\n", body, resp, sizeof resp);
+    p = strstr(resp, "Set-Cookie: " SESSION_COOKIE "=");
+    if (p == NULL)
+        return -1;
+    p += 12;
+    n = strcspn(p, ";\r\n");
+    if (n >= cap)
+        return -1;
+    memcpy(cookie, p, n);
+    cookie[n] = '\0';
+    return 0;
+}
+
+/* The section "Airports for the sweatbox" of the settings, and /api/v1/airports (app/airports.h; test_airports.c has the rest). */
+static void airports_pages(void)
+{
+    static const char path[] = "/settings/airports";
+    static char resp[262144];
+    airports_config c;
+    stack st;
+    char sid[160], hdr[2400], other[2800], body[400], csrf[65], admin[2048], v[96];
+    store_audit log[4];
+    int n = 0;
+
+    memset(&c, 0, sizeof c);
+    c.mode = AIRPORTS_ASK;
+    c.dir = "build/test-web-airports";
+    c.curl = ""; /* nothing is ever fetched here */
+    with_airports = &c;
+    if (stack_start(&st) != 0 || st.apts == NULL) {
+        T_ASSERT(0);
+        return;
+    }
+    T_CASE("airports: the settings ask, with the licence to read, and nothing is accepted before somebody does");
+    T_ASSERT(page_login(&st, 1, "adminpass", sid, sizeof sid) == 0);
+    snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+    req(&st, "GET", "/settings", hdr, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(page_says(resp, "<h2>", T(web_airports_title), "</h2>"));
+    T_ASSERT(page_says(resp, "<button>", T(web_airports_accept), "</button>"));
+    T_ASSERT(strstr(resp, "GNU GENERAL PUBLIC LICENSE") != NULL && strstr(resp, "END OF TERMS AND CONDITIONS") != NULL);
+    T_ASSERT(strstr(resp, "checked") == NULL);
+    T_ASSERT(csrf_of(resp, csrf) == 0);
+    req(&st, "GET", "/licences/gpl-2.0.txt", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "Content-Type: text/plain") != NULL && strstr(resp, airports_licence().p) != NULL);
+
+    T_CASE("airports: only an administrator, from our own form, for this licence");
+    req(&st, "POST", path, "Content-Type: application/x-www-form-urlencoded\r\n", "action=accept&licence=GPL-2.0", resp, sizeof resp);
+    T_ASSERT(status_of(resp) == 303 || status_of(resp) == 302);
+    req(&st, "POST", path, hdr, "action=accept&licence=GPL-2.0", resp, sizeof resp); /* no csrf */
+    snprintf(body, sizeof body, "csrf=%s&action=accept&licence=GPL-2.0", csrf);
+    snprintf(other, sizeof other, "%sOrigin: https://evil.example\r\n", hdr);
+    req(&st, "POST", path, other, body, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 403);
+    snprintf(body, sizeof body, "csrf=%s&action=accept&licence=GPL-3.0", csrf);
+    req(&st, "POST", path, hdr, body, resp, sizeof resp);
+    snprintf(body, sizeof body, "csrf=%s&action=accept", csrf);
+    req(&st, "POST", path, hdr, body, resp, sizeof resp);
+    snprintf(body, sizeof body, "csrf=%s&action=delete", csrf);
+    req(&st, "POST", path, hdr, body, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "msg=airports_confirm") != NULL);
+    {
+        char pilot[160], ph[400], pc[65];
+        T_ASSERT(page_login(&st, 2, "pilotpass", pilot, sizeof pilot) == 0);
+        snprintf(ph, sizeof ph, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", pilot);
+        req(&st, "GET", path, ph, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        req(&st, "GET", "/account", ph, NULL, resp, sizeof resp);
+        T_ASSERT(csrf_of(resp, pc) == 0);
+        snprintf(body, sizeof body, "csrf=%s&action=accept&licence=GPL-2.0", pc);
+        req(&st, "POST", path, ph, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+    }
+    T_ASSERT(store_config_get(st.d, AIRPORTS_KEY, v, sizeof v) != 0);
+
+    T_CASE("airports: accepted, with who and when; what is wrong is said, and there is a way back");
+    snprintf(body, sizeof body, "csrf=%s&action=accept&licence=GPL-2.0", csrf);
+    req(&st, "POST", path, hdr, body, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "Location: /settings/airports?msg=airports_accepted") != NULL);
+    T_ASSERT(store_config_get(st.d, AIRPORTS_KEY, v, sizeof v) == 0 && strncmp(v, "gpl-2.0 accepted 1 ", 19) == 0);
+    T_ASSERT(store_audit_list(st.d, 0, log, 4, &n) == 0 && n == 1 && log[0].actor_cid == 1);
+    pump(&st, 40);
+    req(&st, "GET", path, hdr, NULL, resp, sizeof resp);
+    T_ASSERT(page_says(resp, "<strong class=\"stale\">", T(web_airports_failed), "</strong>"));
+    T_ASSERT(page_says(resp, "", T(server_airports_why_no_curl), ""));
+    T_ASSERT(page_says(resp, "<button>", T(web_airports_try_again), "</button>"));
+    T_ASSERT(strstr(resp, "http-equiv=\"refresh\"") == NULL);
+    T_ASSERT(csrf_of(resp, csrf) == 0);
+    snprintf(body, sizeof body, "csrf=%s&action=delete&confirm=yes", csrf);
+    req(&st, "POST", path, hdr, body, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "msg=airports_deleted") != NULL);
+    T_ASSERT(store_config_get(st.d, AIRPORTS_KEY, v, sizeof v) == 0 && strncmp(v, "gpl-2.0 withdrawn 1 ", 20) == 0);
+    req(&st, "GET", path, hdr, NULL, resp, sizeof resp);
+    T_ASSERT(page_says(resp, "<button>", T(web_airports_accept), "</button>"));
+
+    T_CASE("airports: the HTTP API");
+    T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+    snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+    req(&st, "GET", "/api/v1/airports", hdr, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(body_is_valid_json(resp) && strstr(resp, "\"state\":\"off\"") != NULL && strstr(resp, "\"accepted\":false") != NULL);
+    req(&st, "POST", "/api/v1/airports/accept", hdr, "{}", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 400);
+    T_ASSERT(api_says(resp, T(web_api_airports_licence)));
+    req(&st, "POST", "/api/v1/airports/accept", hdr, "{\"licence\":\"GPL-2.0\"}", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "\"state\":\"coming\"") != NULL && strstr(resp, "\"accepted\":true,\"by_setting\":false,\"cid\":1") != NULL);
+    pump(&st, 40);
+    req(&st, "GET", "/api/v1/airports", hdr, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "\"state\":\"failed\"") != NULL && strstr(resp, "\"problem\":\"") != NULL);
+    req(&st, "DELETE", "/api/v1/airports", hdr, NULL, resp, sizeof resp);
+    T_ASSERT(status_of(resp) == 200 && strstr(resp, "\"state\":\"off\"") != NULL);
+    stack_stop(&st);
+
+    T_CASE("airports: accepted by the server's settings, with a file of its own: nothing to click");
+    c.mode = AIRPORTS_ACCEPTED;
+    c.file = "tests/fixtures/sweatbox/made-up.airports.bin";
+    if (stack_start(&st) != 0)
+        T_ASSERT(0);
+    T_ASSERT(page_login(&st, 1, "adminpass", sid, sizeof sid) == 0);
+    snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+    pump(&st, 5);
+    req(&st, "GET", path, hdr, NULL, resp, sizeof resp);
+    T_ASSERT(page_says(resp, "", T(web_airports_by_setting), "") && page_says(resp, "", T(web_airports_own_file), ""));
+    T_ASSERT(strstr(resp, "Airports that do not exist") != NULL && strstr(resp, "action=\"/settings/airports\"") == NULL);
+    T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+    snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+    req(&st, "DELETE", "/api/v1/airports", hdr, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 409);
+    req(&st, "POST", "/api/v1/airports/accept", hdr, "{\"licence\":\"GPL-2.0\"}", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 409);
+    req(&st, "GET", "/api/v1/airports", hdr, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "\"state\":\"ready\"") != NULL && strstr(resp, "\"airports\":4,") != NULL &&
+             strstr(resp, "\"by_setting\":true,\"cid\":null") != NULL);
+    stack_stop(&st);
+
+    T_CASE("airports: a server without a sweatbox has no such section");
+    with_airports = NULL;
+    if (stack_start(&st) != 0)
+        T_ASSERT(0);
+    T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+    snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+    req(&st, "GET", "/api/v1/airports", hdr, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 404);
+    stack_stop(&st);
 }
 
 static int ping_ok(void *ctx)
@@ -1566,4 +1729,5 @@ void suite_web(void)
     longest_times();
     live_metrics();
     join_button();
+    airports_pages();
 }

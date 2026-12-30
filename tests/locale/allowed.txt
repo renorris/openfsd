@@ -15,6 +15,7 @@ src/web/.*	WWW-Authenticate: 	an HTTP header
 src/web/.*	X-Accel-Buffering: 	an HTTP header
 src/web/.*	Vary: Host	an HTTP header
 src/web/.*	Content-Security-Policy: 	an HTTP header
+src/app/airports\.c	Global Airports of X-Plane	the name of the data that is fetched, as it is in the file itself
 src/web/data\.c	event: 	the live stream (server-sent events), which live.js reads
 src/web/data\.c	Please c	comments of status.txt, a file for programs with the wording they know
 src/web/data\.c	\r\n;	comments of status.txt, a file for programs with the wording they know

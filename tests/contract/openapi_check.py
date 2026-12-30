@@ -108,7 +108,8 @@ def main():
     log = open(os.path.join(tmp, "log"), "w")
     db = os.environ.get("CONTRACT_DB") or os.path.join(tmp, "t.db")
     proc = subprocess.Popen([sys.argv[1], "--db", db, "--fsd", f"127.0.0.1:{FSD}",
-                             "--http", f"127.0.0.1:{HTTP}", "--v2-listen", f"127.0.0.1:{V2}"],
+                             "--http", f"127.0.0.1:{HTTP}", "--v2-listen", f"127.0.0.1:{V2}",
+                             "--airports-url", "http://127.0.0.1:1/airports.bin"],  # nobody is there
                             stdout=log, stderr=log)
     try:
         def first_password():
@@ -216,6 +217,17 @@ def main():
         check("flight plan delete", "/api/v1/flightplans/{callsign}", "delete", 200, s, b)
         s, b = call("GET", "/api/v1/flightplans/CTP1", token=at)
         check("flight plan gone", "/api/v1/flightplans/{callsign}", "get", 404, s, b)
+        apts = "/api/v1/airports"
+        s, b = call("GET", apts, token=at)
+        check("airports before the licence", apts, "get", 200, s, b)
+        s, b = call("GET", apts)
+        check("airports without a token", apts, "get", 400, s, b)
+        s, b = call("POST", apts + "/accept", {"licence": "MIT"}, at)
+        check("airports with another licence", apts + "/accept", "post", 400, s, b)
+        s, b = call("POST", apts + "/accept", {"licence": "GPL-2.0"}, at)
+        check("airports accepted", apts + "/accept", "post", 200, s, b)
+        s, b = call("DELETE", apts, token=at)
+        check("airports deleted", apts, "delete", 200, s, b)
         s, b = call("POST", "/api/v1/config/createtoken", {"expiry_date_time": "2031-01-01T00:00:00.000Z"}, at)
         check("createtoken (legacy)", "/api/v1/config/createtoken", "post", 200, s, b)
 

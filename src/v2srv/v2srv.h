@@ -271,6 +271,10 @@ typedef struct {
 } v2srv_hooks;
 
 struct sbx_windgrid;             /* sweatbox/wind.h */
+struct aptdat_index;             /* sweatbox/aptdat.h */
+
+/* X-Plane's airports for the sweatbox: v2srv_config.apts_state */
+enum { V2SRV_APTS_OFF, V2SRV_APTS_COMING, V2SRV_APTS_READY, V2SRV_APTS_FAILED };
 
 /* The server that takes over from this one (src/handoff/) connects here too:
  * accept and event as in v2srv_hooks, asked before everything else. accept
@@ -304,6 +308,19 @@ typedef struct {
      * neither aloft nor from weather reports. */
     int (*winds)(void *ctx, int64_t valid, const struct sbx_windgrid **out);
     void *winds_ctx;
+    /* X-Plane's airports for the sweatbox (app/airports.h). NULL: this server has no such source. Loop thread only; none of them waits.
+     *
+     * apts_state: OFF: no administrator has accepted the data's licence yet. COMING: being fetched, *percent 0..100. FAILED: could not
+     * be fetched; it is tried again by itself.
+     * apts_index: all airports with name and place. 1: *out, which the caller holds until apts_index_done; 0: on its way, ask again;
+     * -1: not now.
+     * apts_text: the airport's own rows as in an apt.dat (with a header in front that aptdat_ reads), malloc'd, the caller frees it.
+     * id: aptdat_entry.id. 1: there; 0: on its way, ask again; -1: there is no such airport; -2: not now. */
+    int (*apts_state)(void *ctx, int *percent);
+    int (*apts_index)(void *ctx, const struct aptdat_index **out);
+    void (*apts_index_done)(void *ctx, const struct aptdat_index *x);
+    int (*apts_text)(void *ctx, const char *id, char **text, size_t *len);
+    void *apts_ctx;
     const char *(*motd)(void *ctx);
     void *motd_ctx;
     /* One more SERVER_NOTICE line for administrators (rating 12) after the

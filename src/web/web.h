@@ -8,6 +8,7 @@
 #ifndef OPENFSD_WEB_WEB_H
 #define OPENFSD_WEB_WEB_H
 
+#include "app/airports.h"
 #include "app/auth.h"
 #include "app/settings.h"
 #include "store/store.h"
@@ -54,6 +55,9 @@ typedef struct {
     /* The same for the winds aloft (optional, app/winds.h). */
     void (*winds_metrics)(void *ctx, buf *out);
     void *winds_ctx;
+    /* X-Plane's airports for the sweatbox: the section of the settings, the API and lines in /metrics. NULL: this server has
+     * no sweatbox. */
+    airports *airports;
     /* The v2 server (optional): join link on the overview, v2 in /readyz
      * and /metrics. Its sessions are listed through fsd/control.h. */
     v2srv *v2;

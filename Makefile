@@ -754,6 +754,14 @@ $(ASSETS_H): $(EMBED) $(ASSETS)
 
 $(BUILD)/src/web/assets.o: $(ASSETS_H)
 
+# The licence of X-Plane's airports (third_party/xplane-airports), which an administrator reads before accepting it.
+AIRPORTS_H = $(BUILD)/gen/airports_licence.h
+$(AIRPORTS_H): $(EMBED) third_party/xplane-airports/COPYING
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ AIRPORTS_COPYING=third_party/xplane-airports/COPYING
+
+$(BUILD)/src/app/airports.o: $(AIRPORTS_H)
+
 # locale/ -> $(BUILD)/gen/text/*.{h,c}. The tool leaves a file alone when nothing in it changes, so a changed text
 # compiles again only what has texts of its component.
 $(TEXT_TOOL): tools/text.c
