@@ -148,7 +148,7 @@ enum {
 #define TP_PATH_MIN 64u
 /* Without room to note what a packet carried, data tries again after this. */
 #define TP_REC_RETRY_US 10000u
-#define TP_UNKNOWN_US 50000u /* UNKNOWN counts after this long at the earliest */
+#define TP_UNKNOWN_US 100000u /* UNKNOWN counts after this long at the earliest */
 #define TP_ACK_THRESHOLD_DEFAULT 2u /* eliciting packets per immediate ACK until the peer asks otherwise */
 
 typedef struct {

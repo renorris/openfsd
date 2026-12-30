@@ -522,11 +522,13 @@ application and never sent.
   reported locally, nothing sent).
 - **UNKNOWN.** When a client receives an [UNKNOWN](#unknown) packet from its server's address with the
   server's CID of an established connection, it sends a `PING` at once. If a second one comes, and
-  nothing that authenticates arrives until one PTO after the first (at least 50 ms), the server really
+  nothing that authenticates arrives until two PTOs after the first (at least 100 ms), the server really
   does not know the connection: the client connects anew, as in a failover, but to the same server
   first, which is there. Anything that authenticates in between makes it forget the UNKNOWN packets. So
-  a server that was restarted has its clients back in a few round trips, not after 3 s, and forged
-  packets cost a connection nothing but a `PING` now and then.
+  a server that was restarted has its clients back in a few round trips, not after 3 s. Forged packets
+  cost a connection a `PING` now and then. Somebody who sees its packets and can forge the server's
+  address can also make a client that loses everything for two PTOs connect again sooner than it would
+  have by itself; it keeps its session.
 - **Absence.** Silence counts only if somebody was there to hear it. When an endpoint's clock goes on
   by more than 1.5 s at once (the thread waited for a slow disk, the process was stopped, the
   computer slept), what the peer sent meanwhile is unread or never arrived. openfsd then gives nobody

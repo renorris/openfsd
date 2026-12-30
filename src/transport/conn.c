@@ -1696,11 +1696,12 @@ static uint64_t silent_until(const tp_conn *c)
 }
 
 /* When the server's word that it does not know the connection counts: twice
- * said, and nothing from the server itself for as long as its answer to our
- * PING could take. Until then it may be anybody's. */
+ * said, and nothing from the server itself for two PTOs: the PING and the
+ * probe one PTO after it would both have been lost. (The next probe is due
+ * after three.) Until then it may be anybody's. */
 static uint64_t unknown_at(const tp_conn *c)
 {
-    return c->unk_n < 2u ? UINT64_MAX : c->unk_at + (conn_pto(c) > TP_UNKNOWN_US ? conn_pto(c) : TP_UNKNOWN_US);
+    return c->unk_n < 2u ? UINT64_MAX : c->unk_at + max64(2u * conn_pto(c), TP_UNKNOWN_US);
 }
 
 void conn_unknown(tp_conn *c, uint64_t now)
