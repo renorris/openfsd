@@ -1933,6 +1933,17 @@ int v2s_sbx_start(v2srv *v)
     return 0;
 }
 
+void v2s_sbx_put_away(v2srv *v)
+{
+    if (v->sbx != NULL && v->sbx->on && !v->sbx->stopping)
+        sb_lib_put_away(v->sbx);
+}
+
+int v2s_sbx_putting_away(const v2srv *v)
+{
+    return v->sbx != NULL && (v->sbx->writes.busy || v->sbx->writes.first != NULL);
+}
+
 void v2s_sbx_drain(v2srv *v)
 {
     sbox *b = v->sbx;

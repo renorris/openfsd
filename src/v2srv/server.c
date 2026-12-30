@@ -1605,6 +1605,8 @@ static int v2s_admit(void *ud, const tp_addr *from)
     v2srv *v = ud;
     char ip[80], key[64];
     v2s_addr *a;
+    if (v->cfg.hold)
+        return -1; /* the other server is the one that serves, still */
     if (!per_ip_on(v))
         return 0;
     addr_text(from, ip, sizeof ip, key, sizeof key);
@@ -1624,6 +1626,12 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     (void)reply;
     (void)cap;
     *reply_len = 0;
+    if (v->cfg.handoff.accept != NULL) {
+        int r = v->cfg.handoff.accept(v->cfg.handoff.ud, info, reply, cap, reply_len, user);
+        if (r != -2)
+            return r;
+        *reply_len = 0;
+    }
     if (v->cfg.hooks.accept != NULL) {
         int r = v->cfg.hooks.accept(v->cfg.hooks.ud, info, reply, cap, reply_len, user);
         if (r != -2)
@@ -1709,9 +1717,11 @@ static void on_event(void *ud, const tp_event *ev)
     if (s == NULL)
         return;
     if (s->magic != V2S_SESS_MAGIC) {
-        /* A control-plane connection (src/ctl). */
+        /* A control-plane connection (src/ctl), or a handoff's. */
         if (*(const uint32_t *)ev->user == V2SRV_FOREIGN_MAGIC && v->cfg.hooks.event != NULL)
             v->cfg.hooks.event(v->cfg.hooks.ud, ev);
+        else if (*(const uint32_t *)ev->user == V2SRV_HANDOFF_MAGIC && v->cfg.handoff.event != NULL)
+            v->cfg.handoff.event(v->cfg.handoff.ud, ev);
         return;
     }
     switch (ev->type) {
@@ -1876,7 +1886,7 @@ uint16_t v2srv_port(const v2srv *v) { return v->port; }
 
 /* ---- start / stop ---------------------------------------------------------------------------- */
 
-static int split_hostport(const char *s, char *host, size_t cap, uint16_t *port)
+int v2srv_split_listen(const char *s, char *host, size_t cap, uint16_t *port)
 {
     const char *colon = strrchr(s, ':');
     size_t hn;
@@ -2005,7 +2015,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         return NULL;
     }
     if (!v->cfg.external) {
-        if (split_hostport(v->cfg.listen ? v->cfg.listen : "0.0.0.0:6810", host, sizeof host, &port) != 0) {
+        if (v2srv_split_listen(v->cfg.listen ? v->cfg.listen : "0.0.0.0:6810", host, sizeof host, &port) != 0) {
             log_error(TE(server_v2_log_bad_listen_address), v->cfg.listen);
             v2srv_stop(v);
             return NULL;
@@ -2062,7 +2072,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         v2s_strcpy(host, sizeof host, "127.0.0.1");
         port = V2SRV_DEFAULT_PORT;
         if (v->cfg.listen)
-            (void)split_hostport(v->cfg.listen, host, sizeof host, &port);
+            (void)v2srv_split_listen(v->cfg.listen, host, sizeof host, &port);
         v->port = port;
     }
     {
@@ -2327,6 +2337,25 @@ int v2srv_atc_of(v2srv *v, uint64_t id, uint8_t *facility, uint32_t *range_nm, u
     *nfreq = s->nfreq;
     memcpy(freq_khz, s->freq_khz, sizeof s->freq_khz);
     return 1;
+}
+
+void v2srv_open(v2srv *v, slice killed)
+{
+    v->cfg.hold = 0;
+    if (v2s_killed_read(v, killed) > 0)
+        v2s_killed_save(v);
+}
+
+void v2srv_save(v2srv *v) { v2s_sbx_put_away(v); }
+int v2srv_saving(const v2srv *v) { return v2s_sbx_putting_away(v); }
+
+size_t v2srv_clients(const v2srv *v)
+{
+    const v2s_sess *s;
+    size_t n = 0;
+    for (s = v->all; s; s = s->all_next)
+        n += s->state == VS_ONLINE && s->conn != NULL;
+    return n;
 }
 
 void v2srv_set_edge_list(v2srv *v, const uint8_t *msg, size_t n)

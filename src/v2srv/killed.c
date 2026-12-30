@@ -19,8 +19,7 @@
 #include "v2srv/internal.h"
 
 #define KILLED_PREFIX "v2.killed."
-#define KILLED_KEPT 8192u /* in the store, the newest: far more than any server throws out in two minutes */
-#define KILLED_TEXT_MAX (KILLED_KEPT * 40u)
+#define KILLED_TEXT_MAX (256u * 1024u) /* in the store: far more than any server throws out in two minutes */
 
 int v2s_was_killed(const v2srv *v, uint64_t id)
 {
@@ -65,8 +64,6 @@ static void save_run(v2s_job *vj)
     s->rc = store_config_set(s->db, s->key, s->text.p);
 }
 
-static void save(v2srv *v);
-
 static void save_done(v2s_job *vj)
 {
     save_job *s = (save_job *)vj;
@@ -77,12 +74,15 @@ static void save_done(v2s_job *vj)
     free(s);
     v->killed_saving = 0;
     if (v->killed_dirty)
-        save(v);
+        v2s_killed_save(v);
 }
 
-void v2s_killed_text(const v2srv *v, buf *out)
+/* One entry, at most 16 + 1 + 20 characters and a comma. */
+#define ENTRY_MAX 38u
+
+void v2srv_killed_list(const v2srv *v, buf *out, size_t max)
 {
-    size_t i = v->nkilled > KILLED_KEPT ? v->nkilled - KILLED_KEPT : 0;
+    size_t n = max / ENTRY_MAX, i = v->nkilled > n ? v->nkilled - n : 0;
     long long now = v2s_unix_ms(v) / 1000;
     int any = 0;
     for (; i < v->nkilled; i++) {
@@ -97,10 +97,9 @@ void v2s_killed_text(const v2srv *v, buf *out)
         buf_putc(out, ':');
         buf_put_i64(out, v->killed[i].until);
     }
-    buf_putc(out, '\0');
 }
 
-static void save(v2srv *v)
+void v2s_killed_save(v2srv *v)
 {
     save_job *s;
     if (v->cfg.db == NULL)
@@ -108,8 +107,9 @@ static void save(v2srv *v)
     v->killed_dirty = 1;
     if (v->killed_saving || (s = calloc(1, sizeof *s)) == NULL)
         return;
-    buf_init(&s->text, KILLED_TEXT_MAX);
-    v2s_killed_text(v, &s->text);
+    buf_init(&s->text, KILLED_TEXT_MAX + 1u);
+    v2srv_killed_list(v, &s->text, KILLED_TEXT_MAX);
+    buf_putc(&s->text, '\0');
     if (s->text.err) {
         buf_free(&s->text);
         free(s);
@@ -134,7 +134,7 @@ int v2s_killed_add(v2srv *v, uint64_t id)
     if (v2s_was_killed(v, id) ||
         !add(v, id, v2s_unix_ms(v) / 1000 + (long long)v->cfg.resume_lifetime_s + V2S_TOKEN_REFRESH_MS / 1000 + 60))
         return 0;
-    save(v);
+    v2s_killed_save(v);
     return 1;
 }
 

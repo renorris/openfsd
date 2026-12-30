@@ -26,7 +26,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/buf.h"
 #include "core/metrics.h"
+#include "core/slice.h"
 #include "core/text.h"
 #include "crypto/noise.h"
 #include "fsd/server.h"
@@ -77,6 +79,7 @@ typedef struct {
  * pointer points to a struct whose first member is a uint32_t equal to
  * V2SRV_FOREIGN_MAGIC; its events go to hooks.event. */
 #define V2SRV_FOREIGN_MAGIC 0x4f464354u /* "OFCT" */
+#define V2SRV_HANDOFF_MAGIC 0x4f464841u /* "OFHA": the same for v2srv_config.handoff */
 #define V2SRV_DEMO_MAX 1000u            /* v2srv_config.demo_pilots at most */
 
 /* v2srv_config.sweatbox. NONE: this server has none (a role that cannot). AUTO: on
@@ -269,6 +272,16 @@ typedef struct {
 
 struct sbx_windgrid;             /* sweatbox/wind.h */
 
+/* The server that takes over from this one (src/handoff/) connects here too:
+ * accept and event as in v2srv_hooks, asked before everything else. accept
+ * NULL: none may. */
+typedef struct {
+    void *ud;
+    int (*accept)(void *ud, const tp_accept_info *info, uint8_t *reply, size_t cap, size_t *reply_len,
+                  void **user);
+    void (*event)(void *ud, const tp_event *ev);
+} v2srv_handoff;
+
 typedef struct {
     const char *listen;          /* "host:port"; default "0.0.0.0:6810" */
     const char *join_host;       /* host named in the join link; NULL: the listen host, or this machine */
@@ -348,6 +361,8 @@ typedef struct {
     void (*held)(void *ud, long long session, long long now_ms, v2srv_held_done done, void *ctx);
     void *held_ud;
     v2srv_hooks hooks;           /* multi-server roles (src/ctl) */
+    v2srv_handoff handoff;       /* another server takes over (src/handoff) */
+    int hold;                    /* this server does: nobody can connect before v2srv_open */
     int no_clients;              /* refuse client connections (a core without an edge) */
     long long (*unix_ms)(void *ud); /* wall clock for leases and token expiry; NULL: the real one */
     void *unix_ud;
@@ -580,6 +595,24 @@ int v2srv_kick(v2srv *v, unsigned long long id, const char *reason);
 /* An account has another language now (tag; "" none): its sessions on this
  * server follow at once, those on other edges at their next login. */
 void v2srv_account_language(v2srv *v, int cid, const char *tag);
+
+/* v2srv_config.listen in parts: "host:port", "[v6]:port", "host", ":port". 0, or -1. */
+int v2srv_split_listen(const char *listen, char *host, size_t cap, uint16_t *port);
+
+/* ---- for a handoff (src/handoff) ---------------------------------------------------- */
+
+/* A server that takes over starts with cfg.hold: nobody can connect, and
+ * clients that try are not answered, so they try again. open: they can now.
+ * killed: the list of the server before (v2srv_killed_list there). */
+void v2srv_open(v2srv *v, slice killed);
+/* The sessions that were killed, as text, the newest that fit into max bytes. */
+void v2srv_killed_list(const v2srv *v, buf *out, size_t max);
+/* Writes what is only in memory (the sweatbox's sessions) to the store, while
+ * everything goes on. saving: 1 while it is not there yet. */
+void v2srv_save(v2srv *v);
+int v2srv_saving(const v2srv *v);
+/* Clients that are online here on a connection. */
+size_t v2srv_clients(const v2srv *v);
 
 /* ---- for the control plane (src/ctl) ----------------------------------------------- */
 
