@@ -146,7 +146,16 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     sbc_fit_airport(tab()->c);
     bn_wait(0.5);
     id = desk_find("EIN123")->session;
+    desk_weather(0);
+    bn_wait(1.2);
     shot("control");
+    CHECK(bn_click_on(desk_session[0].wind));
+    bn_wait(0.6);
+    CHECK(bn_click_on(T(gui_sweatbox_wind_none)));
+    bn_wait(1.2);
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.5);
+    CHECK(tab()->menu == MENU_SHUT && desk_session[0].wind[0] == '\0' && desk_session[0].wind_base == V2_SBX_WIND_NONE);
     /* 4. pushed back, then to the runway */
     CHECK(bn_click_on(T(gui_sweatbox_control_go_on)));
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_push))));

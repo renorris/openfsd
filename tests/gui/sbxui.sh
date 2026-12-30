@@ -10,7 +10,7 @@ dir=${2:-}
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 export prog dir tmp
-echo along panel lost moment more manual air draw fms any ways apt xp control nav frame map press page | tr ' ' '\n' | xargs -P "${JOBS:-4}" -I '{}' sh -c '
+echo along panel lost moment more manual air draw fms any ways apt xp control nav frame map press page wind | tr ' ' '\n' | xargs -P "${JOBS:-4}" -I '{}' sh -c '
     SBXUI_ONLY={} "$prog" ${dir:+"$dir"} >"$tmp/{}.log" 2>&1 || echo {} >>"$tmp/failed"'
 if [ -s "$tmp/failed" ]; then
     while read -r part; do
@@ -19,4 +19,4 @@ if [ -s "$tmp/failed" ]; then
     done <"$tmp/failed"
 fi
 cat "$tmp"/*.log | awk '/^sbxui: [0-9]+ checks, [0-9]+ failures$/ { n++; c += $2; f += $4 }
-    END { printf "sbxui: %d checks, %d failures, %d parts\n", c, f, n; exit f > 0 || n != 19 }' && [ ! -s "$tmp/failed" ]
+    END { printf "sbxui: %d checks, %d failures, %d parts\n", c, f, n; exit f > 0 || n != 20 }' && [ ! -s "$tmp/failed" ]

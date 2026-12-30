@@ -84,21 +84,22 @@ int sct_flies(const v2_sbx_aircraft *a);
  * can name. Which of them an aircraft can take is for the server to say. */
 int sct_meets(const sbx_apt *apt, size_t surface, const char *rw);
 /* The ways off its runway that an aircraft can still take which lands, or rolls along it: `exit` takes all of these. One that it can
- * only just take may be missing. In no order. */
+ * only just take may be missing. In no order. wind: the session's record of it, NULL or "" none. */
 typedef struct {
     size_t surface;      /* the taxiway, */
     int side;            /* to the left (-1) or right of the runway, */
     int both;            /* and there is one of the same name on the other side: `exit` has to say which */
     sbx_pt at;           /* just off the runway */
 } sct_exit;
-size_t sct_exits(const sbx_apt *apt, const v2_sbx_aircraft *a, sct_exit *out, size_t cap);
+size_t sct_exits(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft *a, sct_exit *out, size_t cap);
 
 /* Who taxies, and where a way for it begins that is told now, as the simulation takes a `taxi`: where it is; where it will be
  * once it has been pushed back; and after a landing where it will be clear of the runway, once it has chosen its way off that or
  * was told one. Before that the way is drawn from the place on the runway where it is slow enough to turn off (ahead), and
  * planned from where it is or will touch down. r: the way it taxies along, NULL: none is known; push: for `push`; line: the
  * command as it is so far ("taxi n4 "), which can say another way off the runway. */
-void sct_who_taxies(const sbx_apt *apt, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line, sbr_who *out);
+void sct_who_taxies(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line,
+                    sbr_who *out);
 
 /* ---- a command line ------------------------------------------------------------------------ */
 

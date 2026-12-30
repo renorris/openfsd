@@ -53,6 +53,8 @@ void ctl_row(ctl *t, struct nk_rect r)
     const char *pause = T(gui_sweatbox_control_pause), *go_on = T(gui_sweatbox_control_go_on);
     float x = r.x + GW_EDGE, right = r.x + r.w, y = r.y + 6.0f, h = r.h - 12.0f, mid = r.y + r.h / 2.0f, w;
     char z[160], q[24], line[16];
+    const char *wind;
+    float wind_w;
     gm_str o;
     int off = ctl_off(t), lost = ctl_off_net(t);
     nk_stroke_line(cv, r.x + 0.5f, r.y + 11.0f, r.x + 0.5f, r.y + r.h - 11.0f, 1.0f, GW_LINE);
@@ -105,10 +107,21 @@ void ctl_row(ctl *t, struct nk_rect r)
 
     /* the session, then what comes, then what there was: as much as there is room for */
     w = x;
-    x = fact(t, x, right - gw_text_w(f->ui, s->icao) - 10.0f, mid, s->name, f->bold, GW_TEXT);
+    wind = s->wind[0] != '\0' ? s->wind : T(gui_sweatbox_wind_calm);
+    wind_w = s->icao[0] != '\0' && s->wind_base != 0 ? wide_as(t, wind) + CTL_DROP_W : 0.0f; /* it is a button: the session's name goes first */
+    x = fact(t, x, right - gw_text_w(f->ui, s->icao) - 10.0f - wind_w, mid, s->name, f->bold, GW_TEXT);
     x = x > w ? x - 6.0f : x;
     if (strcmp(s->name, s->icao) != 0 || x <= w)
         x = fact(t, x, right, mid, s->icao[0] ? s->icao : T(gui_sweatbox_control_no_airport), f->ui, GW_DIM);
+    if (wind_w > 0.0f && x - 4.0f + wind_w <= right) {
+        x -= 4.0f;
+        if (ctl_button(t, nk_rect(x, y, wind_w, h), wind, "", (t->menu == MENU_WIND ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP)) {
+            ctl_drop_open(t, MENU_WIND, nk_rect(x, y, wind_w, h));
+            ctl_wind_open(t);
+        }
+        x += wind_w + 14.0f;
+    } else if (s->icao[0] != '\0' && s->wind_base == 0)
+        x = fact(t, x, right, mid, s->wind, f->mono, GW_DIM);
     if (s->waiting > 0) {
         ctl_time(q, sizeof q, s->next_s);
         (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_control_to_come, s->waiting), (int)s->waiting, s->next_s < 600u ? q + 3 : q + 2);
@@ -261,6 +274,10 @@ void ctl_drop_keys(ctl *t)
     int n, by;
     if (!t->menu || !t->f->live)
         return;
+    if (t->menu == MENU_WIND) {
+        t->menu = ctl_wind_keys(t) ? t->menu : MENU_SHUT;
+        return;
+    }
     if (ctx->input.keyboard.text_len > 0) { /* it is written on, in the command field */
         t->menu = MENU_SHUT;
         return;
@@ -291,6 +308,8 @@ void ctl_drop_draw(ctl *t)
     int n = items(t, v), i, marks = 0;
     float w = 0.0f, h = 10.0f, y;
     struct nk_rect r;
+    if (t->menu == MENU_WIND)
+        ctl_wind_draw(t);
     if (n == 0)
         return;
     for (i = 0; i < n; i++) {

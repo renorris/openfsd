@@ -4,6 +4,7 @@
 /* The Control tab of the sweatbox window, shared by its files:
  *   ui_sbxctl.c   the tab: its parts, what was sent and answered, the command field and what hangs over it
  *   ui_sbxbar.c   the row at the top, and the small menus
+ *   ui_sbxwind.c  the wind, under its button in that row
  *   ui_sbxmap.c   the map: aircraft, taxi routes and new aircraft by clicking
  *   ui_sbxlist.c  the list of aircraft
  *   ui_sbxpanel.c the aircraft selected; ui_sbxmenu.c every instruction for one (ui_sbxact.h)
@@ -26,7 +27,8 @@
 #include "sweatbox/sim.h"
 
 /* Text fields (sbw_edit): the keyboard stays where it is by these. */
-enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_ADD_ROUTE, EDIT_ADD_LEVEL, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD };
+enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_ADD_ROUTE, EDIT_ADD_LEVEL, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD,
+       EDIT_WIND = 150 /* three for each row of the wind */ };
 
 /* What an answer is waited for, beyond showing it. */
 enum { FOR_NOTHING = 0, FOR_BRIEFING, FOR_EDIT, FOR_USE };
@@ -83,7 +85,7 @@ enum { ADD_STAND = 0, ADD_FINAL, ADD_RADIAL, ADD_ROUTE };
 #define PRESS_S 0.3        /* what was shown for less than this was not read yet when a button is pressed */
 #define DOUBLE_S 0.5       /* a second press in this time, with the mouse at rest, belongs to the first */
 enum { SIDE_AIRCRAFT = 0, SIDE_ADD };
-enum { MENU_SHUT = 0, MENU_BACK, MENU_SESSION, MENU_SORT };
+enum { MENU_SHUT = 0, MENU_BACK, MENU_SESSION, MENU_SORT, MENU_WIND };
 enum { FOLD_AUTO = 0, FOLD_SHUT, FOLD_OPEN }; /* the parked in the list: AUTO: shut when there are many */
 #define DESK_NAV_W 158.0f   /* the names of the pages, at the left of them */
 #define STRIP_H 62.0f      /* the messages as three lines */
@@ -122,6 +124,24 @@ typedef struct {
     uint64_t seq, sel;       /* the last line of the conversation and the aircraft selected then */
     double since;
 } ctl_adding;
+/* The wind on the ground (ft 0) or at an altitude: direction, speed, gusts. */
+#define CTL_WIND_ROWS (V2_SBX_WINDS + 1u)
+#define CTL_WIND_CAP 5
+typedef struct {
+    uint32_t ft;
+    int hand;                /* somebody has set it, so it is not the real one */
+    char now[3][CTL_WIND_CAP];  /* what blows there */
+    char text[3][CTL_WIND_CAP]; /* what is in the fields, "" the real one; and what was, before somebody typed */
+    char was[3][CTL_WIND_CAP];
+    double sent;             /* when what is typed was sent, 0: it was not */
+} ctl_wind_row;
+typedef struct {
+    uint32_t session;
+    unsigned n;
+    ctl_wind_row row[CTL_WIND_ROWS];
+    int show;                /* this one is to be seen */
+    nk_uint x, y;
+} ctl_wind;
 enum { LOG_ALL = 0, LOG_THIS, LOG_REPORTS, LOG_ERRORS, LOG_FILTERS };
 enum { DESK_SHUT = 0, DESK_SESSIONS, DESK_AIRPORTS, DESK_SCENARIOS, DESK_SAVED, DESK_SETTINGS, DESK_COMMANDS, DESK_NAVDATA };
 
@@ -177,6 +197,7 @@ typedef struct {
     /* the menus */
     int menu, menu_on;       /* MENU_*; the item chosen with the keys */
     struct nk_rect menu_at;  /* what it hangs on */
+    ctl_wind wind;
     /* the command line */
     char line[V2_SBX_LINE_MAX + 1];
     char draft[V2_SBX_LINE_MAX + 1];
@@ -325,7 +346,7 @@ enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIE
  * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
 enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
        OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY, OFF_SENDING,
-       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_REASONS };
+       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_WIND, OFF_REASONS };
 #define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
 int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
 int ctl_off_net(const ctl *t); /* 0, or why the server takes none */
@@ -355,6 +376,12 @@ void ctl_drop_draw(ctl *t);                    /* above everything else, with th
 void ctl_card(struct nk_command_buffer *cv, struct nk_rect r); /* what hangs over other parts: its ground */
 void ctl_arrow(struct nk_command_buffer *cv, float x, float y, int dir, struct nk_color c); /* about its middle: 0 down, 1 up, 2 right */
 int ctl_key_taken(struct nk_context *ctx, enum nk_keys k); /* pressed: then nobody else gets it */
+
+/* ---- ui_sbxwind.c ---- */
+void ctl_wind_open(ctl *t);                    /* its button was pressed */
+void ctl_wind_esc(ctl *t);                     /* Esc: it goes, and what was typed and not sent with it */
+int ctl_wind_keys(ctl *t);                     /* Tab and the arrows go from field to field. 0: something is typed, and not here */
+void ctl_wind_draw(ctl *t);
 
 /* ---- ui_sbxmap.c ---- */
 void ctl_poses(ctl *t);

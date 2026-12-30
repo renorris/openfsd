@@ -255,8 +255,11 @@ static void records(const sbx_sim *s, uint32_t id, v2_sbx_aircraft *o, v2_sbx_fm
     o->alt_ft = (int32_t)lround(a->alt_ft);
     o->vs_fpm = (int32_t)lround(a->vs_fpm);
     o->gs_kt = (uint32_t)lround(a->gs_kt);
+    o->ias_kt = a->on_ground ? 0 : (uint32_t)lround(a->ias_kt);
     o->hdg = (uint32_t)lround(sbx_norm360(a->hdg - NAV_WORLD_VAR)) % 360u; /* magnetic */
     o->motion = 1;
+    o->vn = (int32_t)lround(a->gs_kt * 51.4444 * cos(a->track * 0.017453292519943));
+    o->ve = (int32_t)lround(a->gs_kt * 51.4444 * sin(a->track * 0.017453292519943));
     o->hdg16 = (uint32_t)lround(sbx_norm360(a->hdg) * 65536.0 / 360.0) & 0xffffu;
     o->alt_cm = (int32_t)lround(a->alt_ft * 30.48);
     o->on_ground = a->on_ground != 0;
@@ -334,39 +337,44 @@ static void test_try(void)
     memset(&a, 0, sizeof a);
     T_EQ_INT(sbt_try(t, &a, NULL, "dct lumix", &tried, why, sizeof why), -1); /* nothing to try it with */
     sbt_world(t, &apt, n);
-    for (i = 0; i < sizeof C / sizeof C[0]; i++) {
+    for (i = 0; i < 2u * (sizeof C / sizeof C[0]); i++) { /* in calm air, and in a wind that the window works out from the records */
+        const size_t j = i % (sizeof C / sizeof C[0]);
         sbx_sim *s = fly_world();
-        ac *c = fly_ac(s, "A320", fly_pt(s, "LUMIX").pos, 11000, 100, 280);
-        uint32_t id = c->pub.id;
+        ac *c;
+        uint32_t id;
         const sbx_fms_leg *x[SBX_FMS_LEGS], *y[SBX_FMS_LEGS];
         size_t nx, ny, m;
         double d;
         int is;
-        for (k = 0; k < 6 && C[i].before[k] != NULL; k++)
-            OK(id, C[i].before[k]);
-        play_run(s, C[i].secs);
+        if (i != j)
+            OK(0, "wind 200/60");
+        c = fly_ac(s, "A320", fly_pt(s, "LUMIX").pos, 11000, 100, 280);
+        id = c->pub.id;
+        for (k = 0; k < 6 && C[j].before[k] != NULL; k++)
+            OK(id, C[j].before[k]);
+        play_run(s, C[j].secs);
         records(s, id, &a, &f, &now);
-        is = sbt_try(t, &a, a.fms != 0 ? &f : NULL, C[i].line, &tried, why, sizeof why);
+        is = sbt_try(t, &a, a.fms != 0 ? &f : NULL, C[j].line, &tried, why, sizeof why);
         T_EQ_INT(is, 1);
         if (is != 1)
-            t_fail(__FILE__, __LINE__, "\"%s\" cannot be tried: %s", C[i].line, why);
-        OK(id, C[i].line);
+            t_fail(__FILE__, __LINE__, "\"%s\" cannot be tried: %s", C[j].line, why);
+        OK(id, C[j].line);
         T_ASSERT(sbx_sim_fms(s, id, &real));
         nx = to_come(&real, x, SBX_FMS_LEGS);
         ny = to_come(&tried, y, SBX_FMS_LEGS);
         t_checks++;
         if (nx != ny)
-            t_fail(__FILE__, __LINE__, "\"%s\": %u legs, tried %u", C[i].line, (unsigned)nx, (unsigned)ny);
+            t_fail(__FILE__, __LINE__, "\"%s\": %u legs, tried %u", C[j].line, (unsigned)nx, (unsigned)ny);
         for (m = 0; m < nx && m < ny; m++) {
             t_checks++;
             if (strcmp(x[m]->name, y[m]->name) != 0 || x[m]->sec != y[m]->sec)
-                t_fail(__FILE__, __LINE__, "\"%s\", leg %u: %s (%d), tried %s (%d)", C[i].line, (unsigned)m, x[m]->name, x[m]->sec, y[m]->name,
+                t_fail(__FILE__, __LINE__, "\"%s\", leg %u: %s (%d), tried %s (%d)", C[j].line, (unsigned)m, x[m]->name, x[m]->sec, y[m]->name,
                        y[m]->sec);
         }
         d = apart(&real, &tried, 60.0);
         t_checks++;
         if (d > 0.5) /* a line of 20 miles across is then a pixel or two */
-            t_fail(__FILE__, __LINE__, "\"%s\": the line is %.2f NM beside what was shown", C[i].line, d);
+            t_fail(__FILE__, __LINE__, "\"%s\"%s: the line is %.2f NM beside what was shown", C[j].line, i != j ? " in the wind" : "", d);
         sbx_sim_free(s);
     }
     { /* what cannot be done says why, and nothing changes the real one */

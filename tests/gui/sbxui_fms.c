@@ -949,7 +949,7 @@ static void clicks(void)
     bn_move(a.x, a.y);
     bn_press(0, 1);
     bn_frames(2);
-    bn_move((a.x + b.x) / 2.0f, (a.y + b.y) / 2.0f + 30.0f);
+    bn_move(a.x + 70.0f, a.y - 60.0f); /* where there is nothing */
     bn_frames(2);
     CHECK(n->drag && bn_says(T(gui_sweatbox_navigation_drag)));
     bn_move(b.x + 2.0f, b.y);

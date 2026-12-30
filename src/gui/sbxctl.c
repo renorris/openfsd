@@ -14,6 +14,7 @@
 #include "sweatbox/navdata.h"
 #include "sweatbox/sim.h"
 #include "sweatbox/types.h"
+#include "sweatbox/wind.h"
 #include "text/gui.h"
 
 static char low(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
@@ -358,10 +359,26 @@ static double aims_at(const sbx_surface *rw, int far_end, const sbx_type *t)
 }
 
 /* On final: so many feet along the runway it chooses its way off, a second after it has touched down, and with *v feet a second. */
-static double lands_at(const sbx_surface *rw, int far_end, const sbx_type *t, double *v)
+/* How fast it is over the ground, in knots, with that airspeed just above this runway: more where the air is thin, less into the wind,
+ * which is the airport's as the session's record has it, "270/15G25", magnetic. */
+static double over_runway(const sbx_apt *apt, const char *wind, const sbx_surface *rw, int far_end, double ias)
 {
-    *v = 0.93 * t->final_kt * KT_FT;
-    return aims_at(rw, far_end, t) + (t->weight == 'S' || t->engine == 'P' ? 2.7 : t->weight == 'H' ? 4.1 : 3.7) * t->final_kt * KT_FT;
+    double kt = sbx_tas_kt(ias, apt->field_ft, sbx_isa_c(apt->field_ft)), most = 0.3 * kt, dir = 0.0, blows = 0.0;
+    const char *p = wind != NULL ? wind : "";
+    if (p[0] == '\0')
+        return kt;
+    for (; *p >= '0' && *p <= '9'; p++)
+        dir = dir * 10.0 + (*p - '0');
+    for (p += *p == '/'; *p >= '0' && *p <= '9'; p++)
+        blows = blows * 10.0 + (*p - '0');
+    dir -= apt->magvar + sbx_bearing(rw->pt[far_end ? rw->npt - 1u : 0], rw->pt[far_end ? 0 : rw->npt - 1u]);
+    return fmax(kt - blows * cos(dir * 0.017453292519943) + 1.0, most); /* the record is rounded: rather too fast than too slow */
+}
+
+static double lands_at(const sbx_surface *rw, int far_end, const sbx_type *t, double final_kt, double *v)
+{
+    *v = 0.93 * final_kt * KT_FT;
+    return aims_at(rw, far_end, t) + (t->weight == 'S' || t->engine == 'P' ? 2.7 : t->weight == 'H' ? 4.1 : 3.7) * final_kt * KT_FT;
 }
 
 /* A runway in the direction in which it lands: a place is so many feet along it (returned), and w to the right of it. */
@@ -620,18 +637,19 @@ static strip strip_of(const sbx_surface *rw, int far_end)
 static sbx_pt along(const strip *r, double u) { return between_pt(r->from, r->to, fmax(0.0, fmin(u, r->len - 200.0)) / r->len); }
 
 /* It lands on this runway, or rolls along it. line: the command as it is so far. */
-static void on_runway(const sbx_apt *apt, const sbx_surface *rw, const v2_sbx_aircraft *a, const char *line, sbr_who *w)
+static void on_runway(const sbx_apt *apt, const char *wind, const sbx_surface *rw, const v2_sbx_aircraft *a, const char *line, sbr_who *w)
 {
     int far_end = text_cmp(rw->name2, a->runway) == 0 && text_cmp(rw->name, a->runway) != 0, side = a->exit_side;
     const sbx_type *t = sbx_type_like(w->ac.type, 'J', 'L');
     const leaves *told, *alone;
     leaves e[LEAVES_MAX];
+    const double final_kt = over_runway(apt, wind, rw, far_end, t->final_kt);
     double v = w->ac.gs_kt * KT_FT, u, beside_ft;
     size_t n;
     strip r = strip_of(rw, far_end);
     if (r.len < 1.0)
         return;
-    u = a->on_ground ? strip_at(&r, w->ac.from, &beside_ft) : lands_at(rw, far_end, t, &v);
+    u = a->on_ground ? strip_at(&r, w->ac.from, &beside_ft) : lands_at(rw, far_end, t, final_kt, &v);
     w->ac.from = along(&r, u);
     w->ac.hdg_true = r.course;
     w->ac.gs_kt = v / KT_FT;
@@ -641,7 +659,7 @@ static void on_runway(const sbx_apt *apt, const sbx_surface *rw, const v2_sbx_ai
     if (!a->on_ground || a->exit_side != 0)
         w->latest = w->ac;
     if (!a->on_ground) {
-        w->latest.gs_kt = 0.94 * t->final_kt;
+        w->latest.gs_kt = 0.94 * final_kt;
         w->latest.from = along(&r, aims_at(rw, far_end, t) + LANDS_S * w->latest.gs_kt * KT_FT);
     }
     if (side == 0 && rw->turnoff != SBX_TURNOFF_NONE)
@@ -666,7 +684,7 @@ static void on_runway(const sbx_apt *apt, const sbx_surface *rw, const v2_sbx_ai
 }
 
 /* As ground_exit of sweatbox/ground.c: what is accepted there is made. */
-size_t sct_exits(const sbx_apt *apt, const v2_sbx_aircraft *a, sct_exit *out, size_t cap)
+size_t sct_exits(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft *a, sct_exit *out, size_t cap)
 {
     const sbx_type *t = sbx_type_like(a->type, 'J', 'L');
     const int i = sbx_apt_find(apt, SBX_RUNWAY, a->runway, NULL);
@@ -688,8 +706,8 @@ size_t sct_exits(const sbx_apt *apt, const v2_sbx_aircraft *a, sct_exit *out, si
         v = a->gs_kt * KT_FT;
         u = strip_at(&r, p, &off_ft);
     } else {
-        v = 0.95 * t->final_kt * KT_FT;
-        u = aims_at(&apt->s[i], far_end, t) + 3.8 * t->final_kt * KT_FT;
+        v = over_runway(apt, wind, &apt->s[i], far_end, 0.95 * t->final_kt) * KT_FT;
+        u = aims_at(&apt->s[i], far_end, t) + 3.8 * over_runway(apt, wind, &apt->s[i], far_end, t->final_kt) * KT_FT;
     }
     u += 0.2 * v;
     n = find_leaves(apt, &apt->s[i], &r, e);
@@ -757,7 +775,7 @@ static int off_runway(const sbx_apt *apt, const sbx_surface *rw, const v2_sbx_ai
     return 1;
 }
 
-void sct_who_taxies(const sbx_apt *apt, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line, sbr_who *w)
+void sct_who_taxies(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line, sbr_who *w)
 {
     const sbx_surface *rw = NULL;
     int landed = a->st == SBX_ST_LANDING || a->st == SBX_ST_CLEARING;
@@ -806,7 +824,7 @@ void sct_who_taxies(const sbx_apt *apt, const v2_sbx_aircraft *a, const v2_sbx_r
     }
     if (a->st == SBX_ST_CLEARING)
         return;
-    on_runway(apt, rw, a, line, w);
+    on_runway(apt, wind, rw, a, line, w);
 }
 
 /* ---- a command line ------------------------------------------------------------------------ */

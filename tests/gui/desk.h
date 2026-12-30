@@ -44,6 +44,10 @@ void desk_fly(double speed);
 /* The same at this airport, with the aircraft of this scenario, paused: a session called name. */
 void desk_lesson(const sbx_apt *a, const sbx_air *air, const char *name, double speed);
 sbx_sim *desk_sim(void);
+extern int64_t desk_unix;      /* that is now, for its weather */
+/* That simulation gets real weather from now on: a forecast, 45 kt from the west and more above, and a report of its airport.
+ * lack: V2_SBX_WIND_*, why it gets none instead. */
+void desk_weather(int lack);
 v2c *desk_client(void);
 uint32_t desk_net_ms(void); /* the network's time, for what moves */
 void desk_step(sbw *w, int first); /* the bench calls it each frame */

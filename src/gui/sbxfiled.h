@@ -23,6 +23,9 @@ typedef struct {
 
 /* The route that it has filed, all of it. */
 void sbf_route(const v2_sbx_aircraft *a, char *out, size_t cap);
+
+/* What its speed is told in and a scenario has: its indicated airspeed. An older server says only how fast it is over the ground. */
+uint32_t sbf_airspeed(const v2_sbx_aircraft *a);
 /* Its plan as text: what is filed, or, when an operator has given it another route since, that one from where it is now on. f: the
  * plan that it flies by, NULL none. No route and no airports: route is "". */
 void sbf_of(const v2_sbx_aircraft *a, const v2_sbx_fms *f, sbf_plan *out);

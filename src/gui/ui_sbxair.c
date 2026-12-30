@@ -14,6 +14,7 @@
 #include "gui/input.h"
 #include "gui/sbxadd.h"
 #include "gui/sbxeds.h"
+#include "gui/sbxfiled.h"
 #include "gui/ui_sbxair.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
@@ -1598,7 +1599,7 @@ static void take_session(void *ud)
         d.pos.lat = (double)s->lat_e7 / 1e7;
         d.pos.lon = (double)s->lon_e7 / 1e7;
         d.alt_ft = s->alt_ft;
-        d.speed_kt = s->gs_kt;
+        d.speed_kt = sbf_airspeed(s);
         d.heading = s->hdg > 0 && s->hdg <= 360 ? (double)s->hdg : 360.0;
         d.at = SBX_AT_POSITION;
         d.resolved = 1;

@@ -703,6 +703,7 @@ void st_json_aircraft(buf *b, const v2_sbx_aircraft *a)
     num_of(b, "altitude_ft", a->alt_ft);
     num_of(b, "vertical_fpm", a->vs_fpm);
     num_of(b, "speed_kt", a->gs_kt);
+    num_of(b, "airspeed_kt", a->ias_kt);
     num_of(b, "heading", a->hdg);
     num_of(b, "track_true", a->track);
     yes(b, "on_ground", a->on_ground);
@@ -747,6 +748,7 @@ static void session(buf *b, const v2_sbx_session *s, int still)
     str(b, "navdata", s->navdata);
     str(b, "cycle", s->nav_cycle);
     yes(b, "navdata_private", s->nav_private);
+    str(b, "wind", s->wind);
     if (!still)
         num_of(b, "elapsed_s", s->elapsed_s);
 }

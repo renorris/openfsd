@@ -1676,8 +1676,11 @@ static void rings_are_right(const sbx_apt *a, const char *cs)
 {
     sct_exit e[64];
     const v2_sbx_aircraft *it = desk_find(cs);
-    const size_t n = sct_exits(a, it, e, 64);
+    char wind[24];
+    size_t n;
     size_t i, k;
+    sbx_sim_wind_text(desk_sim(), wind, sizeof wind);
+    n = sct_exits(a, wind, it, e, 64);
     for (i = 0; i < a->ns; i++) {
         char z[60];
         int ring = 0, takes;
@@ -1697,6 +1700,7 @@ static void rings_are_right(const sbx_apt *a, const char *cs)
 
 static void test_exits(void)
 {
+    static const char *const WIND[] = {"", "wind 270/20g28", "wind 160/12"};
     static const char *const TYPE[] = {"l j a320", "h j b77w", "s p c172", "l t at76", "l j b738", "h j a388", "s j c56x", "l t dh8d"};
     char z[60];
     sct_exit e[64];
@@ -1705,11 +1709,13 @@ static void test_exits(void)
     size_t i, k, n;
     double x, y;
     int had, w, end;
-    for (w = 1; w >= 0; w--) {
-        const sbx_apt *apt = w == 0 ? &eidw : &xxdb;
-        if (w == 0)
+    for (w = 3; w >= 0; w--) { /* in calm air, and at the airport in the wind too */
+        const sbx_apt *apt = w == 3 ? &xxdb : &eidw;
+        if (w < 3)
             bn_close();
         at_airport(apt, 1360, 860);
+        if (w == 1 || w == 2)
+            sim(NULL, WIND[w]);
         for (k = 0; k < apt->ns; k++)
             for (end = 0; end < 2 && apt->s[k].kind == SBX_RUNWAY; end++)
                 for (i = 0; i < sizeof TYPE / sizeof TYPE[0]; i++) {
@@ -1746,10 +1752,10 @@ static void test_exits(void)
     {
         const clock_t from = clock();
         for (i = 0; i < 1000; i++)
-            (void)sct_exits(&eidw, desk_find(a->callsign), e, 64);
+            (void)sct_exits(&eidw, NULL, desk_find(a->callsign), e, 64);
         printf("the exits: %.3f ms\n", (double)(clock() - from) / CLOCKS_PER_SEC); /* of every frame while one is chosen */
     }
-    n = sct_exits(&eidw, desk_find(a->callsign), e, 64);
+    n = sct_exits(&eidw, NULL, desk_find(a->callsign), e, 64);
     CHECK(n > 2u);
     for (i = 0; i < n; i++) { /* a click on a ring is that one */
         sbv_screen(sbc_view(tab()->c), sbc_xy(tab()->c, e[i].at), &x, &y);

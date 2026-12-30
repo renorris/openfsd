@@ -93,6 +93,7 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_off_plan_long),
     TR(gui_sweatbox_off_plan_same),
     TR(gui_sweatbox_off_add_wrong),
+    TR(gui_sweatbox_off_wind),
 };
 
 int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }
@@ -1203,8 +1204,11 @@ static void shortcuts(ctl *t)
     int cmd = t->f->mods & GK_MOD_CMD;
     switch (t->f->chord) {
     case GK_ESC:
-        if (t->menu)
+        if (t->menu) {
+            if (t->menu == MENU_WIND)
+                ctl_wind_esc(t);
             t->menu = MENU_SHUT;
+        }
         else if (ctl_desk_esc(t) || ctl_filed_esc(t) || ctl_act_esc(t) || ctl_nav_esc(t)) {
         } else if (offers_open(t))
             t->offer_shut = 1;

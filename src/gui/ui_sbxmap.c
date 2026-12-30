@@ -317,7 +317,7 @@ static void goes_to(const char *line, char *out, size_t cap)
 
 static void who_taxies(const ctl *t, const v2_sbx_aircraft *a, int push, sbr_who *w)
 {
-    sct_who_taxies(t->apt, a, sbxc_route(sbw_box(t->w), a->session), push, ctl_way_line(t), w);
+    sct_who_taxies(t->apt, t->s != NULL ? t->s->wind : NULL, a, sbxc_route(sbw_box(t->w), a->session), push, ctl_way_line(t), w);
 }
 
 /* The way that it was told and that is known here, or else where it was told to leave the runway: a number for each, 0: none. */
@@ -1229,7 +1229,7 @@ static void exit_mode(ctl *t)
     sbc_hit h;
     if (t->apt == NULL)
         return;
-    n = sct_exits(t->apt, ctl_sel(t), e, EXITS_SEEN);
+    n = sct_exits(t->apt, t->s != NULL ? t->s->wind : NULL, ctl_sel(t), e, EXITS_SEEN);
     for (i = 0; i < n; i++) {
         const sbv_xy at = sbc_xy(t->c, e[i].at);
         const double d = off_mouse(t, &m, e[i].at);

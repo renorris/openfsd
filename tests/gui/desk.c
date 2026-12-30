@@ -17,6 +17,7 @@
 #include "sweatbox/native.h"
 #include "sweatbox/navdata.h"
 #include "sweatbox/sim.h"
+#include "sweatbox/wind.h"
 
 v2_sbx_server desk_server;
 v2_sbx_session desk_session[8];
@@ -394,6 +395,7 @@ void desk_fly(double speed)
     memset(&c, 0, sizeof c);
     c.seed = 7;
     c.say = sim_says;
+    c.real_wind = 1;
     sbx_sim_free(sim);
     sim = sbx_sim_new(&c);
     CHECK(sim != NULL && sbx_sim_set_airport(sim, desk_apt(1), err, sizeof err) == 0);
@@ -432,6 +434,60 @@ sbx_sim *desk_sim(void) { return sim; }
 
 static int whole(double v) { return (int)floor(v + 0.5); }
 
+int64_t desk_unix = 1767268800; /* 2026-01-01 12:00 */
+
+void desk_weather(int lack)
+{
+    static const unsigned have[SBX_WG_WHAT] = {(1u << SBX_WG_LEVELS) - 1u, (1u << SBX_WG_LEVELS) - 1u, 0};
+    sbx_wind_need n;
+    unsigned l, i, j, k;
+    sbx_sim_wind_source(sim, lack != V2_SBX_WIND_NO_SOURCE);
+    sbx_sim_wind_real(sim);
+    if (lack == V2_SBX_WIND_LOST)
+        sbx_sim_wind_missing(sim);
+    if (lack != 0)
+        return;
+    CHECK(sbx_sim_wind_need(sim, desk_unix, &n) == 1);
+    for (k = 0; k < 2; k++) {
+        sbx_windgrid *g = sbx_windgrid_new(n.at[k]);
+        CHECK(g != NULL);
+        for (l = 0; l < SBX_WG_LEVELS; l++)
+            for (i = 0; i < SBX_WG_LATS; i++)
+                for (j = 0; j < SBX_WG_LONS; j++) {
+                    sbx_windgrid_set(g, l, SBX_WG_U, i, j, 8.0 + 5.0 * l);
+                    sbx_windgrid_set(g, l, SBX_WG_V, i, j, -4.0);
+                }
+        CHECK(sbx_windgrid_finish(g, have) == 0);
+        sbx_windgrid_set_made(g, desk_unix - 7 * 3600);
+        sbx_sim_wind_grid(sim, g);
+        sbx_windgrid_drop(g);
+    }
+    sbx_sim_wind_report(sim, sbx_sim_airport(sim)->icao, slice_cstr("011140Z 28012G24KT 9999 BKN030 09/06 Q1008"), desk_unix);
+}
+
+static int32_t desk_since(int64_t at) { return at == 0 ? -1 : (int32_t)((desk_unix - at) / 60); }
+
+/* As src/v2srv/sweatbox_view.c does. */
+static void from_wind(v2_sbx_session *s)
+{
+    sbx_wind_view v;
+    size_t i;
+    sbx_sim_wind_text(sim, s->wind, sizeof s->wind);
+    sbx_sim_wind_view(sim, &v);
+    s->wind_base = v.real ? V2_SBX_WIND_REAL : V2_SBX_WIND_NONE;
+    s->wind_from = v.ground == SBX_BLOW_HAND ? V2_SBX_WIND_BY_HAND : v.ground == SBX_BLOW_REPORT ? V2_SBX_WIND_REPORT : v.ground ? V2_SBX_WIND_ESTIMATE : 0;
+    s->wind_lack = (uint8_t)v.lack;
+    s->forecast_min = desk_since(v.made);
+    s->report_min = desk_since(v.report);
+    s->nwind = (uint32_t)v.nrow;
+    for (i = 0; i < v.nrow; i++) {
+        s->aloft[i].ft = (uint32_t)v.row[i].ft;
+        s->aloft[i].dir = (uint32_t)v.row[i].dir;
+        s->aloft[i].kt = (uint32_t)v.row[i].kt;
+        s->aloft[i].hand = v.row[i].hand != 0;
+    }
+}
+
 static void from_sim(void)
 {
     v2_sbx_session *s = current();
@@ -443,6 +499,7 @@ static void from_sim(void)
     sbx_sim_get_state(sim, &st);
     s->paused = st.paused != 0;
     s->elapsed_s = st.elapsed_ms / 1000u;
+    from_wind(s);
     s->arrivals = st.arrivals;
     s->departures = st.departures;
     s->spacing = st.spacing != 0;
@@ -481,6 +538,7 @@ static void from_sim(void)
         o->alt_ft = whole(a->alt_ft);
         o->vs_fpm = whole(a->vs_fpm);
         o->gs_kt = (uint32_t)whole(a->gs_kt);
+        o->ias_kt = a->on_ground ? 0 : (uint32_t)whole(a->ias_kt);
         o->hdg = (uint32_t)(whole(a->hdg + var + 360.0) % 360);
         o->track = (uint32_t)(whole(a->track + 360.0) % 360);
         o->on_ground = a->on_ground != 0;
@@ -1144,6 +1202,16 @@ void desk_scene(int n)
     s->next_s = 45;
     s->rewind_s = 900;
     s->freq_khz = 199997;
+    gw_copy(s->wind, sizeof s->wind, "270/12");
+    s->wind_base = V2_SBX_WIND_REAL;
+    s->wind_from = V2_SBX_WIND_REPORT;
+    s->forecast_min = 410;
+    s->report_min = 25;
+    for (s->nwind = 0; s->nwind < SBX_WIND_SHOWN; s->nwind++) {
+        s->aloft[s->nwind].ft = (uint32_t)sbx_wind_standard_ft[s->nwind];
+        s->aloft[s->nwind].dir = 270 + 10 * (s->nwind / 3);
+        s->aloft[s->nwind].kt = 18 + 9 * s->nwind;
+    }
     s = &desk_session[1];
     s->id = 2;
     gw_copy(s->name, sizeof s->name, "Ground practice");

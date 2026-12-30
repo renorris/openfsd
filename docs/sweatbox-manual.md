@@ -72,6 +72,9 @@ At the right of the map is the **briefing**: what the author of the scenario wro
 - **Right:** the aircraft you clicked: what it does, and buttons for what you can say to it now. The blue one is the likeliest.
 - **Bottom:** what the pilots report, and a line to type in. You can leave that line alone for now.
 
+**The wind** at the top, such as *280/12G24*, is the real one at the airport now. For this first lesson, click it, press **No wind**, and close it
+with Esc. Then it is never too strong for the runways that you use here.
+
 **Amber means "waiting for you"**: for a clearance to taxi, to cross a runway, to take off or to land. F2 goes to the next aircraft that waits.
 
 ### 4. Push it back
@@ -188,6 +191,7 @@ with Tab. Rest the pointer on a button, and it shows the command that it stands 
 | **giving way** | select an aircraft that taxies, press **Give way to...** and click the other one, on the map or in the list. Then press **Send**. It waits where their ways meet |
 | **a runway to cross** | `add i l j @618r` puts a jet on the west side. Select it: `taxi @311l`. It holds short of runway 16 until you say `cross 16` |
 | **leaving the runway** | select an arrival on final for 28R: `exit n6`. When it has landed: `taxi @311l`. It taxies on from N6 without stopping. When it is too fast for the taxiway you name, it says which ones it can take |
+| **a strong wind** | click the wind at the top. In the row **Ground**, type 280 and 30, and press Enter. The cross beside it brings back the real wind |
 | **a runway that is taken** | tell one to line up while another is on final, and see whether the student notices |
 | **an emergency** | select an aircraft: `sq 7700`, then `say 118.600 mayday, engine failure, request immediate return`. To bring it back: `return` |
 | **something that happens later** | `in 120 ga`: the selected aircraft goes around in two minutes, if it is on final then |
@@ -442,6 +446,7 @@ EIN123, taxi f1 e1 28l
 | arrivals fill all the stands | they stay when they have parked | `autodel on` deletes them, or **Session > Settings**, **Delete arrivals after they park** |
 | the connection is gone | the session goes on, on the server | wait: the window comes back by itself |
 | *There is no navigation data for this airport* | aircraft can only fly headings and traffic circuits here | [import it](#import-navigation-data) |
+| an aircraft on a heading does not fly where its nose points | the [wind](sweatbox.md#wind) carries it along | give it a heading more into the wind, or type `wind none` |
 | you made a mistake | | **Back 30 s** |
 
 ## Cheat sheet
@@ -493,6 +498,7 @@ too: `turn left heading 200, descend and maintain 4000`.
 | `departures 6`, `arrivals 28r 6 5` | many aircraft at once |
 | `add rte ROUTE`, `arrivals 4 8 rte ROUTE` | on their way along a route: one, or four that are 8 miles apart |
 | `taxispeed 15`, `taxispeed normal` | all aircraft taxi at 15 knots at most, at their usual speeds |
+| `wind`, `wind 270/15g25`, `wind none` | how the wind is, another one, none |
 | `sq 2345`, `id` | squawk, ident |
 | `say 118.600 TEXT` | the pilot says this on 118.600 |
 | `del`, `delall` | delete this aircraft, or all of them |

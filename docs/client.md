@@ -514,9 +514,17 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
 
 ### Control
 
-- **The row at the top** has the tabs, *Pause* or *Continue*, the session's time, name and airport, *Back 30 s*, *Add* and *Session*. The
+- **The row at the top** has the tabs, *Pause* or *Continue*, the session's time, name and airport, a button with the [wind](sweatbox.md#wind) there, such as `270/15G25`, *Back 30 s*, *Add* and *Session*. The
   arrow beside *Back 30 s* has other times, and forward. While the session is paused the time and the edge of the map are amber. The dot at
   the end is the network: rest the pointer on it for its name. In a narrow window the numbers go first, then the session's name.
+- **The wind** opens a small panel under its button, with a row for the ground and one for each of the usual altitudes from 3000 ft to FL390.
+  What is grey there is the real wind. Type over it, direction and speed, and for the ground gusts too, and press Enter or *Set*. That sets this row alone,
+  and all others stay real.
+  - Tab and the arrow keys go from field to field. A field that you leave empty keeps what stands there grey.
+  - A green edge marks what somebody has set. The cross at its end gives the real wind back. *Real wind* does that for all rows, and *No wind* makes it
+    calm everywhere.
+  - The last line says how old the forecast and the airport's weather report are, or why there is no real wind.
+  - All instructors in the session see the same, and each change is a [command](sweatbox-commands.md#simulation) that appears among the messages.
 - **The list** at the left has the aircraft in three groups: *Waiting for you*, *Moving* and *Parked*.
   - Who waits is on top, the longest first, with what for and since when. A button there gives the instruction that comes next, such as
     *Cleared for take-off 28L*, when nothing has to be added to it. The aircraft does not have to be selected for that.
@@ -559,7 +567,9 @@ The right side has, from the top:
 - **What it does**, in bold, and amber when it waits for you. Below that is what it was told, and your last instruction with its time. Click that to put
   it into the command line again. A click on the squawk code begins a new one.
 - **Heading, altitude and speed**, while it flies. The large number is what it is, the green one what you assigned. The small cross takes that back:
-  to its flight plan, to the altitudes of its procedure, or to normal speed.
+  to its flight plan, to the altitudes of its procedure, or to normal speed. The speed is the indicated airspeed. When it is another one over
+  the ground, by ten knots or more, that is beside it (**GS**), and so is the track (**TRK**) when the [wind](sweatbox.md#wind) takes the aircraft to
+  the side.
 - **What you can say now**: a few buttons for this moment, the likeliest one blue. Only what the aircraft can do is there. A button with dots needs one more
   thing, such as a click on the map.
 - **Go around**, always at the same place, while it is coming in to land.
@@ -894,8 +904,8 @@ program for each.
 | `sent` | a command as it went out, with its number in `id` |
 | `reply`, `done`, `error` | a line of its answer, its end, or why it was refused. `id` is the number of the command. In a script `source` and `line` say where that is |
 | `report`, `command`, `notice` | what a pilot reports, what another operator commands, what the server says |
-| `aircraft`, `gone` | an aircraft that is new or has changed, while `watch` is on, and one that has left. `waits` is true for one that waits for you, and `behind` is whom one stands behind, or is to land behind |
-| `session` | the session you are in. `"id":0` is none: you have not joined one |
+| `aircraft`, `gone` | an aircraft that is new or has changed, while `watch` is on, and one that has left. `speed_kt` is its speed over the ground, `airspeed_kt` the indicated one, in the air. `waits` is true for one that waits for you, and `behind` is whom one stands behind, or is to land behind |
+| `session` | the session you are in. `"id":0` is none: you have not joined one. `wind` is that on the ground, such as `270/15G25` |
 | `sessions`, `files` | what there is on the server |
 | `written` | a file from `get` is on the disk |
 | `lost` | the connection broke. It is tried again |

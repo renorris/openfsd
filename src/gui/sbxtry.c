@@ -4,12 +4,17 @@
 #include "gui/sbxtry.h"
 #include "gui/sbxfiled.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "gui/model.h"
 #include "sweatbox/air.h"
 #include "sweatbox/types.h"
+#include "sweatbox/wind.h"
+
+#define PI 3.14159265358979323846
+#define KT_CMS 51.4444 /* cm/s in a knot */
 
 struct sbt {
     sbx_sim *s;
@@ -108,6 +113,21 @@ static void told(const v2_sbx_fms *in, sbx_fms *out)
     out->nleg = i;
 }
 
+/* The wind that it is in, everywhere: what is between its way through the air and that over the ground. */
+static void in_its_wind(sbt *t, const v2_sbx_aircraft *a)
+{
+    double alt = a->alt_cm / 30.48, h = a->hdg16 * (2.0 * PI / 65536.0), tas, e, n, kt;
+    sbx_sim_wind_everywhere(t->s, 0.0, 0.0);
+    if (a->on_ground || !a->motion || a->ias_kt == 0)
+        return; /* or an older server, which has none */
+    tas = sbx_tas_kt((double)a->ias_kt, alt, sbx_isa_c(alt));
+    e = a->ve / KT_CMS - tas * sin(h);
+    n = a->vn / KT_CMS - tas * cos(h);
+    kt = sqrt(e * e + n * n);
+    if (kt >= 3.0) /* the speeds are rounded */
+        sbx_sim_wind_everywhere(t->s, sbx_norm360(atan2(-e, -n) * 180.0 / PI), kt);
+}
+
 int sbt_try(sbt *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, const char *line, sbx_fms *out, char *why, size_t cap)
 {
     sbx_acdef d;
@@ -138,7 +158,7 @@ int sbt_try(sbt *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, const char *l
     d.pos.lon = a->lon_e7 * 1e-7;
     d.resolved = 1;
     d.alt_ft = a->alt_ft;
-    d.speed_kt = a->on_ground ? 0.0 : (double)a->gs_kt;
+    d.speed_kt = a->on_ground ? 0.0 : (double)sbf_airspeed(a);
     d.heading = a->hdg == 0 ? 360.0 : (double)a->hdg;
     if (a->motion) { /* not rounded to a degree: that is miles beside the line at the far end of a long intercept */
         d.heading = sbx_norm360((double)a->hdg16 * (360.0 / 65536.0) + t->magvar);
@@ -155,6 +175,7 @@ int sbt_try(sbt *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, const char *l
     air.e = &e;
     air.n = 1;
     sbx_sim_delete_all(t->s);
+    in_its_wind(t, a);
     sbx_issues_init(&is);
     there = sbx_sim_add_scenario(t->s, &air, &is) > 0;
     sbx_issues_free(&is);
@@ -218,7 +239,7 @@ static void there_are(sbt *t, const v2_sbx_aircraft *ac, size_t n)
         d->pos.lon = ac[i].lon_e7 * 1e-7;
         d->resolved = 1;
         d->alt_ft = ac[i].alt_ft;
-        d->speed_kt = ac[i].on_ground ? 0.0 : (double)ac[i].gs_kt;
+        d->speed_kt = ac[i].on_ground ? 0.0 : (double)sbf_airspeed(&ac[i]);
         d->heading = ac[i].hdg == 0 ? 360.0 : (double)ac[i].hdg;
         if (ac[i].on_ground)
             d->unsaid |= SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED;

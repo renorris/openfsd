@@ -72,7 +72,7 @@ static sbr_who who(const sbx_sim *s, uint32_t id, const char *line)
     static v2_sbx_route r;
     sbr_who w;
     int has = records(s, id, &a, &r);
-    sct_who_taxies(sbx_sim_airport(s), &a, has ? &r : NULL, 0, line, &w);
+    sct_who_taxies(sbx_sim_airport(s), NULL, &a, has ? &r : NULL, 0, line, &w);
     return w;
 }
 
@@ -615,7 +615,7 @@ static sbr_who who_is_pushed(const sbx_sim *s, uint32_t id)
     static v2_sbx_route r;
     sbr_who w;
     (void)records(s, id, &a, &r);
-    sct_who_taxies(sbx_sim_airport(s), &a, NULL, 1, "push ", &w);
+    sct_who_taxies(sbx_sim_airport(s), NULL, &a, NULL, 1, "push ", &w);
     return w;
 }
 
@@ -731,12 +731,12 @@ static void test_push(void)
     T_ASSERT(pushed_beside(s, id, g, &from, one, &drawn, &w) >= 0.0);
     T_ASSERT(w.push && w.back + 1u < w.npt && sbx_dist_ft(w.pt[w.npt - 1u], drawn.pt[drawn.npt - 1u]) < 3.0);
     T_ASSERT(records(s, id, &rec, &told));
-    sct_who_taxies(&a, &rec, &told, 0, "taxi ", &then);
+    sct_who_taxies(&a, NULL, &rec, &told, 0, "taxi ", &then);
     T_ASSERT(!then.push && !then.ac.parked && sbx_dist_ft(then.ac.from, w.pt[w.npt - 1u]) < 1.0);
     T_ASSERT(fabs(sbx_angle(then.ac.hdg_true, drawn.nose)) < 5.0); /* it was pulled forward: the nose is in front */
     told.push = 0;
     told.back = told.npoint - 1u; /* an older server's: tail first to its end */
-    sct_who_taxies(&a, &rec, &told, 0, "taxi ", &then);
+    sct_who_taxies(&a, NULL, &rec, &told, 0, "taxi ", &then);
     T_ASSERT(fabs(sbx_angle(then.ac.hdg_true, drawn.nose)) > 150.0);
     sbx_route_free(&drawn);
     sbr_end(&r);

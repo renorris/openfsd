@@ -412,6 +412,19 @@ static void open_cell(ctl *t, int i, int select)
     sbw_focus(t->w, CELL[i].id, select);
 }
 
+/* The wind and the thin air above make the way over the ground another one than the nose and the airspeed say: that, small. */
+static void over_ground(const ctl *t, const v2_sbx_aircraft *a, int i, char *out, size_t cap)
+{
+    int trk = (int)floor(sbx_norm360(a->track + (t->apt != NULL ? t->apt->magvar : 0.0)) + 0.5);
+    out[0] = '\0';
+    if (a->on_ground || a->ias_kt == 0)
+        return;
+    if (i == 0 && t->apt != NULL && fabs(sbx_angle(a->hdg, trk)) > 2.5)
+        (void)text_snprintf(out, cap, T(gui_sweatbox_aircraft_track), trk == 0 ? 360 : trk);
+    if (i == 2 && (a->gs_kt >= a->ias_kt + 10u || a->ias_kt >= a->gs_kt + 10u))
+        (void)text_snprintf(out, cap, T(gui_sweatbox_aircraft_ground), (int)a->gs_kt);
+}
+
 /* One of them: what it is, large; under it in green what it was assigned, with a cross that takes it back. While it is changed there
  * is a field in place of the large number. */
 static void cell(ctl *t, const sca_seen *s, int i, struct nk_rect r, int shown)
@@ -422,7 +435,7 @@ static void cell(ctl *t, const sca_seen *s, int i, struct nk_rect r, int shown)
     const v2_sbx_aircraft *a = s->a;
     char *text = cell_text(t, i), z[24], back[24];
     int which = CELL[i].which, focused = sbw_focused(t->w) == CELL[i].id, open = focused || text[0] != '\0' || t->act->cell == which, off = ctl_off(t), by = 0,
-        is = i == 0 ? (int)(a->hdg == 0 ? 360 : a->hdg) : i == 1 ? a->alt_ft : (int)a->gs_kt, want = sca_assigned(s, which, back);
+        is = i == 0 ? (int)(a->hdg == 0 ? 360 : a->hdg) : i == 1 ? a->alt_ft : (int)sbf_airspeed(a), want = sca_assigned(s, which, back);
     struct nk_rect field = nk_rect(r.x, r.y + 18.0f, r.w, 26.0f);
     ctl_count(t, 1);
     if (want == 0 && i == 0)
@@ -470,6 +483,9 @@ static void cell(ctl *t, const sca_seen *s, int i, struct nk_rect r, int shown)
             nk_stroke_rect(cv, field, 4.0f, 1.0f, GW_WARN);
     } else {
         gw_text(cv, r.x + 8.0f, r.y + 20.0f, z, f->title, off ? GW_DIM : GW_TEXT);
+        over_ground(t, a, i, z, sizeof z);
+        if (gw_text_w(f->small, z) + gw_text_w(f->small, text_get(text_lang_now, CELL[i].name)) + 20.0f <= r.w)
+            ctl_text_right(t, r.x + r.w - 8.0f, r.y + 5.0f, z, f->small, GW_DIM);
         gw_at(ctx, nk_rect(r.x, r.y, r.w, CELL_H - 18.0f));
         if (off)
             ctl_grey(t, r, off);

@@ -23,6 +23,8 @@ static void copy(char *dst, size_t cap, const char *src)
     dst[i] = '\0';
 }
 
+uint32_t sbf_airspeed(const v2_sbx_aircraft *a) { return a->ias_kt != 0 ? a->ias_kt : a->gs_kt; }
+
 void sbf_route(const v2_sbx_aircraft *a, char *out, size_t cap)
 {
     copy(out, cap, a->route);
