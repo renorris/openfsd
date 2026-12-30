@@ -11,15 +11,9 @@
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "gui/lang.h"
+#include "gui/scope.h"
 #include "text/gui.h"
 #include "transport/driver.h"
-
-/* How often the observer's position goes to the client core's filter, and
- * the least time between two scope (ATC_CONFIG) changes. */
-#define OWN_EVERY_US 200000u
-#define SCOPE_EVERY_US 2000000u
-#define SCOPE_MIN_NM 5u
-#define SCOPE_MAX_NM 1500u
 
 struct gs {
     gs_config cfg;
@@ -33,11 +27,7 @@ struct gs {
     int have_password;
     int device_refused_nopw; /* stop: the key was refused and there is no password */
     char label[V2_LABEL_MAX + 1];
-    /* the observer */
-    uint64_t own_at;
-    int scope_sent;
-    uint32_t scope_nm;
-    uint64_t scope_at;
+    gscope scope; /* what the map asks the server for */
 };
 
 void gs_config_defaults(gs_config *c)
@@ -77,8 +67,7 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
     switch (ev->type) {
     case V2C_EV_ONLINE:
         server_said(s);
-        s->scope_sent = 0; /* a new session (or resumed): send the scope again */
-        s->own_at = 0;
+        gscope_reset(&s->scope);
         break;
     case V2C_EV_DEVICE_REFUSED:
         /* The server no longer knows the key: the password on the next
@@ -294,35 +283,6 @@ static void pose_one(void *vctx, v2c_aircraft *a)
         gm_set_pose(x->s->m, a->session, &p, a->m.flags, &a->m.disc, a->last_ms);
 }
 
-static void observer_frame(gs *s, const gm_view *v, uint64_t now)
-{
-    double r = gm_view_radius_nm(v) * 1.1;
-    uint32_t nm = r < (double)SCOPE_MIN_NM ? SCOPE_MIN_NM : r > (double)SCOPE_MAX_NM ? SCOPE_MAX_NM : (uint32_t)r + 1u;
-    if (s->own_at == 0 || now - s->own_at >= OWN_EVERY_US) {
-        /* Where the observer looks from: the map's centre, standing still. */
-        v2_motion own;
-        memset(&own, 0, sizeof own);
-        own.kind = V2_MODEL_STATIC;
-        own.lat = gm_lat_bin(v->lat0);
-        own.lon = gm_lon_bin(v->lon0);
-        own.flags = V2_MF_ON_GROUND;
-        (void)v2c_set_own(s->c, &own, now);
-        s->own_at = now;
-    }
-    if (!s->scope_sent ||
-        ((nm > s->scope_nm + s->scope_nm / 6u || nm + nm / 6u < s->scope_nm) && now - s->scope_at >= SCOPE_EVERY_US)) {
-        v2_msg m;
-        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
-        m.u.atc_config.facility = 0; /* OBS */
-        m.u.atc_config.range_nm = nm;
-        if (v2c_send(s->c, &m) == 0) {
-            s->scope_sent = 1;
-            s->scope_nm = nm;
-            s->scope_at = now;
-        }
-    }
-}
-
 void gs_frame(gs *s, const gm_view *v)
 {
     uint64_t now = tp_driver_now();
@@ -353,7 +313,7 @@ void gs_frame(gs *s, const gm_view *v)
         st->p2p_mode = v2c_p2p_mode(s->c);
     }
     if (v != NULL && v2c_online(s->c) && s->cfg.role != V2_ROLE_PILOT)
-        observer_frame(s, v, now);
+        gscope_frame(&s->scope, s->c, v, now);
 }
 
 int gs_send_text(gs *s, int channel, const char *text)

@@ -344,6 +344,8 @@ int v2c_text_to(v2c *c, uint64_t session, const char *text);
  * Returns 1 if a STATE was queued, 0 if the filter held it, -1 offline or
  * without a network time yet (v2c_time_valid). */
 int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now);
+/* The newest own state that the server has acknowledged. 0, or -1: none. */
+int v2c_own_arrived(const v2c *c, v2_motion *out);
 /* The own aircraft's pressure altitude minus the altitude given to
  * v2c_set_own, in feet. The client's own value, not one computed from the
  * altitude on the way. 0 (or an impossible value, beyond V2_PDELTA_MAX_FT):
