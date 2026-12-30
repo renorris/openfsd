@@ -764,6 +764,16 @@ static int in_table(const struct nk_rect *row, int n)
 
 struct nk_rect bn_window(void) { return nk_rect(0, 0, W, H); }
 
+/* Does a text field, as a card its corners are rounder than a button's, end at x1, as high as this row? */
+static int field_to(float x1, float y, float h)
+{
+    int i;
+    for (i = 0; i < nbox; i++)
+        if (box[i].card && !box[i].hidden && fabsf(box[i].r.x + box[i].r.w - x1) < 1.5f && fabsf(box[i].r.y - y) < 1.5f && fabsf(box[i].r.h - h) < 1.5f)
+            return 1;
+    return 0;
+}
+
 int bn_ragged(struct nk_rect part, float edge)
 {
     static unsigned char done[sizeof box / sizeof box[0]];
@@ -813,7 +823,7 @@ int bn_ragged(struct nk_rect part, float edge)
             n--;
         }
         for (k = 0, at = left; k < n; at = row[k].x + row[k].w + gap, k++)
-            if (row[k].x < at - 1.5f || (row[k].x > at + 1.5f && !text_in(at - gap, row[k].x, a.y, a.y + a.h)))
+            if (row[k].x < at - 1.5f || (row[k].x > at + 1.5f && !text_in(at - gap, row[k].x, a.y, a.y + a.h) && !field_to(row[k].x - gap, a.y, a.h)))
                 what = row[k].x < at ? "too close" : "a hole";
         if (what == NULL && n > 0 && row[0].x > left + 1.5f) { /* behind a label */
             if (row[0].w > row[0].h + 2.0f) {

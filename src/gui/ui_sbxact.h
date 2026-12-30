@@ -10,6 +10,7 @@
 #define OPENFSD_GUI_UI_SBXACT_H
 
 #include "gui/sbxact.h"
+#include "gui/sbxclear.h"
 #include "gui/sbxfiled.h"
 #include "gui/ui_sbxctl.h"
 
@@ -41,6 +42,18 @@ typedef struct {
 } ctl_filing;
 #define DRAFTS 8
 
+/* An IFR clearance that is being filled in (ui_sbxclear.c). */
+typedef struct {
+    uint64_t ac;             /* 0: none */
+    scl_form was, now;       /* as it would be by itself, and as it is */
+    int open, more, list;    /* it is shown; with the restrictions to cancel; and the list of SIDs hangs over it */
+    int tried;               /* it was to be given, and something is wrong with it */
+    char line[SBX_LINE_MAX + 1]; /* the command that was sent, */
+    char clr[SBX_CLR_MAX + 1u];  /* what the aircraft was cleared for then, */
+    double sent;             /* and when; 0: it was not */
+    double used;
+} ctl_clearing;
+
 typedef struct ctl_act {
     ctl_told told[TOLD_MAX];
     uint32_t told_of, told_s; /* of this session, up to this time */
@@ -55,6 +68,11 @@ typedef struct ctl_act {
     uint64_t form_ac;
     int folded;              /* the flight plan is closed */
     ctl_filing draft[DRAFTS];
+    ctl_clearing clearing[DRAFTS];
+    struct nk_rect clear_over; /* where the list of SIDs hangs */
+    nk_uint clear_x, clear_y;
+    unsigned clear_seed;     /* another free squawk code each time */
+    int clears;              /* clearances are given here: the list says who has none */
     int choosing;            /* in a low window: a list of procedures, or the flight plan being changed, has the panel nearly for itself */
     int cell;                /* SCA_*: the number that is being changed */
     int cell_new;            /* so many frames until its field has the keyboard */
@@ -118,6 +136,14 @@ int ctl_filed_open(const ctl *t, uint64_t ac); /* it is being changed */
 void ctl_filed_begin(ctl *t, uint64_t ac);     /* select it, and into the field */
 int ctl_filed_esc(ctl *t);                     /* Esc: 1, what was begun is dropped */
 int ctl_filed_refused(ctl *t, uint64_t ac, const char *line); /* 1: that came from here, and is in the field again */
+/* ui_sbxclear.c: the IFR clearance. While the form is closed a button or a line; and the form, in `room` at most: the height they take. */
+float ctl_clear_row(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w);
+float ctl_clear_form(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w, float room);
+int ctl_clear_open(const ctl *t, uint64_t ac);
+void ctl_clear_begin(ctl *t, uint64_t ac);     /* select it, and into the form */
+int ctl_clear_esc(ctl *t);                     /* Esc: 1, the form is closed, what is in it is kept */
+void ctl_clear_shut(ctl *t);                   /* its place is needed: what is in it is kept */
+int ctl_clear_refused(ctl *t, uint64_t ac, const char *line); /* 1: that came from here, and the form is open again */
 /* The numbers of the panel as they are typed; and these were said: their fields are empty again. */
 void ctl_numbers(const ctl *t, sca_numbers *n);
 void ctl_numbers_said(ctl *t, int which);

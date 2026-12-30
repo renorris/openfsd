@@ -7745,6 +7745,7 @@ ctrl_d = "Ctrl+D"
 ctrl_e = "Ctrl+E"
 ctrl_f = "Ctrl+F"
 ctrl_g = "Ctrl+G"
+ctrl_l = "Ctrl+L"
 ctrl_n = "Ctrl+N"
 ctrl_s = "Ctrl+S"
 ctrl_t = "Ctrl+T"
@@ -7789,6 +7790,7 @@ waits = "Select the next aircraft that waits for you"
 pause = "Pause or continue"
 taxi = "Taxi: click or draw the route; right-click: hold short"
 plan = "Change the flight plan as text; Enter files it"
+clearance = "The form for the IFR clearance; Enter gives it"
 back = "Taxi: take back the last point"
 point = "Taxi: exactly to this point, not to the taxiway there"
 add = "Add aircraft"
@@ -7868,6 +7870,9 @@ plan_same = "Change something in the flight plan first."
 add_wrong = "This cannot be added yet. The red text says why."
 # The wind: a field with a yellow edge has a number that cannot be.
 wind = "The field with the yellow edge is wrong. A direction is 0 to 360, and gusts are faster than the wind."
+# The form for an IFR clearance: one of its fields is wrong; or it says nothing that the aircraft does not know already.
+clearance = "The field with the red edge is wrong or missing."
+cleared = "Nothing here is new to the aircraft. Change something first."
 
 # The tab Control: the bar at the top and the command line at the bottom.
 [gui.sweatbox.control]
@@ -8925,6 +8930,80 @@ level = "Level"
 type = "Type"
 file = "File plan"
 cancel = "Cancel"
+
+# The form for the IFR clearance of the aircraft selected, in the panel at the right: what the controller cleared it for. The instructor
+# types it while they listen. The words are those that pilots and controllers use everywhere.
+[gui.sweatbox.clearance]
+
+# The button that opens it, and the first button of the form, which gives the clearance to the aircraft, or a changed one; about 18
+# letters. The second one closes it.
+open = "IFR clearance"
+give = "Give clearance"
+amend = "Amend"
+close = "Close"
+
+# One small line while the form is closed. {clearance}: "LUMI1A, via SID to 10000 ft, 4321". A click opens the form.
+cleared = "Cleared: {clearance}"
+# {entered}: what the controller has entered about this aircraft in the program that they control with, and it is something else:
+# "squawk 4322, 6000 ft". A click puts it into the form.
+differs = "Controller has {entered}"
+# In the list of aircraft, small behind the status of one that has none, while others have one.
+none = "no clearance"
+
+# Labels of short fields, about 12 letters each.
+to = "Cleared to"
+until = "Further at"
+runway = "Runway"
+altitude = "Altitude"
+squawk = "Squawk"
+expect = "Expect"
+minutes = "After, min"
+frequency = "Frequency"
+no_altitudes = "No altitudes at"
+no_speeds = "No speeds at"
+
+# How it departs, three choices side by side: by the SID; on radar vectors or a heading; direct to a fix. About 10 letters each.
+by_sid = "SID"
+by_vectors = "Vectors"
+by_direct = "Direct"
+# In the field below them while it is empty. The first two: there is none, and the aircraft has a heading of the runway.
+sid_none = "SID, heading or fix"
+vectors_none = "Heading, or RWY"
+direct_none = "Fix, or own navigation"
+# In the empty field for the route.
+route_none = "Route: as filed"
+# In the empty field for the time of a further clearance.
+until_none = "UTC"
+
+# How it climbs, three choices side by side: with the restrictions of the SID; without its altitudes; without its altitudes and speeds.
+# About 12 letters each.
+via = "Via SID"
+maintain = "Maintain"
+unrestricted = "Unrestricted"
+# A click shows the two fields `no_altitudes` and `no_speeds`. In these, "all" or names of fixes.
+cancel = "Cancel restrictions"
+cancel_none = "all, or fixes"
+
+# A button that puts a squawk code into the form that no aircraft has; about 12 letters.
+free_code = "Free code"
+
+# What the instructor says as the pilot. {clearance}: "cleared to EGLL, LUMI1A departure, climb via SID, squawk 4321"
+reads_back = "Read back: {clearance}"
+# Two small words to click on: whose words and order these are, those of the USA or those of ICAO.
+words_us = "US"
+words_icao = "ICAO"
+
+# What the aircraft does with this clearance. {altitude}: "10000 ft"; {sid}: LUMI1A
+does_plain = "Climbs to {altitude}."
+does_top = "Climbs to the top altitude of {sid}, with its restrictions."
+does_via = "Climbs to {altitude}, with the restrictions of {sid}."
+does_less = "Climbs to {altitude}, with the other restrictions of {sid}."
+does_maintain = "Climbs to {altitude}. Of {sid}, only the speed restrictions apply."
+does_free = "Climbs to {altitude}. No restriction of {sid} applies."
+
+# Ctrl+L for an aircraft that needs none, and with a server that knows no clearances.
+not_now = "This aircraft needs no IFR clearance now."
+old_server = "This server does not know IFR clearances. It needs an update."
 
 # A card in the middle of the tab Control when there is no session to steer: title, one sentence, and a button when there is
 # something to do. {network}: its name.

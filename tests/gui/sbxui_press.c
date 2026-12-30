@@ -118,7 +118,7 @@ static struct {
 
 static void put(const sca_action *a, const char *line)
 {
-    const char *z = (a->line[0] != '\0' && a->line[strlen(a->line) - 1u] == ' ') || a->what == SCA_ENTERS || a->what == SCA_PLAN ? bn_ask(a->label) : a->label;
+    const char *z = (a->line[0] != '\0' && a->line[strlen(a->line) - 1u] == ' ') || a->what == SCA_ENTERS || a->what == SCA_PLAN || a->what == SCA_CLEARANCE ? bn_ask(a->label) : a->label;
     word *w = &panel.w[panel.n];
     bn_text x;
     int k;

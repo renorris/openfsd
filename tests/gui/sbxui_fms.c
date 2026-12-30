@@ -172,6 +172,19 @@ static void import_done(void)
     bn_wait(0.5);
 }
 
+/* A large file, being read. On a busy machine the reading can be done before the next frame is drawn: then once more. */
+static void drop_reading(const nvi *imp, const char *path)
+{
+    int i;
+    for (i = 0; i < 20; i++) {
+        sbw_drop(bn_w, path);
+        bn_frames(1);
+        if (nvi_state(imp) == NVI_READING)
+            return;
+        import_done();
+    }
+}
+
 static void away(void) /* the mouse, to where nothing is */
 {
     bn_move(500.0f, 500.0f);
@@ -511,7 +524,7 @@ static void states(int w, int h, float scale)
 {
     char name[NVI_NAME], deep[600], big[620], old[620], dir[600];
     ctl_nav *n;
-    int i;
+    int i, tries;
     snprintf(dir, sizeof dir, "%s/navdata", getenv("HOME"));
     (void)plat_remove_tree(dir);
     snprintf(deep, sizeof deep, "%s/%s", getenv("HOME"), "a folder with a name that is as long as they are in a library of games");
@@ -560,17 +573,21 @@ static void states(int w, int h, float scale)
     CHECK(nvi_state(n->imp) == NVI_FAILED && bn_says(nvi_why(n->imp)));
     STATE("error");
     /* it is read, which can be stopped; and its path is too long: the end of that is what matters */
-    sbw_drop(bn_w, big);
-    bn_frames(1);
+    drop_reading(n->imp, big);
     CHECK(nvi_state(n->imp) == NVI_READING && bn_sees(T(gui_sweatbox_navdata_stop)) && bn_sees_like(bn_fill(T(gui_sweatbox_navdata_reading), 0)));
     CHECK(bn_sees("/large file.txt"));
     snprintf(name, sizeof name, "page-%d-reading", w);
     clean(name);
     import_done(); /* a picture takes longer than that */
-    sbw_drop(bn_w, big);
-    bn_frames(1);
-    CHECK(bn_click_on(T(gui_sweatbox_navdata_stop)));
-    bn_frames(2);
+    for (tries = 0; tries < 20; tries++) { /* on a busy machine it can be done before the click is */
+        drop_reading(n->imp, big);
+        if (bn_click_on(T(gui_sweatbox_navdata_stop))) {
+            bn_frames(2);
+            if (nvi_state(n->imp) == NVI_NONE)
+                break;
+        }
+        import_done();
+    }
     CHECK(!ctl_nav_busy(tab()) && nvi_state(n->imp) == NVI_NONE && !bn_sees(T(gui_sweatbox_navdata_stop)));
     /* imported, with one click from a place that was not the chosen one; the mouse on each row brings the rest up */
     sbw_drop(bn_w, old);

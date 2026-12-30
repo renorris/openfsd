@@ -534,6 +534,8 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
   - While the pointer is on the list, no row moves. The number behind a heading is always the one of now.
   - The button beside the search has other orders: by callsign, altitude, speed or type. The search takes a callsign or words such as
     `waiting`, `ifr` or `ground`.
+  - As soon as one aircraft has an [IFR clearance](#the-ifr-clearance), the others on the ground that still need one say *no clearance*. The
+    word `clearance` in the search shows only these.
 - **The map** shows the airport to scale with the aircraft on it ([more about it](#the-map-of-the-sweatbox)). The aircraft move and turn
   evenly, although the server says only once a second where they are: it also says how fast each turns, climbs and gets faster. With an
   older server, which does not, they turn in steps of a second. The way that the aircraft selected was told to taxi is drawn in
@@ -566,6 +568,8 @@ The right side has, from the top:
 
 - **What it does**, in bold, and amber when it waits for you. Below that is what it was told, and your last instruction with its time. Click that to put
   it into the command line again. A click on the squawk code begins a new one.
+- **IFR clearance**, on the ground before an IFR flight: a button while the aircraft has none, then one line with what it is cleared for. A click on it
+  opens [the form](#the-ifr-clearance).
 - **Heading, altitude and speed**, while it flies. The large number is what it is, the green one what you assigned. The small cross takes that back:
   to its flight plan, to the altitudes of its procedure, or to normal speed. The speed is the indicated airspeed. When it is another one over
   the ground, by ten knots or more, that is beside it (**GS**), and so is the track (**TRK**) when the [wind](sweatbox.md#wind) takes the aircraft to
@@ -590,6 +594,8 @@ navigation data does not have: the aircraft leaves them out. Enter or *File plan
 and goes on to the same fix if that is still in it. One that has a heading from you keeps that until *On course*. Esc drops your
 changes. If you select another aircraft before you file it, your changes are still there when you come back. After you gave an aircraft another
 route with a command, such as `star` or `rte`, the text is that route, from where the aircraft is.
+
+**To give it its IFR clearance**, press *IFR clearance...* or Ctrl+L: see [the IFR clearance](#the-ifr-clearance).
 
 **The runway** in a button is the one in the aircraft's flight plan, the one it is on its way to, or the one that most others land on.
 
@@ -682,6 +688,7 @@ or with *x*. Selecting an aircraft hides it until you let go of the aircraft. *S
 | F2 | the next aircraft that waits for you, beginning with the one that waits longest |
 | Ctrl+P or Pause | pause, go on |
 | Ctrl+T | taxi |
+| Ctrl+L | the form for the IFR clearance |
 | Ctrl+E | change the flight plan as text |
 | Shift+click | while you choose the way to taxi: exactly this point |
 | Backspace | while you choose the way to taxi or to push back: take back what you did last |
@@ -697,6 +704,58 @@ or with *x*. Selecting an aircraft hides it until you let go of the aircraft. *S
 
 On a Mac it is Cmd in place of Ctrl. On keyboards with other letters (Cyrillic, Greek, Hebrew, Arabic) the
 shortcuts are on the keys where these letters are on a US keyboard.
+
+#### The IFR clearance
+
+When the trainee clears an IFR aircraft, you fill in what they say, while they say it, and the aircraft flies it. Select the aircraft and press *IFR
+clearance...* or Ctrl+L. The form takes the place of the buttons.
+
+- **It is filled in already** with the departure of the flight plan, and with the squawk code and the temporary altitude that the trainee has entered for this
+  aircraft in their own client. So "cleared as filed, climb via SID, squawk 4321" takes few keys:
+
+  | The trainee said | Keys | Clicks |
+  |---|---|---|
+  | as filed, climb via SID, squawk 4321 | Ctrl+L, Tab, `4321`, Enter: 7 | 3, with *Free code* |
+  | the same, and the code is in their client already | Ctrl+L, Enter: 2 | 2 |
+  | as filed, climb via SID except maintain 10000, squawk 4321 | Ctrl+L, `100`, Tab, `4321`, Enter: 10 | |
+
+  In the order of the USA the squawk code is three Tabs further.
+
+- **What you leave empty** stays as it is filed or published. What stands there grey is that.
+- **Tab** goes from field to field in the order in which a clearance is spoken, and Shift+Tab back. **Enter** gives the clearance, **Esc** closes the form. What you
+  have begun is still there when you open it again, also after you have looked at another aircraft.
+- ***ICAO*** and ***US*** choose the words of the read-back and the order of the fields: with *US* the squawk code is the last one, after the frequency. It takes the
+  one that is usual at the airport of departure until you choose.
+
+| Field | What goes in |
+|---|---|
+| **Cleared to** | empty for the destination, or a fix: the aircraft holds there. Then *Further at* is the time for the further clearance, in UTC |
+| **Runway** | the departure runway, when the clearance names one. When nobody has named a runway yet, the SID decides |
+| ***SID*** | the departure, and behind a dot the transition: `LUMI1A.LUMIX`. The arrow, and Up and Down, have those for the runway |
+| ***Vectors*** | empty for radar vectors, `RWY` for the runway heading, or a heading: `270`, `270L` for a left turn |
+| ***Direct*** | a fix, or empty for its own navigation |
+| **Route** | empty for the filed one. A new beginning, such as `KUGAN UX14 BANOR`, goes over into the filed route at the first point that both have |
+| ***Via SID*** | it climbs with the altitude and speed restrictions of the SID, to its top altitude, or to the **altitude** that you write: "climb via SID except maintain 10000", "climb via SID to flight level 80" |
+| ***Maintain*** | it climbs straight to the altitude. The altitude restrictions of the SID are cancelled, its speed restrictions stay |
+| ***Unrestricted*** | straight to the altitude, without any restriction of the SID |
+| **Squawk** | the aircraft sets the code at once. *Free code* suggests one that no aircraft has |
+| **Expect**, **After, min** | for example FL350 after 10 minutes: the read-back has it, and it changes nothing in the flight |
+| **Frequency** | the departure frequency. `contact` without a frequency then changes to it |
+| ***Cancel restrictions*** | the points of the SID where its altitudes or speeds do not count: their names, or `all` |
+
+Altitudes go in as people say them: `10000`, `100`, `A050`, `FL80`, `900m`.
+
+Below the buttons stand what the aircraft will do, such as *Climbs to FL100, with the restrictions of LUMI1A*, and the read-back for you to speak as the pilot.
+A field with a red edge is wrong, and the reason is below. A SID that is not for the runway you wrote, or for the one it taxies to, is wrong too. Nothing is given then: a clearance counts as a
+whole or not at all.
+
+**Afterwards** the panel has one line, for example *Cleared: LUMI1A, via SID to FL100, 4321*. Click it to amend the clearance: only what you change is said. An
+amber line below it says when the trainee has entered something else for this aircraft. A click on it in the form takes that over. In the
+air, the form is under *More...* and Ctrl+L.
+
+You do not have to give a clearance: an aircraft taxis and takes off without one, and flies its plan as before. Without
+[navigation data](#navigation-data) the form works too, but the aircraft cannot fly a SID then. An older server has no clearances, and the form is not there.
+Everything here is one command, [`clr`](sweatbox-commands.md#the-ifr-clearance).
 
 #### Aircraft in the middle of a flight
 
@@ -904,7 +963,7 @@ program for each.
 | `sent` | a command as it went out, with its number in `id` |
 | `reply`, `done`, `error` | a line of its answer, its end, or why it was refused. `id` is the number of the command. In a script `source` and `line` say where that is |
 | `report`, `command`, `notice` | what a pilot reports, what another operator commands, what the server says |
-| `aircraft`, `gone` | an aircraft that is new or has changed, while `watch` is on, and one that has left. `speed_kt` is its speed over the ground, `airspeed_kt` the indicated one, in the air. `waits` is true for one that waits for you, and `behind` is whom one stands behind, or is to land behind |
+| `aircraft`, `gone` | an aircraft that is new or has changed, while `watch` is on, and one that has left. `speed_kt` is its speed over the ground, `airspeed_kt` the indicated one, in the air. `clearance` is its IFR clearance in the words of `clr`. `waits` is true for one that waits for you, and `behind` is whom one stands behind, or is to land behind |
 | `session` | the session you are in. `"id":0` is none: you have not joined one. `wind` is that on the ground, such as `270/15G25` |
 | `sessions`, `files` | what there is on the server |
 | `written` | a file from `get` is on the disk |
@@ -960,8 +1019,9 @@ password in the key store if the network says so.
 | `ui_voice.c` | that page, in Nuklear | the screenshots |
 | `mapwin.c` | a map window: its session, its status file, the main loop | |
 | `sbxwin.c`, `ui_sbx.c` | the sweatbox window: the process, and what its tabs share: tab bar, status line, questions, opening files, settings | `make sbx-check` |
-| `ui_sbxctl.c`, `ui_sbxbar.c`, `ui_sbxmap.c`, `ui_sbxlist.c`, `ui_sbxpanel.c`, `ui_sbxmenu.c`, `ui_sbxadd.c`, `ui_sbxlog.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the Control tab with its command line, the row at the top and its menus, its map, its list, the aircraft selected, the menu with all instructions for it, adding aircraft, the messages, what those share, its pages for sessions and files | `make sbx-check` (`sbxui_frame.c`: how it is laid out), `tests/gui/live.sh` |
+| `ui_sbxctl.c`, `ui_sbxbar.c`, `ui_sbxmap.c`, `ui_sbxlist.c`, `ui_sbxpanel.c`, `ui_sbxclear.c`, `ui_sbxmenu.c`, `ui_sbxadd.c`, `ui_sbxlog.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the Control tab with its command line, the row at the top and its menus, its map, its list, the aircraft selected, the menu with all instructions for it, adding aircraft, the messages, what those share, its pages for sessions and files | `make sbx-check` (`sbxui_frame.c`: how it is laid out), `tests/gui/live.sh` |
 | `sbxctl.c`, `sbxview.c`, `sbxroute.c`, `sbxadd.c` | what they and the terminal work out: the list, completion; the map's view; the taxi route by clicks and by drawing; what is likely in the form for new aircraft, and its commands. No I/O | `tests/unit/test_gui_sbxctl.c`, `test_gui_sbxview.c`, `test_gui_sbxadd.c` |
+| `sbxclear.c` | the form for the IFR clearance: what it begins with, the command that comes of it, what the aircraft does with that. No I/O | `tests/unit/test_gui_sbxclear.c`, and `make sbx-check` |
 | `sbxact.c` | what can be said to an aircraft now: the buttons, the menu, numbers and instructions in one line. Never what the simulation refuses. No I/O | `tests/unit/test_gui_sbxact.c`, and `make sbx-check`, which says all of it to the real simulation |
 | `sbxpose.c` | where the map draws each aircraft: the motion contract's model from its newest record, blended from the one before. No I/O | `tests/unit/test_sbx_motion.c`: flights of the real simulation at 60 frames a second, compared with the simulation |
 | `sbxcanvas.c` | a map of an airport to scale, for all three tabs | `make sbx-check` |
