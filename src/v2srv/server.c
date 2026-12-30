@@ -21,6 +21,7 @@
 #define LOGIN_TOKENS_PER_MS (1.0 / 6000.0) /* 10 per minute */
 #define TOKEN_REFRESH_MS 60000
 #define CLOSE_GRACE_MS 1000
+#define GOODBYE_MS 100 /* a stop may wait this long for a full socket */
 #define TOKEN_VERSION 1u
 #define TOKEN_MAC_LEN 16u
 
@@ -2190,9 +2191,11 @@ void v2srv_stop(v2srv *v)
     v2s_demo_free(v);
     v2s_bridge_stop(v);
     v2s_voice_free(v);
-    if (v->drv)
+    if (v->drv) {
+        /* Clients that hear this come back at once, not after 3 s of silence. */
+        (void)tp_driver_goodbye(v->drv, GOODBYE_MS);
         tp_driver_free(v->drv);
-    else if (v->sock.fd != SOCK_INVALID)
+    } else if (v->sock.fd != SOCK_INVALID)
         udp_close(&v->sock);
     tp_endpoint_free(v->ep);
     v2s_snap_free(v);

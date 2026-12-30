@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/thread.h"
 #include "net/workers.h"
 #include "text/common.h"
 
@@ -245,6 +246,19 @@ void tp_driver_flush(tp_driver *d)
     unsigned was = loop_part(d->l, LOOP_T_SEND);
     flush_now(d);
     (void)loop_part(d->l, was);
+}
+
+int tp_driver_goodbye(tp_driver *d, unsigned max_ms)
+{
+    uint64_t end = tp_driver_now() + (uint64_t)max_ms * 1000u;
+    for (;;) {
+        tp_driver_flush(d);
+        if (!d->want_write)
+            return 0; /* nothing was left in our hands */
+        if (tp_driver_now() >= end)
+            return -1;
+        thread_sleep_ms(1);
+    }
 }
 
 /* ---- voice ------------------------------------------------------------------------------ */

@@ -2283,6 +2283,58 @@ static void fx_end(fx *f)
     loop_free(f->e.l);
 }
 
+/* A server that stops says goodbye: its clients know at once, and are back
+ * as soon as there is one again, with their sessions. */
+static void test_goodbye(void)
+{
+    fx f;
+    char link[512];
+    uint64_t was;
+    long long t0;
+    int port;
+    T_CASE("a server that stops tells its clients, who come back to the next one");
+    if (fx_begin(&f) != 0)
+        return;
+    (void)fx_client(&f, "EIN1", 1001);
+    T_ASSERT(fx_wait_online(&f, 1));
+    was = f.t[0].session;
+    snprintf(link, sizeof link, "%s", v2srv_join_link(f.v));
+    port = v2srv_port(f.v);
+    T_EQ_INT(f.t[0].offline + f.t[0].failovers, 0);
+    v2srv_stop(f.v);
+    f.v = NULL;
+    t0 = loop_now_ms();
+    while (f.t[0].offline == 0 && loop_now_ms() - t0 < 5000) {
+        loop_run_once(f.e.l, v2c_timeout_ms(f.c[0], 5));
+        v2c_service(f.c[0]);
+    }
+    T_EQ_INT(f.t[0].offline, 1); /* CLOSED, not a failover for want of an answer */
+    T_ASSERT(loop_now_ms() - t0 < 1000);
+    {
+        fsd_config fc;
+        v2srv_config vc;
+        uint8_t priv[32];
+        char at[32];
+        env_config(&fc);
+        memset(priv, 3, sizeof priv);
+        v2srv_config_defaults(&vc);
+        noise_keypair_from_private(&vc.key, priv);
+        snprintf(at, sizeof at, "127.0.0.1:%d", port);
+        vc.listen = at;
+        vc.auth = fc.auth;
+        vc.build_threads = 1;
+        f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    }
+    T_ASSERT(f.v != NULL);
+    if (f.v != NULL) {
+        T_EQ_STR(v2srv_join_link(f.v), link);
+        T_ASSERT(fx_wait_online(&f, 1));
+        T_EQ_INT(f.t[0].resumed, 1);
+        T_ASSERT(f.t[0].session == was);
+    }
+    fx_end(&f);
+}
+
 /* The last field of @ in both directions. */
 static void test_fsd_pressure(void)
 {
@@ -3834,6 +3886,7 @@ void suite_v2srv_fsd(void)
 {
     log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
     run_case("fsd", test_fsd_interop);
+    run_case("goodbye", test_goodbye);
     run_case("fsd_pressure", test_fsd_pressure);
     run_case("server_words", test_server_words);
     run_case("fsd_fast", test_fsd_fast);

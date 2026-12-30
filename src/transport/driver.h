@@ -81,6 +81,11 @@ int tp_driver_timeout_ms(const tp_driver *d);
 void tp_driver_service(tp_driver *d);
 /* Send what is ready (no timers). */
 void tp_driver_flush(tp_driver *d);
+/* The last thing before tp_driver_free: sends what is ready, the CLOSE of
+ * connections that were just closed above all, and waits while a socket is
+ * full, max_ms at most (blocking). A peer that gets no CLOSE only notices by
+ * the silence. 0: all of it went. */
+int tp_driver_goodbye(tp_driver *d, unsigned max_ms);
 
 /* ---- voice -------------------------------------------------------------------
  *
