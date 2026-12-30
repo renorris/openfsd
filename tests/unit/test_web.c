@@ -858,6 +858,16 @@ void suite_web(void)
         req(&st, "POST", "/api/v1/tokens", hdr, "{\"name\":\"ci\"}", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 201);
         json_field(resp, "token", tok, sizeof tok);
+        /* A store that takes no writes cannot say whether the token is good. */
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", tok);
+        if (store_freeze_prepare(st.d) == 0) { /* SQLite */
+            T_EQ_INT(store_hold(st.d), 0);
+            req(&st, "POST", "/api/v1/user/load", hdr, "{\"cid\":4}", resp, sizeof resp);
+            T_EQ_INT(status_of(resp), 503);
+            store_unhold(st.d);
+        }
+        req(&st, "POST", "/api/v1/user/load", hdr, "{\"cid\":4}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
 
         /* Admin resets 4's password: 4's JWTs and API tokens stop working. */
         snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);

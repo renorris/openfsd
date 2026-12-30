@@ -65,7 +65,10 @@ static int require(wreq *q, int rating)
         return 0;
     }
     if (!q->v.authed) {
-        fail(q, 401, TR(web_api_bad_bearer));
+        /* An API token is looked up in the store, and its use noted there:
+         * when that cannot be, nobody can say that the token is bad. */
+        if (auth_looks_like_jwt(slice_cstr(q->bearer)) || !fail_store(q))
+            fail(q, 401, TR(web_api_bad_bearer));
         return 0;
     }
     if (q->v.u.network_rating < rating) {
