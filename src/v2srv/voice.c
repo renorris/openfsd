@@ -34,6 +34,7 @@
 #include "v2/opus.h"
 #include "v2/voice.h"
 #include "v2srv/internal.h"
+#include "v2srv/terrain_note.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PREFETCH(p) __builtin_prefetch((p))
@@ -100,10 +101,10 @@
 #define TO_CHUNK 64u
 #define REMOTE_MAX 8192u         /* transmissions of other edges */
 #define COUPLERS_MAX 4096u       /* coupling stations of other edges; src/ctl/voice.c takes 256 of each */
-/* Datagrams in 20 ms: at most this many for each thread that sends them, and
- * no more than two thirds of the loop thread's time are enough for, by what
- * a datagram took lately. The system calls are most of that, and differ by
- * ten times between machines. */
+/* Datagrams in 20 ms: at most this many for each thread that may be there to
+ * send them, and no more than two thirds of the loop thread's time are enough
+ * for, by what a datagram took lately. The system calls are most of that, and
+ * differ by ten times between machines. */
 #define BUDGET_PER_THREAD 6000u
 #define BUDGET_MIN 500u
 #define BUDGET_US (FRAME_US * 2u / 3u)
@@ -330,6 +331,7 @@ struct v2s_voice {
     const void *map;
     size_t map_len;
     fs_id file_had, file_seen, file_used; /* terrain_job */
+    unsigned terrain_checks;              /* how many of them read all of the file */
     uint64_t look_us;    /* the next look at the terrain file; UINT64_MAX: none, or one is under way */
     uint8_t asked[TERRAIN_TILES_MAX / 8u]; /* terrain_ask: a bit per tile */
     uint8_t warm[TERRAIN_TILES_MAX / 8u];  /* the same, WARM_US later: is_warm */
@@ -377,7 +379,8 @@ struct v2s_voice {
     uint64_t unmute_us;  /* a session's mute runs out then; UINT64_MAX: none */
     vport port[FJ_MAX_HELPERS + 1u];
     /* overload */
-    unsigned threads;    /* that may send at once */
+    unsigned threads;    /* that may send at once now, */
+    unsigned threads_max;/* and when all are there */
     uint32_t budget;     /* datagrams in 20 ms */
     double send_ns;      /* one datagram, measured: the loop's time */
     double work_ns;      /* the same, the time of all threads that sent */
@@ -426,6 +429,12 @@ struct v2s_voice {
 int v2s_voice_on(const v2srv *v) { return v->voice != NULL; }
 int v2srv_has_voice(const v2srv *v) { return v->voice != NULL; }
 int v2s_voice_active(const v2srv *v) { return v->voice != NULL && (v->voice->ntx > 0 || v->voice->nloops > 0); }
+
+int v2s_voice_busy(const v2srv *v)
+{
+    const struct v2s_voice *x = v->voice;
+    return x != NULL && (x->ntx > 0 || x->nloops > 0 || x->nitem > 0 || x->ntalk > 0 || x->nrem > 0);
+}
 
 static uint32_t ms_of(uint64_t us) { return (uint32_t)(us / 1000u); }
 static int muted(const struct v2s_vsess *vs, uint64_t now) { return vs->mute_us > now; }
@@ -1125,6 +1134,14 @@ static void port_done(struct v2s_voice *x, vport *o)
     o->npk = 0;
 }
 
+static void port_free(vport *o)
+{
+    tp_voice_tx_free(o->tx);
+    tp_voice_batch_free(o->b);
+    free(o->pk);
+    memset(o, 0, sizeof *o);
+}
+
 /* ---- too much to send ----
  *
  * The weakest signals stay out, over everything that is on the air and not
@@ -1362,7 +1379,7 @@ static size_t cut_items(struct v2s_voice *x)
 
 static void set_budget(struct v2s_voice *x)
 {
-    double n = (double)BUDGET_US * 1000.0 / x->send_ns, most = (double)BUDGET_PER_THREAD * (double)x->threads;
+    double n = (double)BUDGET_US * 1000.0 / x->send_ns, most = (double)BUDGET_PER_THREAD * (double)x->threads_max;
     n = (n > most ? most : n) * x->share;
     if (!x->v->cfg.external && x->v->cfg.voice_budget == 0)
         x->budget = (uint32_t)(n < (double)BUDGET_MIN ? (double)BUDGET_MIN : n);
@@ -1500,7 +1517,7 @@ static void flush(struct v2s_voice *x)
     size_t i, total = 0, audio, asked = 0;
     uint64_t work = 0;
     unsigned p;
-    int told = 0;
+    int told = 0, alone = 0;
     long long t0;
     load_look(x);
     drop_old(x);
@@ -1552,9 +1569,10 @@ static void flush(struct v2s_voice *x)
             if (it->one_frames != 0)
                 goes += it->cut.at != 0 && it->cut.goes < it->n ? it->cut.goes : it->n;
         }
-        if (x->threads > 1 && (double)goes * x->work_ns >= PAR_US * 1000.0) {
+        if ((double)goes * x->work_ns >= PAR_US * 1000.0) {
             double want = (double)goes * x->work_ns / (PART_US * 1000.0);
             f.parts = want > (double)x->threads ? x->threads : (unsigned)want;
+            alone = want > (double)x->threads && x->threads < x->threads_max;
         }
         for (p = 0; p < f.parts; p++)
             if (port_ready(x, p, total) != 0) {
@@ -1577,6 +1595,8 @@ static void flush(struct v2s_voice *x)
     {
         long long us = loop_now_us() - t0;
         double cost;
+        if (alone && us > 0)
+            fj_alone(v->pool, (unsigned long long)us);
         x->rounds++;
         x->round_us += (unsigned long long)(us > 0 ? us : 0);
         x->busy_us += (uint64_t)(us > 0 ? us : 0);
@@ -3150,14 +3170,28 @@ static void beat(struct v2s_voice *x)
     x->beat_us = x->now_us + (v2s_voice_active(v) ? BEAT_US : IDLE_US);
 }
 
+/* Nobody talks and nothing is due: the loop woke for something else. */
+static int step_idle(const struct v2s_voice *x)
+{
+    return x->nitem == 0 && x->ntalk == 0 && !v2s_voice_active(x->v) && x->now_us < x->beat_us &&
+           x->now_us < x->radio_at && x->now_us < x->tick_us;
+}
+
 void v2s_voice_step(v2srv *v, uint64_t now)
 {
     struct v2s_voice *x = v->voice;
     unsigned was;
     if (x == NULL)
         return;
-    was = loop_part(v->l, LOOP_T_VOICE);
     at_time(x, now);
+    if (step_idle(x)) {
+        if (v->drv == NULL || (x->round_at < x->idle_us && x->read_us < x->idle_us)) {
+            x->read_us = now;
+            x->behind = 0;
+        }
+        return;
+    }
+    was = loop_part(v->l, LOOP_T_VOICE);
     if (v->drv == NULL)
         flush_due(x); /* the owner of the network gave us what there was; the next look is his next call */
     if (v->drv == NULL || (x->round_at < x->idle_us && x->read_us < x->idle_us)) {
@@ -3241,6 +3275,7 @@ void v2s_voice_serve(v2srv *v)
     x->serving = 1;
     x->idle_us = now;
     (void)loop_run_once(v->l, 0); /* the driver reads its sockets, then calls v2s_voice_round */
+    tp_driver_receive(v->drv);    /* a group of them now */
     now = v2s_clock_us(v);
     v2s_voice_step(v, now);
     x->serving = 0;
@@ -3260,7 +3295,8 @@ void v2s_voice_served(v2srv *v)
  * every LOOK_US, and a new one is read when it was the same at two looks, so not while somebody still writes it.
  *
  * It stays on disk: what is touched of it is read then, and the system drops it again when it needs the memory. Only
- * the check reads all of it, through a mapping of its own.
+ * the check reads all of it, through a mapping of its own; and there is none when an earlier start has left a note that
+ * this very file was checked (terrain_note.h).
  *
  * So the file must stay as it was checked: a new one comes under its name by a rename. Whoever writes to the file
  * itself changes the terrain in use. That does no harm but to the signal (terrain.h, fs_map), and only until it is seen:
@@ -3273,6 +3309,9 @@ typedef struct {
     fs_id used;           /* and the one that is in use */
     int written;          /* that is still the file, but not as it was */
     int first;            /* the server starts: read what is there */
+    char note[1024];      /* the configuration's terrain_note, "" for none */
+    int64_t unix_ms;      /* when this look was asked for */
+    int checked;          /* all of the file was read for it */
     int tried;
     const void *map;
     size_t len;
@@ -3286,11 +3325,13 @@ static int same_file(const fs_id *a, const fs_id *b)
 }
 
 /* Worker thread: checking the file reads all of it. What that touched is gone from our memory with the first
- * mapping; the second has the same file, or it is left for the next look. */
+ * mapping; the second has the same file, or it is left for the next look. With a note there is one mapping, of which
+ * the header and the directory are read. */
 static void terrain_run(v2s_job *j)
 {
     terrain_job *k = (terrain_job *)j;
-    uint8_t id[TERRAIN_HDR];
+    terrain_note n;
+    uint8_t *id = n.id;
     fs_id again;
     int good;
     if (fs_identify(k->path, &k->now) != 0)
@@ -3303,21 +3344,33 @@ static void terrain_run(v2s_job *j)
     k->map = fs_map(k->path, &k->len);
     if (k->map == NULL)
         return;
-    good = terrain_check(k->map, k->len, id, k->err, sizeof k->err) == 0;
-    fs_unmap(k->map, k->len);
-    k->map = good ? fs_map(k->path, &k->len) : NULL;
+    good = k->note[0] && terrain_note_read(k->note, &k->now, k->unix_ms, id) == 0 &&
+           (k->t = terrain_reopen(k->map, k->len, id, k->err, sizeof k->err)) != NULL;
+    if (!good) {
+        k->checked = 1;
+        good = terrain_check(k->map, k->len, id, k->err, sizeof k->err) == 0;
+        fs_unmap(k->map, k->len);
+        k->map = good ? fs_map(k->path, &k->len) : NULL;
+    }
     if (fs_identify(k->path, &again) != 0 || !same_file(&again, &k->now)) {
         k->now = again;
         k->tried = 0;
         good = 0;
+        terrain_close(k->t);
+        k->t = NULL;
     } else if (good && k->map == NULL) {
         v2s_strcpy(k->err, sizeof k->err, TE(server_v2_terrain_log_unreadable));
     }
-    if (good && k->map != NULL)
+    if (good && k->map != NULL && k->t == NULL)
         k->t = terrain_reopen(k->map, k->len, id, k->err, sizeof k->err);
     if (k->t == NULL && k->map != NULL) {
         fs_unmap(k->map, k->len);
         k->map = NULL;
+    }
+    if (k->t != NULL && k->checked && k->note[0]) {
+        n.file = k->now;
+        n.at_ms = k->unix_ms;
+        (void)terrain_note_write(k->note, &n); /* without it the next start checks again */
     }
 }
 
@@ -3393,6 +3446,7 @@ static void terrain_done(v2s_job *j)
         return;
     }
     x->file_seen = k->now;
+    x->terrain_checks += (unsigned)k->checked;
     x->look_us = v2s_clock_us(x->v) + LOOK_US;
     if (k->written && x->t != NULL && same_file(&x->file_used, &k->used)) {
         log_error(TE(server_v2_log_terrain_written), x->v->cfg.terrain);
@@ -3401,7 +3455,7 @@ static void terrain_done(v2s_job *j)
     if (k->t != NULL) {
         x->file_had = x->file_used = k->now;
         terrain_take(x, k->t, k->map, k->len);
-        log_info(TE(server_v2_log_terrain), k->path, 1u << terrain_bits(x->t),
+        log_info(k->checked ? TE(server_v2_log_terrain) : TE(server_v2_log_terrain_noted), k->path, 1u << terrain_bits(x->t),
                  1u << (terrain_bits(x->t) - 1u));
     } else if (k->tried) {
         x->file_had = k->now; /* not again until it changes */
@@ -3428,6 +3482,8 @@ static int terrain_look(struct v2s_voice *x, int first)
     k->seen = x->file_seen;
     k->used = x->file_used;
     k->first = first;
+    v2s_strcpy(k->note, sizeof k->note, x->v->cfg.terrain_note != NULL ? x->v->cfg.terrain_note : "");
+    k->unix_ms = v2s_unix_ms(x->v);
     k->j.run = terrain_run;
     k->j.done = terrain_done;
     v2s_submit(x->v, &k->j);
@@ -3435,6 +3491,31 @@ static int terrain_look(struct v2s_voice *x, int first)
 }
 
 /* ---- start and stop ------------------------------------------------------------------------------------------------ */
+
+/* Of so many threads, those that can send at the same time. */
+static unsigned senders(const v2srv *v, unsigned threads)
+{
+    if (v->drv == NULL)
+        return threads;
+    if (udp_xdp_fd(tp_driver_socket(v->drv)) != SOCK_INVALID)
+        return 1;
+    /* On Linux threads that share a socket lose a few percent. Elsewhere they
+     * wait for its lock, and one alone is faster (macOS: twice as fast). */
+    if (!udp_reuseport_balances() && threads > v->rx_sockets)
+        return v->rx_sockets ? v->rx_sockets : 1u;
+    return threads;
+}
+
+void v2s_voice_threads(v2srv *v)
+{
+    struct v2s_voice *x = v->voice;
+    unsigned p;
+    if (x == NULL)
+        return;
+    x->threads = senders(v, fj_helpers(v->pool) + 1u);
+    for (p = x->threads; p <= FJ_MAX_HELPERS; p++)
+        port_free(&x->port[p]);
+}
 
 int v2s_voice_start(v2srv *v)
 {
@@ -3449,17 +3530,12 @@ int v2s_voice_start(v2srv *v)
     x->read_us = x->idle_us = x->now_us;
     x->path_ns = PATH_NS;
     x->paths = slice_paths(x);
-    /* On Linux threads that share a socket lose a few percent. Elsewhere they
-     * wait for its lock, and one alone is faster (macOS: twice as fast). */
-    x->threads = fj_helpers(v->pool) + 1u;
-    if (v->drv != NULL && !udp_reuseport_balances() && x->threads > v->rx_sockets)
-        x->threads = v->rx_sockets;
-    if (x->threads == 0 || (v->drv != NULL && udp_xdp_fd(tp_driver_socket(v->drv)) != SOCK_INVALID))
-        x->threads = 1;
+    x->threads_max = senders(v, fj_max(v->pool) + 1u);
+    v2s_voice_threads(v);
     x->send_ns = x->work_ns = SEND_NS;
     x->load_us = x->now_us;
     x->share = 1.0;
-    x->budget = v->cfg.voice_budget ? v->cfg.voice_budget : BUDGET_PER_THREAD * x->threads;
+    x->budget = v->cfg.voice_budget ? v->cfg.voice_budget : BUDGET_PER_THREAD * x->threads_max;
     x->tokens = (double)x->budget;
     set_env(x);
     if (v->drv != NULL && tp_driver_on_round(v->drv, v2s_voice_round, v) != 0)
@@ -3515,11 +3591,8 @@ void v2s_voice_free(v2srv *v)
     tp_voice_tx_free(x->links);
     if (v->drv != NULL)
         (void)tp_driver_on_round(v->drv, NULL, NULL);
-    for (p = 0; p <= FJ_MAX_HELPERS; p++) {
-        tp_voice_tx_free(x->port[p].tx);
-        tp_voice_batch_free(x->port[p].b);
-        free(x->port[p].pk);
-    }
+    for (p = 0; p <= FJ_MAX_HELPERS; p++)
+        port_free(&x->port[p]);
     v->voice = NULL;
     router_free(x->r);
     terrain_close(x->t);
@@ -3562,6 +3635,7 @@ void v2s_voice_stats(v2srv *v, v2srv_stats *out)
     router_get_stats(x->r, &rs);
     out->voice = 1;
     out->voice_terrain = x->t != NULL;
+    out->voice_terrain_checks = x->terrain_checks;
     out->voice_sessions = x->nsess;
     out->voice_transmitting = x->ntx;
     out->voice_listeners = rs.listeners;

@@ -18,10 +18,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "core/log.h"
 #include "core/text.h"
+#include "net/clock.h"
 #include "text/server.h"
 #include "v2srv/internal.h"
 
@@ -64,7 +64,7 @@ long long v2s_unix_ms(const v2srv *v)
 {
     if (v->cfg.unix_ms)
         return v->cfg.unix_ms(v->cfg.unix_ud);
-    return (long long)time(NULL) * 1000;
+    return clock_unix_s() * 1000;
 }
 
 store *v2s_db(const v2srv *v) { return v->cfg.db ? v->cfg.db : v->own_db; }
@@ -896,6 +896,20 @@ void v2s_fp_lookup(v2s_sess *s)
     v2s_submit(v, &f->j);
 }
 
+#define PURGE_EVERY_MS 3600000LL
+
+/* Expired plans go hourly, where the plans are kept (not on an edge). */
+static int purges(const v2srv *v) { return v->cfg.hooks.fp_put == NULL && v2s_db(v) != NULL && !v->fp_purging; }
+
+uint64_t v2s_fp_purge_in(const v2srv *v, uint64_t most_ms)
+{
+    long long left;
+    if (!purges(v))
+        return most_ms;
+    left = v->fp_purge_ms == 0 ? 0 : v->fp_purge_ms + PURGE_EVERY_MS - v2s_unix_ms(v);
+    return left <= 0 ? 0 : (uint64_t)left < most_ms ? (uint64_t)left : most_ms;
+}
+
 void v2s_fp_housekeep(v2srv *v)
 {
     long long now = v2s_unix_ms(v), every = v2s_fp_touch_ms(v);
@@ -910,9 +924,7 @@ void v2s_fp_housekeep(v2srv *v)
             v2s_fp_touch(s);
         }
     }
-    /* Expired plans go hourly, where the plans are kept (not on an edge). */
-    if (v->cfg.hooks.fp_put == NULL && v2s_db(v) != NULL && !v->fp_purging &&
-        (v->fp_purge_ms == 0 || now - v->fp_purge_ms >= 3600000LL)) {
+    if (purges(v) && (v->fp_purge_ms == 0 || now - v->fp_purge_ms >= PURGE_EVERY_MS)) {
         fp_job *f = calloc(1, sizeof *f);
         if (f == NULL)
             return;

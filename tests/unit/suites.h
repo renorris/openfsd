@@ -30,6 +30,7 @@
     X(airports)         \
     X(metar)        \
     X(migrate)      \
+    X(pwmem)        \
     X(pwguard)      \
     X(store)        \
     X(web)          \
@@ -64,11 +65,14 @@
     X(world_scope)  \
     X(v2srv)        \
     X(v2srv_fsd)    \
+    X(v2srv_rush)   \
     X(v2srv_voice)  \
+    X(terrain_note) \
     X(client_voice) \
     X(sbx_server)   \
     X(sbx_chat)     \
     X(sbx_crowd)    \
+    X(sbx_rest)     \
     X(sbx_navserver) \
     X(sbx_airports) \
     X(handoff)      \

@@ -64,7 +64,7 @@
 #define MAX_FILES_SHARE 4u   /* of the slots, one account has a quarter at most */
 #define RUN_MAX (4u * 1024u * 1024u) /* a session put away */
 #define RUN_SLOTS 100u /* rows for them: more than can run, for those that cannot be brought back */
-#define INDEX_AGAIN_MS 3000u
+#define INDEX_AGAIN_US 3000000u
 
 #define SB_META_MAX 400u     /* the row about a file */
 #define UNFINISHED 3         /* sb_file.used in an index: the parts of something are there that this server did not finish */
@@ -1530,7 +1530,7 @@ static void index_done(sbox *b, sb_job *j)
         if (!b->ready)
             log_warn(TE(server_sweatbox_log_store));
         b->index_again = 1;
-        b->next_index = b->v->now_ms + INDEX_AGAIN_MS;
+        b->next_index_us = v2s_clock_us(b->v) + INDEX_AGAIN_US;
         return;
     }
     /* Two of one name (a stop between storing the new one and emptying the
@@ -1580,7 +1580,7 @@ void sb_lib_index(sbox *b)
 {
     sb_job *j;
     b->index_again = 0;
-    b->next_index = b->v->now_ms + INDEX_AGAIN_MS;
+    b->next_index_us = v2s_clock_us(b->v) + INDEX_AGAIN_US;
     if (b->index_job || (j = job_new(b, J_INDEX, NULL)) == NULL)
         return;
     b->index_job = 1;

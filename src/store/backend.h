@@ -53,6 +53,9 @@ struct store_ops {
     int (*session_delete_cid)(store *s, int cid);
     int (*session_delete_cid_except)(store *s, int cid, const unsigned char keep[32]); /* keep never NULL */
     int (*session_purge)(store *s, long long now);
+    /* The id hashes of cid's sessions beyond the `keep` that expire last: at
+     * most cap of them, those that expire next to the kept ones first. */
+    int (*session_beyond)(store *s, int cid, int keep, unsigned char (*out)[32], int cap, int *n);
 
     int (*token_create)(store *s, int cid, const char *name, const unsigned char hash[32], long long created_at,
                         long long expires_at, long long *id);

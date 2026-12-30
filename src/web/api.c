@@ -160,27 +160,36 @@ static void fsdjwt_finish(wreq *q)
     wreq_free(q);
 }
 
-static void fsdjwt_too_many(buf *b, text_lang lang)
+static void fsdjwt_too_many(buf *b, text_lang lang, int account)
 {
     buf_puts(b, "{\"success\":false,\"error_msg\":");
-    json_put_string(b, TL(lang, web_api_fsd_jwt_too_many));
+    json_put_string(b, account ? TL(lang, web_api_fsd_jwt_guessed) : TL(lang, web_api_fsd_jwt_too_many));
     buf_putc(b, '}');
+}
+
+/* Whose password it is; 0: it does not say. */
+static int fsdjwt_cid(const http_req *r)
+{
+    char cid_s[32];
+    int cid;
+    return form_or_json(r, "cid", cid_s, sizeof cid_s) == 0 && slice_to_int(slice_cstr(cid_s), 1, 2147483647, &cid) == 0
+               ? cid
+               : 0;
 }
 
 static void fsdjwt_work(wreq *q)
 {
-    char cid_s[32], pw[256];
-    int cid;
+    char pw[256];
+    int cid = q->guard.cid, rc; /* cid: fsdjwt_cid's */
     buf tok;
-    if (form_or_json(q->r, "cid", cid_s, sizeof cid_s) != 0 || form_or_json(q->r, "password", pw, sizeof pw) != 0 ||
-        slice_to_int(slice_cstr(cid_s), 1, 2147483647, &cid) != 0) {
+    if (cid == 0 || form_or_json(q->r, "password", pw, sizeof pw) != 0) {
         fail(q, 400, TR(web_api_fsd_jwt_invalid_cid));
         return;
     }
     /* main issued this token without checking the password; we check it. */
-    if (auth_check_password(q->w->dep.a, cid, slice_cstr(pw), &q->user) != 0) {
-        if (!fail_store(q))
-            fail(q, 401, TR(web_api_fsd_jwt_wrong));
+    if ((rc = web_password(q, cid, pw, 0, &q->user)) != 0) {
+        if (rc < 0 && !fail_store(q))
+            fail(q, rc == AUTH_WRONG ? 401 : 500, rc == AUTH_WRONG ? TR(web_api_fsd_jwt_wrong) : TR(web_api_fsd_jwt_internal));
         return;
     }
     if (q->user.network_rating <= FSD_RATING_SUSPENDED) {
@@ -200,28 +209,40 @@ static void fsdjwt_work(wreq *q)
 
 /* ---- POST /api/v1/auth/login, /auth/refresh ---- */
 
-static void login_too_many(buf *b, text_lang lang) { put_api_error(b, TL(lang, web_api_too_many)); }
+static void login_too_many(buf *b, text_lang lang, int account)
+{
+    put_api_error(b, account ? TL(lang, web_api_guessed) : TL(lang, web_api_too_many));
+}
+
+/* Whose password it is; 0: it does not say. */
+static int login_cid(const http_req *r)
+{
+    json_tok t[MAX_TOKS];
+    int64_t cid;
+    if (json_parse(http_body(r), t, MAX_TOKS) < 0 || t[0].kind != JSON_OBJECT ||
+        get_int(t, "cid", 1, 2147483647, &cid) != 0)
+        return 0;
+    return (int)cid;
+}
 
 static void login_work(wreq *q)
 {
     json_tok t[MAX_TOKS];
-    int64_t cid;
     char pw[256];
-    int remember = 0, i;
+    int remember = 0, i, rc, cid = q->guard.cid; /* cid: login_cid's */
     buf a, rf;
     if (parse_body(q, t) != 0)
         return;
-    if (get_int(t, "cid", 1, 2147483647, &cid) != 0 || get_str(t, "password", pw, sizeof pw) != 0) {
+    if (cid == 0 || get_str(t, "password", pw, sizeof pw) != 0) {
         fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     i = json_get(t, 0, "remember_me");
     if (i >= 0)
         json_bool(&t[i], &remember);
-    if (auth_check_password(q->w->dep.a, (int)cid, slice_cstr(pw), &q->user) != 0 ||
-        q->user.network_rating < FSD_RATING_OBSERVER) {
-        if (!fail_store(q))
-            fail(q, 401, TR(web_api_login_wrong));
+    if ((rc = web_password(q, cid, pw, FSD_RATING_OBSERVER, &q->user)) != 0) {
+        if (rc < 0 && !fail_store(q))
+            fail(q, rc == AUTH_WRONG ? 401 : 500, rc == AUTH_WRONG ? TR(web_api_login_wrong) : TR(web_api_internal));
         return;
     }
     buf_init(&a, 4096);
@@ -1060,11 +1081,11 @@ int api_route(web *w, http_req *r)
     if (!slice_has_prefix(p, "/api/v1/") && !slice_eq_cstr(p, "/j"))
         return 0;
     if (post && (slice_eq_cstr(p, "/api/v1/fsd-jwt") || slice_eq_cstr(p, "/j"))) {
-        start_password_job(w, r, fsdjwt_work, fsdjwt_finish, fsdjwt_too_many);
+        start_password_job(w, r, fsdjwt_cid(r), fsdjwt_work, fsdjwt_finish, fsdjwt_too_many);
         return 1;
     }
     if (post && slice_eq_cstr(p, "/api/v1/auth/login")) {
-        start_password_job(w, r, login_work, api_finish, login_too_many);
+        start_password_job(w, r, login_cid(r), login_work, api_finish, login_too_many);
         return 1;
     }
     if (post && slice_eq_cstr(p, "/api/v1/auth/refresh"))

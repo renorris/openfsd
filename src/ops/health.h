@@ -17,6 +17,10 @@
  * answered its last probe within the deadline, and no load threshold is
  * crossed. Overload (lag, store, queue or backlog over a threshold for
  * 3 s in a row) calls on_overload(1); 5 good seconds call on_overload(0).
+ *
+ * While nobody is on the server its loop sleeps, for an hour if nothing comes
+ * (health_rest). Then there is no timer and no probe, and no load: how long it
+ * slept is not lag. The store is asked when somebody asks (health_ask).
  */
 #ifndef OPENFSD_OPS_HEALTH_H
 #define OPENFSD_OPS_HEALTH_H
@@ -75,6 +79,15 @@ int health_wait_ms(const health *h, long long now_ms, int max_ms);
 /* Once a second: probes, the lag window and the overload state. */
 void health_tick(health *h, long long now_ms, const health_load *load);
 void health_set_draining(health *h, int on);
+/* Nobody is here: health_poll, health_wait_ms and health_tick have nothing to
+ * do until health_wake. An overload ends with it. */
+void health_rest(health *h);
+/* Before the first health_poll after that. */
+void health_wake(health *h, long long now_ms);
+/* Somebody wants to know (/readyz, /metrics), before health_check. At rest a
+ * probe goes to the store, unless the last one is no older than a second: the
+ * answer now is that of the last probe, the next one knows. */
+void health_ask(health *h, long long now_ms);
 
 typedef struct {
     int ready;

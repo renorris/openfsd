@@ -6,7 +6,8 @@
  * Written from the published algorithm. Compatible with OpenBSD $2b$, the
  * $2a$ hashes produced by golang.org/x/crypto/bcrypt (every legacy openfsd
  * deployment), and PHP/Apache $2y$. All three are computed identically:
- * the key is the password bytes plus a terminating NUL, truncated to 72 bytes.
+ * the key is the password bytes plus a terminating NUL, truncated to 72 bytes
+ * (bcrypt_key).
  */
 #include "crypto/crypto.h"
 
@@ -143,31 +144,38 @@ static int bc64_decode(const char *in, size_t inlen, unsigned char *out, size_t 
     return 0;
 }
 
+void bcrypt_key(slice password, unsigned char key[BCRYPT_KEY_LEN])
+{
+    size_t n = password.n < BCRYPT_KEY_LEN ? password.n : BCRYPT_KEY_LEN, i;
+    if (n)
+        memcpy(key, password.p, n);
+    if (n < BCRYPT_KEY_LEN)
+        key[n++] = 0;
+    for (i = n; i < BCRYPT_KEY_LEN; i++)
+        key[i] = key[i - n];
+}
+
 int bcrypt_hash_with_salt(slice password, int cost, const unsigned char salt[16], char minor,
                           char out[BCRYPT_HASH_LEN + 1])
 {
     static const char MAGIC[] = "OrpheanBeholderScryDoubt";
-    unsigned char key[72], ctext_bytes[24];
+    unsigned char key[BCRYPT_KEY_LEN], ctext_bytes[24];
     uint32_t ctext[6];
     blf_ctx c;
-    size_t key_len, pos = 0, o;
+    size_t pos = 0, o;
     uint64_t rounds, r;
     unsigned i, j;
 
     if (cost < 4 || cost > 31 || (minor != 'a' && minor != 'b' && minor != 'y'))
         return -1;
-    key_len = password.n < 72u ? password.n : 72u;
-    if (key_len)
-        memcpy(key, password.p, key_len);
-    if (key_len < 72u)
-        key[key_len++] = 0;
+    bcrypt_key(password, key);
 
     memcpy(c.P, BLF_INIT_P, sizeof c.P);
     memcpy(c.S, BLF_INIT_S, sizeof c.S);
-    blf_expand(&c, salt, 16, key, key_len);
+    blf_expand(&c, salt, 16, key, sizeof key);
     rounds = (uint64_t)1 << cost;
     for (r = 0; r < rounds; r++) {
-        blf_expand(&c, NULL, 0, key, key_len);
+        blf_expand(&c, NULL, 0, key, sizeof key);
         blf_expand(&c, NULL, 0, salt, 16);
     }
 

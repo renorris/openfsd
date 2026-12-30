@@ -401,13 +401,24 @@ static void on_ev(void *ud, v2c *c, const v2c_event *ev)
 
 /* One turn of the FSD server and the workers' answers. The store's work takes
  * no simulated time, however long it really is, but for a worker that is held (g_gate). */
+/* Is a login's password with a worker? The simulated clock does not wait for the threads: while a check is out it would
+ * go on for seconds, and by more the busier the machine is. */
+static int checking(const sw *w)
+{
+    jobgate_stats st;
+    if (w->v->gate == NULL)
+        return 0;
+    jobgate_get_stats(w->v->gate, &st);
+    return st.running + st.waiting > 0;
+}
+
 static void turn(sw *w)
 {
     long long until = loop_now_ms() + PATIENCE_MS;
     double t = w_worked();
     loop_run_once(w->e.l, 0);
     w_busy(w, t);
-    while (w->v != NULL && w->v->jobs > 0 && !gate_held() && loop_now_ms() < until) {
+    while (w->v != NULL && (w->v->jobs > 0 || checking(w)) && !gate_held() && loop_now_ms() < until) {
         t = w_worked();
         loop_run_once(w->e.l, 1);
         w_busy(w, t);
@@ -1276,7 +1287,7 @@ static void test_session(void)
         lo = (int32_t)q.lon * 360.0 / 4294967296.0;
         if (la0 != 0.0) { /* no further in a tenth of a second than at 40 knots, and it is on its way */
             double ft = sbx_dist_ft((sbx_pt){la0, lo0}, (sbx_pt){la, lo});
-            T_ASSERT(ft < 14.0); /* 7 at its speed: the server can pass a state on a second late, and one frame makes up for it */
+            T_ASSERT(ft < 7.0);
             moving += ft > 0.5;
         }
         la0 = la;
@@ -5135,12 +5146,13 @@ static void src_over(void)
     memset(&src, 0, sizeof src);
 }
 
-/* A server with that data, or without; its library is empty. */
+/* A server with that data, or without (0), or with it and at rest while nobody is there (2); its library is empty. */
 static sw *a_server(uint64_t seed, int source)
 {
     sw *w = w_new(seed);
     w->sm.now = 4294960000000ull; /* the server's milliseconds have 32 bits, and are as large as they like: seven seconds, and they begin again */
     w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.rest = source == 2;
     if (source) {
         w->cfg.apts_state = src_state;
         w->cfg.apts_index = src_index;
@@ -6015,6 +6027,321 @@ void suite_sbx_server(void)
     test_hostile();
     test_library();
     test_weather();
+}
+
+/* ---- nobody on the server (cfg.rest) ---- */
+
+/* Hours of a server that sleeps, in no time: from one of its wakeups to the
+ * next, and while it is awake in steps, for the workers' answers. */
+static void doze(sw *w, uint64_t ms)
+{
+    uint64_t end = w->sm.now + ms * 1000u;
+    while (w->sm.now < end) {
+        uint64_t next = w->sm.now + 50000u;
+        turn(w);
+        if (v2srv_resting(w->v) && w->v->rest_until_us > w->sm.now)
+            next = w->v->rest_until_us + 1u;
+        (void)sim_run(&w->sm, next < end ? next : end, NULL, NULL);
+    }
+    turn(w);
+}
+
+/* The client logs off, and nothing of it is left to be polled. */
+static void leaves(sw *w, ucl *t)
+{
+    v2c_stop(t->c, w->sm.now);
+    run(w, 500);
+    t->n->ep = NULL;
+    v2c_free(t->c);
+    sbxc_free(t->s);
+    t->c = NULL;
+    t->s = NULL;
+}
+
+static uint32_t elapsed(const sb_sess *ss)
+{
+    sbx_sim_state st;
+    sbx_sim_get_state(ss->sim, &st);
+    return st.elapsed_ms;
+}
+
+static int paused(const sb_sess *ss)
+{
+    sbx_sim_state st;
+    sbx_sim_get_state(ss->sim, &st);
+    return st.paused != 0;
+}
+
+static size_t running(sw *w)
+{
+    v2srv_sweatbox_stats st;
+    v2srv_get_sweatbox(w->v, 0, &st);
+    return st.running;
+}
+
+static void test_rest_stands(void)
+{
+    sw *w = w_new(31);
+    ucl *ins, *obs;
+    const sbx_ac *ac;
+    const v2_motion *m;
+    sb_sess *ss;
+    sbx_pt at;
+    uint32_t was, away;
+    uint64_t n;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.rest = 1;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, ins);
+    T_EQ_INT(cmd(w, ins, "open flies; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+    run(w, 5000);
+    ss = w->v->sbx->ss != NULL ? w->v->sbx->ss->next : NULL;
+    T_ASSERT(ss != NULL && !paused(ss) && elapsed(ss) >= 4000);
+    if (ss == NULL) {
+        w_free(w);
+        return;
+    }
+    T_EQ_INT((long long)running(w), 1); /* the other one is a scenario that nobody let go on */
+
+    T_CASE("sweatbox rest: with nobody on the server the time of a session stands still, and it is not paused");
+    leaves(w, ins);
+    was = elapsed(ss);
+    ac = sbx_sim_at(ss->sim, 0);
+    T_ASSERT(ac != NULL && ss->npl == 1);
+    at = ac->pos;
+    doze(w, 10000);
+    T_EQ_INT(v2srv_resting(w->v), 1);
+    n = w->v->ntick;
+    m = world_latest(w->v->wd, ss->pl[0]->s->slot);
+    T_ASSERT(m != NULL && m->kind == V2_MODEL_STATIC && (m->flags & V2_MF_PAUSED) != 0); /* told as standing still */
+    doze(w, 1800000);
+    T_EQ_INT(w->v->ntick, n);
+    T_EQ_INT(elapsed(ss), was);
+    T_EQ_INT(paused(ss), 0);
+    T_EQ_INT(ss->idle_paused, 0);
+    T_EQ_INT((long long)running(w), 0);
+
+    T_CASE("sweatbox rest: it goes on by itself when somebody comes, from where it was");
+    obs = w_client(w, CID_STU, "EIDW_S1", V2_ROLE_ATC, 5, 0); /* no operator: somebody is enough */
+    T_EQ_INT(obs->online, 1);
+    away = elapsed(ss);
+    T_ASSERT(away >= was && away - was < 3000);
+    ac = sbx_sim_at(ss->sim, 0);
+    T_ASSERT(ac != NULL && sbx_dist_nm(ac->pos, at) < 0.3); /* not half an hour further */
+    run(w, 10000);
+    T_ASSERT(elapsed(ss) - away >= 9000 && elapsed(ss) - away <= 11000);
+    T_EQ_INT((long long)running(w), 1);
+    T_EQ_INT(w->v->sbx->st.late_ms, 0);
+    T_EQ_INT(w->v->st.ticks_skipped, 0);
+    m = world_latest(w->v->wd, ss->pl[0]->s->slot);
+    T_ASSERT(m != NULL && m->kind != V2_MODEL_STATIC);
+
+    T_CASE("sweatbox rest: two minutes without an operator are those with others on the server");
+    leaves(w, obs); /* was there for some 12 s */
+    doze(w, 600000);
+    T_EQ_INT(paused(ss), 0);
+    obs = w_client(w, CID_STU, "EIDW_S1", V2_ROLE_ATC, 5, 0);
+    run(w, 90000);
+    T_EQ_INT(paused(ss), 0);
+    run(w, 25000);
+    T_EQ_INT(paused(ss), 1);
+    T_EQ_INT(ss->idle_paused, 1);
+
+    T_CASE("sweatbox rest: its operator is told so then, and only then");
+    ins = w_client(w, CID_INS, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "join flies"), V2_SBX_R_OK);
+    run(w, 3000);
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, T(server_sweatbox_notice_paused_alone)));
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+    leaves(w, obs);
+    leaves(w, ins);
+    doze(w, 1200000);
+    ins = w_client(w, CID_INS, "EIDW_I3", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    was = elapsed(ss);
+    T_EQ_INT(cmd(w, ins, "join flies"), V2_SBX_R_OK);
+    run(w, 5000);
+    T_ASSERT(!heard(ins, V2_SBX_R_NOTICE, T(server_sweatbox_notice_paused_alone)));
+    T_ASSERT(!paused(ss) && elapsed(ss) - was >= 4000);
+
+    T_CASE("sweatbox rest: one that its operator paused stays so");
+    T_EQ_INT(cmd(w, ins, "p"), V2_SBX_R_OK);
+    leaves(w, ins);
+    doze(w, 600000);
+    ins = w_client(w, CID_INS, "EIDW_I4", V2_ROLE_ATC, 8, 1);
+    run(w, 5000);
+    T_EQ_INT(paused(ss), 1);
+    T_EQ_INT(ss->idle_paused, 0);
+    w_free(w);
+}
+
+static void test_rest_saves(void)
+{
+    sw *w = w_new(32);
+    ucl *ins;
+    const sb_file *f;
+    sb_sess *ss;
+    uint32_t used, was;
+    uint64_t n;
+    int i;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.rest = 1;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, ins);
+    T_EQ_INT(cmd(w, ins, "close; open early; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox rest: a session that nobody comes back to is saved and closed after an hour, in the sleep");
+    leaves(w, ins);
+    used = w->v->sbx->ss->used_ms;
+    doze(w, 3590000);
+    T_EQ_INT((long long)w->v->sbx->nss, 1);
+    n = w->v->ntick;
+    doze(w, 15000);
+    T_EQ_INT((long long)w->v->sbx->nss, 0);
+    T_ASSERT(v2_time_diff(w->v->now_ms, used) >= 3600000);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "early autosave", 0);
+    T_ASSERT(f != NULL && f->cid == CID_INS && f->aircraft == 1);
+    T_ASSERT(w->v->ntick - n < 200);
+    T_EQ_INT(v2srv_resting(w->v), 1);
+
+    T_CASE("sweatbox rest: a save that fails is tried again, asleep between the tries");
+    ins = w_client(w, CID_INS, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "open late; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+    leaves(w, ins);
+    i = (int)w->v->cfg.sweatbox_lib_mb;
+    w->v->cfg.sweatbox_lib_mb = 0;
+    doze(w, 3610000);
+    ss = w->v->sbx->ss;
+    T_ASSERT(ss != NULL && ss->save_tries == 1);
+    n = w->v->ntick;
+    doze(w, 580000);
+    T_ASSERT(ss != NULL && ss->save_tries == 1);
+    T_EQ_INT(w->v->ntick, n);
+    doze(w, 30000);
+    T_ASSERT(ss != NULL && ss->save_tries == 2);
+    doze(w, 1100000);
+    T_ASSERT(ss != NULL && ss->save_tries == 2);
+    w->v->cfg.sweatbox_lib_mb = (unsigned)i;
+    doze(w, 120000);
+    T_EQ_INT((long long)w->v->sbx->nss, 0);
+    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "late autosave", 0) != NULL);
+
+    T_CASE("sweatbox rest: one that cannot be saved in two months is there as it was");
+    ins = w_client(w, CID_INS, "EIDW_I3", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "open always; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+    run(w, 3000);
+    leaves(w, ins);
+    w->v->cfg.sweatbox_lib_mb = 0;
+    ss = w->v->sbx->ss;
+    T_ASSERT(ss != NULL);
+    was = elapsed(ss);
+    n = w->v->ntick;
+    doze(w, 60ull * 24u * 3600000u);
+    T_ASSERT(w->v->sbx->ss == ss && w->v->sbx->nss == 1);
+    T_EQ_INT(elapsed(ss), was);
+    T_EQ_INT(paused(ss), 0);
+    T_ASSERT(w->v->ntick - n < 60u * 24u * 200u);
+    ins = w_client(w, CID_INS, "EIDW_I4", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "join always"), V2_SBX_R_OK);
+    run(w, 5000);
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, T(server_sweatbox_notice_unsaved_alone)));
+    T_ASSERT(!heard(ins, V2_SBX_R_NOTICE, T(server_sweatbox_notice_paused_alone)));
+    T_ASSERT(!paused(ss) && elapsed(ss) - was >= 4000);
+    T_EQ_INT(w->v->sbx->st.late_ms, 0);
+    run(w, 200000); /* its operator is here: nothing of that time counts any more */
+    T_EQ_INT(paused(ss), 0);
+    w_free(w);
+}
+
+static void test_rest_busy(void)
+{
+    sw *w = w_new(33);
+    tclient c;
+    uint64_t n;
+    T_CASE("sweatbox rest: a plaintext client is somebody");
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.rest = 1;
+    w_server(w);
+    run(w, 10000);
+    T_EQ_INT(v2srv_resting(w->v), 1);
+    login_pilot(&w->e, &c, "EIN1", CID_STU, 101);
+    run(w, 1000);
+    T_EQ_INT(v2srv_resting(w->v), 0);
+    n = w->v->ntick;
+    run(w, 10000);
+    T_ASSERT(w->v->ntick - n >= 298);
+    tc_close(&c);
+    {
+        long long until = loop_now_ms() + PATIENCE_MS;
+        while (fsd_connections(w->e.srv) > 0 && loop_now_ms() < until)
+            run(w, 50);
+    }
+    run(w, 5000);
+    T_EQ_INT(v2srv_resting(w->v), 1);
+    w_free(w);
+}
+
+/* With several airports, from the server's data: nothing of it wakes a server with nobody on it, and nothing is kept for nobody. */
+static void test_rest_airports(void)
+{
+    sw *w;
+    ucl *ins;
+    sb_sess *ss;
+    uint64_t n;
+    int asked, texts;
+    src_new();
+    w = a_server(68, 2);
+    run(w, 5000);
+    T_CASE("sweatbox rest: a server with airports to give, and nobody there");
+    T_EQ_INT(v2srv_resting(w->v), 1);
+    asked = src.asked;
+    n = w->v->ntick;
+    doze(w, 1200000); /* and half an hour below: within the hour after which old flight plans go */
+    T_ASSERT(src.asked == asked && w->v->ntick == n && src.out == 0);
+
+    T_CASE("sweatbox rest: a session at two airports, with an aircraft on its way to a third");
+    ins = a_client(w, CID_INS, "ZZMA_I_TWR");
+    T_EQ_INT(cmd(w, ins, "airport zzma; add i l j 27 9 a320; airport zzwb; add i l j 27 9 b738"), V2_SBX_R_OK);
+    run(w, 3000);
+    ss = w->v->sbx->ss;
+    T_ASSERT(ss != NULL && src.out == 1);
+    leaves(w, ins);
+    run(w, 1000); /* the server has noticed */
+    T_EQ_INT(src.out, 0);
+    T_ASSERT(w->v->sbx->fetches == NULL);
+    doze(w, 9000);
+    T_EQ_INT(v2srv_resting(w->v), 1);
+    asked = src.asked;
+    texts = src.texts;
+    n = w->v->ntick;
+    doze(w, 1800000);
+    T_EQ_INT((long long)(w->v->ntick - n), 0);
+    T_ASSERT(src.asked == asked && src.texts == texts && src.out == 0);
+
+    T_CASE("sweatbox rest: and it all goes on when somebody comes");
+    ins = a_client(w, CID_INS, "ZZMA_I_GND");
+    T_EQ_INT(cmd(w, ins, "join 1; airport zzwc; add i l j 27 9 a319"), V2_SBX_R_OK);
+    run(w, 3000);
+    T_ASSERT(has_layout(ins, "ZZMA") && has_layout(ins, "ZZWB") && has_layout(ins, "ZZWC"));
+    T_EQ_INT((long long)(ours(ins, "ZZMA") + 10u * ours(ins, "ZZWB") + 100u * ours(ins, "ZZWC")), 111);
+    w_free(w);
+    src_over();
+}
+
+void suite_sbx_rest(void)
+{
+    test_rest_stands();
+    test_rest_saves();
+    test_rest_busy();
+    test_rest_airports();
 }
 
 void suite_sbx_airports(void)

@@ -88,6 +88,7 @@ struct ctl_core {
     size_t npairs, cappairs;
     ctl_map pair_by_key;
     unsigned long long p2p_issued, p2p_renewed, p2p_ended;
+    log_limit key_log; /* servers with a key it does not know: anybody can be one */
     struct { uint64_t id; long long until; } *killed; /* sessions whose resume tokens no edge may take */
     size_t nkilled, capkilled;
 };
@@ -549,7 +550,7 @@ int core_accept(ctl_core *k, ctl_link *l, const ctl_hello *h)
     if (h->role != CTL_ROLE_EDGE && h->role != CTL_ROLE_RELAY)
         return -1;
     if (!key_allowed(k, l->remote_key)) {
-        log_warn(TE(server_ctl_log_refused_key), (unsigned)h->id);
+        log_limited(&k->key_log, LOG_WARN, now_ms(k), TE(server_ctl_log_refused_key), (unsigned)h->id);
         return -1;
     }
     return 0;
@@ -806,6 +807,8 @@ enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_TOUCH,
 
 typedef struct {
     gate_job base;               /* the first member; password checks go through the gate */
+    pwg_try guard;               /* AUTH */
+    int asked;                   /* AUTH: what pwg_ask said */
     ctl_core *k;
     int kind;
     uint16_t edge;
@@ -839,13 +842,12 @@ static void job_run(job *j)
     core_job *a = (core_job *)j;
     switch (a->kind) {
     case JOB_AUTH:
-        memset(&a->ares, 0, sizeof a->ares);
         if (a->device)
             (void)v2srv_devkey_check(a->db, a->cid, (const uint8_t *)a->secret, a->hash,
                                      (const uint8_t *)a->secret + 32, &a->ares);
         else if (a->auth)
             a->auth(a->auth_ctx, a->cid, a->secret, a->secret_len, &a->ares);
-        crypto_wipe_mem(a->secret, sizeof a->secret);
+        a->base.then = a->ares.then;
         if (a->ares.ok && a->db != NULL) {
             store_ban b;
             char cid[16];
@@ -951,6 +953,25 @@ static void put_fp(buf *b, const store_flightplan *fp)
     cw_i64(b, fp->changed_ms);
 }
 
+/* The limit on attempts at the account, and what came of the check. The edge
+ * has seen to the address's. */
+static int auth_ask(ctl_core *k, core_job *a)
+{
+    a->guard.cid = a->cid;
+    a->guard.lane = PWG_LANE_NONE;
+    a->guard.password = !a->device && !pwg_is_token(k->c->cfg.guard, a->secret, a->secret_len);
+    a->asked = pwg_ask(k->c->cfg.guard, &a->guard, a->ip, now_ms(k));
+    a->base.first = a->guard.known;
+    return a->asked == PWG_CHECK;
+}
+
+static void auth_settle(ctl_core *k, core_job *a)
+{
+    int known = a->base.ran && (a->ares.ok || !a->ares.unavailable);
+    if (a->kind == JOB_AUTH && a->asked == PWG_CHECK)
+        pwg_done(k->c->cfg.guard, &a->guard, !known ? PWG_UNCHECKED : a->ares.ok ? PWG_RIGHT : PWG_WRONG, now_ms(k));
+}
+
 static void job_done(job *j)
 {
     core_job *a = (core_job *)j;
@@ -959,6 +980,7 @@ static void job_done(job *j)
     buf *b = &k->c->mb;
     int i;
     k->jobs--;
+    auth_settle(k, a);
     if (e == NULL || !e->alive || e->link == NULL || e->inc != a->inc || a->req == 0) {
         free(a->rows);
         free(a->cids);
@@ -970,6 +992,7 @@ static void job_done(job *j)
     switch (a->kind) {
     case JOB_AUTH: {
         int res = V2SRV_LOGIN_OK;
+        k->auth_busy += a->base.busy != 0;
         if (!a->base.ran) /* refused or cancelled by the gate */
             res = V2SRV_LOGIN_BUSY;
         else if (!a->ares.ok)
@@ -981,6 +1004,7 @@ static void job_done(job *j)
         cw_u8(b, (unsigned)res);
         cw_u32(b, (uint32_t)a->ares.max_rating);
         cw_str(b, a->base.ran && a->ares.ok ? a->ares.language : "");
+        cw_u8(b, a->asked == PWG_ACCOUNT ? 1u : 0u);
         break;
     }
     case JOB_RELEASE:
@@ -1130,11 +1154,17 @@ static void on_session(ctl_core *k, core_edge *e, cr *r)
     unsigned fac;
     core_sess *s;
     uint32_t up;
+    char ip[64];
     cr_str(r, label, sizeof label);
     fac = cr_u8(r);
     up = ctl_now_ms(k->c) - cr_u32(r); /* its age here, in our clock */
     if (r->err || id == 0)
         return;
+    if (op == CTL_SES_UP && r->pos < r->n) {
+        cr_str(r, ip, sizeof ip);
+        if (!r->err)
+            pwg_known(k->c->cfg.guard, cid, ip, now_ms(k));
+    }
     s = sess_get(k, id);
     if (op == CTL_SES_DOWN || op == CTL_SES_HELD) {
         if (s == NULL || s->edge != e->id)
@@ -1593,12 +1623,13 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         a->secret_len = sn;
         a->auth = k->c->cfg.auth;
         a->auth_ctx = k->c->cfg.auth_ctx;
+        a->base.then = JOBGATE_PLAIN;
         k->auth_requests++;
         /* Through the gate the FSD and local v2 logins share: past its
          * limit, or while overloaded, answered busy at once. */
         k->jobs++;
-        if (jobgate_submit(k->gate, &a->base) != JOBGATE_OK) {
-            k->auth_busy++;
+        if (!auth_ask(k, a) || jobgate_submit(k->gate, &a->base) != JOBGATE_OK) {
+            k->auth_busy += a->asked == PWG_CHECK;
             job_done(&a->base.base); /* ran == 0: answers busy and frees */
         }
         break;
@@ -1780,6 +1811,20 @@ void core_tick(ctl_core *k, uint64_t now_us)
     }
     flush_push(k);
     p2p_expire(k);
+}
+
+int core_busy(const ctl_core *k)
+{
+    size_t i;
+    if (k->jobs > 0 || k->npush > 0 || k->nmoved > 0 || k->dir_dirty || k->el_dirty)
+        return 1;
+    for (i = 0; i < k->ne; i++) /* another edge: its lease, then its cells */
+        if (k->e[i].used && !k->e[i].local && (k->e[i].alive || k->e[i].cells_until != 0))
+            return 1;
+    for (i = 0; i < k->ns; i++)
+        if (k->s[i].used && k->s[i].orphan)
+            return 1;
+    return 0;
 }
 
 /* ---- lifecycle and status ---------------------------------------------------------------------------- */

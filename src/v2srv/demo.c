@@ -14,7 +14,9 @@
  *
  * They fly circles 3 to 9 nm across, at 2,000 to 14,000 ft, in a square
  * grid 9 nm apart around (demo_lat, demo_lon). A kicked one (the web
- * view, a supervisor) leaves and comes back DEMO_RESPAWN_MS later. They
+ * view, a supervisor) leaves and comes back DEMO_RESPAWN_MS later. While
+ * nobody could see them (nobody connected, no live stream of the website)
+ * they stand still, and then fly on from there. They
  * file no flight plans and answer no messages: nothing about them is ever
  * written to the store.
  */
@@ -32,6 +34,7 @@
 #define TWO32 4294967296.0
 #define DEMO_FRAME_MS 200u      /* simulator frames: 5 a second */
 #define DEMO_RESPAWN_MS 60000u  /* a kicked one comes back after this */
+#define DEMO_STANDS_MS 60000u   /* one that stands still is told again so often: its time is never old */
 #define DEMO_CID 999000         /* + index: the CIDs they log in with */
 #define DEMO_SPACING_NM 9.0
 
@@ -53,6 +56,8 @@ typedef struct v2s_demo {
     uint32_t last_ms;           /* network time ang was last advanced */
     uint32_t next_frame, next_fsd_pos, back_at;
     uint8_t up;                 /* in the world now */
+    uint8_t stands;             /* told as standing still, since: */
+    uint32_t stood_ms;
 } v2s_demo;
 
 static uint32_t lat_bin(double deg)
@@ -113,11 +118,37 @@ static void truth(v2s_demo *d, uint32_t now, v2_motion *m)
     v2_motion_canon(m);
 }
 
+/* From here, now: whatever the world knew of it is told anew. */
+static void fly_on(v2s_demo *d, uint32_t now)
+{
+    v2_filter_params fp;
+    v2_filter_params_default(&fp);
+    v2_filter_init(&d->f, &fp);
+    d->last_ms = now;
+    d->next_frame = d->next_fsd_pos = now;
+    d->stands = 0;
+}
+
+/* Its time does not pass. */
+static void stand_still(v2srv *v, v2s_demo *d, uint32_t now)
+{
+    v2_motion m;
+    d->last_ms = now;
+    if (d->stands && v2_time_diff(now, d->stood_ms) < (int32_t)DEMO_STANDS_MS)
+        return;
+    truth(d, now, &m);
+    m.kind = V2_MODEL_STATIC;
+    v2_motion_canon(&m);
+    m.seq = ++d->seq;
+    world_update(v->wd, d->slot, &m);
+    d->stands = 1;
+    d->stood_ms = now;
+}
+
 static void demo_up(v2s_demo *d)
 {
     v2srv *v = d->v;
     world_info in;
-    v2_filter_params fp;
     d->back_at = v->now_ms + DEMO_RESPAWN_MS; /* if this fails: try again then */
     d->id = v2s_new_session_id(v);
     if (d->id == 0)
@@ -147,11 +178,8 @@ static void demo_up(v2s_demo *d)
         if (d->peer == NULL)
             log_debug(TE(server_v2_log_demo_no_fsd_alias), d->label);
     }
-    v2_filter_params_default(&fp);
-    v2_filter_init(&d->f, &fp);
     d->seq = 0;
-    d->last_ms = v->now_ms;
-    d->next_frame = d->next_fsd_pos = v->now_ms;
+    fly_on(d, v->now_ms);
     d->up = 1;
     v->ndemo_up++;
 }
@@ -230,7 +258,7 @@ void v2s_demo_step(v2srv *v)
 {
     uint32_t now = v->now_ms;
     unsigned i;
-    int real;
+    int real, seen = !v->empty || v->watchers > 0;
     if (v->demo == NULL)
         return;
     real = v->fsd != NULL && fsd_real_online(v->fsd) > 0;
@@ -243,6 +271,12 @@ void v2s_demo_step(v2srv *v)
                 demo_up(d);
             continue;
         }
+        if (!seen) {
+            stand_still(v, d, now);
+            continue;
+        }
+        if (d->stands)
+            fly_on(d, now);
         if (v2_time_diff(now, d->next_frame) < 0)
             continue;
         d->next_frame = now + DEMO_FRAME_MS;
@@ -261,6 +295,20 @@ void v2s_demo_step(v2srv *v)
         }
     }
 }
+
+/* A kicked one comes back also while nobody is here. */
+uint64_t v2s_demo_due_in(const v2srv *v, uint64_t most_ms)
+{
+    unsigned i;
+    for (i = 0; v->demo != NULL && v->ndemo_up < v->cfg.demo_pilots && i < v->cfg.demo_pilots; i++) {
+        int32_t left = v2_time_diff(v->demo[i].back_at, v->now_ms);
+        if (!v->demo[i].up && (left <= 0 || (uint64_t)left < most_ms))
+            most_ms = left <= 0 ? 0 : (uint64_t)left;
+    }
+    return most_ms;
+}
+
+double v2s_demo_angle(const v2srv *v, unsigned i) { return v->demo[i].ang; }
 
 void v2s_demo_peer_closed(void *v2srv_ud, void *demo)
 {

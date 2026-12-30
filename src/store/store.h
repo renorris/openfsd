@@ -170,6 +170,11 @@ int store_session_delete_cid(store *s, int cid);
 /* Delete a user's sessions except `keep` (may be NULL). */
 int store_session_delete_cid_except(store *s, int cid, const unsigned char keep[32]);
 int store_session_purge(store *s, long long now); /* expired before now */
+/* Keep a user's `keep` sessions that expire last and delete the others, at most
+ * STORE_SESSION_TRIM in one call. Another server that signs the same user in
+ * at the same time may leave one too many until the next call. */
+#define STORE_SESSION_TRIM 32
+int store_session_trim(store *s, int cid, int keep);
 
 /* ---- API tokens (only the SHA-256 of the token is stored) ---- */
 

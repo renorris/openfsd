@@ -8,6 +8,8 @@
 
 #include "core/text.h"
 #include "fsd/control.h"
+#include "fsd/internal.h"
+#include "net/fjpool.h"
 #include "fsd_client.h"
 #include "harness.h"
 #include "suites.h"
@@ -46,6 +48,7 @@ void pump(env *e, int rounds)
     for (i = 0; i < rounds; i++) {
         loop_run_once(e->l, 5);
         fsd_server_flush(e->srv);
+        workers_tick(e->w, loop_now_ms()); /* NULL: nothing */
     }
 }
 
@@ -644,6 +647,7 @@ static void threaded_flush(int flush_ms)
         T_ASSERT(0);
         return;
     }
+    sendpool_fill(e.srv->sp);
     for (i = 0; i < NP; i++) {
         snprintf(cs, sizeof cs, "AAL%d", i);
         login_pilot(&e, &p[i], cs, 1000, 101);
@@ -663,6 +667,10 @@ static void threaded_flush(int flush_ms)
         sock_send(p[0].s, line, strlen(line));
         if (k % 20 == 19)
             pump(&e, 2);
+        if (k % 60 == 29) /* write threads come and go */
+            fsd_server_threads_rest(e.srv);
+        else if (k % 60 == 59)
+            sendpool_fill(e.srv->sp);
     }
     pump(&e, 10);
     T_EQ_INT(fsd_count(e.srv), NP - 1);
@@ -678,6 +686,53 @@ static void threaded_flush(int flush_ms)
         if (i != DEAD)
             tc_close(&p[i]);
     sock_close(p[DEAD].s);
+    env_stop(&e);
+}
+
+/* The server starts without write threads, and they come and go by the rule
+ * of net/fjpool.h (test_threads.c). */
+static void write_threads_come(void)
+{
+    enum { N = 64 };
+    static send_item it[N];
+    env e;
+    fsd_config c;
+    fsd_stats st;
+    sock_t pair[2];
+    long long sent_us = 0;
+    int i;
+    env_config(&c);
+    c.write_threads = 2;
+    c.write_batch_min = 1;
+    T_EQ_INT(env_start_cfg(&e, &c), 0);
+    T_EQ_INT(sock_pair(pair), 0);
+    fsd_get_stats(e.srv, &st);
+    T_EQ_INT(st.write_threads, 0);
+    T_EQ_INT(st.write_threads_max, 2);
+    fsd_server_threads_tick(e.srv, 1000, 100);
+    while (sent_us < 2 * FJ_LOOK_MS * 1000 / 10) { /* a flush that takes long */
+        char sink[4096];
+        long long t0;
+        for (i = 0; i < N; i++) {
+            memset(&it[i], 0, sizeof it[i]);
+            it[i].sock = pair[0];
+            it[i].p = "x";
+            it[i].len = 1;
+        }
+        t0 = loop_now_us();
+        sendpool_run(e.srv->sp, it, N);
+        sent_us += loop_now_us() - t0;
+        while (sock_recv(pair[1], sink, sizeof sink) > 0)
+            ;
+    }
+    fsd_server_threads_tick(e.srv, 1000 + FJ_LOOK_MS, 100);
+    fsd_get_stats(e.srv, &st);
+    T_EQ_INT(st.write_threads, 1);
+    fsd_server_threads_rest(e.srv);
+    fsd_get_stats(e.srv, &st);
+    T_EQ_INT(st.write_threads, 0);
+    sock_close(pair[0]);
+    sock_close(pair[1]);
     env_stop(&e);
 }
 
@@ -701,6 +756,7 @@ static void threaded_overflow(void)
         T_ASSERT(0);
         return;
     }
+    sendpool_fill(e.srv->sp);
     for (i = 0; i < NP; i++) {
         snprintf(cs, sizeof cs, "DAL%d", i);
         login_pilot(&e, &p[i], cs, 1000, 101);
@@ -871,6 +927,8 @@ void suite_fsd_flush(void)
     threaded_flush(10);
     T_CASE("flush: write threads drop a client that overflows, others carry on");
     threaded_overflow();
+    T_CASE("flush: write threads come when the loop is busy with sending");
+    write_threads_come();
 
     T_CASE("flush: a relayed position is held until the interval ends");
     env_config(&c);

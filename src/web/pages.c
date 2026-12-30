@@ -555,6 +555,75 @@ static void row(void *ctx, const fsd_online *o)
     buf_puts(b, "</tr>");
 }
 
+/* Controllers and pilots online. sup: with the buttons that disconnect them. */
+static void online_tables(wreq *q, int sup)
+{
+    buf *b = &q->out;
+    table_ctx t;
+    memset(&t, 0, sizeof t);
+    t.q = q;
+    t.can_kick = sup;
+    put_html(q, "<h2>{}</h2>", TR(web_overview_controllers));
+    live_head(q, "atc", atc_columns, sup);
+    t.atc = 1;
+    fsd_each_online(q->w->dep.fsd, row, &t);
+    if (t.n == 0)
+        live_empty(q, TR(web_live_no_controllers), sup);
+    put_html(q, "</tbody></table><h2>{}</h2>", TR(web_overview_pilots));
+    live_head(q, "pilots", pilots_columns, sup);
+    t.atc = 0;
+    t.n = 0;
+    fsd_each_online(q->w->dep.fsd, row, &t);
+    if (t.n == 0)
+        live_empty(q, TR(web_live_no_pilots), sup);
+    buf_puts(b, "</tbody></table>");
+}
+
+/* With many people online the tables are most of the work of the page, and the
+ * same for everybody: then they may be as old as a live page's (SNAP_MIN_AGE_MS),
+ * which the page's stream brings up to date. */
+#define TABLES_SHARED_FROM 100u
+#define TABLES_AGE_MS 1000
+#define TABLES_KEEP_MS 10000
+
+static void put_tables(wreq *q, int sup)
+{
+    tables_cache *c = &q->w->tables[q->lang];
+    size_t from = q->out.len;
+    long long now = loop_now_ms();
+    if (sup || fsd_count(q->w->dep.fsd) < TABLES_SHARED_FROM) {
+        online_tables(q, sup);
+        return;
+    }
+    if (c->b.len > 0 && now - c->ms < TABLES_AGE_MS) {
+        buf_put(&q->out, c->b.p, c->b.len);
+        return;
+    }
+    online_tables(q, 0);
+    buf_free(&c->b);
+    buf_init(&c->b, q->out.limit);
+    c->ms = now;
+    if (!q->out.err)
+        buf_put(&c->b, q->out.p + from, q->out.len - from);
+    if (c->b.err)
+        buf_free(&c->b);
+}
+
+void pages_tick(web *w, long long now_ms)
+{
+    int i;
+    for (i = 0; i < TEXT_LANGS; i++)
+        if (w->tables[i].b.p != NULL && now_ms - w->tables[i].ms > TABLES_KEEP_MS)
+            buf_free(&w->tables[i].b);
+}
+
+void pages_free(web *w)
+{
+    int i;
+    for (i = 0; i < TEXT_LANGS; i++)
+        buf_free(&w->tables[i].b);
+}
+
 /* The openfsd client, for the network's join link. */
 #define CLIENT_LINK "<a href=\"https://github.com/renorris/openfsd/releases\" rel=\"noopener\">"
 
@@ -563,7 +632,6 @@ static void overview_finish(wreq *q)
     static const char *const get_client[2] = {CLIENT_LINK, "</a>"};
     buf *b = &q->out, count;
     const char *part[2] = {NULL, NULL};
-    table_ctx t;
     int sup = viewer_at_least(&q->v, FSD_RATING_SUPERVISOR);
     page_start(q, TR(web_nav_overview));
     buf_puts(b, "<section class=\"stats\"><div>");
@@ -609,9 +677,6 @@ static void overview_finish(wreq *q)
                     "<button>{}</button></form></details>",
                  TR(web_overview_callsign_hint), TR(web_overview_message_hint), TR(web_overview_send));
     }
-    memset(&t, 0, sizeof t);
-    t.q = q;
-    t.can_kick = sup;
     if (sup) {
         /* for the rows live.js adds (viewer_can_kick, as far as it can tell) */
         buf_puts(b, "<template id=\"kick\" data-cid=\"");
@@ -622,20 +687,7 @@ static void overview_finish(wreq *q)
         kick_form(q, "");
         buf_puts(b, "</template>");
     }
-    put_html(q, "<h2>{}</h2>", TR(web_overview_controllers));
-    live_head(q, "atc", atc_columns, sup);
-    t.atc = 1;
-    fsd_each_online(q->w->dep.fsd, row, &t);
-    if (t.n == 0)
-        live_empty(q, TR(web_live_no_controllers), sup);
-    put_html(q, "</tbody></table><h2>{}</h2>", TR(web_overview_pilots));
-    live_head(q, "pilots", pilots_columns, sup);
-    t.atc = 0;
-    t.n = 0;
-    fsd_each_online(q->w->dep.fsd, row, &t);
-    if (t.n == 0)
-        live_empty(q, TR(web_live_no_pilots), sup);
-    buf_puts(b, "</tbody></table>");
+    put_tables(q, sup);
     page_end(q, "/static/live.js");
     send_page(q, 200);
 }
@@ -717,18 +769,28 @@ static void login_get_finish(wreq *q)
     login_form(q, 200);
 }
 
+/* Whose password it is; 0: it does not say. */
+static int login_post_cid(const http_req *r)
+{
+    char cid_s[32];
+    int cid;
+    return http_form_get(http_body(r), "cid", cid_s, sizeof cid_s) == 0 &&
+                   slice_to_int(slice_cstr(cid_s), 1, 2147483647, &cid) == 0
+               ? cid
+               : 0;
+}
+
 static void login_post_work(wreq *q)
 {
-    char cid_s[32], pw[256], sid[48];
+    char pw[256], sid[48];
     unsigned char raw[32], csrf[32], h[32];
-    int cid;
+    int cid = q->guard.cid, rc = AUTH_WRONG; /* cid: login_post_cid's */
     q->status = 0;
-    if (http_form_get(http_body(q->r), "cid", cid_s, sizeof cid_s) != 0 ||
-        http_form_get(http_body(q->r), "password", pw, sizeof pw) != 0 ||
-        slice_to_int(slice_cstr(cid_s), 1, 2147483647, &cid) != 0 ||
-        auth_check_password(q->w->dep.a, cid, slice_cstr(pw), &q->user) != 0 ||
-        q->user.network_rating < FSD_RATING_OBSERVER) {
-        q->why = TR(web_login_wrong);
+    if (cid == 0 || http_form_get(http_body(q->r), "password", pw, sizeof pw) != 0 ||
+        (rc = web_password(q, cid, pw, FSD_RATING_OBSERVER, &q->user)) != 0) {
+        /* With a store that does not answer, nobody knows whether it is wrong. */
+        q->why = rc == AUTH_NO_ANSWER || store_unavailable(q->w->dep.d) != NULL ? TR(web_login_failed)
+                                                                                : TR(web_login_wrong);
         return;
     }
     if (crypto_random(raw, 32) != 0 || crypto_random(csrf, 32) != 0)
@@ -737,6 +799,7 @@ static void login_post_work(wreq *q)
     if (store_session_create(q->w->dep.d, h, cid, csrf, now_unix() + SESSION_TTL) != 0)
         return;
     store_session_purge(q->w->dep.d, now_unix());
+    store_session_trim(q->w->dep.d, cid, SESSIONS_PER_ACCOUNT);
     sid[base64_encode(raw, 32, sid, 1)] = '\0';
     memcpy(q->str2, sid, strlen(sid) + 1);
     q->status = 1;
@@ -1697,6 +1760,7 @@ static void password_work(wreq *q)
 {
     char cur[256], pw[256];
     store_user u;
+    int rc;
     if (!q->v.authed)
         return;
     if (http_form_get(http_body(q->r), "current", cur, sizeof cur) != 0 ||
@@ -1704,8 +1768,9 @@ static void password_work(wreq *q)
         q->why = TR(web_flash_both_fields);
     } else if (!password_ok(pw)) {
         q->why = TR(web_flash_password_length);
-    } else if (auth_check_password(q->w->dep.a, q->v.u.cid, slice_cstr(cur), &u) != 0) {
-        q->why = TR(web_flash_password_wrong);
+    } else if ((rc = web_password(q, q->v.u.cid, cur, 0, &u)) != 0) {
+        q->why = rc == AUTH_NO_ANSWER || store_unavailable(q->w->dep.d) != NULL ? TR(web_flash_password_not_saved)
+                                                                                : TR(web_flash_password_wrong);
     } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0) {
         q->why = TR(web_flash_password_not_saved);
     } else if (u.token_epoch++, store_user_update(q->w->dep.d, &u) != 0) {
@@ -1724,6 +1789,16 @@ static void password_finish(wreq *q)
     if (q->status == 1)
         fsd_disconnect_cid(q->w->dep.fsd, q->v.u.cid, TR(web_disconnect_password_changed));
     redirect_msg(q, "/account", q->status == 1 ? TR(web_flash_password_changed) : q->why, NULL);
+}
+
+/* Who is signed in is known now, and with that whose password is tried. */
+static void password_asked(wreq *q)
+{
+    int cid = q->v.u.cid;
+    if (!gate(q, FSD_RATING_INACTIVE))
+        return;
+    memset(&q->v, 0, sizeof q->v); /* looked up again with the check */
+    ask_password(q, cid, password_work, password_finish);
 }
 
 /* ---- flight plans (own, prefiled) ---- */
@@ -1994,7 +2069,7 @@ int pages_route(web *w, http_req *r)
     if (get && slice_eq_cstr(p, "/login"))
         return start(w, r, NULL, login_get_finish, 0);
     if (post && slice_eq_cstr(p, "/login")) {
-        start_password_job(w, r, login_post_work, login_post_finish, NULL);
+        start_password_job(w, r, login_post_cid(r), login_post_work, login_post_finish, NULL);
         return 1;
     }
     if (post && slice_eq_cstr(p, "/logout"))
@@ -2050,10 +2125,8 @@ int pages_route(web *w, http_req *r)
         return start(w, r, language_work, language_finish, 0);
     if (get && slice_eq_cstr(p, "/account"))
         return start(w, r, NULL, account_finish, 0);
-    if (post && slice_eq_cstr(p, "/account/password")) {
-        start_password_job(w, r, password_work, password_finish, NULL);
-        return 1;
-    }
+    if (post && slice_eq_cstr(p, "/account/password"))
+        return start(w, r, NULL, password_asked, 0);
     if (get && !slice_has_prefix(p, "/api/") && wants_html(r)) {
         pages_note(w, r, 404, TR(web_note_not_found_title), TR(web_note_not_found));
         return 1;

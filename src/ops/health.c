@@ -46,6 +46,7 @@ struct health {
     /* load and state */
     health_load load;
     int draining;
+    int resting;
     int overloaded, bad_streak, good_streak;
     long long last_warn_ms;
     unsigned long long episodes;
@@ -83,7 +84,7 @@ void health_free(health *h) { free(h); }
 void health_poll(health *h, long long now)
 {
     int lag;
-    if (now < h->due_ms)
+    if (h->resting || now < h->due_ms)
         return;
     lag = now - h->due_ms > 3600000 ? 3600000 : (int)(now - h->due_ms);
     metric_hist_observe(&h->loop_lag, (double)lag / 1000.0);
@@ -95,6 +96,8 @@ void health_poll(health *h, long long now)
 int health_wait_ms(const health *h, long long now, int max_ms)
 {
     long long left = h->due_ms - now;
+    if (h->resting)
+        return max_ms;
     if (left <= 0)
         return 0;
     return left < max_ms ? (int)left : max_ms;
@@ -231,6 +234,8 @@ void health_tick(health *h, long long now, const health_load *load)
     health_report r;
     const char *why;
     int bad, sheds = h->cfg.shed && h->cfg.on_overload;
+    if (h->resting)
+        return;
     h->load = *load;
     /* Close this second's lag sample. */
     h->lag_win[h->lag_pos] = h->lag_cur_ms;
@@ -274,6 +279,41 @@ void health_tick(health *h, long long now, const health_load *load)
 }
 
 void health_set_draining(health *h, int on) { h->draining = on != 0; }
+
+void health_rest(health *h)
+{
+    if (h->resting)
+        return;
+    h->resting = 1;
+    memset(&h->load, 0, sizeof h->load); /* the next look at it may be an hour away */
+    h->lag_cur_ms = 0;
+    memset(h->lag_win, 0, sizeof h->lag_win);
+    h->bad_streak = h->good_streak = 0;
+    if (h->overloaded) { /* there is no load any more, and nothing would notice that it is over */
+        int sheds = h->cfg.shed && h->cfg.on_overload;
+        h->overloaded = 0;
+        if (sheds)
+            log_info(TE(server_health_log_recovered_accepting));
+        else
+            log_info(TE(server_health_log_recovered));
+        if (sheds)
+            h->cfg.on_overload(h->cfg.overload_ctx, 0);
+    }
+}
+
+void health_wake(health *h, long long now)
+{
+    if (!h->resting)
+        return;
+    h->resting = 0;
+    h->due_ms = now + HEALTH_TIMER_MS;
+}
+
+void health_ask(health *h, long long now)
+{
+    if (h->resting && !h->probing && !h->draining && now - h->last_probe_ms >= PROBE_EVERY_MS)
+        probe_start(h, now);
+}
 
 void health_get_stats(const health *h, health_stats *out)
 {

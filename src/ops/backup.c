@@ -50,7 +50,8 @@ struct backup_sched {
     store *d;
     workers *w;
     backup_job *running;
-    long long next_ms;
+    long long next_ms;        /* the next look */
+    long long due_ms;         /* the next one that will find a backup due */
     int cancelled;
     backup_stats st;
 };
@@ -75,6 +76,26 @@ static void stamp_name(long long unix_s, char out[NAME_LEN + 1])
     memcpy(out, BACKUP_PREFIX, 8);
     memcpy(out + 8, st, 16);
     memcpy(out + 24, BACKUP_SUFFIX, 4);
+}
+
+/* The time in such a name. */
+static long long stamp_unix(const char *name)
+{
+    static const int len[6] = {4, 2, 2, 2, 2, 2};
+    const char *p = name + 8;
+    long long y, era, days;
+    int f[6], i, k;
+    for (i = 0; i < 6; i++) {
+        if (i == 3)
+            p++; /* T */
+        for (f[i] = 0, k = 0; k < len[i]; k++)
+            f[i] = f[i] * 10 + (*p++ - '0');
+    }
+    y = f[0] - (f[1] <= 2);
+    era = y / 400;
+    y -= era * 400;
+    days = era * 146097 + y * 365 + y / 4 - y / 100 + (153 * (f[1] + (f[1] > 2 ? -3 : 9)) + 2) / 5 + f[2] - 1 - 719468;
+    return days * 86400 + f[3] * 3600 + f[4] * 60 + f[5];
 }
 
 static int join(char *out, size_t cap, const char *dir, const char *name)
@@ -196,6 +217,13 @@ out:
 
 /* ---- loop thread ---- */
 
+/* When the newest backup, taken at unix_s, will be older than the interval. */
+static long long due_after(const backup_sched *b, long long now, long long unix_s)
+{
+    long long left = unix_s + b->cfg.interval_s + 1 - (long long)time(NULL);
+    return now + (left > 1 ? left : 1) * 1000;
+}
+
 static void job_done(job *base)
 {
     backup_job *j = (backup_job *)base;
@@ -205,12 +233,14 @@ static void job_done(job *base)
     b->st.running = 0;
     if (j->skipped) {
         b->next_ms = now + CHECK_EVERY_MS;
+        b->due_ms = due_after(b, now, stamp_unix(j->name));
     } else if (j->rc == 0) {
         b->st.ok++;
         b->st.last_ok_unix = j->now_unix;
         b->st.last_seconds = j->seconds;
         b->st.last_bytes = j->bytes;
         b->next_ms = now + CHECK_EVERY_MS;
+        b->due_ms = due_after(b, now, j->now_unix);
         if (j->removed)
             log_info(TE(server_backup_log_wrote_and_removed), b->dir, j->name, j->bytes, j->seconds);
         else
@@ -219,7 +249,7 @@ static void job_done(job *base)
         log_info(TE(server_backup_log_cancelled));
     } else {
         b->st.failed++;
-        b->next_ms = now + RETRY_AFTER_MS;
+        b->next_ms = b->due_ms = now + RETRY_AFTER_MS;
         log_error(TE(server_backup_log_failed), j->name[0] ? j->name : b->dir, j->err, (int)(RETRY_AFTER_MS / 60000));
     }
     mutex_destroy(&j->mu);
@@ -247,8 +277,17 @@ backup_sched *backup_new(const backup_config *cfg, store *d, workers *w)
     b->d = d;
     b->w = w;
     /* The first check waits a little, so startup is not slowed. */
-    b->next_ms = loop_now_ms() + 10000;
+    b->next_ms = b->due_ms = loop_now_ms() + 10000;
     return b;
+}
+
+int backup_wait_ms(const backup_sched *b, long long now, int max_ms)
+{
+    long long left;
+    if (b == NULL || b->running || b->cancelled)
+        return max_ms;
+    left = (b->due_ms > b->next_ms ? b->due_ms : b->next_ms) - now; /* backup_tick does nothing before next_ms */
+    return left <= 0 ? 0 : left < max_ms ? (int)left : max_ms;
 }
 
 void backup_tick(backup_sched *b, long long now)

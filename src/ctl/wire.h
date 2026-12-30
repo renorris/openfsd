@@ -68,7 +68,8 @@ uint32_t ctl_caps_decode(const uint8_t *p, size_t n); /* 0: none said */
 enum {
     /* edge (or relay) -> core */
     CT_REGISTER = 1,   /* u16 id, u64 inc, u8 flags (CTL_EF_*), str region, str host, u16 port, u32 max_sessions */
-    CT_SESSION = 2,    /* u8 op (CTL_SES_*), u64 id, i32 cid, u8 role, u8 rating, str label, u8 facility, u32 age_ms (online there for) */
+    CT_SESSION = 2,    /* u8 op (CTL_SES_*), u64 id, i32 cid, u8 role, u8 rating, str label, u8 facility, u32 age_ms (online there for);
+                        * then, for UP and from newer edges only, str ip: where the account is known from (net/pwguard.h) */
     CT_POS = 3,        /* u16 n, n x (u64 id, u32 lat, u32 lon, i32 alt_ft, u16 gs_kt, u16 hdg_deg) */
     CT_AUTH = 4,       /* u32 req, i32 cid, bytes secret, str ip */
     CT_CLAIM = 5,      /* u32 req, sector want, i64 now_ms, i64 takeover */
@@ -98,7 +99,9 @@ enum {
     CT_SUBS_PUSH = 35, /* u8 reset, u16 n, n x (u16 cell, u16 edge, u8 on) */
     CT_MOVED = 36,     /* u16 n, n x (u64 session, u16 edge (0: gone)): a copy on another edge is closed */
     CT_AUTH_R = 37,    /* u32 req, u8 result (V2SRV_LOGIN_*), i32 max_rating; appended: str language (the
-                          account's tag, or empty: also when it is refused after the right password; an older edge ignores it, an older core does not send it) */
+                          account's tag, or empty: also when it is refused after the right password; an older edge ignores it, an older core does not send it),
+                          then u8 1 if the result is BUSY because too many wrong passwords came in for the account: this one
+                          was not checked (V2SRV_LOGIN_GUESSED; to an older edge it is BUSY) */
     CT_CLAIM_R = 38,   /* u32 req, i32 rc, sector row */
     CT_HELD_R = 39,    /* u32 req, u8 n, n x sector row */
     CT_FP_R = 40,      /* u32 req, i32 rc, flight plan (i64 id, u32 cid, i64 session, str callsign,

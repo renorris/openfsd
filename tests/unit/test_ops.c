@@ -120,7 +120,8 @@ static void test_worker_stats(void)
     int i, round;
     T_CASE("workers: queue and completion counters");
     workers_get_stats(w, &s);
-    T_EQ_INT(s.threads, 2);
+    T_EQ_INT(s.threads, 0); /* they come with the jobs */
+    T_EQ_INT(s.max, 2);
     T_EQ_INT(s.queued, 0);
     T_EQ_INT(s.submitted, 0);
     for (i = 0; i < 3; i++) {
@@ -139,6 +140,7 @@ static void test_worker_stats(void)
     T_EQ_INT(s.completed, 3);
     T_EQ_INT(s.queued, 0);
     T_EQ_INT(s.running, 0);
+    T_EQ_INT(s.threads, 1);
     workers_stop(w);
     loop_free(l);
 }
@@ -317,6 +319,188 @@ static void test_health(void)
     loop_free(l);
 }
 
+static int store_broken, store_pings;
+static int ping_as_told(void *ctx)
+{
+    (void)ctx;
+    store_pings++;
+    return store_broken ? -1 : 0;
+}
+
+/* Let a probe that is out answer. */
+static void answers(loop *l)
+{
+    int i;
+    for (i = 0; i < 20; i++)
+        loop_run_once(l, 1);
+}
+
+static void test_health_sleep(void)
+{
+    loop *l = loop_new();
+    workers *w = workers_start(l, 1);
+    health_config c;
+    health *h;
+    health_report r;
+    health_load load;
+    health_stats hs;
+    long long now, hour = 3600000;
+    int i, pings;
+
+    T_CASE("health: at rest there is no timer, no probe and no lag");
+    health_config_defaults(&c);
+    c.store_ping = ping_as_told;
+    c.on_overload = on_overload;
+    store_broken = store_pings = 0;
+    h = health_new(&c, w);
+    until_probed(l, h, &r);
+    T_EQ_INT(r.ready, 1);
+    memset(&load, 0, sizeof load);
+    now = loop_now_ms();
+    health_poll(h, now + 300);
+    tick(l, h, now += 1000, &load);
+    T_ASSERT(health_wait_ms(h, now, 1000000) <= HEALTH_TIMER_MS);
+    health_rest(h);
+    health_rest(h);
+    T_EQ_INT(health_wait_ms(h, now, 3600000), 3600000);
+    pings = store_pings;
+    health_poll(h, now += hour);
+    tick(l, h, now, &load); /* the hourly work of a server that sleeps */
+    T_EQ_INT(store_pings, pings);
+    health_get_stats(h, &hs);
+    i = (int)hs.loop_lag.count;
+
+    T_CASE("health: whoever asks after the sleep hears at once that it is ready, and a probe goes");
+    health_ask(h, now += hour);
+    health_check(h, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    T_EQ_INT(r.loop_lag_ms, 0);
+    answers(l);
+    T_EQ_INT(store_pings, pings + 1);
+    health_ask(h, now += 500); /* asked a moment ago */
+    answers(l);
+    T_EQ_INT(store_pings, pings + 1);
+
+    T_CASE("health: a store that broke in the sleep is known the next time");
+    store_broken = 1;
+    health_ask(h, now += hour);
+    health_check(h, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    answers(l);
+    health_check(h, now += 10, text_lang_now, &r);
+    T_EQ_INT(r.ready, 0);
+    T_ASSERT(has_reason(&r, "%s", T(server_health_store_failed)));
+    store_broken = 0;
+    health_ask(h, now += hour);
+    answers(l);
+    health_check(h, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+
+    T_CASE("health: awake again, the time of the sleep is not lag, and the store is asked at once");
+    pings = store_pings;
+    health_wake(h, now += hour);
+    health_poll(h, now);
+    T_ASSERT(health_wait_ms(h, now, 1000000) > 0 && health_wait_ms(h, now, 1000000) <= HEALTH_TIMER_MS);
+    tick(l, h, now, &load);
+    T_EQ_INT(store_pings, pings + 1);
+    health_check(h, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    T_EQ_INT(r.loop_lag_ms, 0);
+    health_get_stats(h, &hs);
+    T_EQ_INT((int)hs.loop_lag.count, i);
+    health_poll(h, now + 5000); /* and what is late from here on is */
+    health_check(h, now + 5000, text_lang_now, &r);
+    T_ASSERT(r.loop_lag_ms >= 4000);
+
+    T_CASE("health: a full server that the last one has left is not full until the next look");
+    load.connections = load.max_connections = 1;
+    tick(l, h, now += 1000, &load);
+    health_check(h, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 0);
+    health_rest(h);
+    health_check(h, now + 1000000, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    health_wake(h, now += 1000);
+    memset(&load, 0, sizeof load);
+
+    T_CASE("health: an overload ends when the last one has gone");
+    load.worker_queue = 1000;
+    overload_calls = 0;
+    now += 6000;
+    for (i = 0; i < 3; i++)
+        tick(l, h, now += 1000, &load);
+    T_EQ_INT(overload_on, 1);
+    health_rest(h);
+    T_EQ_INT(overload_calls, 2);
+    T_EQ_INT(overload_on, 0);
+    memset(&load, 0, sizeof load);
+    tick(l, h, now += 1000, &load);
+    health_check(h, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    T_EQ_INT(r.loop_lag_ms, 0);
+
+    workers_stop(w);
+    health_free(h);
+    loop_free(l);
+}
+
+static int its_turn;
+static int role_ready(void *ctx, text_lang lang, char *why, size_t cap)
+{
+    (void)ctx;
+    (void)lang;
+    (void)why;
+    (void)cap;
+    return its_turn;
+}
+
+/* A server moves to another machine: the old one drains, and in that moment the
+ * new one's turn comes. Whoever asks both must never hear "ready" twice. */
+static void test_health_at_once(void)
+{
+    loop *l = loop_new();
+    workers *w = workers_start(l, 1);
+    health_config c;
+    health *from, *to;
+    health_report r;
+    long long now;
+    T_CASE("health: ready, draining, and asked again in the same millisecond: not ready");
+    health_config_defaults(&c);
+    c.store_ping = ping_ok;
+    from = health_new(&c, w);
+    c.roles_ready = role_ready;
+    its_turn = 0;
+    to = health_new(&c, w);
+    until_probed(l, from, &r);
+    until_probed(l, to, &r);
+    now = loop_now_ms();
+    health_check(from, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    health_check(to, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 0);
+    health_set_draining(from, 1);
+    health_check(from, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 0);
+    T_EQ_INT(r.draining, 1);
+
+    T_CASE("health: a server that is held back is ready in the millisecond that it is released, and not before");
+    health_check(to, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 0);
+    its_turn = 1;
+    health_check(to, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    its_turn = 0; /* the move is called off */
+    health_set_draining(from, 0);
+    health_check(to, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 0);
+    health_check(from, now, text_lang_now, &r);
+    T_EQ_INT(r.ready, 1);
+    workers_stop(w);
+    health_free(from);
+    health_free(to);
+    loop_free(l);
+}
+
 /* ---- FSD: the password-check gate shared with v2 logins ---- */
 
 typedef struct {
@@ -337,6 +521,15 @@ static void blocker_run(job *j)
 
 static void blocker_done(job *j) { ((blocker_job *)j)->done = 1; }
 
+/* As with a password that is not remembered: it takes a check. */
+static fsd_auth_fn decides;
+static void checked_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
+{
+    out->then = out->state.step++ == 0 ? JOBGATE_CHECK : 0;
+    if (out->then == 0)
+        decides(ctx, cid, secret, len, out);
+}
+
 static void test_fsd_auth_gate(void)
 {
     env e;
@@ -356,6 +549,8 @@ static void test_fsd_auth_gate(void)
     g = jobgate_new(e.w, 1, 0); /* one check at once, none waiting */
     T_ASSERT(g != NULL);
     c.auth_gate = g;
+    decides = c.auth;
+    c.auth = checked_auth;
     e.srv = fsd_server_start(&c, e.l, e.w, &e.port);
     T_ASSERT(e.srv != NULL);
     mutex_init(&b.mu);
@@ -694,13 +889,22 @@ static void test_backup(void)
         bc.keep = 3;
         bs = backup_new(&bc, d, w);
         T_ASSERT(bs != NULL);
+        T_EQ_INT(backup_wait_ms(NULL, now, 77), 77);
         backup_tick(bs, now); /* not yet: the first check waits 10 s */
         T_EQ_INT(backup_busy(bs), 0);
+        T_ASSERT(backup_wait_ms(bs, now, 3600000) > 9000 && backup_wait_ms(bs, now, 3600000) <= 11000);
+        T_EQ_INT(backup_wait_ms(bs, now + 20000, 3600000), 0);
         backup_tick(bs, now + 20000);
         T_EQ_INT(backup_busy(bs), 1);
+        T_EQ_INT(backup_wait_ms(bs, now + 20000, 3600000), 3600000); /* a worker has it, and wakes the loop */
         for (i = 0; i < 1000 && backup_busy(bs); i++)
             loop_run_once(l, 5);
         backup_get_stats(bs, &st);
+        {   /* the next one is due an hour after this one, not at the next look in a minute */
+            int left = backup_wait_ms(bs, loop_now_ms(), 100000000);
+            T_ASSERT(left > 3590000 && left <= 3601000);
+            T_EQ_INT(backup_wait_ms(bs, loop_now_ms(), 5000), 5000);
+        }
         T_EQ_INT(st.ok, 1);
         T_EQ_INT(st.failed, 0);
         T_ASSERT(st.last_bytes > 0);
@@ -724,10 +928,15 @@ static void test_backup(void)
             loop_run_once(l, 5);
         backup_get_stats(bs, &st);
         T_EQ_INT(st.ok, 1);
+        {   /* told by the name of the one that is there */
+            int left = backup_wait_ms(bs, loop_now_ms(), 100000000);
+            T_ASSERT(left > 3580000 && left <= 3601000);
+        }
         memset(&dc, 0, sizeof dc);
         fs_list_dir(sched, count_entry, &dc);
         T_EQ_INT(dc.backups, 3);
         backup_cancel(bs);
+        T_EQ_INT(backup_wait_ms(bs, now + 100000000, 1234), 1234);
         backup_tick(bs, now + 100000000);
         T_EQ_INT(backup_busy(bs), 0);
         workers_stop(w);
@@ -778,7 +987,7 @@ static void test_svc_notify(void)
     char dir[128];
     char path[128], msg[512];
     struct sockaddr_un sa;
-    int fd;
+    int fd, i;
     long long now;
     T_CASE("svc: sd_notify messages");
     if (make_tmpdir(dir, sizeof dir, "svc") != 0) {
@@ -820,6 +1029,65 @@ static void test_svc_notify(void)
     svc_shutdown(0);
     T_EQ_INT(svc_active(), 0);
 
+    T_CASE("svc: a server that sleeps tells systemd first, and wakes with the usual period");
+    {
+        char pid[32], want[64];
+        int hour = 3600000;
+        snprintf(pid, sizeof pid, "%ld", (long)getpid());
+        setenv("SYSTEMD_EXEC_PID", pid, 1);
+        svc_init();
+        now = loop_now_ms() + 100000;
+        T_ASSERT(svc_watchdog_rest(now, hour) <= 100); /* not at the first moment: it may be a short one */
+        T_ASSERT(recv_msg(fd, msg, sizeof msg) > 0);
+        T_EQ_STR(msg, "WATCHDOG=1");
+        T_ASSERT(svc_watchdog_rest(now + 50, hour) <= 50);
+        T_ASSERT(recv(fd, msg, sizeof msg, 0) < 0);
+        T_EQ_INT(svc_watchdog_rest(now + 100, hour), -1);
+        T_ASSERT(recv_msg(fd, msg, sizeof msg) > 0);
+        T_EQ_STR(msg, "WATCHDOG=1");
+        T_ASSERT(recv_msg(fd, msg, sizeof msg) > 0);
+        T_EQ_STR(msg, "WATCHDOG=1"); /* a new period counts from the last ping */
+        T_ASSERT(recv_msg(fd, msg, sizeof msg) > 0);
+        snprintf(want, sizeof want, "WATCHDOG_USEC=%lld", (2LL * hour + 200) * 1000);
+        T_EQ_STR(msg, want);
+        T_EQ_INT(svc_watchdog_rest(now + 200, hour), -1); /* said once */
+        T_ASSERT(recv(fd, msg, sizeof msg, 0) < 0);
+        svc_watchdog_woke(now + hour);
+        T_ASSERT(recv_msg(fd, msg, sizeof msg) > 0);
+        T_EQ_STR(msg, "WATCHDOG=1");
+        T_ASSERT(recv_msg(fd, msg, sizeof msg) > 0);
+        T_EQ_STR(msg, "WATCHDOG_USEC=200000");
+        svc_watchdog_woke(now + hour);
+        T_ASSERT(recv(fd, msg, sizeof msg, 0) < 0);
+        {
+            int left = svc_watchdog(now + hour + 10);
+            T_ASSERT(left > 80 && left <= 90); /* the pings go on */
+        }
+        /* Somebody is here for a moment, again and again: it goes on pinging. */
+        now += hour + 1000;
+        T_ASSERT(svc_watchdog_rest(now, hour) <= 100);
+        T_ASSERT(svc_watchdog(now + 90) <= 100);
+        T_ASSERT(svc_watchdog_rest(now + 110, hour) >= 0);
+        while (recv(fd, msg, sizeof msg, 0) >= 0)
+            T_ASSERT(strncmp(msg, "WATCHDOG=1", 10) == 0);
+        svc_shutdown(0);
+
+        T_CASE("svc: a systemd that may not know the message gets its pings");
+        unsetenv("SYSTEMD_EXEC_PID");
+        svc_init();
+        now += 1000;
+        T_ASSERT(svc_watchdog_rest(now, hour) <= 100);
+        T_ASSERT(svc_watchdog_rest(now + 100, hour) >= 0);
+        T_ASSERT(svc_watchdog_rest(now + 200, hour) >= 0);
+        for (i = 0; i < 3; i++) {
+            T_ASSERT(recv_msg(fd, msg, sizeof msg) > 0);
+            msg[10] = '\0';
+            T_EQ_STR(msg, "WATCHDOG=1");
+        }
+        T_ASSERT(recv(fd, msg, sizeof msg, 0) < 0);
+        svc_shutdown(0);
+    }
+
     T_CASE("svc: a watchdog meant for another process is ignored");
     setenv("WATCHDOG_PID", "1", 1);
     svc_init();
@@ -841,6 +1109,8 @@ void suite_ops(void)
     test_metrics_text();
     test_worker_stats();
     test_health();
+    test_health_sleep();
+    test_health_at_once();
     test_fsd_shed_drain();
     test_fsd_auth_gate();
 #ifndef _WIN32

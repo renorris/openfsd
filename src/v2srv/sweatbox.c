@@ -787,7 +787,7 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
     if (ss->khz == 0) /* kept ones have one */
         ss->khz = free_khz(b, ss);
     ss->due = b->v->now_ms + ss->id * 37u % SBX_STEP_MS; /* not all of them in the same tick */
-    ss->used_ms = b->v->now_ms;
+    ss->used_ms = ss->alone_ms = b->v->now_ms;
     ss->apt_ms = ss->rec_ms = b->v->now_ms - 60000u; /* at once */
     for (i = 0; i < SB_PLACES; i++) { /* those that it was made with */
         ss->apt[i].used_ms = b->v->now_ms;
@@ -893,7 +893,7 @@ void sb_join(sbox *b, sb_client *c, sb_sess *ss)
         memmove(ss->was + 1, ss->was, (i < n ? i : n - 1u) * sizeof ss->was[0]);
         ss->was[0].cid = c->cid;
         sb_works_at(c, ss, sb_apt_at(ss, at) != NULL ? at : "");
-        ss->used_ms = b->v->now_ms;
+        ss->used_ms = ss->alone_ms = b->v->now_ms;
         sim_language(ss, c);
         sb_sess_changed(ss);
         nav_looks(ss);
@@ -2058,6 +2058,94 @@ static int time_left(void *u)
     return loop_now_us() < *(const long long *)u;
 }
 
+/* Nobody is on the server: the time of its sessions stands still, though none
+ * of them is paused, and goes on by itself when somebody comes
+ * (docs/sweatbox.md). What is there is told as standing still; new aircraft
+ * still get their place on the network. */
+static void sess_stands(sb_sess *ss, uint32_t now)
+{
+    if (v2_time_diff(now, ss->due) >= 0) {
+        ss->due = now;
+        sync(ss, 2);
+        ss->due = now + SBX_STEP_MS;
+    } else if (ss->more) {
+        sb_sync(ss);
+    }
+}
+
+/* That time does not count for SB_IDLE_PAUSE_MS: "away while others are here". */
+static void not_alone(sbox *b)
+{
+    uint32_t now = b->v->now_ms;
+    sb_sess *ss;
+    for (ss = b->ss; ss; ss = ss->next) {
+        uint32_t from = v2_time_diff(ss->alone_ms, b->empty_ms) > 0 ? ss->alone_ms : b->empty_ms;
+        ss->alone_ms += now - from;
+    }
+    b->empty_ms = now;
+}
+
+void v2s_sbx_empty(v2srv *v)
+{
+    sbox *b = v->sbx;
+    sb_sess *ss;
+    if (b == NULL)
+        return;
+    if (v->empty) {
+        b->empty_ms = v->now_ms;
+        sb_apt_empty(b);
+        return;
+    }
+    not_alone(b);
+    for (ss = b->ss; ss; ss = ss->next)
+        ss->due = v->now_ms + ss->id * 37u % SBX_STEP_MS;
+}
+
+int v2s_sbx_busy(const v2srv *v)
+{
+    const sbox *b = v->sbx;
+    const sb_sess *ss;
+    if (b == NULL || b->stopping)
+        return 0;
+    if (b->index_job || b->ncl > 0 || b->writes.busy || b->writes.first != NULL || b->reads.busy ||
+        b->reads.first != NULL || (b->desk == NULL && (b->on || b->desk_called) && !b->desk_away))
+        return 1;
+    for (ss = b->ss; ss; ss = ss->next)
+        if (ss->more || ss->saving)
+            return 1;
+    return 0;
+}
+
+static uint64_t sooner(uint64_t most_ms, int32_t left)
+{
+    return left <= 0 ? 0 : (uint64_t)left < most_ms ? (uint64_t)left : most_ms;
+}
+
+uint64_t v2s_sbx_due_in(const v2srv *v, uint64_t most_ms)
+{
+    const sbox *b = v->sbx;
+    const sb_sess *ss;
+    uint64_t now;
+    int32_t apts;
+    if (b == NULL || b->stopping)
+        return most_ms;
+    for (ss = b->ss; ss; ss = ss->next) {
+        int32_t left = SB_IDLE_CLOSE_MS - v2_time_diff(v->now_ms, ss->used_ms);
+        if (ss->save_tries > 0 && sbx_sim_count(ss->sim) > 0 && v2_time_diff(ss->save_at, v->now_ms) > left)
+            left = v2_time_diff(ss->save_at, v->now_ms);
+        most_ms = sooner(most_ms, left);
+    }
+    if ((apts = sb_apt_due_in(b, v->now_ms)) >= 0)
+        most_ms = sooner(most_ms, apts);
+    if (b->index_again && (now = v2s_clock_us(v)) + most_ms * 1000u > b->next_index_us)
+        most_ms = b->next_index_us > now ? (b->next_index_us - now + 999u) / 1000u : 0;
+    if (!b->on && b->desk != NULL)
+        most_ms = sooner(most_ms, v2_time_diff(b->desk_until, v->now_ms));
+    if (b->desk_away)
+        most_ms = sooner(most_ms, v2_time_diff(b->desk_again, v->now_ms));
+    return most_ms;
+}
+
 /* One session's steps that are due; until (us) is the end of this tick's
  * time for all of them. Commands that are due come before a step: each session
  * has a share of the time for them, so that one with many of them (a scenario
@@ -2286,15 +2374,17 @@ static void each_second(sbox *b)
         }
         if ((ss = sb_sess_find(b, c->cur)) != NULL) {
             if (sb_may_steer(b, c, ss))
-                ss->used_ms = now;
+                ss->used_ms = ss->alone_ms = now;
             else
                 sb_join(b, c, NULL); /* no longer allowed */
         }
     }
     accounts_forget(b);
     sb_uploads_expire(b);
+    if (v->empty)
+        not_alone(b);
     for (ss = b->ss; ss; ss = next) {
-        int32_t idle = v2_time_diff(now, ss->used_ms);
+        int32_t idle = v2_time_diff(now, ss->used_ms), alone = v2_time_diff(now, ss->alone_ms);
         sbx_sim_state st;
         sb_notice x;
         next = ss->next;
@@ -2326,14 +2416,16 @@ static void each_second(sbox *b)
             x.what = SB_N_UNSAVED;
             sb_tell(ss, V2_SBX_R_NOTICE, NULL, &x);
         }
-        if (idle >= SB_IDLE_PAUSE_MS && !st.paused) {
+        if (alone >= 2 * SB_IDLE_CLOSE_MS)
+            ss->alone_ms = now - (uint32_t)SB_IDLE_CLOSE_MS;
+        if (alone >= SB_IDLE_PAUSE_MS && !st.paused) {
             sbx_sim_set_paused(ss->sim, 1);
             ss->idle_paused = 1;
             log_info(TE(server_sweatbox_log_session_paused), (unsigned)ss->id);
         }
         sb_sess_changed(ss);
     }
-    if (b->index_again && !b->index_job && v2_time_diff(now, b->next_index) >= 0)
+    if (b->index_again && !b->index_job && v2s_clock_us(v) >= b->next_index_us)
         sb_lib_index(b);
     if (!b->on && b->desk != NULL && v2_time_diff(now, b->desk_until) >= 0)
         desk_close(b);
@@ -2355,10 +2447,13 @@ void v2s_sbx_step(v2srv *v)
             desk_away(b);
     }
     b->desk_called = 0;
-    until = loop_now_us() + SB_TICK_BUDGET_US;
+    until = b->ss != NULL ? loop_now_us() + SB_TICK_BUDGET_US : 0;
     sb_apt_step(b);
     sb_commands(b);
-    if (b->ss != NULL) {
+    if (b->ss != NULL && v->empty) {
+        for (ss = b->ss; ss; ss = ss->next)
+            sess_stands(ss, v->now_ms);
+    } else if (b->ss != NULL) {
         t0 = loop_now_us();
         if (until > t0 + SB_STEP_BUDGET_US)
             until = t0 + SB_STEP_BUDGET_US;
@@ -2404,7 +2499,7 @@ void v2srv_get_sweatbox(v2srv *v, int scrape, v2srv_sweatbox_stats *out)
     for (ss = b->ss; ss; ss = ss->next) {
         sbx_sim_state st;
         sbx_sim_get_state(ss->sim, &st);
-        out->running += !st.paused;
+        out->running += !st.paused && !v->empty;
         out->due += sbx_sim_due(ss->sim);
     }
     out->aircraft = b->planes;

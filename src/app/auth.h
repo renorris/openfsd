@@ -13,6 +13,8 @@
 
 #include <stddef.h>
 
+#include "app/pwmem.h"
+#include "app/pwpace.h"
 #include "app/settings.h"
 #include "core/buf.h"
 #include "core/slice.h"
@@ -41,6 +43,8 @@ typedef struct {
 typedef struct {
     store *d;
     settings *s;
+    pwmem *mem;   /* passwords bcrypt has found right (app/pwmem.h); NULL: bcrypt for every check */
+    pwpace *pace; /* how long a check takes that has nothing to check; NULL: it runs a bcrypt too */
 } auth;
 
 /* Append a signed token to out. ttl in seconds. */
@@ -50,9 +54,31 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
 /* Heuristic used by main: three base64url parts, header starting "eyJ". */
 int auth_looks_like_jwt(slice token);
 
-/* Password check against the DB (worker thread: bcrypt takes ~40 ms).
- * Returns 0 and fills *u on success. Spends the same time on unknown CIDs. */
-int auth_check_password(auth *a, int cid, slice password, store_user *u);
+/* Password check against the DB, in up to three runs of a job at a gate
+ * (net/gate.h). Worker thread. t is all zero at first and kept between them.
+ *
+ *     1. JOBGATE_PLAIN: reads the account. If a->mem knows that the password is
+ *        right, that is the answer; if the store fails, that is.
+ *     2. JOBGATE_CHECK: bcrypt, 40 to 60 ms of CPU. If there is nothing to find
+ *        out (no such account, no usable hash, or a->mem knows that the password
+ *        is wrong), it takes as long all the same (a->pace).
+ *     3. JOBGATE_PLAIN, only if the password is right: reads the account again.
+ *        If its password was changed meanwhile, this one is wrong.
+ *
+ * So a wrong password, whatever the reason, is one of the gate's checks and takes
+ * the time of one, for whoever is told and for whoever waits behind it.
+ *
+ * Returns 0 and fills *u if the password is right, or one of the values below. If
+ * > 0, set gate_job.then to it and call this again in that run. below: an account
+ * with a lower rating is refused, and does not differ from one that is not there
+ * (0: no such rule). */
+enum {
+    AUTH_NEXT_CHECK = JOBGATE_CHECK,
+    AUTH_NEXT_PLAIN = JOBGATE_PLAIN,
+    AUTH_WRONG = -1,
+    AUTH_NO_ANSWER = -2 /* the store failed */
+};
+int auth_password(auth *a, fsd_auth_state *t, int cid, slice password, int below, store_user *u);
 /* NULL if `password` is acceptable as a new password (AUTH_MIN_PASSWORD to
  * AUTH_MAX_PASSWORD bytes), else a message to show the user. */
 text_ref auth_password_problem(slice password);
@@ -65,7 +91,8 @@ int auth_api_token_create(auth *a, int cid, const char *name, long long expires_
 /* Resolve an opaque API token to its user. Worker thread. */
 int auth_api_token_check(auth *a, slice token, store_user *u);
 
-/* fsd_auth_fn for fsd_config.auth: accepts an "fsd" JWT or a password. */
+/* fsd_auth_fn for fsd_config.auth: accepts an "fsd" JWT or a password, told
+ * apart by their form alone. */
 void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len, fsd_auth_result *out);
 
 /* After a password change or demotion: bump u->token_epoch before saving

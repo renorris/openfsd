@@ -3,6 +3,7 @@
 
 /* openfsd: one process, one event loop. v2 (UDP) on :6810, plaintext FSD on
  * 127.0.0.1:6809, web on :8000, SQLite (or PostgreSQL with make PG=1). */
+#include <limits.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -48,12 +49,15 @@
 /* The first SIGINT/SIGTERM (or service stop) starts a graceful shutdown;
  * a second one stops at once. */
 static volatile sig_atomic_t stop_requested, force_stop;
+static loop *volatile main_loop; /* the server's, which may sleep for an hour */
 
+/* From a signal handler, or a thread of Windows. */
 static void request_stop(void)
 {
     if (stop_requested)
         force_stop = 1;
     stop_requested = 1;
+    loop_wake(main_loop);
 }
 
 static void on_signal(int sig)
@@ -153,6 +157,10 @@ static int witness_main(group *g)
     long long last = 0;
     if (l == NULL)
         return 1;
+    if (loop_wakeable(l) != 0) { /* a loop with nothing in it does not wait */
+        loop_free(l);
+        return 1;
+    }
     svc_ready(T(server_cli_service_witness));
     while (!stop_requested) {
         long long now;
@@ -421,6 +429,27 @@ static winds *start_winds(loop *l, const char *url, const char *db_path, const c
         c.dir = dir;
     }
     return winds_new(l, &c);
+}
+
+/* Where the server remembers that it has checked the terrain file (v2srv/terrain_note.h): in its data directory, which
+ * is the cluster directory on a node of a group (cluster_dir, else NULL), else beside a SQLite database. out stays
+ * empty when there is neither. */
+static void find_terrain_note(const char *db_path, const char *cluster_dir, char *out, size_t cap)
+{
+    static const char name[] = "/terrain.checked";
+    char dir[1000];
+    if (cluster_dir == NULL && (store_spec_is_pg(db_path) || strcmp(db_path, ":memory:") == 0 || strlen(db_path) >= sizeof dir))
+        return;
+    if (cluster_dir == NULL)
+        fs_dirname(db_path, dir, sizeof dir);
+    else if (strlen(cluster_dir) < sizeof dir)
+        memcpy(dir, cluster_dir, strlen(cluster_dir) + 1u);
+    else
+        return;
+    if (strlen(dir) + sizeof name > cap)
+        return;
+    memcpy(out, dir, strlen(dir));
+    memcpy(out + strlen(dir), name, sizeof name);
 }
 
 /* X-Plane's airports for the sweatbox: --airports, --airports-url and --airports-file. */
@@ -714,6 +743,14 @@ static int handing_turn(handing *h, v2srv *v2, fsd_server *fsd, health *hl, long
     return h->again;
 }
 
+/* Is a handoff going on? Then this server is awake, whether anybody is on it
+ * or not. */
+static int handing_busy(const handing *h)
+{
+    return h->leave_at != 0 || handoff_giver_wait_ms(h->giver, INT_MAX) != INT_MAX ||
+           handoff_taker_wait_ms(h->taker, INT_MAX) != INT_MAX;
+}
+
 /* What is left to do for a server that was handed over. */
 static int redirect_main(const char *db_path, const char *v2_listen, const char *key_opt, unsigned edge_id)
 {
@@ -727,6 +764,122 @@ static int redirect_main(const char *db_path, const char *v2_listen, const char 
     rc = handoff_redirect_main(db_path, v2_listen, &key, edge_id, &stop_requested);
     crypto_wipe_mem(&key, sizeof key);
     return rc;
+}
+
+/* ---- how long the loop sleeps ---- */
+
+/* While somebody is on the server it looks around at least four times a second,
+ * and v2 has its ticks. With nobody there it is empty and sleeps, until a
+ * socket has something or one of these has something to do. HTTP does not wake
+ * the server: a monitor keeps a connection open for ever. A server with links
+ * to others (an edge, a core, a relay, a member of a group) is never empty. */
+#define AWAKE_MAX_MS 250
+#define SLEEP_MAX_MS 3600000 /* also a bound for what compares times of 32 bits */
+
+typedef struct {
+    loop *l;
+    workers *w;
+    fsd_server *fsd;
+    v2srv *v2;               /* these may be NULL */
+    metar *mt;
+    winds *wn;
+    airports *ap;
+    http_server *http;
+    web *wb;
+    backup_sched *bk;
+    pwguard *guard;
+    health *hl;
+    int may_sleep;           /* this server has no links to keep */
+    int empty;
+    long long last_ms;       /* the last time of every_second, */
+    long long due_ms;        /* and, while empty, the next one */
+} parts;
+
+/* The one list of who needs the loop next, and when at the latest. Whoever has
+ * a deadline that no socket and no worker brings answers here: with the ms
+ * until then, max_ms if it is later or there is none. What is due is done by
+ * whatever runs after the wait: in every pass, or in every_second. */
+static int wait_ms(parts *p, long long now)
+{
+    int t = p->empty ? SLEEP_MAX_MS : AWAKE_MAX_MS, wd;
+    /* in every pass */
+    t = fsd_server_wait_ms(p->fsd, t);
+    t = v2srv_timeout_ms(p->v2, t);
+    t = health_wait_ms(p->hl, now, t);
+    t = workers_wait_ms(p->w, now, t);
+    t = metar_threads_wait_ms(p->mt, now, t);
+    t = winds_threads_wait_ms(p->wn, now, t);
+    t = airports_threads_wait_ms(p->ap, now, t);
+    /* in every_second, which an empty server only has when it must */
+    if (p->empty) {
+        int s = SLEEP_MAX_MS;
+        if (p->http) {
+            s = http_wait_ms(p->http, now, s);
+            s = web_wait_ms(p->wb, now, s);
+        }
+        s = backup_wait_ms(p->bk, now, s);
+        p->due_ms = now + s > p->last_ms + 1000 ? now + s : p->last_ms + 1000;
+        if (p->due_ms - now < t)
+            t = p->due_ms > now ? (int)(p->due_ms - now) : 0;
+    }
+    /* last, because it is told how long the sleep is */
+    wd = p->empty ? svc_watchdog_rest(now, SLEEP_MAX_MS) : svc_watchdog(now);
+    return wd >= 0 && wd < t ? wd : t;
+}
+
+/* After each wait of an empty server, before its first work. */
+static void on_woke(void *ud, long long now_us)
+{
+    parts *p = ud;
+    svc_watchdog_woke(now_us / 1000);
+    v2srv_woke(p->v2, now_us);
+}
+
+/* Is anybody on the server? busy: it ends, or another one takes its place. */
+static void look_around(parts *p, long long now, int busy)
+{
+    int empty = p->may_sleep && !busy && fsd_connections(p->fsd) == 0 && v2srv_resting(p->v2);
+    if (empty == p->empty)
+        return;
+    p->empty = empty;
+    loop_on_woke(p->l, empty ? on_woke : NULL, p);
+    if (empty) {
+        health_rest(p->hl);
+        put_status(p->fsd, p->hl); /* the last one for a while */
+        pwg_sweep(p->guard, now);
+    } else {
+        svc_watchdog_woke(now);
+        health_wake(p->hl, now);
+    }
+}
+
+/* In every pass: threads come where the work waits, and leave when it is done;
+ * all of them at once when nobody is connected. */
+static void threads_tick(parts *p, long long now)
+{
+    unsigned busy = loop_busy_pct(p->l);
+    int nobody = p->empty;
+    workers_tick(p->w, now);
+    metar_threads_tick(p->mt, now);
+    winds_threads_tick(p->wn, now);
+    airports_threads_tick(p->ap, now);
+    fsd_server_threads_tick(p->fsd, now, busy);
+    v2srv_threads_tick(p->v2, now, busy);
+    if (!nobody && fsd_connections(p->fsd) == 0) { /* not empty yet, or a server that never sleeps */
+        tp_endpoint_stats es;
+        memset(&es, 0, sizeof es);
+        if (p->v2)
+            tp_endpoint_get_stats(v2srv_endpoint(p->v2), &es);
+        nobody = es.conns == 0;
+    }
+    if (nobody) {
+        workers_rest(p->w);
+        metar_threads_rest(p->mt);
+        winds_threads_rest(p->wn);
+        airports_threads_rest(p->ap);
+        fsd_server_threads_rest(p->fsd);
+        v2srv_threads_rest(p->v2);
+    }
 }
 
 /* First boot: create an administrator with a random password, shown once. */
@@ -987,7 +1140,7 @@ static int server_main(int argc, char **argv)
     const char *voice_opt = env_or("OPENFSD_VOICE", "on");
     const char *terrain_opt = env_or("OPENFSD_TERRAIN", "");
     const char *sunspots = env_or("OPENFSD_VOICE_SUNSPOTS", "");
-    char terrain_path[1024] = "";
+    char terrain_path[1024] = "", terrain_note[1024] = "";
     const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
     const char *metar_url = env_or("OPENFSD_METAR_URL", "");
     const char *winds_url = env_or("OPENFSD_WINDS_URL", "");
@@ -1025,6 +1178,7 @@ static int server_main(int argc, char **argv)
     const char *auth_queue_opt = env_or("OPENFSD_AUTH_QUEUE", "");
     int auth_queue = (int)FSD_AUTH_QUEUE_DEFAULT;
     jobgate *auth_gate = NULL;
+    pwguard *guard = NULL;
     overload_ctx ovc;
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
     long long interval_s = -1, relink_s = APP_PLAN_RELINK_DEFAULT_S, idle_s = 0;
@@ -1052,7 +1206,8 @@ static int server_main(int argc, char **argv)
     app_plans plans;
     fsd_config fc;
     health_config hc_cfg;
-    long long last_tick, last_status;
+    long long last_status;
+    parts pt;
     cluster_flags cf;
     roles_opts ro;
     roles *rl = NULL;
@@ -1065,6 +1220,8 @@ static int server_main(int argc, char **argv)
     ho.opt = env_or("OPENFSD_HANDOFF", "");
     ho.from = env_or("OPENFSD_TAKE_OVER", "");
     ho.as = env_or("OPENFSD_TAKE_OVER_AS", "");
+    a.mem = NULL;
+    a.pace = NULL;
     cluster_flags_env(&cf);
     roles_opts_env(&ro);
     mutex_init(&cw.mu);
@@ -1455,6 +1612,8 @@ static int server_main(int argc, char **argv)
         goto out;
     a.d = d;
     a.s = st;
+    a.mem = pwmem_new(0);     /* without it bcrypt runs for every check */
+    a.pace = pwpace_new(NULL); /* without it one runs for nothing at each refusal */
     mc.s = st;
     if (fsd_addr == NULL) {
         char from[128];
@@ -1467,18 +1626,23 @@ static int server_main(int argc, char **argv)
     }
 
     l = loop_new();
-    w = l ? workers_start(l, (unsigned)n_workers) : NULL;
-    if (w == NULL)
+    w = l ? workers_start(l, (unsigned)n_workers) : NULL; /* at most so many */
+    if (w == NULL || loop_wakeable(l) != 0)
         goto out;
+    main_loop = l;
     log_info(TE(server_log_event_loop), loop_backend());
 
     fsd_config_defaults(&fc);
     /* One gate for every password check: FSD logins, v2 logins, and the
      * logins edges forward to this node as their core. */
     auth_gate = jobgate_new(w, fc.auth_concurrency, (unsigned)auth_queue);
-    if (auth_gate == NULL)
+    /* And one place that says who may try a password at all. */
+    guard = pwg_new_random();
+    if (auth_gate == NULL || guard == NULL)
         goto out;
+    pwg_set_token_form(guard, auth_looks_like_jwt);
     fc.auth_gate = auth_gate;
+    fc.guard = guard;
     if (fsd_max_clients[0]) {
         if (slice_to_int(slice_cstr(fsd_max_clients), 0, 1000000, &lim) != 0) {
             log_error(TE(server_log_bad_fsd_max_clients), fsd_max_clients);
@@ -1627,7 +1791,9 @@ static int server_main(int argc, char **argv)
         vc.db = d;
         vc.fp_relink_s = (uint32_t)relink_s;
         vc.auth_gate = auth_gate;
+        vc.guard = guard;
         vc.auth_queue = (unsigned)auth_queue;
+        vc.rest = ro.role == ROLE_ALL && grp == NULL;
         if (v2_logins[0]) {
             if (slice_to_int(slice_cstr(v2_logins), 0, 100000, &lim) != 0) {
                 log_error(TE(server_log_bad_v2_logins), v2_logins);
@@ -1651,6 +1817,7 @@ static int server_main(int argc, char **argv)
                 goto out;
             }
             vc.max_per_ip = (size_t)lim;
+            vc.max_per_account = 0; /* the number they gave is the limit */
         }
         if (v2_hs[0]) {
             if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {
@@ -1685,6 +1852,8 @@ static int server_main(int argc, char **argv)
         if (vc.voice) {
             find_terrain(terrain_opt, db_path, terrain_path, sizeof terrain_path);
             vc.terrain = terrain_path[0] ? terrain_path : NULL;
+            find_terrain_note(db_path, grp ? (cf.dir && cf.dir[0] ? cf.dir : "cluster") : NULL, terrain_note, sizeof terrain_note);
+            vc.terrain_note = terrain_note[0] ? terrain_note : NULL;
         }
         if (p2p_range[0]) {
             double nm;
@@ -1834,6 +2003,7 @@ static int server_main(int argc, char **argv)
         deps.d = d;
         deps.s = st;
         deps.a = &a;
+        deps.guard = guard;
         deps.version = OPENFSD_VERSION;
         deps.trusted_proxy = trusted_proxy[0] ? trusted_proxy : NULL;
         deps.health = hl;
@@ -1870,6 +2040,7 @@ static int server_main(int argc, char **argv)
         http_config_defaults(&hc);
         hc.listen_addr = http_addr;
         hc.handler = web_handle;
+        hc.body_max = web_body_max;
         hc.ctx = wb;
         /* Exempt the reverse proxy from the per-address connection cap. */
         hc.trusted_proxy = trusted_proxy[0] ? trusted_proxy : NULL;
@@ -1879,13 +2050,29 @@ static int server_main(int argc, char **argv)
         web_set_http(wb, http);
     }
 
+    memset(&pt, 0, sizeof pt);
+    pt.l = l;
+    pt.w = w;
+    pt.fsd = fsd;
+    pt.v2 = v2;
+    pt.mt = mt;
+    pt.wn = wn;
+    pt.ap = ap;
+    pt.http = http;
+    pt.wb = wb;
+    pt.bk = bk;
+    pt.guard = guard;
+    pt.hl = hl;
+    pt.may_sleep = ro.role == ROLE_ALL && grp == NULL;
     svc_ready(T(server_cli_service_listening));
     if (ho.taker != NULL)
         handoff_taker_ready(ho.taker);
-    last_tick = last_status = loop_now_ms();
+    pt.last_ms = last_status = loop_now_ms();
     while (!force_stop) {
-        long long now = loop_now_ms();
-        int wait, wd;
+        long long now;
+        int wait;
+        (void)loop_look(l);
+        now = loop_time_ms(l);
         if (stop_requested && !draining) {
             /* Graceful: not ready at once, no new connections, tell the
              * clients, let their queues drain, then close everything. */
@@ -1903,36 +2090,34 @@ static int server_main(int argc, char **argv)
         if (draining &&
             ((fsd_connections(fsd) == 0 && !backup_busy(bk) && roles_to_move(rl) == 0) || now >= drain_deadline))
             break;
-        wait = health_wait_ms(hl, now, fsd_server_wait_ms(fsd, 250));
-        if (v2)
-            wait = v2srv_timeout_ms(v2, wait);
-        wd = svc_watchdog(now);
-        if (wd >= 0 && wd < wait)
-            wait = wd;
-        wait = airports_threads_wait_ms(ap, now, wait);
+        look_around(&pt, now, draining || handing_busy(&ho));
+        wait = wait_ms(&pt, now);
         if (draining && wait > 20)
             wait = 20;
         if (loop_run_once(l, handoff_giver_wait_ms(ho.giver, handoff_taker_wait_ms(ho.taker, wait))) < 0) {
             log_error(TE(server_log_event_loop_failed));
             goto out;
         }
-        now = loop_now_ms();
+        now = loop_time_ms(l);
+        /* in every pass */
         health_poll(hl, now);
-        (void)svc_watchdog(now);
-        if (v2)
-            v2srv_service(v2);
+        if (!pt.empty)
+            (void)svc_watchdog(now);
+        v2srv_watchers(v2, wb ? web_watchers(wb) : 0);
+        v2srv_service(v2);
         if (v2 && handing_turn(&ho, v2, fsd, hl, now))
             break;
         fsd_server_flush(fsd);
         if (http)
             http_flush(http);
-        airports_threads_tick(ap, now);
-        if (now - last_tick >= 1000) {
+        threads_tick(&pt, now);
+        /* every second */
+        if (now - pt.last_ms >= 1000 && (!pt.empty || now >= pt.due_ms)) {
             health_load load;
             workers_stats ws;
             fsd_stats fs;
             unsigned was = loop_part(l, LOOP_T_FSD);
-            last_tick = now;
+            pt.last_ms = now;
             fsd_server_tick(fsd);
             (void)loop_part(l, LOOP_T_WEB);
             if (http) {
@@ -1954,7 +2139,7 @@ static int server_main(int argc, char **argv)
                 v2srv_config_changed(v2, NULL);
                 airports_reload(ap); /* an administrator on another server accepted the licence, or took it back */
             }
-            if (now - last_status >= 10000) {
+            if (!pt.empty && now - last_status >= 10000) {
                 last_status = now;
                 put_status(fsd, hl);
             }
@@ -1973,6 +2158,8 @@ out:
     http_stop(http);
     backup_cancel(bk);
     jobgate_stop(auth_gate); /* password checks not started yet are dropped, not run */
+    web_stop(wb);
+    pwpace_stop(a.pace);
     metar_stop(mt); /* before the servers: whoever waits for weather is answered */
     winds_stop(wn);
     airports_stop(ap);
@@ -1992,9 +2179,13 @@ out:
     winds_free(wn);
     airports_free(ap); /* after the v2 server, which may hold a list of it */
     jobgate_free(auth_gate);
+    pwg_free(guard);
+    main_loop = NULL;
     if (l)
         loop_free(l);
     settings_free(st);
+    pwmem_free(a.mem);
+    pwpace_free(a.pace);
     if (grp)
         group_stop(grp); /* owns its store */
     else

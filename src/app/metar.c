@@ -17,7 +17,7 @@
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "text/server.h"
 
-#define FETCHERS 4u /* as v1.0's NUM_METAR_WORKERS */
+#define FETCHERS 4u /* at once; as v1.0's NUM_METAR_WORKERS */
 #define URL_MAX 512u
 /* More than can be in use at once, so that a station is never forgotten
  * before its time: METAR_BURST + METAR_PER_MIN a minute for METAR_REPORT_MS. */
@@ -415,11 +415,14 @@ static int start_fetch(metar *m, entry *e, const char *station)
     f->e = e;
     memcpy(f->station, station, 5);
     build_url(m->url, station, f->url);
-    memcpy(e->station, station, 5);
+    if (workers_try_submit(m->w, &f->base) != 0) { /* no thread: the event loop cannot wait for the source */
+        free(f);
+        return -1;
+    }
+    memcpy(e->station, station, 5); /* its done() comes from the loop, so later */
     e->fetching = 1;
     m->running++;
     m->st.started++;
-    workers_submit(m->w, &f->base);
     return 0;
 }
 
@@ -508,13 +511,36 @@ metar *metar_new(loop *l, const metar_config *c)
 
 void metar_get_stats(const metar *m, metar_stats *out) { *out = m->st; }
 
+int metar_threads_wait_ms(metar *m, long long now_ms, int max_ms)
+{
+    return m != NULL ? workers_wait_ms(m->w, now_ms, max_ms) : max_ms;
+}
+
+void metar_threads_tick(metar *m, long long now_ms)
+{
+    if (m != NULL)
+        workers_tick(m->w, now_ms);
+}
+
+void metar_threads_rest(metar *m)
+{
+    if (m != NULL)
+        workers_rest(m->w);
+}
+
 void metar_metrics_cb(void *ctx, buf *out)
 {
     const metar *m = ctx;
+    workers_stats ws;
     if (m->off)
         return;
     prom_gauge1(out, "openfsd_metar_source_up",
                 TE(server_metar_log_metric_source_up), m->st.up);
+    if (m->w != NULL) {
+        workers_get_stats(m->w, &ws);
+        prom_gauge1(out, "openfsd_metar_threads", TE(server_metar_log_metric_threads), ws.threads);
+        prom_gauge1(out, "openfsd_metar_threads_max", TE(server_metar_log_metric_threads_max), ws.max);
+    }
     prom_head(out, "openfsd_metar_fetches_total", "counter", TE(server_metar_log_metric_fetches));
     prom_u64(out, "openfsd_metar_fetches_total", "result=\"ok\"", m->st.ok);
     prom_u64(out, "openfsd_metar_fetches_total", "result=\"unknown\"", m->st.unknown);

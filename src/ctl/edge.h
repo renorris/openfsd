@@ -29,6 +29,7 @@ struct ctl_edge {
     uint32_t next_load_ms, next_pos_ms;
     int draining;
     /* requests waiting for the core */
+    int stopping;                /* nobody will answer any more */
     ctl_pending *pq;
     size_t npq, cappq;
     uint32_t next_req;

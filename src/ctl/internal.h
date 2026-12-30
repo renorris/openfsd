@@ -129,6 +129,9 @@ int core_accept(ctl_core *k, ctl_link *l, const ctl_hello *h);
 void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n);
 void core_on_down(ctl_core *k, ctl_link *l);
 void core_tick(ctl_core *k, uint64_t now_us);
+/* An all-in-one server with nobody on it: does core_tick (edge_tick) still
+ * have something to send, or to wait for? */
+int core_busy(const ctl_core *k);
 void core_each_remote(ctl_core *k, uint16_t except_edge, v2srv_each_fn fn, void *ctx);
 void core_stats(ctl_core *k, ctl_stats *st);
 void core_metrics(ctl_core *k, buf *out);
@@ -265,12 +268,14 @@ typedef struct ctl_edge ctl_edge;
 ctl_edge *edge_new(struct ctl *c);
 void edge_free(ctl_edge *e);
 void edge_attach(ctl_edge *e, v2srv *v);
+void edge_stop(ctl_edge *e);
 int edge_accept(ctl_edge *e, ctl_link *l, const ctl_hello *h);
 void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n);
 void edge_on_dgram(ctl_edge *e, ctl_link *l, uint8_t type, const uint8_t *p, size_t n);
 void edge_on_up(ctl_edge *e, ctl_link *l);
 void edge_on_down(ctl_edge *e, ctl_link *l);
 void edge_tick(ctl_edge *e, uint64_t now_us);
+int edge_busy(const ctl_edge *e);
 void edge_pass(ctl_edge *e);
 void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core);
 void edge_drain(ctl_edge *e);

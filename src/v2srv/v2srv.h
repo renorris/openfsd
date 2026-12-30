@@ -33,6 +33,7 @@
 #include "crypto/noise.h"
 #include "fsd/server.h"
 #include "net/loop.h"
+#include "net/pwguard.h"
 #include "net/workers.h"
 #include "store/store.h"
 #include "transport/transport.h"
@@ -40,7 +41,8 @@
 
 #define V2SRV_DEFAULT_PORT 6810
 #define V2SRV_MAX_SESSIONS_DEFAULT 20000u
-#define V2SRV_MAX_PER_IP_DEFAULT 16u
+#define V2SRV_MAX_PER_IP_DEFAULT 1024u
+#define V2SRV_MAX_PER_ACCOUNT_DEFAULT 16u
 
 typedef struct v2srv v2srv;
 
@@ -100,8 +102,16 @@ typedef struct {
     const uint8_t *hash;     /* device: the connection's handshake hash (64) */
 } v2srv_login_req;
 /* BUSY: the password checks are at their limit or shed (the client
- * retries later); UNAVAILABLE: nobody can check them now (no core). */
-enum { V2SRV_LOGIN_OK = 0, V2SRV_LOGIN_BAD, V2SRV_LOGIN_BANNED, V2SRV_LOGIN_UNAVAILABLE, V2SRV_LOGIN_BUSY };
+ * retries later); UNAVAILABLE: nobody can check them now (no core); GUESSED:
+ * too many wrong passwords for this account, so this one was not checked. */
+enum {
+    V2SRV_LOGIN_OK = 0,
+    V2SRV_LOGIN_BAD,
+    V2SRV_LOGIN_BANNED,
+    V2SRV_LOGIN_UNAVAILABLE,
+    V2SRV_LOGIN_BUSY,
+    V2SRV_LOGIN_GUESSED
+};
 typedef struct {
     int result;              /* V2SRV_LOGIN_* */
     int max_rating;
@@ -131,6 +141,7 @@ typedef struct {
     uint8_t facility;
     int resumed;             /* UP: came back with a resume token */
     int held;                /* DOWN: dropped, may resume (sectors held) */
+    const char *ip;          /* UP: the bare address it comes from; "" for a plaintext client's */
 } v2srv_session_info;
 enum { V2SRV_SESSION_UP = 1, V2SRV_SESSION_DOWN, V2SRV_SESSION_UPDATE };
 
@@ -268,6 +279,9 @@ typedef struct {
     /* After every interest pass, and at the end of every tick. */
     void (*pass)(void *ud);
     void (*tick)(void *ud);
+    /* Nobody is on this server (cfg.rest): do its ticks still have something
+     * to do there? 1 or 0. */
+    int (*busy)(void *ud);
 } v2srv_hooks;
 
 struct sbx_windgrid;             /* sweatbox/wind.h */
@@ -328,11 +342,17 @@ typedef struct {
     const char *(*admin_notice)(void *ctx, text_lang lang);
     void *admin_notice_ctx;
     size_t max_sessions;         /* sessions online at most (20000; 0: no limit) */
-    size_t max_per_ip;           /* sessions online per address, IPv6 per /64 (16, as FSD; 0: no
-                                  * limit, nor while login_burst is 0). New connections are dropped
-                                  * before any key work while twice as many sessions (online or
-                                  * logging in) come from that address; a resume of a session
-                                  * still here never counts twice */
+    size_t max_per_ip;           /* sessions online per address, IPv6 per /64, and 16 times as many
+                                  * per /48 (1024: a school, a mobile network; 0: no limit, nor
+                                  * while login_burst is 0). More are refused UNAVAILABLE, so their
+                                  * clients try again by themselves. New connections are dropped before any key
+                                  * work while twice as many sessions (online or logging in) come
+                                  * from that address; a resume of a session still here never
+                                  * counts twice. The other limits by address follow it: new
+                                  * connections at once (twice as many) and those that do not log
+                                  * in (as many) */
+    size_t max_per_account;      /* of those, sessions of one account from one address (16; 0: no
+                                  * limit but the address's, as when the operator set that) */
     unsigned auth_concurrency;   /* credential checks at once (8) */
     unsigned auth_queue;         /* checks waiting beyond those (256); more logins are refused
                                   * UNAVAILABLE ("busy"), as are all while the gate sheds */
@@ -340,20 +360,29 @@ typedef struct {
      * so v2 and FSD logins share one limit and overload shedding. NULL:
      * the server makes its own from auth_concurrency and auth_queue. With
      * hooks.login (an edge: the core checks) it still decides shedding, and
-     * at most auth_concurrency + auth_queue logins wait for the core. */
+     * at most twice auth_concurrency + auth_queue logins wait for the core. */
     jobgate *auth_gate;
-    unsigned login_burst;        /* per address, also the per-minute refill (10); 0: no per-address
-                                  * limits at all, logins nor transport handshakes (load tests) */
-    int build_threads;           /* snapshot builders beside the loop thread; -1 auto (cpus - 1) */
+    /* The limits on login attempts for each address and each account
+     * (net/pwguard.h), shared with every other way to log in; NULL: the
+     * server makes its own. With hooks.login the account's is the core's. */
+    pwguard *guard;
+    unsigned login_burst;        /* wrong ones per address, also the per-minute refill (10); 0: no
+                                  * per-address limits at all, logins nor transport handshakes (load
+                                  * tests) */
+    /* Threads at most: they come and go with the load (v2srv_threads_tick). */
+    int build_threads;           /* snapshot builders beside the loop thread; -1 auto (cpus - 1, up to 7) */
     int hs_threads;              /* threads for the key work of new connections; -1 auto (half the
                                   * CPUs, 1..4; none on one CPU); 0: on the loop thread */
     int rx_sockets;              /* UDP sockets on the port, read in parallel by the snapshot
-                                  * threads (SO_REUSEPORT, Linux); -1 auto (half the CPUs, 1..4;
+                                  * threads (SO_REUSEPORT, Linux); -1 auto (half the CPUs, 1..8;
                                   * 1 elsewhere or without snapshot threads) */
     unsigned keepalive_ms;       /* transport keepalive (0: the transport's, 1000); clients
                                   * keep their own, the quieter side sets the pace */
     unsigned tick_hz;            /* snapshot ticks per second (30) */
     unsigned pass_ms;            /* interest pass period (1000) */
+    int rest;                    /* 1: no ticks while nobody is connected, neither here nor over plaintext
+                                  * FSD (v2srv_resting). For a server without others: links to them need
+                                  * the ticks. 0 (default): always */
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
     uint32_t sector_grace_ms;    /* sectors held for resume (120000) */
     uint32_t fp_relink_s;        /* a stored flight plan is attached to the next session of its
@@ -416,9 +445,11 @@ typedef struct {
     /* Voice (docs/protocol-v2-voice.md). */
     int voice;                   /* 1: on (default); 0: the capability is not announced */
     const char *terrain;         /* packed terrain (tools/terrain.py), read on a worker; NULL: smooth earth */
+    const char *terrain_note;    /* the server's own file that remembers a good check of the terrain (terrain_note.h),
+                                  * in its data directory; NULL: every start checks all of it */
     double voice_sunspots;       /* smoothed sunspot number, for HF (100) */
     unsigned voice_budget;       /* voice datagrams sent in 20 ms at most; the weakest signals beyond it are
-                                  * dropped. 0: by the number of snapshot threads */
+                                  * dropped. 0: by how many snapshot threads there may be */
     unsigned voice_gather_us;    /* tests: frames wait this long for others to go out with. 0: by how much of the
                                   * loop's time voice takes, mostly not at all */
     unsigned voice_slice_us;     /* the lists of listeners are refreshed in slices of this length (1000) */
@@ -447,10 +478,29 @@ void v2srv_stop(v2srv *v);
 /* Tell everyone, in their language, stop accepting logins; sessions close as they leave. */
 void v2srv_drain(v2srv *v, text_ref text);
 
+/* Real mode, every loop pass: its threads come and go (net/workers.h,
+ * net/fjpool.h). busy_pct: loop_busy_pct. v2srv_timeout_ms knows when one is
+ * due. Rest: nobody is here, all of them that have nothing to do leave now. v
+ * may be NULL. */
+void v2srv_threads_tick(v2srv *v, long long now_ms, unsigned busy_pct);
+void v2srv_threads_rest(v2srv *v);
 /* Real mode: after every loop pass. */
 void v2srv_service(v2srv *v);
 /* Real mode: how long the loop may sleep (at most max_ms). */
 int v2srv_timeout_ms(const v2srv *v, int max_ms);
+/* cfg.rest: nobody is here, and all that those who were here left behind is
+ * dealt with. A connection without a LOGIN is nobody; one of another server is
+ * somebody. There are no ticks: v2srv_timeout_ms is then the time until the
+ * next purge of flight plans, or until a training session that nobody came
+ * back to is put away, and an hour at most. The next v2srv_service after
+ * somebody came starts them again, at once. NULL: 1. */
+int v2srv_resting(const v2srv *v);
+/* While it rests: after each wait, before the first callback (loop_on_woke).
+ * What a connection brings about is not to get the time of the last tick. */
+void v2srv_woke(v2srv *v, long long now_us);
+/* So many watch the live stream of the website: they see the demo traffic,
+ * which stands still while nobody can. */
+void v2srv_watchers(v2srv *v, size_t n);
 /* External mode: run whatever is due at `now` (the endpoint clock, us);
  * returns when to call again. */
 uint64_t v2srv_poll(v2srv *v, uint64_t now);
@@ -486,6 +536,8 @@ typedef struct {
     unsigned long long refused_full;      /* logins refused for max_sessions */
     unsigned long long refused_per_ip;    /* logins refused for max_per_ip */
     unsigned long long refused_per_ip_hs; /* INITIALs dropped before key work: twice max_per_ip */
+    unsigned long long refused_per_account; /* logins refused for max_per_account */
+    unsigned long long quiet_ended;       /* connections without a LOGIN that made room for newer ones */
     unsigned long long rx_packets, tx_packets, rx_bytes, tx_bytes;
     double rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s; /* over the last second or so */
     unsigned long long states_in, states_rejected, state_records_out, demands_out;
@@ -493,7 +545,7 @@ typedef struct {
     unsigned long long writes_limited;    /* of rate_limited: store writes over V2S_WRITE_PER_S */
     unsigned long long fp_relinked;       /* stored flight plans attached to a session */
     unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
-    unsigned build_threads;
+    unsigned build_threads, build_threads_max; /* now and at most, the loop's own among them */
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
     double pass_step_ms;                  /* the longest step of the last interest pass */
     double tick_ms_max;                   /* the longest since v2srv_stats_scraped, like every _max here */
@@ -506,11 +558,13 @@ typedef struct {
     unsigned long long p2p_issued, p2p_renewed, p2p_revoked, p2p_refused;
     unsigned long long p2p_rendezvous;   /* address lists released (always for a verified ticket) */
     unsigned long long p2p_samples, p2p_mismatches, p2p_device_keys;
-    unsigned hs_threads;                  /* 0: handshakes on the loop thread */
+    unsigned hs_threads, hs_threads_max;  /* now, and at most; 0: handshakes on the loop thread */
     size_t hs_pending;                    /* key work out on them now */
     unsigned long long hs_shed;           /* INITIALs dropped: rate, queue full, or receive backlog */
     unsigned long long hs_address_rate;   /* INITIALs dropped: the per-address handshake rate */
     unsigned long long hs_refused;        /* INITIALs dropped: connection or half-open limit, or the hello refused */
+    unsigned long long half_open_ended;   /* connections that never answered and made room for newer ones */
+    unsigned long long rx_conn_limited;   /* packets beyond what one connection may send, dropped */
     unsigned long long hs_bad_cookie;     /* INITIALs with a cookie not valid for their address */
     unsigned long long hs_replies_dropped;/* RETRY/VERSION replies not sent: their budget */
     size_t max_sessions;                  /* the configured limit (0: none) */
@@ -521,6 +575,7 @@ typedef struct {
     size_t demo_pilots;                   /* demo aircraft flying now (cfg.demo_pilots) */
     /* voice */
     int voice, voice_terrain;             /* on; the terrain is loaded */
+    unsigned voice_terrain_checks;        /* how often all of a terrain file was read to check it */
     size_t voice_sessions;                /* sessions that can use it */
     size_t voice_transmitting, voice_listeners; /* transmissions now, recordings included; who hears them */
     size_t voice_recordings, voice_recording_bytes;
@@ -554,7 +609,7 @@ const char *v2srv_voice_drop_name(unsigned reason);
 typedef struct {
     int have;                    /* this server has one */
     int on, forced, min_rating;
-    size_t sessions, running;    /* running: not paused */
+    size_t sessions, running;    /* running: not paused, and somebody is on the server */
     size_t aircraft, clients;    /* clients: that watch or gave commands */
     size_t due;                  /* commands and aircraft of all sessions that wait for their turn (sbx_sim_due) */
     size_t files, file_bytes;
@@ -577,7 +632,8 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out);
 void v2srv_stats_scraped(v2srv *v);
 
 /* A snapshot tick, and what the loop's thread did from its beginning to the
- * beginning of the next one. */
+ * beginning of the next one, or until the server had nobody left and stopped
+ * its ticks (v2srv_resting): that time is in none of them. */
 typedef struct {
     uint64_t n;                  /* the first one is 1 */
     long long at_us;             /* when it began (loop_now_us) */
@@ -605,7 +661,11 @@ struct v2srv_session_view {
     int altitude_ft, groundspeed_kt, heading;
     int has_pos;
     unsigned edge;           /* the edge it is on */
+    const char *ip;          /* v2srv_each_local: the address it comes from, with its port */
 };
+/* An address and port as text ("192.0.2.1:40000", "[2001:db8::1]:40000")
+ * without the port. */
+void v2srv_bare_ip(const char *ip, char out[64]);
 void v2srv_each(v2srv *v, v2srv_each_fn fn, void *ctx);
 /* Only this server's sessions. */
 void v2srv_each_local(v2srv *v, v2srv_each_fn fn, void *ctx);

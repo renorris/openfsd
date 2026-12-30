@@ -9,36 +9,58 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "net/clock.h"
 #include "text/web.h"
 #include "web/internal.h"
 
-long long now_unix(void) { return (long long)time(NULL); }
+long long now_unix(void) { return clock_unix_s(); }
 
 web *web_new(const web_deps *deps)
 {
     web *w = calloc(1, sizeof *w);
+    uint64_t seed = 0;
     if (w == NULL)
         return NULL;
     w->dep = *deps;
     w->started_unix = now_unix();
-    buf_init(&w->feed, 64u * 1024 * 1024);
-    buf_init(&w->snap, 64u * 1024 * 1024);
+    (void)crypto_random(&seed, sizeof seed);
+    web_limits_init(w, seed);
+    w->max_subs = LIVE_MAX_SUBS;
     w->dirty = calloc(LIVE_MAX_DIRTY, sizeof *w->dirty);
     w->gone = calloc(LIVE_MAX_DIRTY, sizeof *w->gone);
-    if (w->dirty == NULL || w->gone == NULL || fsd_subscribe(deps->fsd, live_on_event, w) != 0) {
+    w->pw_gate = jobgate_new(deps->w, MAX_PASSWORD_JOBS, MAX_PASSWORD_WAITING);
+    w->guard = deps->guard;
+    if (w->guard == NULL)
+        w->guard = w->own_guard = pwg_new_random();
+    pwg_set_lane(w->guard, PWG_LANE_WEB, PASSWORD_BURST, PASSWORD_PER_MINUTE);
+    pwg_set_waiting(w->guard, PWG_LANE_WEB, MAX_PASSWORD_WAITING);
+    if (w->dirty == NULL || w->gone == NULL || w->pw_gate == NULL || w->guard == NULL || fsd_subscribe(deps->fsd, live_on_event, w) != 0) {
         web_free(w);
         return NULL;
     }
     return w;
 }
 
+void web_stop(web *w)
+{
+    if (w != NULL)
+        jobgate_stop(w->pw_gate);
+}
+
 void web_free(web *w)
 {
     if (w == NULL)
         return;
+    fsd_unsubscribe(w->dep.fsd, live_on_event, w); /* people may still be online */
     live_free(w);
-    buf_free(&w->feed);
-    buf_free(&w->snap);
+    pwg_cancel(w->guard, w);
+    jobgate_free(w->pw_gate);
+    pwg_free(w->own_guard);
+    web_limits_free(w);
+    pages_free(w);
+    http_shared_free(w->feed);
+    http_shared_free(w->snap);
+    buf_free(&w->ops_stats);
     free(w->dirty);
     free(w->gone);
     free(w);
@@ -68,6 +90,8 @@ void web_tick(web *w)
 {
     long long now = loop_now_ms();
     live_tick(w);
+    pages_tick(w, now);
+    web_limits_tick(w, now);
     if (!w->purge_inflight && (w->last_purge_ms == 0 || now - w->last_purge_ms >= PURGE_EVERY_MS)) {
         purge_job *p = calloc(1, sizeof *p);
         if (p) {
@@ -81,7 +105,29 @@ void web_tick(web *w)
     }
 }
 
-void web_set_http(web *w, http_server *http) { w->http = http; }
+int web_wait_ms(const web *w, long long now, int max_ms)
+{
+    max_ms = live_wait_ms(w, now, max_ms);
+    if (!w->purge_inflight) {
+        long long left = w->last_purge_ms == 0 ? 0 : w->last_purge_ms + PURGE_EVERY_MS - now;
+        if (left < max_ms)
+            max_ms = left < 0 ? 0 : (int)left;
+    }
+    return max_ms;
+}
+
+size_t web_watchers(const web *w) { return w->n_subs; }
+
+void web_set_http(web *w, http_server *http)
+{
+    http_stats hs;
+    w->http = http;
+    if (http == NULL)
+        return;
+    http_get_stats(http, &hs);
+    if (w->max_subs > hs.max_connections / 2u)
+        w->max_subs = hs.max_connections / 2u; /* a stream never gives its connection up for somebody else's page */
+}
 
 int password_ok(const char *pw)
 {
@@ -132,7 +178,9 @@ text_lang request_lang(const http_req *r, int *chosen)
 void web_handle(void *ctx, http_req *r)
 {
     web *w = ctx;
-    if (ops_route(w, r) || assets_route(r) || data_route(w, r) || api_route(w, r) || pages_route(w, r))
+    if (ops_route(w, r) || !web_admit(w, r))
+        return;
+    if (assets_route(r) || data_route(w, r) || api_route(w, r) || pages_route(w, r))
         return;
     respond_text(r, 404, NOSNIFF, TL(request_lang(r, NULL), web_plain_not_found));
 }
@@ -359,18 +407,39 @@ int viewer_can_kick(const viewer *v, int cid, int max_rating)
     return cid == v->u.cid || v->u.network_rating >= FSD_RATING_ADMINISTRATOR || max_rating < v->u.network_rating;
 }
 
-/* An address as a proxy would write it: hex digits, dots and colons. */
-static int looks_like_ip(const char *p, size_t n)
+static int only_digits(const char *p, size_t n)
 {
-    size_t i;
-    if (n == 0 || n > 63)
-        return 0;
-    for (i = 0; i < n; i++) {
-        char c = p[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.' || c == ':'))
+    while (n > 0 && p[n - 1] >= '0' && p[n - 1] <= '9')
+        n--;
+    return n == 0;
+}
+
+/* An address as proxies write it: 192.0.2.1, 192.0.2.1:5678, 2001:db8::1,
+ * [2001:db8::1] or [2001:db8::1]:5678. The address alone, or 0 if it is none. */
+static int proxied_ip(const char *p, size_t n, char out[64])
+{
+    const char *end = memchr(p, ':', n), *port;
+    unsigned char bytes[16];
+    if (n > 0 && p[0] == '[') {
+        p++;
+        n--;
+        end = memchr(p, ']', n);
+        if (end == NULL)
             return 0;
+        port = end + 1;
+    } else {
+        if (end == NULL || memchr(end + 1, ':', n - (size_t)(end + 1 - p)) != NULL)
+            end = p + n; /* no colon, or the several of IPv6 */
+        port = end;
     }
-    return 1;
+    if (port < p + n && (*port != ':' || !only_digits(port + 1, (size_t)(p + n - port - 1))))
+        return 0;
+    n = (size_t)(end - p);
+    if (n == 0 || n > 63 || memchr(p, '\0', n) != NULL)
+        return 0;
+    memcpy(out, p, n);
+    out[n] = '\0';
+    return sock_ip_bytes(out, bytes) != 0;
 }
 
 void client_ip(const web *w, const http_req *r, char out[64])
@@ -389,11 +458,8 @@ void client_ip(const web *w, const http_req *r, char out[64])
             i++;
         while (end > i && (x.p[end - 1] == ' ' || x.p[end - 1] == '\t'))
             end--;
-        if (looks_like_ip(x.p + i, end - i)) {
-            memcpy(out, x.p + i, end - i);
-            out[end - i] = '\0';
+        if (end > i && proxied_ip(x.p + i, end - i, out))
             return;
-        }
     }
     if (n > 63)
         n = 63;
@@ -540,92 +606,77 @@ void client_key(const web *w, const http_req *r, char out[64])
     ip_key(ip, out);
 }
 
-static void rate_refill(rate_slot *s, long long now)
+static void password_settle(wreq *q)
 {
-    if (now > s->last_ms)
-        s->tokens += (double)(now - s->last_ms) / 1000.0 * RATE_PER_SEC;
-    if (s->tokens > RATE_BURST)
-        s->tokens = RATE_BURST;
-    s->last_ms = now;
+    pwg_done(q->w->guard, &q->guard, q->g.ran && q->pw_outcome ? q->pw_outcome : PWG_UNCHECKED, loop_now_ms());
 }
 
-int rate_allow_key(web *w, const char *key, long long now)
+/* line: one line, not a page: the server stops, or it is the API that asked. */
+static void password_busy(wreq *q, int line)
 {
-    int i, slot = -1, idle = -1;
-    rate_slot *s;
-    for (i = 0; i < RATE_SLOTS; i++) {
-        rate_slot *c = &w->rate[i];
-        if (c->ip[0] && strcmp(c->ip, key) == 0) {
-            slot = i;
-            break;
-        }
-        /* A slot may be reused only once its bucket would be full again:
-         * reusing a slot then loses nothing. Evicting a busy slot would hand
-         * a fresh burst to whoever cycles through more keys than slots. */
-        if (!c->ip[0] || c->tokens + (double)(now - c->last_ms) / 1000.0 * RATE_PER_SEC >= RATE_BURST) {
-            if (idle < 0 || c->last_ms < w->rate[idle].last_ms)
-                idle = i;
-        }
-    }
-    if (slot >= 0) {
-        s = &w->rate[slot];
-        rate_refill(s, now);
-    } else if (idle >= 0) {
-        s = &w->rate[idle];
-        memset(s, 0, sizeof *s);
-        memcpy(s->ip, key, strlen(key) + 1);
-        s->tokens = RATE_BURST;
-        s->last_ms = now;
+    if (line || q->too_many != NULL)
+        respond_text(q->r, 503, NOSNIFF, TL(q->lang, web_plain_busy));
+    else
+        pages_note(q->w, q->r, 503, TR(web_note_busy_title), TR(web_note_busy));
+}
+
+/* The limits on attempts have decided (net/pwguard.h): check the password, or
+ * answer. At once from ask_password, or when others from the same address are
+ * done. */
+static void password_go(pwg_try *t, int verdict)
+{
+    wreq *q = (wreq *)(void *)((char *)t - offsetof(wreq, guard));
+    int account = verdict == PWG_ACCOUNT;
+    if (verdict == PWG_CHECK) {
+        q->g.first = t->known;
+        if (jobgate_submit(q->w->pw_gate, &q->g) == JOBGATE_OK)
+            return;
+        q->g.ran = 0;
+        password_settle(q);
+        password_busy(q, 0);
+    } else if (verdict == PWG_GONE) {
+        password_busy(q, 1);
+    } else if (q->too_many) {
+        buf b;
+        buf_init(&b, 4096);
+        q->too_many(&b, q->lang, account);
+        http_respond_buf(q->r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, &b);
+        buf_free(&b);
     } else {
-        /* Every slot is busy: newcomers share one bucket. */
-        s = &w->rate_overflow;
-        if (s->last_ms == 0) {
-            s->tokens = RATE_BURST;
-            s->last_ms = now;
-        }
-        rate_refill(s, now);
+        pages_note(q->w, q->r, 429, TR(web_note_too_many_title),
+                   account ? TR(web_note_guessed) : TR(web_note_too_many));
     }
-    if (s->tokens < 1.0)
-        return 0;
-    s->tokens -= 1.0;
-    return 1;
+    wreq_free(q);
 }
 
-int rate_allow(web *w, const http_req *r)
+void ask_password(wreq *q, int cid, wreq_fn work, wreq_fn finish)
 {
-    char key[64];
-    client_key(w, r, key);
-    return rate_allow_key(w, key, loop_now_ms());
+    char ip[64];
+    int verdict;
+    q->work = work;
+    q->finish = finish;
+    q->pw_job = 1;
+    q->pw_outcome = 0;
+    q->g.owner = q->w;
+    q->g.then = JOBGATE_PLAIN;
+    q->guard.cid = cid;
+    q->guard.lane = PWG_LANE_WEB;
+    q->guard.password = 1;
+    q->guard.owner = q->w;
+    q->guard.go = password_go;
+    client_ip(q->w, q->r, ip);
+    verdict = pwg_ask(q->w->guard, &q->guard, ip, loop_now_ms());
+    if (verdict != PWG_WAIT)
+        password_go(&q->guard, verdict);
 }
 
-int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, too_many_fn too_many)
+int start_password_job(web *w, http_req *r, int cid, wreq_fn work, wreq_fn finish, too_many_fn too_many)
 {
-    wreq *q;
-    if (!rate_allow(w, r)) {
-        if (too_many) {
-            buf b;
-            buf_init(&b, 4096);
-            too_many(&b, request_lang(r, NULL));
-            http_respond_buf(r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, &b);
-            buf_free(&b);
-        } else {
-            pages_note(w, r, 429, TR(web_note_too_many_title), TR(web_note_too_many));
-        }
-        return 0;
-    }
-    if (w->pw_inflight >= MAX_PASSWORD_JOBS) {
-        if (too_many)
-            respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_busy));
-        else
-            pages_note(w, r, 503, TR(web_note_busy_title), TR(web_note_busy));
-        return 0;
-    }
-    q = wreq_new(w, r, work, finish);
+    wreq *q = wreq_new(w, r, work, finish);
     if (q == NULL)
         return 0;
-    q->pw_job = 1;
-    w->pw_inflight++;
-    wreq_submit(q);
+    q->too_many = too_many;
+    ask_password(q, cid, work, finish);
     return 1;
 }
 
@@ -688,9 +739,38 @@ static void resolve_viewer(wreq *q)
     }
 }
 
+int web_password(wreq *q, int cid, const char *pw, int below, store_user *u)
+{
+    size_t n = strlen(pw);
+    if (q->pw.rc == 0) {
+        q->pw.rc = auth_password(q->w->dep.a, &q->pw.state, cid, slice_make(pw, n), below, u);
+        if (q->pw.rc == AUTH_NEXT_CHECK) {
+            q->pw.cid = cid;
+            q->pw.below = below;
+            memcpy(q->pw.text, pw, n + 1u);
+            q->g.then = JOBGATE_CHECK;
+        }
+    } else if (q->pw.rc == AUTH_NEXT_PLAIN) {
+        q->pw.rc = auth_password(q->w->dep.a, &q->pw.state, q->pw.cid, slice_make(pw, n), below, u);
+    }
+    if (q->pw.rc <= 0) /* for the limits on attempts; if the store failed nobody knows */
+        q->pw_outcome = q->pw.rc == 0 ? PWG_RIGHT : q->pw.rc == AUTH_WRONG ? PWG_WRONG : PWG_UNCHECKED;
+    return q->pw.rc;
+}
+
 static void job_run(job *j)
 {
     wreq *q = (wreq *)j;
+    if (q->pw_job && q->pw.rc == AUTH_NEXT_CHECK) { /* the check alone: no store, no page */
+        q->pw.rc = auth_password(q->w->dep.a, &q->pw.state, q->pw.cid, slice_cstr(q->pw.text), q->pw.below, &q->user);
+        crypto_wipe_mem(q->pw.text, sizeof q->pw.text);
+        q->g.then = JOBGATE_PLAIN; /* right or wrong */
+        return;
+    }
+    if (q->pw_job) { /* perhaps the second time */
+        memset(&q->v, 0, sizeof q->v);
+        q->why = NULL;
+    }
     resolve_viewer(q);
     if (q->work)
         q->work(q);
@@ -699,6 +779,16 @@ static void job_run(job *j)
 static void job_done(job *j)
 {
     wreq *q = (wreq *)j;
+    if (q->pw_job)
+        password_settle(q);
+    web_work_done(q->w, q);
+    if (q->v.authed)
+        http_set_known(q->r);
+    if (q->pw_job && !q->g.ran) { /* no place for its check, or the server stops */
+        password_busy(q, !q->g.busy);
+        wreq_free(q);
+        return;
+    }
     q->finish(q);
 }
 
@@ -710,8 +800,8 @@ wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish)
         respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_out_of_memory));
         return NULL;
     }
-    q->j.run = job_run;
-    q->j.done = job_done;
+    q->g.base.run = job_run;
+    q->g.base.done = job_done;
     q->w = w;
     q->r = r;
     q->lang = request_lang(r, &q->lang_chosen);
@@ -730,13 +820,10 @@ wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish)
     return q;
 }
 
-void wreq_submit(wreq *q) { workers_submit(q->w->dep.w, &q->j); }
-
 void wreq_free(wreq *q)
 {
-    if (q->pw_job)
-        q->w->pw_inflight--;
     buf_free(&q->out);
     free(q->extra);
+    crypto_wipe_mem(&q->pw, sizeof q->pw);
     free(q);
 }

@@ -554,9 +554,12 @@ def gone():
     S.stop()
     S.logins = "1"
     S.start()
-    run("-c", "sessions")
-    p = run("-c", "sessions")
-    ok("too many logins: 4, later it goes", p.returncode == 4 and text("server.v2.login.too_many_attempts") in p.stderr, f"{p.returncode} {p.stderr}")
+    new = os.path.join(T, "guess")  # no device key there yet: only passwords count, and only wrong ones
+    for _ in range(4):  # an account's first one from an address is not the address's: it is refused at the third
+        p = run("-c", "sessions", "--password-stdin", text="wrong\n", conf=new)
+        if p.returncode != 3:
+            break
+    ok("too many wrong passwords: 4, later it goes", p.returncode == 4 and text("server.v2.login.too_many_attempts") in p.stderr, f"{p.returncode} {p.stderr}")
     S.stop()
     p = NOBODY
     err = p.communicate(timeout=40)[1]

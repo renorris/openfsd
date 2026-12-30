@@ -81,6 +81,10 @@ typedef struct {
     size_t backlog_max_bytes;      /* the largest single queue, at the last tick */
     unsigned long long accepts;
     unsigned long long refused_full, refused_per_ip;
+    unsigned long long made_room;       /* closed before their login, for somebody new */
+    unsigned long long dropped_text, dropped_other; /* lines for many people above a client's rate */
+    unsigned long long floods;          /* disconnected for that */
+    unsigned long long in_pauses;       /* times a client was not read from: its input budget was used up */
     unsigned long long logins;
     unsigned long long login_fail_credentials, login_fail_rating, login_fail_callsign;
     unsigned long long login_rate_limited, login_shed;
@@ -91,7 +95,7 @@ typedef struct {
     unsigned long long lead_writes;/* of those, sent at once: the first output after a quiet spell */
     unsigned long long thinned;    /* fast positions not relayed to a pilot in range (--fsd-tiers) */
     unsigned long long relayed;    /* copies of client lines queued to other clients */
-    unsigned write_threads;
+    unsigned write_threads, write_threads_max; /* now, and at most */
     unsigned long long write_shared_batches, write_helper_items;
     metric_hist flush_lag;         /* seconds a coalesced flush ran after its deadline */
     metric_hist flush_time;        /* seconds spent writing per flush */
@@ -121,5 +125,7 @@ typedef void (*fsd_event_fn)(void *ctx, fsd_event ev, const fsd_online *o);
 /* At most 8 subscribers. Returns 0 on success. Callbacks must not call
  * fsd_kick/fsd_disconnect_cid synchronously. */
 int fsd_subscribe(fsd_server *s, fsd_event_fn fn, void *ctx);
+/* No event comes any more: before ctx goes, if the server may outlive it. */
+void fsd_unsubscribe(fsd_server *s, fsd_event_fn fn, void *ctx);
 
 #endif

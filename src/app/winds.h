@@ -58,6 +58,10 @@ winds *winds_new(loop *l, const winds_config *c); /* NULL: out of memory, or a b
  * caller; 0: it is on its way, ask again; -1: it cannot be had now. */
 int winds_get(void *ctx, int64_t valid, const sbx_windgrid **out);
 void winds_get_stats(const winds *w, winds_stats *out);
+/* The thread that waits for curl, as workers_wait_ms, workers_tick and workers_rest. w may be NULL. */
+int winds_threads_wait_ms(winds *w, long long now_ms, int max_ms);
+void winds_threads_tick(winds *w, long long now_ms);
+void winds_threads_rest(winds *w);
 void winds_metrics_cb(void *ctx, buf *out);     /* the openfsd_winds_* series; nothing when it is off */
 void winds_stop(winds *w);                      /* kills what runs; from now on nothing is fetched */
 void winds_free(winds *w);

@@ -90,6 +90,10 @@ typedef struct {
      * the core answers busy at once (V2SRV_LOGIN_BUSY) and the client
      * retries later. NULL: a gate of the core's own (8 at once, 256 waiting). */
     jobgate *auth_gate;
+    /* The limits on password attempts (net/pwguard.h): the one of this
+     * server's own logins. The edges keep the addresses' limits, the core
+     * the accounts'. NULL: no limit. */
+    pwguard *guard;
     const uint8_t (*edge_keys)[32]; /* edges and relays allowed to register */
     size_t n_edge_keys;
     int allow_any_edge;          /* tests and labs: any key may register */

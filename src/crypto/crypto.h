@@ -70,6 +70,13 @@ int crypto_random(void *out, size_t n);
  * work: cost 16 is ~2.5 s, cost 31 would be ~a day per login attempt, so a
  * planted or imported hash could pin every worker thread. */
 #define BCRYPT_MAX_VERIFY_COST 16
+#define BCRYPT_KEY_LEN 72
+
+/* All that bcrypt takes from a password: its bytes and a NUL, over and over
+ * until there are 72. Every hash here is computed from this and nothing else
+ * of the password, so two passwords with the same key fit the same hashes: a
+ * long one and its first 72 bytes, or "ab" and "ab", NUL, "ab". */
+void bcrypt_key(slice password, unsigned char key[BCRYPT_KEY_LEN]);
 
 /* Hash `password` with a fresh random salt. Writes a NUL-terminated
  * "$2b$<cost>$..." string into out[BCRYPT_HASH_LEN + 1]. 0 on success. */

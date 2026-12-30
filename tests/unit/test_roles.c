@@ -34,7 +34,10 @@
 #include "transport/driver.h"
 #include "v2/filter.h"
 #include "text/server.h"
+#include "v2srv/internal.h"
 #include "v2srv/v2srv.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "busy_gate.h"
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -62,6 +65,7 @@ typedef struct {
     ctl_keys keys;
     int relay_policy;
     int no_voice;                /* like a server of an older release */
+    int rest;                    /* its ticks stop while nobody is there (all-in-one, as main does it) */
 } node;
 
 #define HEARD 6
@@ -128,6 +132,8 @@ struct rn {
     int nc;
     long long unix_ms;
     jobgate *gate;               /* the core's password-check gate (NULL: its own) */
+    pwguard *guard;              /* the core's limits on password attempts, or NULL */
+    int checks;                  /* password checks so far */
     const char *network;         /* its name, in the core's settings */
     int group_keys;              /* its cores have the token keys of a group: */
     uint8_t tkeys[CTL_MAX_KEYS][32];
@@ -158,9 +164,18 @@ static void amend_other(cl *t)
 
 static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
 {
-    (void)ctx;
-    memset(out, 0, sizeof *out);
-    if (len != 2 || memcmp(secret, "pw", 2) != 0)
+    rn *r = ctx;
+    /* A wrong password takes a check, and so does a right one the first time. */
+    if (out->state.step++ == 0 && len == 5 && (memcmp(secret, "wrong", 5) == 0 || memcmp(secret, "first", 5) == 0)) {
+        out->then = JOBGATE_CHECK;
+        return;
+    }
+    if (out->state.step == 2)
+        r->checks++;
+    out->then = out->state.step == 2 && memcmp(secret, "first", 5) == 0 ? JOBGATE_PLAIN : 0;
+    out->ok = out->state.step == 3;
+    out->unavailable = len == 6 && memcmp(secret, "paused", 6) == 0;
+    if (!out->ok && (len != 2 || memcmp(secret, "pw", 2) != 0))
         return;
     out->ok = 1;
     out->max_rating = 5;
@@ -248,7 +263,9 @@ static void node_start(node *x)
         cc.edge = x->kind == NK_AIO;
         cc.db = r->db;
         cc.auth = test_auth;
+        cc.auth_ctx = r;
         cc.auth_gate = r->gate;
+        cc.guard = r->guard;
         cc.allow_any_edge = 1;
         cc.network = test_network;
         cc.network_ctx = r;
@@ -289,6 +306,7 @@ static void node_start(node *x)
         v2srv_config_defaults(vc);
         vc->p2p = 1;
         vc->voice = !x->no_voice;
+        vc->rest = x->rest;
         vc->external = 1;
         snprintf(listen, sizeof listen, "%s:6810", x->host);
         vc->listen = listen;
@@ -307,9 +325,11 @@ static void node_start(node *x)
         if (x->kind == NK_AIO) {
             vc->db = r->db;
             vc->auth = test_auth;
+            vc->auth_ctx = r;
             vc->network = test_network;
             vc->network_ctx = r;
             vc->auth_gate = r->gate; /* as main: one gate for the node's own and forwarded logins */
+            vc->guard = r->guard;
         }
         ctl_v2srv_config(x->c, vc);
         x->v = v2srv_start(vc, NULL, NULL, NULL);
@@ -327,6 +347,7 @@ static void node_start(node *x)
     x->up = 1;
 }
 
+static int g_next_rest;
 static int g_next_no_voice; /* the next nodes are like servers of an older release */
 
 static node *add_node(rn *r, int kind, uint16_t id, const char *region)
@@ -347,6 +368,7 @@ static node *add_node(rn *r, int kind, uint16_t id, const char *region)
     x->off = (int64_t)r->nn * 7000003; /* every node has its own clock */
     x->relay_policy = CTL_RELAY_AUTO;
     x->no_voice = g_next_no_voice;
+    x->rest = g_next_rest;
     r->nn++;
     node_start(x);
     return x;
@@ -661,6 +683,7 @@ static cl *add_client(rn *r, node *at, int cid, const char *label, uint8_t role)
 
 static uint8_t g_p2p_mode; /* V2_P2P_* for the next clients */
 static const v2c_resume *g_resume; /* the token the next clients come with */
+static const char *g_secret = "pw"; /* and the password */
 
 static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t role, int device, const uint8_t *dev)
 {
@@ -678,7 +701,7 @@ static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t r
     memcpy(cc.servers[0].pub, at->key.pub, 32);
     cc.nservers = 1;
     cc.cid = (uint32_t)cid;
-    cc.secret = "pw";
+    cc.secret = g_secret;
     cc.label = label;
     cc.role = role;
     cc.rating = role == V2_ROLE_ATC ? 4 : 1;
@@ -912,6 +935,246 @@ static void test_names(void)
         run_for(&r, 1 * SEC);
         T_EQ_STR(atc->fp_cs, "DLH3");
     }
+    rn_free(&r);
+}
+
+static world_ent *ent_at(node *n, uint64_t session)
+{
+    world *w = v2srv_world(n->v);
+    uint32_t i;
+    for (i = 0; i < world_cap(w); i++) {
+        world_ent *e = world_get(w, i);
+        if (e != NULL && e->session == session)
+            return e;
+    }
+    return NULL;
+}
+
+static cl *scope_at(rn *r, node *at, int cid, const char *label, uint8_t facility, double lat, double lon)
+{
+    cl *t = add_client(r, at, cid, label, V2_ROLE_ATC);
+    v2_msg m;
+    run_for(r, 3 * SEC);
+    T_ASSERT(t->online);
+    v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+    m.u.atc_config.facility = facility;
+    m.u.atc_config.range_nm = 1500;
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+    fly(t, lat, lon, 0.0, 0.0);
+    return t;
+}
+
+static void centre_at(cl *t, unsigned index, double lat, double lon)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_VIS_CENTER);
+    m.u.vis_center.index = (uint8_t)index;
+    m.u.vis_center.lat_e7 = (int32_t)(lat * 1e7);
+    m.u.vis_center.lon_e7 = (int32_t)(lon * 1e7);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+/* How long until the pilot of e owes another precision, in ms; 60000: not
+ * in a minute. */
+static unsigned until_refresh(rn *r, const world_ent *e, uint32_t refresh_ms)
+{
+    unsigned ms;
+    for (ms = 0; ms < 60000u && e->demand.refresh_ms != refresh_ms; ms += 100)
+        run_for(r, 100 * MS);
+    return ms;
+}
+
+/* How long until t is shown p with these lights, in ms; 60000: not in a
+ * minute. */
+static unsigned until_lit(rn *r, cl *t, const cl *p, uint8_t light)
+{
+    unsigned ms;
+    for (ms = 0; ms < 60000u; ms += 100) {
+        const v2c_aircraft *ac = v2c_find_session(t->c, p->session);
+        if (ac != NULL && (ac->m.disc.lights & light))
+            break;
+        run_for(r, 100 * MS);
+    }
+    return ms;
+}
+
+/* A scope's rings for aircraft of another edge: what is far from it asks
+ * little of the edge that has the aircraft, and so of its pilot; what is near
+ * asks what it always did, as an edge without rings does for all it sees. */
+static void test_scope_rings(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *p, *twr, *ctr, *obs;
+    world_ent *e, *x;
+    v2_pose shown;
+    v2c_aircraft *ac;
+    unsigned i;
+    uint32_t age, oldest = 0;
+    const unsigned far_view = 1u << WORLD_TIER_FAR, near_view = 1u << V2_TIER_ATC;
+    T_CASE("roles: the rings of a scope on another edge");
+    rn_init(&r, 71);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    p = add_client(&r, n1, 1004, "EIN1", V2_ROLE_PILOT);
+    twr = scope_at(&r, n2, 1005, "EIDW_TWR", 4, 53.42, -6.27);
+    fly(p, 58.42, -6.27, 10000.0, 0.0); /* 300 nm away */
+    run_for(&r, 12 * SEC);
+    e = ent_at(n1, p->session);
+    T_ASSERT(e != NULL && sees(twr, p));
+    if (e == NULL)
+        return;
+    T_EQ_INT(e->demand.refresh_ms, WORLD_FAR_SWEEP_MS);
+    T_EQ_INT(e->demand.pos_cm, WORLD_FAR_RES_CM / 2u);
+    T_EQ_INT(e->view_want, far_view);
+    T_EQ_INT(e->ext_atc_d.refresh_ms, WORLD_FAR_SWEEP_MS);
+    /* It changes level: the scope has it as exactly as it may. */
+    p->wobble = 1;
+    run_for(&r, 20 * SEC);
+    ac = v2c_find_session(twr->c, p->session);
+    T_ASSERT(ac != NULL && v2c_pose(twr->c, ac, sim_node_now(twr->n), &shown) == 0);
+    T_ASSERT(shown.alt > 992000 && shown.alt < 1008000);
+    p->wobble = 0;
+    /* It parks up there and says nothing but that it still is: it keeps
+     * arriving. And what changes comes at the tower's pace. */
+    for (i = 0; i < 200; i++) {
+        run_for(&r, 1 * SEC);
+        ac = v2c_find_session(twr->c, p->session);
+        T_ASSERT(ac != NULL);
+        age = ac != NULL ? v2c_network_ms(twr->c, sim_node_now(twr->n)) - ac->m.t0 : 0;
+        if (i >= 60 && age > oldest)
+            oldest = age;
+    }
+    T_ASSERT(oldest > 30000 && oldest < WORLD_FAR_SWEEP_MS + WORLD_FAR_SCAN_MS + 5000u);
+    p->more_lights = V2_LIGHT_STROBE;
+    T_ASSERT(until_lit(&r, twr, p, V2_LIGHT_STROBE) <= 3000);
+    /* An observer on a third edge, elsewhere, has a centre there: it owes
+     * that precision, and to the tower only the ceiling. */
+    obs = scope_at(&r, n3, 1007, "EI_OBS", 0, -33.9, 151.2);
+    centre_at(obs, 0, 58.42, -6.27);
+    run_for(&r, 12 * SEC);
+    T_EQ_INT(e->demand.refresh_ms, 12000);
+    T_EQ_INT(e->demand.pos_cm, 10000);
+    T_EQ_INT(e->demand.ceiling_mhz, 1000);
+    T_EQ_INT(e->view_want, near_view | far_view);
+    v2c_stop(obs->c, sim_node_now(obs->n));
+    run_for(&r, 15 * SEC);
+    T_EQ_INT(e->demand.refresh_ms, WORLD_FAR_SWEEP_MS);
+    /* The tower's scope is moved to it: its edge asks for that at the end of
+     * its round, the other passes it on in one of its own. */
+    centre_at(twr, 0, 58.42, -6.27);
+    T_ASSERT(until_refresh(&r, e, 1000) <= 3000);
+    centre_at(twr, 0, 53.42, -6.27);
+    T_ASSERT(until_refresh(&r, e, WORLD_FAR_SWEEP_MS) <= 2u * WORLD_HOLD_MS + 3000u); /* each of the two holds it */
+    /* It is put near the tower. */
+    fly(p, 53.92, -6.27, 3000.0, 0.0);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(e->demand.refresh_ms, 1000);
+    T_EQ_INT(e->demand.pos_cm, 1000);
+    T_EQ_INT(e->view_want, near_view);
+    x = ent_at(n2, p->session);
+    T_ASSERT(x != NULL && x->view_want == near_view);
+    /* And away again: 5 s later the pilot need not say so much. */
+    fly(p, 58.42, -6.27, 10000.0, 0.0);
+    run_for(&r, 12 * SEC);
+    T_EQ_INT(e->demand.refresh_ms, WORLD_FAR_SWEEP_MS);
+    /* An edge that knows no rings has it near at any distance. Its demand is
+     * met, and the tower's view stays one of its own. */
+    ctr = scope_at(&r, n3, 1006, "EISN_APP", 5, 68.42, -6.27);
+    run_for(&r, 12 * SEC);
+    T_ASSERT(sees(ctr, p));
+    x = ent_at(n3, ctr->session);
+    T_ASSERT(x != NULL);
+    if (x == NULL)
+        return;
+    x->scope.near_cm = 0;
+    run_for(&r, 5 * SEC);
+    x = ent_at(n3, p->session);
+    T_ASSERT(x != NULL && (x->view_want & near_view)); /* the other for the tower, which it knows too */
+    T_EQ_INT(e->demand.refresh_ms, 5000);
+    T_EQ_INT(e->demand.pos_cm, 5000);
+    T_EQ_INT(e->demand.ceiling_mhz, 1000); /* the tower's: its changes come as fast */
+    T_EQ_INT(e->view_want, near_view | far_view);
+    /* The edges with the scopes go: nobody is owed anything after a while. */
+    v2c_stop(ctr->c, sim_node_now(ctr->n));
+    v2c_stop(twr->c, sim_node_now(twr->n));
+    run_for(&r, 15 * SEC);
+    T_EQ_INT(e->view_want, 0);
+    rn_free(&r);
+}
+
+static cl *pilot(rn *r, node *at, int cid, const char *label, double lat, double lon, uint32_t khz);
+
+/* How long until t has a state of p, in ms; 60000: not in a minute. */
+static unsigned until_shown(rn *r, cl *t, cl *p)
+{
+    unsigned ms;
+    v2_pose q;
+    for (ms = 0; ms < 60000u; ms += 100) {
+        const v2c_aircraft *ac = v2c_find_session(t->c, p->session);
+        if (ac != NULL && v2c_pose(t->c, ac, sim_node_now(t->n), &q) == 0)
+            break;
+        run_for(r, 100 * MS);
+    }
+    return ms;
+}
+
+/* An edge asks the others for the aircraft around each centre of a scope,
+ * not only around its position: a traffic map that is dragged to the other
+ * side of the ocean, a controller with secondary centres. */
+static void test_vis_centres(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *p, *q, *far_up, *map;
+    v2_msg m;
+    unsigned ms;
+    T_CASE("roles: a scope's visibility centres show the aircraft of other edges");
+    rn_init(&r, 72);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    p = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    q = pilot(&r, n1, 1006, "QFA1", -33.9, 151.2, 122800);
+    map = scope_at(&r, n2, 1005, "EIDW_APP", 5, 40.0, -70.0);
+    v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+    m.u.atc_config.facility = 5;
+    m.u.atc_config.range_nm = 200;
+    T_EQ_INT(v2c_send(map->c, &m), 0);
+    run_for(&r, 15 * SEC);
+    T_ASSERT(!sees(map, p) && !sees(map, q));
+    centre_at(map, 0, 53.42, -6.27);
+    ms = until_shown(&r, map, p);
+    T_ASSERT(ms <= 4000);
+    T_ASSERT(!sees(map, q));
+    centre_at(map, 1, -33.9, 151.2);
+    ms = until_shown(&r, map, q);
+    T_ASSERT(ms <= 4000);
+    run_for(&r, 20 * SEC);
+    T_ASSERT(sees(map, p) && sees(map, q));
+    /* Away from the one: it goes, the other stays. */
+    centre_at(map, 0, 40.0, -70.0);
+    run_for(&r, 20 * SEC);
+    T_ASSERT(!sees(map, p) && sees(map, q));
+    /* A wide scope in the north: its circle is widest, in degrees, nearer
+     * the pole than its centre. This one is 1,480 nm away. */
+    far_up = pilot(&r, n1, 1007, "ICE1", 80.42, 73.9, 122800);
+    centre_at(map, 1, 68.42, -6.27);
+    m.u.atc_config.range_nm = 1500;
+    T_EQ_INT(v2c_send(map->c, &m), 0);
+    T_ASSERT(until_shown(&r, map, far_up) <= 4000);
+    /* It flies out of that range. For a tenth of it more it is kept, and so
+     * its edge has to go on sending it. */
+    fly(far_up, 68.42 - 1490.0 / 60.0, -6.27, 10000.0, 0.0);
+    run_for(&r, 5 * SEC);
+    T_ASSERT(sees(map, far_up));
+    fly(far_up, 68.42 - 1640.0 / 60.0, -6.27, 10000.0, 0.0);
+    run_for(&r, 30 * SEC);
+    T_ASSERT(sees(map, far_up));
+    far_up->more_lights = V2_LIGHT_STROBE;
+    T_ASSERT(until_lit(&r, map, far_up, V2_LIGHT_STROBE) <= 12000);
     rn_free(&r);
 }
 
@@ -1256,6 +1519,80 @@ static void test_sectors(void)
     rn_free(&r);
 }
 
+/* The all-in-one server has a core and an edge of its own, which stop with its
+ * ticks. That must not end their leases, and an edge that comes keeps it awake. */
+static void test_rest(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *x, *y, *z;
+    uint64_t n;
+    const uint64_t hour = 3600 * (uint64_t)SEC;
+    T_CASE("roles: an all-in-one server sleeps with nobody there, and its own edge is as before after it");
+    rn_init(&r, 12);
+    g_next_rest = 1;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    g_next_rest = 0;
+    run_for(&r, 10 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 1);
+    n = v2srv_tick_last(n1->v);
+    run_for(&r, hour / 2);
+    T_EQ_INT(v2srv_tick_last(n1->v), n);
+    run_for(&r, 9 * hour);
+    x = add_client(&r, n1, 1005, "EDDF_TWR", V2_ROLE_ATC);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT(x->online, 1);
+    fly(x, 50.03, 8.57, 0.0, 0.0);
+    claim(x, "EDDF_TWR");
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(x->nsector, 1);
+    T_EQ_INT(x->sector_res[0], V2_SECTOR_GRANTED);
+    run_for(&r, 60 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 0);
+    x->n->ep = NULL; /* gone without a word: the sector is held for them, and runs out in the sleep */
+    v2c_free(x->c);
+    x->c = NULL;
+    run_for(&r, 300 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 1);
+    run_for(&r, hour);
+    y = add_client(&r, n1, 1006, "EDDF_TWR", V2_ROLE_ATC);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT(y->online, 1);
+    fly(y, 50.03, 8.57, 0.0, 0.0);
+    claim(y, "EDDF_TWR");
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(y->nsector, 1);
+    T_EQ_INT(y->sector_res[0], V2_SECTOR_GRANTED);
+    y->n->ep = NULL;
+    v2c_free(y->c);
+    y->c = NULL;
+    run_for(&r, 300 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 1);
+
+    T_CASE("roles: an edge that comes wakes it, is served, and keeps it awake");
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 0);
+    T_EQ_INT(stats_of(n1).edges_alive, 2);
+    z = add_client(&r, n2, 1007, "DLH1", V2_ROLE_PILOT);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(z->online, 1);
+    run_for(&r, 120 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 0);
+
+    T_CASE("roles: when it is gone the server deals with what it left, and sleeps again");
+    z->n->ep = NULL;
+    v2c_free(z->c);
+    z->c = NULL;
+    node_crash(n2);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 0);
+    run_for(&r, 600 * SEC);
+    T_EQ_INT(v2srv_resting(n1->v), 1);
+    T_EQ_INT(stats_of(n1).edges_alive, 1);
+    rn_free(&r);
+}
+
 static void test_failover(void)
 {
     rn r;
@@ -1482,6 +1819,227 @@ static void test_core_busy(void)
     T_EQ_INT(a->failed + b->failed, 0);
     rn_free(&r);
     jobgate_free(r.gate);
+}
+
+static void test_stop_waiting(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    int i, waited = 0;
+    T_CASE("roles: an edge that stops answers the logins that still wait for the core");
+    rn_init(&r, 22);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(stats_of(n2).registered, 1);
+    node_crash(n1);
+    a = add_client(&r, n2, 1004, "WAIT1", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1005, "WAIT2", V2_ROLE_PILOT);
+    for (i = 0; i < 40 && !waited; i++) {
+        run_for(&r, 50 * MS);
+        waited = n2->v->auth_inflight == 2;
+    }
+    T_ASSERT(waited);
+    T_EQ_INT(a->online + b->online, 0);
+    ctl_stop(n2->c);
+    T_EQ_INT((long long)n2->v->auth_inflight, 0); /* or v2srv_stop would leave them behind */
+    T_EQ_INT((long long)stats_of(n2).pending, 0);
+    rn_free(&r); /* its second ctl_stop does nothing */
+}
+
+/* The simulation, and the threads of its gate beside it. */
+static void run_both(rn *r, busy_gate *b, uint64_t us)
+{
+    uint64_t end = r->sm.now + us;
+    while (r->sm.now < end) {
+        run_for(r, 5 * MS);
+        busy_pump(b);
+    }
+}
+
+#define RUN_UNTIL(r, b, cond)                                \
+    do {                                                     \
+        int i_;                                              \
+        for (i_ = 0; i_ < 4000 && !(cond); i_++)             \
+            run_both(r, b, 5 * MS);                          \
+        T_ASSERT(cond);                                      \
+    } while (0)
+
+static cl *client_with(rn *r, node *n, int cid, const char *secret, const char *label)
+{
+    cl *c;
+    g_secret = secret;
+    c = add_client(r, n, cid, label, V2_ROLE_PILOT);
+    g_secret = "pw";
+    return c;
+}
+
+static void test_core_checks(void)
+{
+    static const struct { const char *secret; int code, checks; } KIND[] = {
+        {"wrong", V2_EC_AUTH_FAILED, 1},
+        {"token", V2_EC_AUTH_FAILED, 0},
+        {"first", 0, 1},
+        {"pw", 0, 0},
+    };
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    busy_gate bg;
+    size_t i;
+    int n;
+
+    T_CASE("roles: a login that an edge forwards is checked as one at the core itself");
+    rn_init(&r, 41);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    for (i = 0; i < 2u * sizeof KIND / sizeof KIND[0]; i++) {
+        size_t k = i / 2u;
+        n = r.checks;
+        a = client_with(&r, i % 2u ? n1 : n2, 1004, KIND[k].secret, "KND1");
+        run_for(&r, 1 * SEC);
+        T_EQ_INT(a->fail_code, KIND[k].code);
+        T_EQ_INT(a->failed, KIND[k].code != 0);
+        T_EQ_INT(a->online, KIND[k].code == 0);
+        T_EQ_INT(r.checks - n, KIND[k].checks);
+        v2c_stop(a->c, sim_node_now(a->n));
+        run_for(&r, 1 * SEC);
+    }
+    rn_free(&r);
+
+    T_CASE("roles: at a core whose checks are full, an edge's client who needs none is online at once");
+    busy_open(&bg, 0);
+    rn_init(&r, 42);
+    r.gate = bg.g;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    a = client_with(&r, n2, 1004, "wrong", "WTS1");
+    b = client_with(&r, n2, 1005, "pw", "WTS2");
+    RUN_UNTIL(&r, &bg, b->online && stats_of(n1).auth_busy >= 1);
+    T_EQ_INT(a->failed, 0); /* it was told "busy", and tries again */
+    T_EQ_INT(r.checks, 0);
+    busy_end(&bg);
+    RUN_UNTIL(&r, &bg, a->failed);
+    T_EQ_INT(a->fail_code, V2_EC_AUTH_FAILED);
+    T_EQ_INT(r.checks, 1);
+    rn_free(&r);
+    busy_close(&bg);
+
+    T_CASE("roles: the edge is cut off while a check for it waits: nobody gets that answer, and the next one is right");
+    busy_open(&bg, 4);
+    rn_init(&r, 43);
+    r.gate = bg.g;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    a = client_with(&r, n2, 1006, "wrong", "GON1");
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 1);
+    n2->sn->out.down = 1;
+    run_both(&r, &bg, 12 * SEC); /* the edge gives up the request after 10 s */
+    busy_end(&bg);
+    RUN_UNTIL(&r, &bg, r.checks == 1);
+    T_EQ_INT(a->failed, 0);
+    n2->sn->out.down = 0;
+    RUN_UNTIL(&r, &bg, a->failed);
+    T_EQ_INT(a->fail_code, V2_EC_AUTH_FAILED);
+    rn_free(&r);
+    busy_close(&bg);
+
+    T_CASE("roles: a core that stops while checks wait");
+    busy_open(&bg, 4);
+    rn_init(&r, 44);
+    r.gate = bg.g;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_both(&r, &bg, 2 * SEC);
+    a = client_with(&r, n2, 1007, "wrong", "GON2");
+    RUN_UNTIL(&r, &bg, busy_waiting(&bg) == 1);
+    node_crash(n1); /* ASan sees the rest */
+    T_EQ_INT(busy_waiting(&bg), 0);
+    run_both(&r, &bg, 12 * SEC);
+    T_EQ_INT(a->failed, 0);
+    T_EQ_INT(r.checks, 0);
+    v2c_stop(a->c, sim_node_now(a->n)); /* it tries again and again */
+    run_both(&r, &bg, 12 * SEC);
+    rn_free(&r);
+    busy_close(&bg);
+}
+
+/* Somebody guesses the password of cid from everywhere, also from ip, until
+ * no attempt is left for it. */
+static void guess(rn *r, int cid, const char *ip)
+{
+    int i, n = 0;
+    for (i = 0; i < 100; i++) {
+        char from[32];
+        pwg_try t;
+        memset(&t, 0, sizeof t);
+        t.cid = cid;
+        t.lane = PWG_LANE_NONE;
+        t.password = 1;
+        snprintf(from, sizeof from, "198.51.100.%d", i / 5);
+        n = pwg_ask(r->guard, &t, i < 4 ? ip : from, (long long)(r->sm.now / 1000u));
+        if (n == PWG_CHECK)
+            pwg_done(r->guard, &t, PWG_WRONG, (long long)(r->sm.now / 1000u));
+    }
+    T_EQ_INT(n, PWG_ACCOUNT);
+}
+
+static void test_core_guessed(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    pwg_stats st, was;
+    T_CASE("roles: the core keeps the limit on password attempts at an account for its edges");
+    rn_init(&r, 43);
+    r.guard = pwg_new_random();
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    guess(&r, 1004, "10.0.1.1");
+    pwg_get_stats(r.guard, &was);
+    a = add_client(&r, n2, 1004, "GSD1", V2_ROLE_PILOT); /* 10.0.1.1: the right password, not looked at */
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(r.checks, 0);
+    T_EQ_INT(a->failed, 1);
+    T_EQ_INT(a->fail_code, V2_EC_SERVER_FULL);
+    pwg_get_stats(r.guard, &st);
+    T_EQ_INT((long long)(st.refused_account - was.refused_account), 1);
+    T_EQ_INT(stats_of(n1).auth_busy, 0);
+    a = add_client(&r, n2, 1004, "GSD2", V2_ROLE_PILOT); /* 10.0.1.2: the account's owner, from somewhere new */
+    b = add_client(&r, n2, 1005, "GSD3", V2_ROLE_PILOT); /* somebody else */
+    run_for(&r, 2 * SEC);
+    T_ASSERT(a->online && b->online);
+
+    T_CASE("roles: after a restart the core learns from its edges where everybody is known");
+    node_crash(n1);
+    pwg_free(r.guard);
+    r.guard = pwg_new_random();
+    node_restart(n1);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(stats_of(n2).registered, 1);
+    pwg_get_stats(r.guard, &st);
+    T_EQ_INT((long long)st.accounts, 2);
+    v2c_stop(a->c, sim_node_now(a->n));
+    guess(&r, 1004, "198.51.100.200");
+    {
+        pwg_try t;
+        int i;
+        for (i = 0; i < 8; i++) { /* more than a new place has */
+            memset(&t, 0, sizeof t);
+            t.cid = 1004;
+            t.lane = PWG_LANE_NONE;
+            t.password = 1;
+            T_EQ_INT(pwg_ask(r.guard, &t, "10.0.1.2", (long long)(r.sm.now / 1000u)), PWG_CHECK);
+            pwg_done(r.guard, &t, PWG_WRONG, (long long)(r.sm.now / 1000u));
+        }
+    }
+    rn_free(&r);
+    pwg_free(r.guard);
 }
 
 /* Every server tells its clients the name in the core's settings. */
@@ -2317,16 +2875,22 @@ void suite_roles(void)
     log_set_level(verbose() ? LOG_INFO : LOG_ERROR);
     run_case("two_edges", test_two_edges);
     run_case("names", test_names);
+    run_case("scope_rings", test_scope_rings);
+    run_case("vis_centres", test_vis_centres);
     run_case("pressure", test_pressure);
     run_case("config", test_config);
     run_case("pressure_move", test_pressure_move);
     run_case("device", test_device_and_queries);
     run_case("p2p", test_p2p);
     run_case("sectors", test_sectors);
+    run_case("rest", test_rest);
     run_case("failover", test_failover);
     run_case("killed", test_killed);
     run_case("drain", test_drain);
     run_case("core_busy", test_core_busy);
+    run_case("stop_waiting", test_stop_waiting);
+    run_case("core_checks", test_core_checks);
+    run_case("core_guessed", test_core_guessed);
     run_case("network_name", test_network_name);
     run_case("token_key", test_token_key);
     run_case("first_key", test_first_key);

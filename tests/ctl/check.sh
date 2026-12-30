@@ -2829,6 +2829,7 @@ grep -F -- '| `--bits 15` |' third_party/gmted2010/README.md | tr -d , | grep -F
 need docs/install.md "$TERRAIN_TAG/$T_NAME" "the terrain file's address in the docs"
 t_eq "$(grep -oE "[0-9a-f]{64}" docs/install.md | sort -u)" "$T_SHA" "the terrain file's SHA-256 in docs/install.md, and no other"
 need src/main.c '"/terrain.bin"' "the name the server looks for"
+need src/main.c '"/terrain.checked"' "the server's note of a checked terrain file"
 for ch in stable beta dev; do
     t_eq "$(ARCH=x86_64 REL_JSON_CACHE="$(rels v2.0.0 v2.0.0-rc.1:pre v2.0.0-dev.3:pre | jq -c '[{tag_name:"airports-1",prerelease:true,draft:false,published_at:"2027-01-02T00:00:00Z",body:"",assets:[{name:"airports-1.bin"}]}, {tag_name:"terrain-1",prerelease:true,draft:false,published_at:"2027-01-01T00:00:00Z",body:"",assets:[{name:"openfsd-terrain.bin.gz"}]}] + .')" rel_newest $ch)" \
         v2.0.0 "a release with data is no version, on $ch"
@@ -3220,8 +3221,12 @@ PY
     # uninstall: ours goes, a file of the owner's own stays
     server three
     cp "$ter/ours" "$DATA/terrain.bin"
+    mkdir -p "$DATA/cluster"
+    echo note >"$DATA/terrain.checked"
+    echo note >"$DATA/cluster/terrain.checked"
     terrain_remove
     there none "uninstall"
+    [ -z "$(find "$DATA" -name 'terrain.*')" ] || bad "uninstall leaves the server's note of the file"
     echo mine >"$DATA/terrain.bin"
     terrain_remove
     [ -e "$DATA/terrain.bin" ] || bad "uninstall deletes a file that is not ours"
@@ -3319,8 +3324,8 @@ perf_samples() { # HOW COUNT: what perf_feed says, a sample every half second
                 print "openfsd_v2_receive_kernel_drops_total " s * 5
                 print "now_us " t * 1000000
                 print "tick_parts other wait receive interest snapshot send voice fsd web"
-                for (i = 1; i <= 15; i++) {
-                    n = (s - 1) * 15 + i; k = how == "behind" ? 41000 : 900 + n % 7 * 100
+                for (i = 1; i <= 15 && !(how == "asleep" && s > 3); i++) { # nobody is connected any more: no ticks
+                    n = (s - 1) * 15 + i; k = how == "behind" || how == "asleep" ? 41000 : 900 + n % 7 * 100
                     print "tick", n, n * 33333, 33333, 40, k, 100, 2000, 5000, 100, 33333 * (1 - busy), 700, 900, 1500, 300, 2000, 50, 20
                 }
             } else print "now_us " t * 1000000
@@ -3349,6 +3354,7 @@ for size in "36 7" "76 17" "96 33" "136 40" "236 60"; do
     set -- $size
     for how in well behind; do perf_views $how 8 "$1" "$2" & done
     for how in down core old; do perf_views $how 8 "$1" "$2" & done
+    perf_views asleep 26 "$1" "$2" &
     perf_views well 8 "$1" "$2" NO_COLOR=1 LC_ALL=C LANG=C &
     wait
 done
@@ -3379,6 +3385,7 @@ perf_has down.96/v1 "$T_perf_silent_before"
 perf_has old.96/v1 "$T_perf_old"
 perf_has core.96/v1 "$(tf T_perf_well "80 %")"
 perf_has core.96/v2 "$T_perf_no_ticks"
+perf_has asleep.96/v1 "$(tf T_perf_well "80 %")" # slow ticks from before the sleep say nothing about now
 # a translation with its arguments in another order, and its own words
 PERF_WORDS="T_perf_well_ticks='%s %% frei, %s von %s' T_perf_well_ticks_o='3 1 2' T_perf_view_work=Arbeit" perf_views words 8 96 33
 while read -r l; do fail "performance: $l"; done < <(cat "$perf/failed" 2>/dev/null)

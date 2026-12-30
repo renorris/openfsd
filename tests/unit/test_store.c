@@ -34,6 +34,17 @@ static void cfg_count(void *ctx, const char *k, const char *v)
     (*(int *)ctx)++;
 }
 
+/* All runs of a login, as the servers do them. */
+static void fsd_login(auth *a, int cid, const char *secret, size_t n, fsd_auth_result *r)
+{
+    int runs = 0;
+    memset(r, 0, sizeof *r);
+    do
+        auth_fsd_callback(a, cid, secret, n, r);
+    while (r->then != 0 && ++runs < 3);
+    T_EQ_INT(r->then, 0);
+}
+
 static void test_accounts_and_auth(store *d)
 {
     store_user u, got, list[4];
@@ -128,8 +139,44 @@ static void test_accounts_and_auth(store *d)
     T_EQ_INT(store_session_purge(d, 101), 0);
     T_EQ_INT(store_session_get(d, h, &n, csrf2, &exp), STORE_NOT_FOUND);
 
+    T_CASE("web sessions: only so many of one account, and the oldest go");
+    {
+        unsigned char sid[32];
+        int k, left = 0;
+        memset(sid, 0, sizeof sid);
+        for (k = 0; k < 50; k++) {
+            sid[0] = (unsigned char)(k * 7); /* not in the order of their times */
+            sid[1] = 1;
+            T_EQ_INT(store_session_create(d, sid, cid, csrf, 1000 + k), 0);
+        }
+        sid[1] = 2;
+        T_EQ_INT(store_session_create(d, sid, 1000, csrf, 1), 0); /* somebody else's */
+        T_EQ_INT(store_session_trim(d, cid, 50), 0);
+        T_EQ_INT(store_session_trim(d, cid, 47), 0);
+        for (k = 0; k < 50; k++) {
+            sid[0] = (unsigned char)(k * 7);
+            sid[1] = 1;
+            T_EQ_INT(store_session_get(d, sid, &n, csrf2, &exp), k < 3 ? STORE_NOT_FOUND : 0);
+        }
+        T_EQ_INT(store_session_trim(d, cid, 5), 0); /* a part of them */
+        T_EQ_INT(store_session_trim(d, cid, 5), 0);
+        for (k = 0; k < 50; k++) {
+            sid[0] = (unsigned char)(k * 7);
+            left += store_session_get(d, sid, &n, csrf2, &exp) == 0;
+            if (k >= 45)
+                T_EQ_INT(store_session_get(d, sid, &n, csrf2, &exp), 0);
+        }
+        T_EQ_INT(left, 5);
+        sid[1] = 2;
+        sid[0] = (unsigned char)(49 * 7);
+        T_EQ_INT(store_session_get(d, sid, &n, csrf2, &exp), 0);
+        T_EQ_INT(store_session_purge(d, 2000), 0);
+    }
+
     a.d = d;
     a.s = st;
+    a.mem = NULL;
+    a.pace = NULL;
 
     T_CASE("api tokens: create, check, list, revoke");
     T_EQ_INT(auth_api_token_create(&a, cid, "ci", 0, tok, &id), 0);
@@ -161,13 +208,13 @@ static void test_accounts_and_auth(store *d)
     T_ASSERT(auth_api_token_check(&a, slice_cstr(tok), &got) != 0);
 
     T_CASE("fsd auth: password");
-    auth_fsd_callback(&a, cid, "correct horse", 13, &r);
+    fsd_login(&a, cid, "correct horse", 13, &r);
     T_EQ_INT(r.ok, 1);
     T_EQ_INT(r.max_rating, 7);
     T_ASSERT(strcmp(r.first_name, "Ada") == 0);
-    auth_fsd_callback(&a, cid, "wrong horse", 11, &r);
+    fsd_login(&a, cid, "wrong horse", 11, &r);
     T_EQ_INT(r.ok, 0);
-    auth_fsd_callback(&a, 424242, "correct horse", 13, &r);
+    fsd_login(&a, 424242, "correct horse", 13, &r);
     T_EQ_INT(r.ok, 0);
 
     T_CASE("fsd auth: token capped by current account rating");
@@ -180,13 +227,13 @@ static void test_accounts_and_auth(store *d)
     buf_init(&jb, 4096);
     settings_get(st, &sd);
     T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
-    auth_fsd_callback(&a, cid, jb.p, jb.len, &r);
+    fsd_login(&a, cid, jb.p, jb.len, &r);
     T_EQ_INT(r.ok, 1);
     T_EQ_INT(r.max_rating, 7);
-    auth_fsd_callback(&a, cid + 1, jb.p, jb.len, &r); /* cid mismatch */
+    fsd_login(&a, cid + 1, jb.p, jb.len, &r); /* cid mismatch */
     T_EQ_INT(r.ok, 0);
     T_EQ_INT(settings_rotate_secret(st), 0); /* rotation invalidates */
-    auth_fsd_callback(&a, cid, jb.p, jb.len, &r);
+    fsd_login(&a, cid, jb.p, jb.len, &r);
     T_EQ_INT(r.ok, 0);
     buf_free(&jb);
 
@@ -211,7 +258,7 @@ static void test_accounts_and_auth(store *d)
         buf_init(&jb, 4096);
         settings_get(st, &sd);
         T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
-        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
+        fsd_login(&a, 777, jb.p, jb.len, &r);
         T_EQ_INT(r.ok, 1);
         T_EQ_INT(store_user_delete(d, 777), 0);
         memset(&v, 0, sizeof v);
@@ -219,7 +266,7 @@ static void test_accounts_and_auth(store *d)
         v.network_rating = 1;
         T_ASSERT(auth_hash_password(slice_cstr("second owner"), v.password_hash) == 0);
         T_EQ_INT(store_user_create(d, &v), 0);
-        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
+        fsd_login(&a, 777, jb.p, jb.len, &r);
         T_EQ_INT(r.ok, 0);
         buf_free(&jb);
         T_EQ_INT(store_user_delete(d, 777), 0);

@@ -11,11 +11,22 @@
 #include "core/text.h"
 #include "net/gate.h"
 #include "net/loop.h"
+#include "net/pwguard.h"
 #include "net/workers.h"
 
 /* ---- authentication backend (runs on worker threads) -------------------- */
 
+/* What an fsd_auth_fn keeps from one call to the next; all zero at the first. */
 typedef struct {
+    int step;
+    int refused;
+    char hash[64];
+} fsd_auth_state;
+
+typedef struct {
+    int then;             /* 0: this is the answer. JOBGATE_CHECK, JOBGATE_PLAIN (net/gate.h): there is none
+                             yet, and it wants to be called again in a run of that kind, with this struct
+                             as it left it */
     int ok;               /* 1 if credentials are valid */
     int unavailable;      /* not ok because the account store cannot answer now (a cluster without
                              a majority is read-only): the client is told to retry later */
@@ -24,10 +35,13 @@ typedef struct {
                              plaintext FSD do not use it: they are in English */
     char first_name[64];
     char last_name[64];
+    fsd_auth_state state;
 } fsd_auth_result;
 
 /* Verify `secret` (a plaintext password or a login token) for `cid`.
- * Called on a worker thread: must be thread-safe and may block. */
+ * Called on a worker thread: must be thread-safe and may block. The first call
+ * is a run for work like any other (net/gate.h) and gets *out all zero. How long
+ * a refusal takes must not tell whether there is such an account. */
 typedef void (*fsd_auth_fn)(void *ctx, int cid, const char *secret, size_t secret_len,
                             fsd_auth_result *out);
 
@@ -68,6 +82,8 @@ typedef struct {
     long long refresh_ms; /* an attached plan's activity is written again this often (0: not) */
 } fsd_plans;
 
+#define FSD_PER_48 4u /* see max_clients_per_ip */
+
 #define FSD_TIERS_DEFAULT "2:0,5:400,15:1200,*:2400"
 /* "off" (every line to every receiver in range), "default"
  * (FSD_TIERS_DEFAULT), or a list of NM:MS ending in "*:MS" with distances
@@ -88,7 +104,8 @@ typedef struct {
      * n_tiers 0 = off. Controllers always get every line. */
     fsd_tier tiers[FSD_MAX_TIERS];
     size_t n_tiers;
-    /* Threads that share the loop thread's socket writes at each flush.
+    /* At most so many threads share the loop thread's socket writes at each
+     * flush: they come and go with the load (fsd_server_threads_tick).
      * -1 = one per processor beyond the first, at most 7; 0 = none. */
     int write_threads;
     size_t write_batch_min;      /* fewest writes in a flush worth sharing (tests use 1) */
@@ -100,7 +117,8 @@ typedef struct {
 
     /* Abuse limits. 0 disables a limit. "Address" groups IPv6 by /64. */
     size_t max_clients;          /* connections in total */
-    size_t max_clients_per_ip;   /* connections per address */
+    size_t max_clients_per_ip;   /* connections per address (default 512); an IPv6 /48 has FSD_PER_48 times as
+                                    many, but at most half of max_clients */
     unsigned login_burst;        /* login attempts per address without waiting */
     unsigned login_per_minute;   /* refill; a successful login gives its attempt back */
     unsigned auth_concurrency;   /* credential checks on the worker pool at once */
@@ -109,7 +127,11 @@ typedef struct {
      * server so both kinds of login share one limit; NULL: the server makes
      * its own from auth_concurrency and auth_queue. */
     jobgate *auth_gate;
-    size_t in_rate;              /* input bytes per second per client */
+    /* The limits on password attempts for each address and each account
+     * (net/pwguard.h), shared with every other way to log in; NULL: the
+     * server makes its own. login_burst and login_per_minute go into it. */
+    pwguard *guard;
+    size_t in_rate;              /* input bytes per second per client; 0: no limit on its lines either */
     size_t in_burst;             /* input bytes a client may send at once */
 
     fsd_auth_fn auth;
@@ -142,6 +164,10 @@ void fsd_server_flush(fsd_server *s);
 /* How long the loop may sleep before the next flush is due: max_ms, or less
  * while broadcasts are waiting (see flush_ms). Pass it to loop_run_once. */
 int fsd_server_wait_ms(const fsd_server *s, int max_ms);
+/* Every loop pass: write threads come and go (net/sendpool.h). busy_pct:
+ * loop_busy_pct. Rest: nobody is here, they leave now. */
+void fsd_server_threads_tick(fsd_server *s, long long now_ms, unsigned busy_pct);
+void fsd_server_threads_rest(fsd_server *s);
 /* Disconnect everyone and free. */
 void fsd_server_stop(fsd_server *s);
 

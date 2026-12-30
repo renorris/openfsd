@@ -9,7 +9,8 @@
  * time. Each is written as NAME.tmp, checked, then renamed: a file with the
  * final name is always a complete database. The newest `keep` are kept.
  * The schedule survives restarts: a backup is taken when the newest one in
- * the directory is older than the interval (checked every minute).
+ * the directory is older than the interval (checked every minute while
+ * somebody is on the server, else when the newest one has that age).
  */
 #ifndef OPENFSD_OPS_BACKUP_H
 #define OPENFSD_OPS_BACKUP_H
@@ -31,6 +32,9 @@ typedef struct backup_sched backup_sched;
 backup_sched *backup_new(const backup_config *cfg, store *d, workers *w);
 /* Once a second (loop thread). Starts a check or a backup when due. */
 void backup_tick(backup_sched *b, long long now_ms);
+/* How long the loop may sleep before backup_tick has a backup to take, at
+ * most max_ms: with nobody on the server it does not look every minute. */
+int backup_wait_ms(const backup_sched *b, long long now_ms, int max_ms);
 /* A backup (or its check) is running on a worker. */
 int backup_busy(const backup_sched *b);
 /* Ask a running backup to stop between steps, and start no more. */

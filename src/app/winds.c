@@ -408,8 +408,11 @@ int winds_get(void *ctx, int64_t valid, const sbx_windgrid **out)
     f->base.done = fetch_done;
     f->w = w;
     f->valid = valid;
-    w->running = 1;
-    workers_submit(w->w, &f->base);
+    if (workers_try_submit(w->w, &f->base) != 0) { /* no thread: the event loop cannot wait for the source */
+        free(f);
+        return -1;
+    }
+    w->running = 1; /* its done() comes from the loop, so later */
     return 0;
 }
 
@@ -444,6 +447,23 @@ winds *winds_new(loop *l, const winds_config *c)
 }
 
 void winds_get_stats(const winds *w, winds_stats *out) { *out = w->st; }
+
+int winds_threads_wait_ms(winds *w, long long now_ms, int max_ms)
+{
+    return w != NULL ? workers_wait_ms(w->w, now_ms, max_ms) : max_ms;
+}
+
+void winds_threads_tick(winds *w, long long now_ms)
+{
+    if (w != NULL)
+        workers_tick(w->w, now_ms);
+}
+
+void winds_threads_rest(winds *w)
+{
+    if (w != NULL)
+        workers_rest(w->w);
+}
 
 void winds_metrics_cb(void *ctx, buf *out)
 {

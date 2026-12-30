@@ -252,6 +252,7 @@ struct sb_sess {             /* a training session */
     uint8_t skipped;
     uint8_t idle_paused;     /* paused because nobody was there */
     uint32_t used_ms;        /* one of its operators was online */
+    uint32_t alone_ms;       /* the same, later by as long as nobody at all was on the server since */
     double say_tokens;
     long long say_t;
     unsigned unsaid;
@@ -451,7 +452,9 @@ struct v2s_sweatbox {
     uint32_t step_turn;      /* the session whose waiting commands come first */
     uint64_t seq;            /* of sessions and files */
     sb_tombs gone;
-    uint32_t next_second, next_index;
+    uint32_t next_second;
+    uint64_t next_index_us; /* v2s_clock_us; months may pass without one */
+    uint32_t empty_ms;       /* v2srv.empty: since then, or counted until then (not_alone) */
     uint8_t index_job, index_again, restored;
     uint32_t wrote;          /* +1 with each job that changed the library in the store */
     sb_file *files;          /* SB_ALL_SLOTS of them, or NULL */
@@ -768,7 +771,7 @@ void sb_apt_work(sb_job *j, store *db);                    /* on a worker: J_LAY
 void sb_apt_work_done(sbox *b, sb_job *j);                 /* on the loop; takes it over */
 void sb_apt_step(sbox *b);                                 /* each tick */
 void sb_apt_library_changed(sbox *b);                      /* an airport came: who has none may have one now */
-void sb_apt_empty(sbox *b);                                /* the last session is over */
+void sb_apt_empty(sbox *b);                                /* the last session is over, or nobody is on the server */
 void sb_apt_stop(sbox *b);                                 /* everything goes */
 /* Milliseconds until there is something to do for airports: a layout that is looked for, a command that waits for one, the next look at
  * which ones a session needs. 0: now; -1: nothing will be, until somebody comes or a worker is done. */

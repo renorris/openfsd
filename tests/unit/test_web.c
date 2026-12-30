@@ -27,6 +27,7 @@
 #include "v2srv/v2srv.h"
 #include "web/internal.h"
 #include "web/web.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 typedef struct {
     loop *l;
@@ -82,11 +83,15 @@ static void pump(stack *st, int rounds)
     int i;
     for (i = 0; i < rounds; i++) {
         loop_run_once(st->l, 5);
+        workers_tick(st->w, loop_now_ms());
         airports_threads_tick(st->apts, loop_now_ms());
         fsd_server_flush(st->fsd);
         http_flush(st->http);
     }
 }
+
+static int many_conns; /* one address may have hundreds */
+static size_t max_conns; /* 0: the default */
 
 static int stack_start(stack *st)
 {
@@ -102,6 +107,8 @@ static int stack_start(stack *st)
         return -1;
     st->a.d = st->d;
     st->a.s = st->s;
+    st->a.mem = pwmem_new(0);
+    st->a.pace = pwpace_new(NULL);
     memset(&u, 0, sizeof u);
     u.cid = 1;
     u.network_rating = 12;
@@ -118,6 +125,8 @@ static int stack_start(stack *st)
     fc.listen_addrs[0] = "127.0.0.1:0";
     fc.n_listen = 1;
     fc.server_version = "test";
+    if (many_conns)
+        fc.max_clients_per_ip = 0;
     fc.auth = auth_fsd_callback;
     fc.auth_ctx = &st->a;
     st->ap.d = st->d;
@@ -155,7 +164,11 @@ static int stack_start(stack *st)
     http_config_defaults(&hc);
     hc.listen_addr = "127.0.0.1:0";
     hc.max_body = 64 * 1024;
+    hc.max_conns_per_ip = many_conns ? 600 : 64;
+    if (max_conns != 0)
+        hc.max_conns = max_conns;
     hc.handler = web_handle;
+    hc.body_max = web_body_max;
     hc.ctx = st->wb;
     st->http = http_start(&hc, st->l, &st->http_port);
     return st->http ? 0 : -1;
@@ -163,8 +176,10 @@ static int stack_start(stack *st)
 
 static void stack_stop(stack *st)
 {
-    http_stop(st->http);
+    http_stop(st->http); /* main.c's order */
+    web_stop(st->wb);
     airports_stop(st->apts);
+    pwpace_stop(st->a.pace);
     workers_stop(st->w);
     web_free(st->wb);
     airports_free(st->apts);
@@ -172,6 +187,8 @@ static void stack_stop(stack *st)
         v2srv_stop(st->v2);
     fsd_server_stop(st->fsd);
     loop_free(st->l);
+    pwmem_free(st->a.mem);
+    pwpace_free(st->a.pace);
     settings_free(st->s);
     tstore_close(&st->ts);
 }
@@ -212,7 +229,7 @@ static size_t raw_http(stack *st, const char *req, size_t req_len, char *out, si
 static size_t req(stack *st, const char *method, const char *path, const char *headers, const char *body, char *out,
                   size_t cap)
 {
-    char rq[8192];
+    char rq[16384];
     int len = snprintf(rq, sizeof rq, "%s %s HTTP/1.1\r\nHost: test\r\nConnection: close\r\n%sContent-Length: %u\r\n\r\n%s",
                        method, path, headers ? headers : "", (unsigned)(body ? strlen(body) : 0), body ? body : "");
     return raw_http(st, rq, (size_t)len, out, cap);
@@ -591,7 +608,10 @@ static void ops_endpoints(void)
     T_ASSERT(strstr(resp, "# TYPE openfsd_loop_lag_seconds histogram\n") != NULL);
     T_ASSERT(strstr(resp, "openfsd_fsd_connections 0\n") != NULL);
     T_ASSERT(strstr(resp, "openfsd_fsd_login_failures_total{reason=\"overloaded\"} 0\n") != NULL);
-    T_ASSERT(strstr(resp, "openfsd_worker_threads 2\n") != NULL);
+    T_ASSERT(strstr(resp, "\nopenfsd_worker_threads 1\n") != NULL); /* nobody asked for a second one */
+    T_ASSERT(strstr(resp, "\nopenfsd_worker_threads_max 2\n") != NULL);
+    T_ASSERT(strstr(resp, "\nopenfsd_write_pool_threads 0\n") != NULL);
+    T_ASSERT(strstr(resp, "\nopenfsd_write_pool_threads_max ") != NULL);
     T_ASSERT(strstr(resp, "openfsd_ready 1\n") != NULL);
     /* No http server registered with the web: no HTTP series. */
     T_ASSERT(strstr(resp, "openfsd_http_requests_total") == NULL);
@@ -618,6 +638,79 @@ static void ops_endpoints(void)
     T_EQ_INT(status_of(resp), 200);
 
     stack_stop(&st); /* delivers a probe in flight, which points at h */
+    health_free(h);
+}
+
+static int held_back; /* a server that waits for its turn */
+static int turn_has_come(void *ctx, text_lang lang, char *why, size_t cap)
+{
+    (void)ctx;
+    (void)lang;
+    (void)why;
+    (void)cap;
+    return !held_back;
+}
+
+/* The numbers in /readyz may be a quarter of a second old; whether the server
+ * is ready never is: when it moves to another machine, the old and the new one
+ * must not both say so, not for a moment. */
+static void readyz_at_once(void)
+{
+    static const char mark[] = ",\"v2\":{\"port\":1}";
+    static char r[8192];
+    stack st;
+    health_config hc;
+    health_report rep;
+    health *h;
+    long long t0;
+    int i;
+    T_CASE("ops: readyz: the statistics are remembered, whether it is ready is not");
+    with_v2 = 1;
+    i = stack_start(&st);
+    with_v2 = 0;
+    if (i != 0 || st.v2 == NULL) {
+        t_fail(__FILE__, __LINE__, "stack");
+        return;
+    }
+    health_config_defaults(&hc);
+    hc.store_ping = ping_ok;
+    hc.roles_ready = turn_has_come;
+    h = health_new(&hc, st.w);
+    T_ASSERT(h != NULL);
+    held_back = 1;
+    st.wb->dep.health = h;
+    for (i = 0; i < 200; i++) {
+        health_check(h, loop_now_ms(), TEXT_ENGLISH, &rep);
+        if (rep.store_ms >= 0)
+            break;
+        pump(&st, 1);
+    }
+    req(&st, "GET", "/readyz", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 503);
+    T_ASSERT(strstr(r, ",\"v2\":{\"port\":") != NULL && strstr(r, mark) == NULL);
+    t0 = loop_now_ms();
+    buf_reset(&st.wb->ops_stats);
+    buf_puts(&st.wb->ops_stats, mark); /* whoever is told this is told what is remembered */
+    st.wb->ops_stats_ms = t0 + 3600000; /* and it stays young, however slow this machine is */
+    held_back = 0;
+    req(&st, "GET", "/readyz", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    T_ASSERT(strstr(r, "{\"ready\":true") != NULL && strstr(r, mark) != NULL);
+    health_set_draining(h, 1);
+    req(&st, "GET", "/readyz", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 503);
+    T_ASSERT(strstr(r, "\"draining\":true") != NULL && strstr(r, mark) != NULL);
+    health_set_draining(h, 0);
+    held_back = 1;
+    req(&st, "GET", "/readyz", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 503);
+    T_ASSERT(strstr(r, mark) != NULL);
+    held_back = 0;
+    st.wb->ops_stats_ms = loop_now_ms() - 250;
+    req(&st, "GET", "/readyz", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    T_ASSERT(strstr(r, mark) == NULL && strstr(r, ",\"v2\":{\"port\":") != NULL);
+    stack_stop(&st);
     health_free(h);
 }
 
@@ -684,7 +777,10 @@ static void live_metrics(void)
     T_ASSERT(strstr(r, "Cache-Control: no-store") != NULL);
     body = strstr(r, "\r\n\r\n");
     T_ASSERT(body != NULL && strstr(body, "\n#") == NULL && body[4] != '#');
-    T_ASSERT(strstr(r, "\nopenfsd_worker_threads 2\n") != NULL);
+    T_ASSERT(strstr(r, "\nopenfsd_worker_threads_max 2\n") != NULL);
+    T_ASSERT(strstr(r, "\nopenfsd_v2_snapshot_threads 1\n") != NULL);
+    T_ASSERT(strstr(r, "\nopenfsd_v2_snapshot_threads_max 2\n") != NULL);
+    T_ASSERT(strstr(r, "\nopenfsd_v2_handshake_threads_max 0\n") != NULL);
     T_ASSERT(strstr(r, "\nopenfsd_loop_seconds_total{part=\"wait\"} ") != NULL);
     T_ASSERT(strstr(r, "\nopenfsd_v2_tick_period_seconds 0.03") != NULL);
     T_ASSERT(strstr(r, "\nnow_us ") != NULL);
@@ -754,6 +850,972 @@ static void join_button(void)
         T_ASSERT(strstr(r, "id=\"join") == NULL);
         stack_stop(&st);
     }
+}
+
+/* ---- what needs a password check and what does not (net/gate.h) ---- */
+
+/* A request whose answer is awaited together with others. */
+typedef struct {
+    sock_t s;
+    char in[2048]; /* the beginning of it */
+    size_t n;
+    long long when; /* after t0; -1: none yet */
+} areq;
+
+/* ---- refused passwords are held (net/gate.h) ---- */
+
+static void ask(stack *st, areq *a, const char *path, const char *type, const char *addr, const char *headers,
+                const char *body)
+{
+    char rq[4096];
+    int len = snprintf(rq, sizeof rq,
+                       "POST %s HTTP/1.1\r\nHost: test\r\nConnection: close\r\nX-Forwarded-For: %s\r\n"
+                       "Content-Type: application/%s\r\n%sContent-Length: %u\r\n\r\n%s",
+                       path, addr, type, headers, (unsigned)strlen(body), body);
+    a->n = 0;
+    a->when = -1;
+    a->s = sock_connect_loopback(st->http_port);
+    sock_set_nonblocking(a->s);
+    sock_send(a->s, rq, (size_t)len);
+}
+
+/* A page that needs a worker: somebody has a cookie, though it is not a good one. */
+static void ask_page(stack *st, areq *a, const char *addr)
+{
+    char rq[512];
+    int len = snprintf(rq, sizeof rq,
+                       "GET /account HTTP/1.1\r\nHost: test\r\nConnection: close\r\nX-Forwarded-For: %s\r\n"
+                       "Cookie: ofsd_session=x\r\n\r\n", addr);
+    a->n = 0;
+    a->when = -1;
+    a->s = sock_connect_loopback(st->http_port);
+    sock_set_nonblocking(a->s);
+    sock_send(a->s, rq, (size_t)len);
+    pump(st, 1);
+}
+
+/* Pump until all n are answered, or until `until`; how many are. */
+static int answered(stack *st, areq *a, int n, long long t0, long long until)
+{
+    int i, got = 0;
+    while (got < n && loop_now_ms() < until) {
+        pump(st, 1);
+        for (got = 0, i = 0; i < n; i++) {
+            long k = a[i].n < sizeof a[i].in - 1u ? sock_recv(a[i].s, a[i].in + a[i].n, sizeof a[i].in - 1u - a[i].n) : 0;
+            if (k > 0) {
+                if (a[i].when < 0)
+                    a[i].when = loop_now_ms() - t0;
+                a[i].n += (size_t)k;
+            }
+            a[i].in[a[i].n] = '\0';
+            got += a[i].when >= 0;
+        }
+    }
+    return got;
+}
+
+static void close_all(areq *a, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        sock_close(a[i].s);
+}
+
+/* The one thread that checks may have (of two), for as long as a test wants. */
+typedef struct {
+    job j;
+    mutex_t mu;
+    cond_t cv;
+    int may_end, ended;
+} stopper;
+
+static void stopper_run(job *j)
+{
+    stopper *p = (stopper *)j;
+    mutex_lock(&p->mu);
+    while (!p->may_end)
+        cond_wait(&p->cv, &p->mu);
+    mutex_unlock(&p->mu);
+}
+
+static void stopper_done(job *j) { ((stopper *)j)->ended = 1; }
+
+static void stopper_put(stack *st, stopper *p)
+{
+    memset(p, 0, sizeof *p);
+    mutex_init(&p->mu);
+    cond_init(&p->cv);
+    p->j.run = stopper_run;
+    p->j.done = stopper_done;
+    p->j.no_grow = 1;
+    workers_submit(st->w, &p->j);
+}
+
+static void stopper_open(stopper *p)
+{
+    mutex_lock(&p->mu);
+    p->may_end = 1;
+    cond_broadcast(&p->cv);
+    mutex_unlock(&p->mu);
+}
+
+static void stopper_close(stack *st, stopper *p)
+{
+    int i;
+    stopper_open(p);
+    for (i = 0; i < 5000 && !p->ended; i++)
+        pump(st, 1);
+    T_EQ_INT(p->ended, 1);
+    cond_destroy(&p->cv);
+    mutex_destroy(&p->mu);
+}
+
+/* Until so many checks are at the workers, and so many wait. */
+static void wait_checks(stack *st, unsigned running, unsigned waiting)
+{
+    jobgate_stats gs;
+    int i;
+    for (i = 0; i < 5000; i++) {
+        jobgate_get_stats(st->wb->pw_gate, &gs);
+        if (gs.running == running && gs.waiting == waiting)
+            return;
+        pump(st, 1);
+    }
+    T_EQ_INT(gs.running, running);
+    T_EQ_INT(gs.waiting, waiting);
+}
+
+#define FORM "x-www-form-urlencoded"
+
+/* ---- how much one address may ask for (web/limits.c) ---- */
+
+/* A worker that has something else to do for a while. */
+typedef struct {
+    job j;
+    unsigned ms;
+} nap_job;
+
+static void nap_run(job *j) { thread_sleep_ms(((nap_job *)j)->ms); }
+static void nap_done(job *j) { free(j); }
+
+static void nap(stack *st, unsigned ms)
+{
+    nap_job *n = calloc(1, sizeof *n);
+    T_ASSERT(n != NULL);
+    n->j.run = nap_run;
+    n->j.done = nap_done;
+    n->ms = ms;
+    workers_submit(st->w, &n->j);
+}
+
+/* Send n requests for path at once on one connection, from addr as the proxy
+ * tells it, and count the answers with status a and b. */
+static void flood(stack *st, const char *path, const char *addr, int n, const char *a, const char *b, long *n_a,
+                  long *n_b)
+{
+    static char chunk[65536];
+    char one[256];
+    size_t one_n = (size_t)snprintf(one, sizeof one, "GET %s HTTP/1.1\r\nX-Forwarded-For: %s\r\n\r\n", path, addr);
+    char *all = malloc(one_n * (size_t)n);
+    size_t sent = 0;
+    int i;
+    stream_counter ca, cb;
+    sock_t c = sock_connect_loopback(st->http_port);
+    long long end = loop_now_ms() + 20000;
+    memset(&ca, 0, sizeof ca);
+    memset(&cb, 0, sizeof cb);
+    T_ASSERT(all != NULL);
+    for (i = 0; all != NULL && i < n; i++)
+        memcpy(all + (size_t)i * one_n, one, one_n);
+    sock_set_nonblocking(c);
+    while (all != NULL && ca.count + cb.count < n && loop_now_ms() < end) {
+        long r = sent < one_n * (size_t)n ? sock_send(c, all + sent, one_n * (size_t)n - sent) : 0;
+        if (r > 0)
+            sent += (size_t)r;
+        pump(st, 1);
+        while ((r = sock_recv(c, chunk, sizeof chunk)) > 0) {
+            count_feed(&ca, a, chunk, (size_t)r);
+            count_feed(&cb, b, chunk, (size_t)r);
+        }
+        if (r == 0 || r == -2)
+            break;
+    }
+    *n_a = ca.count;
+    *n_b = cb.count;
+    sock_close(c);
+    free(all);
+}
+
+/* One request of an address that has just used what came back to it. */
+static void ask_spent(stack *st, const char *path, const char *addr, char *r, size_t cap)
+{
+    long ok, slow;
+    char h[128];
+    int i;
+    snprintf(h, sizeof h, "X-Forwarded-For: %s\r\n", addr);
+    for (i = 0; i < 50; i++) {
+        flood(st, "/nope", addr, 200, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+        req(st, "GET", path, h, NULL, r, cap);
+        if (status_of(r) == 429)
+            return;
+    }
+}
+
+static void rate_cases(void)
+{
+    static char r[65536];
+    stack st;
+    long ok, slow;
+    long long t0, took;
+    int i;
+    char addr[64];
+    T_CASE("web limits: 2000 pages at once from one address are answered, then 200 a second");
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    t0 = loop_now_ms();
+    flood(&st, "/nope", "192.0.2.77", 2600, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+    took = loop_now_ms() - t0 + 1;
+    T_EQ_INT(ok + slow, 2600);
+    T_ASSERT(ok >= 2000 && ok <= 2000 + 1 + took / 5);
+
+    T_CASE("web limits: whoever asked for too much is told when to try again, in the form they read");
+    ask_spent(&st, "/", "192.0.2.77", r, sizeof r);
+    T_EQ_INT(status_of(r), 429);
+    T_ASSERT(strstr(r, "Retry-After: 1\r\n") != NULL && strstr(r, "Content-Type: text/plain; charset=utf-8") != NULL);
+    T_ASSERT(strstr(r, TE(web_plain_too_many_requests)) != NULL);
+    ask_spent(&st, "/api/v1/user/load", "192.0.2.77", r, sizeof r);
+    T_EQ_INT(status_of(r), 429);
+    T_ASSERT(strstr(r, "Retry-After: 1\r\n") != NULL && strstr(r, "Content-Type: application/json") != NULL);
+    T_ASSERT(api_says(r, TE(web_api_too_many_requests)));
+    for (i = 0; i < 2; i++) {
+        ask_spent(&st, i ? "/j" : "/api/v1/fsd-jwt", "192.0.2.77", r, sizeof r);
+        T_EQ_INT(status_of(r), 429);
+        T_ASSERT(strstr(r, "\r\n\r\n{\"success\":false,\"error_msg\":\"") != NULL);
+        T_ASSERT(strstr(r, TE(web_api_too_many_requests)) != NULL);
+    }
+
+    T_CASE("web limits: nobody else is limited, nor the probes, nor the machine itself");
+    req(&st, "GET", "/healthz", "X-Forwarded-For: 192.0.2.77\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    req(&st, "GET", "/readyz", "X-Forwarded-For: 192.0.2.77\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    req(&st, "GET", "/", "X-Forwarded-For: 192.0.2.78\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    flood(&st, "/nope", "127.0.0.1", 3000, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+    T_EQ_INT(ok, 3000);
+
+    T_CASE("web limits: refused requests for the metrics count too");
+    flood(&st, "/metrics", "192.0.2.77", 20, "HTTP/1.1 403", "HTTP/1.1 429", &ok, &slow);
+    T_ASSERT(ok + slow == 20);
+
+    T_CASE("web limits: IPv6: one /64 has as much as an IPv4 address, a /48 eight times as much");
+    /* The same allowances, but hardly refilled, however slow this machine is. */
+    ipbudget_free(&st.wb->asks[WEB_ASK_PAGE].net);
+    ipbudget_free(&st.wb->asks[WEB_ASK_PAGE].site);
+    ipbudget_init(&st.wb->asks[WEB_ASK_PAGE].net, 1, 10000, 100, 1);
+    ipbudget_init(&st.wb->asks[WEB_ASK_PAGE].site, 1, 80000, 100, 1);
+    for (i = 0; i < 8; i++) {
+        snprintf(addr, sizeof addr, "2001:db8:5:%d::1", i);
+        flood(&st, "/nope", addr, 2000, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+        T_EQ_INT(ok, 2000);
+    }
+    flood(&st, "/nope", "2001:db8:5:0:ffff::2", 2100, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+    T_ASSERT(slow > 0); /* the /64 of the first */
+    flood(&st, "/nope", "2001:db8:5:8::1", 200, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+    T_ASSERT(slow >= 190); /* a /64 that has asked for nothing yet: what the /48 had is gone */
+    req(&st, "GET", "/", "X-Forwarded-For: 2001:db8:6::1\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    stack_stop(&st);
+}
+
+/* What a program or a neighbour does for one kind of thing is not taken from
+ * the others' pages, nor from a monitor. */
+static void rate_kinds(void)
+{
+    static const char *const OTHERS[] = {"/login", "/", "/static/app.css", "/healthz", "/readyz"};
+    static char r[65536];
+    stack st;
+    long ok, slow, all = 0;
+    size_t k;
+    int i, bad = 0;
+    T_CASE("web limits: a program that asks for the feed without a pause disturbs no page at its address");
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    flood(&st, "/api/v1/data/status.txt", "192.0.2.80", 12000, "HTTP/1.1 200", "HTTP/1.1 429", &ok, &slow);
+    T_ASSERT(slow > 0);
+    for (i = 0; i < 20; i++) {
+        flood(&st, "/api/v1/data/status.txt", "192.0.2.80", 200, "HTTP/1.1 200", "HTTP/1.1 429", &ok, &slow);
+        all += slow;
+        for (k = 0; k < sizeof OTHERS / sizeof OTHERS[0]; k++) {
+            req(&st, "GET", OTHERS[k], "X-Forwarded-For: 192.0.2.80\r\n", NULL, r, sizeof r);
+            bad += status_of(r) != 200;
+        }
+    }
+    T_ASSERT(all > 0);
+    T_EQ_INT(bad, 0);
+
+    T_CASE("web limits: nor do pages without a pause take the feed or the styles");
+    flood(&st, "/nope", "192.0.2.81", 2600, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+    T_ASSERT(slow > 0);
+    for (i = bad = 0; i < 20; i++) {
+        flood(&st, "/nope", "192.0.2.81", 50, "HTTP/1.1 404", "HTTP/1.1 429", &ok, &slow);
+        for (k = 2; k < sizeof OTHERS / sizeof OTHERS[0]; k++) {
+            req(&st, "GET", OTHERS[k], "X-Forwarded-For: 192.0.2.81\r\n", NULL, r, sizeof r);
+            bad += status_of(r) != 200;
+        }
+        req(&st, "GET", "/api/v1/data/status.txt", "X-Forwarded-For: 192.0.2.81\r\n", NULL, r, sizeof r);
+        bad += status_of(r) != 200;
+    }
+    T_EQ_INT(bad, 0);
+
+    T_CASE("web limits: the probes have an allowance too, of their own, and of each address");
+    flood(&st, "/readyz", "192.0.2.82", 14000, "HTTP/1.1 200", "HTTP/1.1 429", &ok, &slow);
+    T_EQ_INT(ok + slow, 14000);
+    T_ASSERT(ok >= 10000 && slow > 0);
+    req(&st, "GET", "/healthz", "X-Forwarded-For: 192.0.2.83\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    req(&st, "GET", "/login", "X-Forwarded-For: 192.0.2.82\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    flood(&st, "/readyz", "127.0.0.1", 14000, "HTTP/1.1 200", "HTTP/1.1 429", &ok, &slow);
+    T_EQ_INT(ok, 14000);
+    stack_stop(&st);
+}
+
+/* Has this address asked for a page lately? */
+static int has_asked(stack *st, const char *ip)
+{
+    uint64_t net;
+    (void)sock_ip_net(ip, &net);
+    return ipbudget_wait_ms(&st->wb->asks[WEB_ASK_PAGE].net, net, 10000, loop_now_ms()) > 0;
+}
+
+/* Some proxies write the port as well (nginx's $remote_addr:$remote_port, AWS, Azure). */
+static void proxy_forms(void)
+{
+    static const struct { const char *sent, *is; } FORM_OF[] = {
+        {"192.0.2.90", "192.0.2.90"},
+        {"192.0.2.91:5678", "192.0.2.91"},
+        {"203.0.113.5, 192.0.2.92:1", "192.0.2.92"},
+        {"::ffff:192.0.2.93", "192.0.2.93"},
+        {"[::ffff:192.0.2.94]:65535", "192.0.2.94"},
+        {"2001:db8:1::1", "2001:db8:1::1"},
+        {"[2001:db8:2::1]", "2001:db8:2::1"},
+        {"[2001:db8:3::1]:443", "2001:db8:3::1"},
+        {"[2001:db8:4::1]:", "2001:db8:4::1"},
+        /* What is no address is the proxy itself. */
+        {"unknown", ""},
+        {"192.0.2", ""},
+        {"192.0.2.400", ""},
+        {"192.0.2.95:x", ""},
+        {"192.0.2.95:5:6", ""},
+        {"[2001:db8:5::1", ""},
+        {"[2001:db8:5::1]443", ""},
+        {"[192.0.2.95]x:1", ""},
+        {"[]:1", ""},
+        {":80", ""},
+        {"", ""},
+    };
+    static char r[65536];
+    char h[128];
+    stack st;
+    size_t i;
+    T_CASE("web: the client's address as proxies write it, with a port too");
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    ipbudget_free(&st.wb->asks[WEB_ASK_PAGE].net); /* what somebody asked for is not forgotten here */
+    ipbudget_init(&st.wb->asks[WEB_ASK_PAGE].net, 1, 10000, 100, 1);
+    for (i = 0; i < sizeof FORM_OF / sizeof FORM_OF[0]; i++) {
+        const char *is = FORM_OF[i].is;
+        if (*is)
+            T_EQ_INT(has_asked(&st, is), 0);
+        snprintf(h, sizeof h, "X-Forwarded-For: %s\r\n", FORM_OF[i].sent);
+        req(&st, "GET", "/login", h, NULL, r, sizeof r);
+        T_EQ_INT(status_of(r), 200);
+        if (*is && !has_asked(&st, is))
+            t_fail(__FILE__, __LINE__, "%s", FORM_OF[i].sent);
+        if (has_asked(&st, "")) /* all of them together */
+            t_fail(__FILE__, __LINE__, "%s", FORM_OF[i].sent);
+    }
+    T_EQ_INT(has_asked(&st, "2001:db8:5::1"), 0);
+    T_EQ_INT(has_asked(&st, "192.0.2.95"), 0);
+    stack_stop(&st);
+}
+
+static void queue_cases(void)
+{
+    enum { A = 150, PLACES = 128 };
+    static areq a[A + 1];
+    static char r[4096];
+    stack st;
+    int i, busy = 0, before = 0;
+    long long t0, end;
+    T_CASE("web limits: a flood of pages waits in front of the workers, and only as many as there are places");
+    many_conns = 1;
+    i = stack_start(&st);
+    many_conns = 0;
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    st.wb->work.max_waiting = PLACES;
+    nap(&st, 300);
+    nap(&st, 300); /* both workers have something to do */
+    t0 = loop_now_ms();
+    for (i = 0; i < A; i++)
+        ask_page(&st, &a[i], "192.0.2.5");
+    (void)answered(&st, a, A, t0, t0 + 150);
+    for (i = 0; i < A; i++)
+        busy += strstr(a[i].in, "HTTP/1.1 503") != NULL && strstr(a[i].in, "Retry-After: 2\r\n") != NULL;
+    T_EQ_INT(busy, A - 1 - PLACES); /* one is with the workers */
+
+    T_CASE("web limits: somebody else has their turn after one or two of the flood's");
+    ask_page(&st, &a[A], "192.0.2.6");
+    end = loop_now_ms() + 5000;
+    while (a[A].when < 0 && loop_now_ms() < end)
+        (void)answered(&st, a, A + 1, t0, loop_now_ms() + 2);
+    T_ASSERT(a[A].when >= 0 && strstr(a[A].in, "HTTP/1.1 303") != NULL);
+    for (i = 0; i < A; i++)
+        before += a[i].when >= 0 && strstr(a[i].in, "HTTP/1.1 303") != NULL;
+    T_ASSERT(before < 40); /* in their order it would be all 129 */
+
+    T_CASE("web limits: the API says so in JSON; what waits when the server stops is freed");
+    nap(&st, 800);
+    nap(&st, 800);
+    for (i = 0; i < A; i++)
+        sock_close(a[i].s);
+    sock_close(a[A].s);
+    for (i = 0; i < 130; i++)
+        ask_page(&st, &a[i], "192.0.2.7");
+    pump(&st, 30);
+    req(&st, "GET", "/api/v1/flightplans", "X-Forwarded-For: 192.0.2.7\r\nAuthorization: Bearer x\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 503);
+    T_ASSERT(api_says(r, TE(web_api_busy)));
+    for (i = 0; i < 130; i++)
+        sock_close(a[i].s);
+    stack_stop(&st);
+}
+
+/* 300 people behind one address open a page in the same moment. */
+static void queue_shared(void)
+{
+    enum { PEOPLE = 300 };
+    static areq a[PEOPLE];
+    stack st;
+    int i, ok = 0;
+    long long t0;
+    T_CASE("web limits: 300 people behind one address ask at the same moment, and all have their page");
+    many_conns = 1;
+    i = stack_start(&st);
+    many_conns = 0;
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    nap(&st, 300);
+    nap(&st, 300);
+    t0 = loop_now_ms();
+    for (i = 0; i < PEOPLE; i++)
+        ask_page(&st, &a[i], "192.0.2.5");
+    T_EQ_INT(answered(&st, a, PEOPLE, t0, t0 + 10000), PEOPLE);
+    for (i = 0; i < PEOPLE; i++)
+        ok += strstr(a[i].in, "HTTP/1.1 303") != NULL;
+    T_EQ_INT(ok, PEOPLE);
+    close_all(a, PEOPLE);
+    stack_stop(&st);
+}
+
+/* A provider's customer has a whole IPv6 /48: 65,536 /64s. */
+static void queue_site(void)
+{
+    enum { PLACES = 40, HONEST = 10 };
+    static areq a[PLACES], b[HONEST], c;
+    char ip[64];
+    stack st;
+    int i, before = 0;
+    long long t0, end;
+    T_CASE("web limits: a /48 that asks from all its /64s has one turn after the other, and gives way when it is full");
+    many_conns = 1;
+    i = stack_start(&st);
+    many_conns = 0;
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    st.wb->work.max_waiting = PLACES;
+    nap(&st, 300);
+    nap(&st, 300);
+    t0 = loop_now_ms();
+    for (i = 0; i < PLACES; i++) {
+        snprintf(ip, sizeof ip, "2001:db8:5:%d::1", i < 5 ? 1 : i);
+        ask_page(&st, &a[i], ip);
+    }
+    ask_page(&st, &c, "2001:db8:5:7777::1"); /* full, but one /64 of them has five */
+    for (i = 0; i < HONEST; i++) {
+        snprintf(ip, sizeof ip, "192.0.2.%d", i + 1);
+        ask_page(&st, &b[i], ip);
+    }
+    end = loop_now_ms() + 5000;
+    while (answered(&st, b, HONEST, t0, loop_now_ms() + 2) < HONEST && loop_now_ms() < end)
+        ;
+    for (i = 0; i < HONEST; i++)
+        T_ASSERT(strstr(b[i].in, "HTTP/1.1 303") != NULL);
+    T_EQ_INT(answered(&st, &c, 1, t0, loop_now_ms() + 5000), 1);
+    T_ASSERT(strstr(c.in, "HTTP/1.1 303") != NULL);
+    T_EQ_INT(answered(&st, a, PLACES, t0, loop_now_ms() + 5000), PLACES);
+    for (i = 0; i < PLACES; i++)
+        before += strstr(a[i].in, "HTTP/1.1 303") != NULL;
+    T_ASSERT(before >= PLACES - HONEST - 1 && before <= PLACES - HONEST + 1);
+    close_all(a, PLACES);
+    close_all(b, HONEST);
+    sock_close(c.s);
+    stack_stop(&st);
+}
+
+static sock_t watch(stack *st, const char *ip)
+{
+    char rq[256];
+    sock_t c = sock_connect_loopback(st->http_port);
+    snprintf(rq, sizeof rq, "GET /api/v1/live HTTP/1.1\r\nX-Forwarded-For: %s\r\n\r\n", ip);
+    sock_set_nonblocking(c);
+    sock_send(c, rq, strlen(rq));
+    pump(st, 2);
+    return c;
+}
+
+/* Is it still a stream? */
+static int watches(sock_t c)
+{
+    static char r[8192];
+    char first[16] = "";
+    long n;
+    while ((n = sock_recv(c, r, sizeof r)) > 0)
+        if (!first[0])
+            memcpy(first, r, n < 15 ? (size_t)n : 15u);
+    return n == -1 && strncmp(first, "HTTP/1.1 503", 12) != 0;
+}
+
+/* Everybody at an event has the overview open. */
+static void live_shared(void)
+{
+    enum { PEOPLE = 300 };
+    static sock_t c[PEOPLE];
+    stack st;
+    int i, open = 0;
+    T_CASE("live stream: 300 people behind one address all have it");
+    many_conns = 1;
+    i = stack_start(&st);
+    many_conns = 0;
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 0; i < PEOPLE; i++)
+        c[i] = watch(&st, "192.0.2.1");
+    pump(&st, 5);
+    T_EQ_INT((int)web_watchers(st.wb), PEOPLE);
+    for (i = 0; i < PEOPLE; i++) {
+        open += watches(c[i]);
+        sock_close(c[i]);
+    }
+    T_EQ_INT(open, PEOPLE);
+    stack_stop(&st);
+}
+
+/* Somebody has a /48 and opens a stream from each of its /64s. */
+static void live_site(void)
+{
+    enum { PLACES = 40, HONEST = 20 };
+    static sock_t a[PLACES], b[HONEST], c, d;
+    char ip[64];
+    stack st;
+    int i, left = 0;
+    T_CASE("live stream: a /48 with all places gives them up like one address, first where it has the most");
+    many_conns = 1;
+    i = stack_start(&st);
+    many_conns = 0;
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    st.wb->max_subs = PLACES;
+    for (i = 0; i < PLACES; i++) {
+        snprintf(ip, sizeof ip, "2001:db8:5:%d::1", i < 5 ? 1 : i);
+        a[i] = watch(&st, ip);
+    }
+    c = watch(&st, "2001:db8:5:7777::1"); /* one of them, for the /64 with five */
+    pump(&st, 10);
+    T_ASSERT(watches(c));
+    T_ASSERT(!watches(a[0]) && watches(a[1]));
+    for (i = 0; i < HONEST; i++) {
+        snprintf(ip, sizeof ip, "192.0.2.%d", i + 1);
+        b[i] = watch(&st, ip);
+    }
+    d = watch(&st, "192.0.2.1"); /* one more would be more than its share of what is left */
+    pump(&st, 10);
+    T_EQ_INT((int)web_watchers(st.wb), PLACES);
+    for (i = 0; i < HONEST; i++) {
+        T_ASSERT(watches(b[i]));
+        sock_close(b[i]);
+    }
+    T_ASSERT(watches(d)); /* two, and the /48 has twenty */
+    for (i = 0; i < PLACES; i++) {
+        left += watches(a[i]);
+        sock_close(a[i]);
+    }
+    T_EQ_INT(left + watches(c), PLACES - HONEST - 1);
+    T_ASSERT(!watches(a[2]));
+    sock_close(c);
+    sock_close(d);
+    stack_stop(&st);
+}
+
+static void live_share(void)
+{
+    enum { PLACES = 64 };
+    static sock_t c[PLACES + 1];
+    stack st;
+    int i, open = 0;
+    T_CASE("live stream: when all places are taken who has most gives one up, and it is no use to ask for more");
+    many_conns = 1;
+    max_conns = 4 * PLACES;
+    i = stack_start(&st);
+    many_conns = 0;
+    max_conns = 0;
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    T_EQ_INT((int)st.wb->max_subs, 1024);
+    web_set_http(st.wb, st.http); /* where descriptors are few, half of the connections stay for pages */
+    T_EQ_INT((int)st.wb->max_subs, 2 * PLACES);
+    st.wb->max_subs = PLACES;
+    for (i = 0; i <= PLACES; i++)
+        c[i] = watch(&st, "192.0.2.1");
+    pump(&st, 5);
+    T_EQ_INT((int)web_watchers(st.wb), PLACES);
+    T_ASSERT(!watches(c[PLACES])); /* its 65th: refused, and none of the others is gone */
+    sock_close(c[PLACES]);
+    c[PLACES] = watch(&st, "192.0.2.2");
+    pump(&st, 10);
+    T_EQ_INT((int)web_watchers(st.wb), PLACES);
+    T_ASSERT(watches(c[PLACES]));
+    T_ASSERT(!watches(c[0]));
+    for (i = 0; i <= PLACES; i++) {
+        open += watches(c[i]);
+        sock_close(c[i]);
+    }
+    T_EQ_INT(open, PLACES);
+    stack_stop(&st);
+}
+
+/* A supervisor's page is made anew each time; the others' tables are shared. */
+static void shared_tables(void)
+{
+    enum { N = 101 };
+    static char r[262144];
+    static sock_t c[N];
+    stack st;
+    int i;
+    char lines[256];
+    T_CASE("overview: with many people online its tables are made once a second");
+    many_conns = 1;
+    i = stack_start(&st);
+    many_conns = 0;
+    if (i != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 0; i < N; i++) {
+        int cid = 1 + i % 2; /* one account may not log in 101 times in a second */
+        snprintf(lines, sizeof lines, "$IDTAB%03d:SERVER:de1e:Test:1:0:%d:1\r\n#APTAB%03d:SERVER:%d:%s:1:101:2:N\r\n",
+                 i, cid, i, cid, cid == 1 ? "adminpass" : "pilotpass");
+        c[i] = fsd_login(&st, lines);
+    }
+    T_EQ_INT((int)fsd_count(st.fsd), N);
+    settle(&st);
+    req(&st, "GET", "/", NULL, NULL, r, sizeof r);
+    T_ASSERT(strstr(r, "TAB000") != NULL && strstr(r, "TAB100") != NULL && strstr(r, "live.js") != NULL);
+    sock_close(c[0]);
+    pump(&st, 10);
+    T_EQ_INT((int)fsd_count(st.fsd), N - 1);
+    req(&st, "GET", "/", NULL, NULL, r, sizeof r);
+    T_ASSERT(strstr(r, "TAB000") != NULL && strstr(r, "live.js") != NULL); /* the live stream takes it away */
+    settle(&st);
+    req(&st, "GET", "/", NULL, NULL, r, sizeof r);
+    T_ASSERT(strstr(r, "TAB000") == NULL && strstr(r, "TAB100") != NULL);
+    sock_close(c[1]);
+    pump(&st, 10);
+    T_EQ_INT((int)fsd_count(st.fsd), N - 2); /* now few enough to be exact */
+    req(&st, "GET", "/", NULL, NULL, r, sizeof r);
+    T_ASSERT(strstr(r, "TAB001") == NULL && strstr(r, "TAB100") != NULL);
+    for (i = 2; i < N; i++)
+        sock_close(c[i]);
+    stack_stop(&st);
+}
+
+/* Sign in at the website from an address of its own; the session's cookie. */
+static int sign_in(stack *st, int i, char *cookie, size_t cap)
+{
+    static char r[65536];
+    char h[128];
+    const char *p, *e;
+    snprintf(h, sizeof h, "X-Forwarded-For: 198.51.100.%d\r\nContent-Type: application/x-www-form-urlencoded\r\n", i);
+    req(st, "POST", "/login", h, "cid=2&password=pilotpass", r, sizeof r);
+    p = strstr(r, "ofsd_session=");
+    e = p != NULL ? strchr(p, ';') : NULL;
+    if (e == NULL || (size_t)(e - p) + 16 > cap)
+        return -1;
+    snprintf(cookie, cap, "Cookie: %.*s\r\n", (int)(e - p), p);
+    return 0;
+}
+
+static void session_cap(void)
+{
+    static char r[65536];
+    char first[160], second[160], more[160];
+    stack st;
+    int i;
+    T_CASE("web sessions: the 101st sign-in of an account signs out its oldest");
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    T_EQ_INT(sign_in(&st, 1, first, sizeof first), 0);
+    settle(&st); /* times are kept in seconds */
+    T_EQ_INT(sign_in(&st, 2, second, sizeof second), 0);
+    settle(&st);
+    for (i = 3; i <= 100; i++)
+        T_EQ_INT(sign_in(&st, i, more, sizeof more), 0);
+    req(&st, "GET", "/account", first, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    T_EQ_INT(sign_in(&st, 101, more, sizeof more), 0);
+    req(&st, "GET", "/account", first, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    req(&st, "GET", "/account", second, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    req(&st, "GET", "/account", more, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    stack_stop(&st);
+}
+
+static void bodies(void)
+{
+    static const struct { const char *head; int status; } CASES[] = {
+        {"GET / HTTP/1.1\r\nContent-Length: 1025\r\n\r\n", 413},
+        {"DELETE /x HTTP/1.1\r\nContent-Length: 1025\r\n\r\n", 413},
+        {"POST /login HTTP/1.1\r\nContent-Length: 8193\r\n\r\n", 413},
+        {"POST /api/v1/user/create HTTP/1.1\r\nContent-Length: 16385\r\n\r\n", 413},
+        {"PATCH /api/v1/user/update HTTP/1.1\r\nContent-Length: 16385\r\n\r\n", 413},
+        {"POST /flightplans HTTP/1.1\r\nContent-Length: 65537\r\n\r\n", 413},
+    };
+    static char r[4096], rq[70000];
+    stack st;
+    size_t i;
+    T_CASE("bodies: refused by the first lines of the request, before they are sent");
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        raw_http(&st, CASES[i].head, strlen(CASES[i].head), r, sizeof r);
+        T_EQ_INT(status_of(r), CASES[i].status);
+    }
+    i = (size_t)snprintf(rq, sizeof rq, "POST /flightplans HTTP/1.1\r\nContent-Length: 65000\r\n\r\n");
+    memset(rq + i, 'x', 65000);
+    raw_http(&st, rq, i + 65000, r, sizeof r);
+    T_EQ_INT(status_of(r), 303); /* a long route is read (and whoever sent it is to sign in) */
+    stack_stop(&st);
+}
+
+static void check_cases(void)
+{
+    /* checks: how many times somebody has to be on the thread of the checks */
+    static const struct { const char *path, *type, *body; int status, checks; } KIND[] = {
+        {"/j", FORM, "cid=2&password=pilotpass", 200, 0},
+        {"/j", FORM, "cid=3&password=thirdpass", 403, 0}, /* suspended, and says so to the right password */
+        {"/api/v1/auth/login", "json", "{\"cid\":2,\"password\":\"pilotpass\"}", 200, 0},
+        {"/login", FORM, "cid=2&password=pilotpass", 303, 0},
+        {"/j", FORM, "cid=2&password=nope", 401, 1},
+        {"/j", FORM, "cid=999&password=nope", 401, 1}, /* no such account */
+        {"/j", FORM, "cid=4&password=nope", 401, 1},   /* an account without a password */
+        {"/api/v1/fsd-jwt", FORM, "cid=3&password=nope", 401, 1},
+        {"/api/v1/auth/login", "json", "{\"cid\":2,\"password\":\"nope\"}", 401, 1},
+        {"/api/v1/auth/login", "json", "{\"cid\":999,\"password\":\"nope\"}", 401, 1},
+        {"/api/v1/auth/login", "json", "{\"cid\":3,\"password\":\"thirdpass\"}", 401, 1}, /* suspended: the same answer */
+        {"/login", FORM, "cid=2&password=nope", 401, 1},
+        {"/login", FORM, "cid=999&password=nope", 401, 1},
+        {"/login", FORM, "cid=3&password=thirdpass", 401, 1},
+        {"/j", FORM, "cid=5&password=nope", 401, 1}, /* nobody has logged in as 5: this takes a bcrypt */
+    };
+    enum { KINDS = sizeof KIND / sizeof KIND[0] };
+    static areq a[KINDS];
+    static char resp[262144], longer[8300]; /* a form with a password has at most 8 KiB */
+    stack st;
+    store_user u;
+    pwmem_stats m0, m1;
+    pwpace_stats p0, p1;
+    stopper sp;
+    char cookie[200], csrf[65], body[256], addr[32];
+    const char *p;
+    long long t0;
+    int i, n;
+
+    T_CASE("web checks: start");
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 3; i <= 5; i++) {
+        memset(&u, 0, sizeof u);
+        u.cid = i;
+        u.network_rating = i == 3 ? 0 : 1;
+        if (i == 4)
+            memcpy(u.password_hash, "x", 2);
+        else
+            T_EQ_INT(auth_hash_password(slice_cstr("thirdpass"), u.password_hash), 0);
+        T_EQ_INT(store_user_create(st.d, &u), 0);
+    }
+    req(&st, "POST", "/j", "Content-Type: application/" FORM "\r\n", "cid=2&password=pilotpass", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    req(&st, "POST", "/j", "Content-Type: application/" FORM "\r\n", "cid=3&password=thirdpass", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 403);
+
+    T_CASE("web checks: whoever needs none is answered while the others wait for theirs");
+    pwmem_get_stats(st.a.mem, &m0);
+    pwpace_get_stats(st.a.pace, &p0);
+    stopper_put(&st, &sp);
+    t0 = loop_now_ms();
+    for (i = 0; i < KINDS; i++) {
+        snprintf(addr, sizeof addr, "198.51.100.%d", i + 1);
+        ask(&st, &a[i], KIND[i].path, KIND[i].type, addr, "", KIND[i].body);
+    }
+    T_EQ_INT(answered(&st, a, 4, t0, t0 + 10000), 4);
+    wait_checks(&st, MAX_PASSWORD_JOBS, 11 - MAX_PASSWORD_JOBS);
+    T_EQ_INT(answered(&st, a, KINDS, t0, t0), 0); /* `until` has passed: it looks at nothing */
+    for (i = 4; i < KINDS; i++)
+        T_EQ_INT(a[i].when, -1);
+
+    T_CASE("web checks: each refused password is one check, whatever the reason");
+    stopper_close(&st, &sp);
+    T_EQ_INT(answered(&st, a, KINDS, t0, t0 + 20000), KINDS);
+    for (n = 0, i = 0; i < KINDS; i++) {
+        T_EQ_INT(status_of(a[i].in), KIND[i].status);
+        n += KIND[i].checks;
+    }
+    close_all(a, KINDS);
+    pwmem_get_stats(st.a.mem, &m1);
+    pwpace_get_stats(st.a.pace, &p1);
+    T_EQ_INT((long long)(m1.bcrypts - m0.bcrypts), 1); /* for the account that nobody had logged in to */
+    T_EQ_INT((long long)(m1.bcrypts - m0.bcrypts + p1.bcrypts - p0.bcrypts + p1.sleeps - p0.sleeps), n);
+    T_ASSERT(p1.sleeps - p0.sleeps >= 5); /* some bcrypts for nothing, until it is known how long they take */
+    T_EQ_INT((long long)(m1.wrong - m0.wrong), 4);
+    req(&st, "GET", "/metrics", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "openfsd_password_checks_total{by=\"bcrypt\"} 3\n") != NULL);
+    T_ASSERT(strstr(resp, "openfsd_passwords_remembered 2\n") != NULL);
+
+    T_CASE("web checks: a wrong current password when it is to be changed");
+    req(&st, "POST", "/login", "Content-Type: application/" FORM "\r\n", "cid=2&password=pilotpass", resp, sizeof resp);
+    p = strstr(resp, "Set-Cookie: " SESSION_COOKIE "=");
+    T_ASSERT(p != NULL);
+    snprintf(cookie, sizeof cookie, "Cookie: %.*s\r\n", p ? (int)strcspn(p + 12, ";") : 0, p ? p + 12 : "");
+    req(&st, "GET", "/account", cookie, NULL, resp, sizeof resp);
+    T_ASSERT(csrf_of(resp, csrf) == 0);
+    snprintf(body, sizeof body, "csrf=%s&current=nope&password=anotherpass", csrf);
+    t0 = loop_now_ms();
+    ask(&st, &a[0], "/account/password", FORM, "198.51.100.100", cookie, body);
+    T_EQ_INT(answered(&st, a, 1, t0, t0 + 10000), 1);
+    T_EQ_INT(status_of(a[0].in), 303);
+    close_all(a, 1);
+    pwpace_get_stats(st.a.pace, &p0);
+    T_EQ_INT((long long)(p0.bcrypts + p0.sleeps - p1.bcrypts - p1.sleeps), 1);
+
+    T_CASE("web checks: after the change the old password is refused and the new one is right");
+    snprintf(body, sizeof body, "csrf=%s&current=pilotpass&password=anotherpass", csrf);
+    ask(&st, &a[0], "/account/password", FORM, "198.51.100.100", cookie, body);
+    T_EQ_INT(answered(&st, a, 1, t0, t0 + 10000), 1);
+    close_all(a, 1);
+    ask(&st, &a[0], "/j", FORM, "198.51.100.102", "", "cid=2&password=pilotpass");
+    ask(&st, &a[1], "/j", FORM, "198.51.100.103", "", "cid=2&password=anotherpass");
+    T_EQ_INT(answered(&st, a, 2, t0, t0 + 20000), 2);
+    T_EQ_INT(status_of(a[0].in), 401);
+    T_EQ_INT(status_of(a[1].in), 200);
+    close_all(a, 2);
+
+    T_CASE("web checks: a form that is changed after its session ended changes nothing");
+    /* The password is right and not remembered: the account is looked at again after the check. */
+    pwmem_free(st.a.mem);
+    st.a.mem = pwmem_new(0);
+    req(&st, "POST", "/login", "Content-Type: application/" FORM "\r\n", "cid=2&password=anotherpass", resp, sizeof resp);
+    p = strstr(resp, "Set-Cookie: " SESSION_COOKIE "=");
+    T_ASSERT(p != NULL);
+    snprintf(cookie, sizeof cookie, "Cookie: %.*s\r\n", p ? (int)strcspn(p + 12, ";") : 0, p ? p + 12 : "");
+    req(&st, "GET", "/account", cookie, NULL, resp, sizeof resp);
+    T_ASSERT(csrf_of(resp, csrf) == 0);
+    pwmem_free(st.a.mem);
+    st.a.mem = pwmem_new(0);
+    stopper_put(&st, &sp);
+    snprintf(body, sizeof body, "csrf=%s&current=anotherpass&password=thirdpassword", csrf);
+    ask(&st, &a[0], "/account/password", FORM, "198.51.100.107", cookie, body);
+    wait_checks(&st, 1, 0);
+    store_session_delete_cid_except(st.d, 2, NULL);
+    stopper_close(&st, &sp);
+    t0 = loop_now_ms();
+    T_EQ_INT(answered(&st, a, 1, t0, t0 + 10000), 1);
+    close_all(a, 1);
+    req(&st, "POST", "/j", "Content-Type: application/" FORM "\r\n", "cid=2&password=anotherpass", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+
+    T_CASE("web checks: more than its limit is refused to an address, and far too long a form to everybody");
+    for (n = 0, i = 0; i < 13; i++)
+        ask(&st, &a[i], "/j", FORM, "198.51.100.106", "", "cid=2&password=nope");
+    t0 = loop_now_ms();
+    T_EQ_INT(answered(&st, a, 13, t0, t0 + 20000), 13);
+    for (i = 0; i < 13; i++)
+        n += status_of(a[i].in) == 429;
+    T_ASSERT(n >= 2);
+    close_all(a, 13);
+    memset(longer, 'x', sizeof longer - 1u);
+    memcpy(longer, "cid=2&password=", 15);
+    req(&st, "POST", "/j", "Content-Type: application/" FORM "\r\n", longer, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 413);
+
+    T_CASE("web checks: when as many wait as may, others are told that it is busy, and who needs no check is not");
+    jobgate_free(st.wb->pw_gate);
+    st.wb->pw_gate = jobgate_new(st.w, 1, 1);
+    stopper_put(&st, &sp);
+    ask(&st, &a[0], "/j", FORM, "198.51.100.110", "", "cid=999&password=nope");
+    wait_checks(&st, 1, 0);
+    ask(&st, &a[1], "/login", FORM, "198.51.100.111", "", "cid=2&password=nope");
+    wait_checks(&st, 1, 1);
+    ask(&st, &a[2], "/j", FORM, "198.51.100.112", "", "cid=2&password=nope");
+    ask(&st, &a[3], "/login", FORM, "198.51.100.113", "", "cid=999&password=nope");
+    ask(&st, &a[4], "/j", FORM, "198.51.100.114", "", "cid=2&password=anotherpass");
+    t0 = loop_now_ms();
+    T_EQ_INT(answered(&st, a + 2, 3, t0, t0 + 10000), 3);
+    T_EQ_INT(status_of(a[2].in), 503);
+    T_ASSERT(strstr(a[2].in, "text/plain") != NULL);
+    T_EQ_INT(status_of(a[3].in), 503);
+    T_ASSERT(strstr(a[3].in, "text/html") != NULL); /* a page, for people */
+    T_EQ_INT(status_of(a[4].in), 200);
+    T_ASSERT(a[0].when < 0 && a[1].when < 0);
+    close_all(a + 2, 3);
+
+    T_CASE("web checks: a client that leaves, and a server that stops, while checks wait");
+    close_all(a, 1);
+    pump(&st, 5);
+    ask(&st, &a[0], "/j", FORM, "198.51.100.115", "", "cid=999&password=nope");
+    pump(&st, 5);
+    stopper_open(&sp);
+    stack_stop(&st); /* ASan: nothing is lost, and nothing used after */
+    cond_destroy(&sp.cv);
+    mutex_destroy(&sp.mu);
+    close_all(a, 2);
 }
 
 void suite_web(void)
@@ -976,12 +2038,16 @@ void suite_web(void)
     T_CASE("security: per-IP connection cap");
     {
         sock_t cs[64];
+        http_stats hst;
         int k;
         for (k = 0; k < 64; k++)
             cs[k] = sock_connect_loopback(st.http_port);
         pump(&st, 5);
         req(&st, "GET", "/nope", NULL, NULL, resp, sizeof resp);
-        T_ASSERT(resp[0] == '\0'); /* 65th connection refused */
+        T_EQ_INT(status_of(resp), 404); /* the 65th has the place of one that asked for nothing */
+        http_get_stats(st.http, &hst);
+        T_ASSERT(hst.connections <= 64);
+        T_ASSERT(hst.dropped[HTTP_DROP_ROOM] >= 1);
         for (k = 0; k < 64; k++)
             sock_close(cs[k]);
         pump(&st, 5);
@@ -1541,6 +2607,38 @@ void suite_web(void)
         pump(&st, 10);
     }
 
+    T_CASE("sleep: the website wants the loop for its purge, and for the live stream while somebody watches");
+    {
+        long long now;
+        int left;
+        sock_t a, pc;
+        web_tick(st.wb); /* purges the first time, on a worker */
+        settle(&st);
+        now = loop_now_ms();
+        T_EQ_INT((int)web_watchers(st.wb), 0);
+        left = web_wait_ms(st.wb, now, 100000000);
+        T_ASSERT(left > 3500000 && left <= 3600000);
+        T_EQ_INT(web_wait_ms(st.wb, now, 1000), 1000);
+        T_EQ_INT(web_wait_ms(st.wb, now + 3600000, 1000), 0);
+        a = live_open(&st, resp, sizeof resp);
+        T_EQ_INT((int)web_watchers(st.wb), 1);
+        web_tick(st.wb);
+        now = loop_now_ms();
+        left = web_wait_ms(st.wb, now, 3600000);
+        T_ASSERT(left > 1000 && left <= 15000); /* the next sign of life */
+        pc = fsd_login(&st, "$IDWAITS:SERVER:de1e:Test:1:0:1:1\r\n#APWAITS:SERVER:2:pilotpass:1:101:2:Waits\r\n");
+        left = web_wait_ms(st.wb, loop_now_ms(), 3600000);
+        T_ASSERT(left <= 1000); /* news go out within a second */
+        web_tick(st.wb);
+        T_ASSERT(web_wait_ms(st.wb, loop_now_ms(), 3600000) > 1000);
+        sock_close(pc);
+        sock_close(a);
+        pump(&st, 10);
+        web_tick(st.wb);
+        T_EQ_INT((int)web_watchers(st.wb), 0);
+        T_ASSERT(web_wait_ms(st.wb, loop_now_ms(), 100000000) > 3500000);
+    }
+
     T_CASE("live snapshot cache: a new subscriber never gets a snapshot older than the last delta");
     {
         sock_t a = live_open(&st, resp, sizeof resp), b;
@@ -1617,25 +2715,84 @@ void suite_web(void)
     }
 
     T_CASE("security: password endpoints are rate limited per IP");
+    /* Fresh stack: earlier cases logged in from here (net/pwguard.h). */
+    stack_stop(&st);
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
     {
         int k, first_429 = 0, refilled;
         long long t0 = loop_now_ms();
-        for (k = 1; k <= 20 && !first_429; k++) {
-            req(&st, "POST", "/j", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=nope", resp,
+        for (k = 0; k <= 30 && !first_429; k++) { /* the first of the day does not count, see net/pwguard.h */
+            req(&st, "POST", "/j", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1000&password=nope", resp,
                 sizeof resp);
             if (status_of(resp) == 429)
                 first_429 = k;
             else
                 T_EQ_INT(status_of(resp), 401);
         }
-        /* RATE_BURST attempts, plus what the bucket refilled while they ran
-         * (each one is a bcrypt check: slow under sanitizers) */
-        refilled = (int)((double)(loop_now_ms() - t0) / 1000.0 * RATE_PER_SEC);
-        T_ASSERT(first_429 >= 1 && first_429 <= (int)RATE_BURST + refilled + 1);
+        /* The burst, plus what the address got back while they ran (each one
+         * is a bcrypt check: slow under sanitizers) */
+        refilled = (int)((loop_now_ms() - t0) * PASSWORD_PER_MINUTE / 60000);
+        T_ASSERT(first_429 > PASSWORD_BURST && first_429 <= PASSWORD_BURST + refilled + 1);
         T_ASSERT(strstr(resp, "Retry-After: 60") != NULL);
-        req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=adminpass",
+        T_ASSERT(strstr(resp, T(web_api_fsd_jwt_too_many)) != NULL);
+        req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1000&password=nope",
             resp, sizeof resp);
         T_EQ_INT(status_of(resp), 429);
+        T_ASSERT(strstr(resp, T(web_note_too_many)) != NULL);
+        req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=adminpass",
+            resp, sizeof resp); /* somebody else there still gets in */
+        T_EQ_INT(status_of(resp), 303);
+        /* What names no account costs nothing: nothing is checked. */
+        for (k = 0; k < 15; k++) {
+            req(&st, "POST", "/j", "X-Forwarded-For: 203.0.113.9\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+                "x=1", resp, sizeof resp);
+            T_EQ_INT(status_of(resp), 400);
+        }
+    }
+
+    T_CASE("security: right passwords are free, also many from one address");
+    {
+        int k;
+        for (k = 0; k < 25; k++) {
+            req(&st, "POST", "/j", "X-Forwarded-For: 203.0.113.10\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+                "cid=1&password=adminpass", resp, sizeof resp);
+            T_EQ_INT(status_of(resp), 200);
+        }
+    }
+
+    T_CASE("security: a password guessed from many addresses is refused unchecked, the same for a number without an account");
+    {
+        static const int who[] = {1, 987654};
+        size_t a;
+        for (a = 0; a < sizeof who / sizeof *who; a++) {
+            char h[160], body[64];
+            int k, refused = 0;
+            for (k = 0; k < 60 && !refused; k++) {
+                /* four from each address: the first three of a new one are always looked at */
+                snprintf(h, sizeof h, "X-Forwarded-For: 198.51.%d.%d\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+                         100 + (int)a, k / 8);
+                snprintf(body, sizeof body, "cid=%d&password=nope", who[a]);
+                req(&st, "POST", "/j", h, body, resp, sizeof resp);
+                refused = status_of(resp) == 429;
+            }
+            T_ASSERT(refused);
+            T_ASSERT(strstr(resp, T(web_api_fsd_jwt_guessed)) != NULL);
+            /* The right one too, from an address that had its three; and on the page in its own words. */
+            snprintf(body, sizeof body, "cid=%d&password=adminpass", who[a]);
+            req(&st, "POST", "/login", h, body, resp, sizeof resp);
+            T_EQ_INT(status_of(resp), 429);
+            T_ASSERT(strstr(resp, T(web_note_guessed)) != NULL);
+        }
+        /* Its owner, from where they were before and from somewhere new. */
+        req(&st, "POST", "/j", "X-Forwarded-For: 203.0.113.10\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+            "cid=1&password=adminpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        req(&st, "POST", "/j", "X-Forwarded-For: 203.0.113.11\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+            "cid=1&password=adminpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
     }
 
     T_CASE("security: rate limiter keys: IPv6 by /64, mapped IPv4 as IPv4");
@@ -1662,44 +2819,18 @@ void suite_web(void)
     T_CASE("security: X-Forwarded-For from the trusted proxy keys the limit (IPv6 per /64)");
     {
         int k, n429 = 0;
-        for (k = 0; k < 11; k++) {
+        for (k = 0; k < 30 && n429 == 0; k++) {
             req(&st, "POST", "/j", "X-Forwarded-For: 203.0.113.50, 2001:db8:77:1::a\r\nContent-Type: application/x-www-form-urlencoded\r\n",
-                "x=1", resp, sizeof resp);
+                "cid=2000&password=nope", resp, sizeof resp);
             n429 += status_of(resp) == 429;
         }
         T_EQ_INT(n429, 1);
         req(&st, "POST", "/j", "X-Forwarded-For: 2001:db8:77:1::b\r\nContent-Type: application/x-www-form-urlencoded\r\n",
-            "x=1", resp, sizeof resp);
+            "cid=2000&password=nope", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 429);
         req(&st, "POST", "/j", "X-Forwarded-For: 2001:db8:77:2::b\r\nContent-Type: application/x-www-form-urlencoded\r\n",
-            "x=1", resp, sizeof resp);
-        T_EQ_INT(status_of(resp), 400);
-    }
-
-    T_CASE("security: cycling more addresses than slots does not refill the budget");
-    {
-        long long now = loop_now_ms();
-        char key[64];
-        int i, k, again = 0;
-        /* Start from an empty table: slots left by earlier cases may turn idle
-         * (and so rightly reusable) while this case runs. */
-        memset(st.wb->rate, 0, sizeof st.wb->rate);
-        memset(&st.wb->rate_overflow, 0, sizeof st.wb->rate_overflow);
-        for (i = 0; i <= RATE_SLOTS; i++) {
-            snprintf(key, sizeof key, "10.%d.%d.%d", i >> 16, (i >> 8) & 255, i & 255);
-            for (k = 0; k < 10; k++)
-                rate_allow_key(st.wb, key, now);
-        }
-        for (k = 0; k < 2; k++) {
-            for (i = 0; i <= RATE_SLOTS; i++) {
-                snprintf(key, sizeof key, "10.%d.%d.%d", i >> 16, (i >> 8) & 255, i & 255);
-                again += rate_allow_key(st.wb, key, now + 100);
-            }
-        }
-        T_EQ_INT(again, 0);
-        /* Slots come back once their bucket would be full again (60 s). */
-        T_EQ_INT(rate_allow_key(st.wb, "192.0.2.200", now + 61000), 1);
-        T_EQ_INT(rate_allow_key(st.wb, "10.0.0.1", now + 61000), 1);
+            "cid=2101&password=nope", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 401);
     }
 
     T_CASE("security: rate limit keys on the proxy's own X-Forwarded-For line");
@@ -1725,7 +2856,21 @@ void suite_web(void)
     }
 
     stack_stop(&st);
+    check_cases();
+    rate_cases();
+    rate_kinds();
+    proxy_forms();
+    queue_cases();
+    queue_shared();
+    queue_site();
+    live_shared();
+    live_site();
+    live_share();
+    shared_tables();
+    session_cap();
+    bodies();
     ops_endpoints();
+    readyz_at_once();
     longest_times();
     live_metrics();
     join_button();

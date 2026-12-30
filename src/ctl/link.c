@@ -5,12 +5,12 @@
  * event dispatch to the roles, small maps. */
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "core/log.h"
 #include "core/text.h"
 #include "crypto/crypto.h"
 #include "ctl/edge.h"
+#include "net/clock.h"
 #include "text/server.h"
 #include "transport/driver.h"
 #include "v2/msg.h"
@@ -135,7 +135,7 @@ long long ctl_unix_ms(ctl *c)
 {
     if (c->cfg.unix_ms)
         return c->cfg.unix_ms(c->cfg.unix_ud);
-    return (long long)time(NULL) * 1000;
+    return clock_unix_s() * 1000;
 }
 
 void ctl_rand(ctl *c, void *out, size_t n)
@@ -556,7 +556,7 @@ void ctl_stop(ctl *c)
         l->up = 0;
     }
     if (c->edge)
-        edge_attach(c->edge, NULL);
+        edge_stop(c->edge);
     c->v2 = NULL;
     c->ep = NULL;
 }
@@ -611,6 +611,11 @@ static void run_tick(ctl *c)
 }
 
 static void hook_tick(void *ud) { run_tick(ud); }
+static int hook_busy(void *ud)
+{
+    ctl *c = ud;
+    return (c->core && core_busy(c->core)) || (c->edge && edge_busy(c->edge));
+}
 static void hook_pass(void *ud)
 {
     ctl *c = ud;
@@ -631,6 +636,7 @@ void ctl_v2srv_config(ctl *c, v2srv_config *vc)
     vc->hooks.accept = hook_accept;
     vc->hooks.event = hook_event;
     vc->hooks.tick = hook_tick;
+    vc->hooks.busy = hook_busy;
     vc->hooks.pass = hook_pass;
     vc->net_epoch = 1; /* clients on different edges share network time (P2P, failover) */
     if (c->core)

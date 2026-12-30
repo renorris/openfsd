@@ -21,6 +21,7 @@
 #include "client/client.h"
 #include "client/internal.h"
 #include "v2srv/internal.h"
+#include "core/atomic.h"
 #include "core/log.h"
 #include "core/text.h"
 #include "crypto/keytext.h"
@@ -35,6 +36,7 @@
 #include "v2srv/v2srv.h"
 #include "log_args.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "busy_gate.h"
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -289,6 +291,7 @@ static void h_server(h2 *h)
     h->cfg.clock_ud = h;
     h->v = v2srv_start(&h->cfg, NULL, NULL, NULL);
     T_ASSERT(h->v != NULL);
+    fj_fill(h->v->pool); /* as when it is busy */
     if (h->sn == NULL) {
         h->sn = sim_add(&h->sm, v2srv_endpoint(h->v), &h->saddr, 0);
         h->sn->pump = srv_pump;
@@ -1201,14 +1204,14 @@ static void test_busy(void)
     jobgate_set_shed(g, 0);
     h_free(&h);
 
-    T_CASE("v2srv logins waiting for the core are bounded (auth_concurrency + auth_queue)");
+    T_CASE("v2srv logins waiting for the core are bounded: twice auth_concurrency + auth_queue");
     memset(&hl, 0, sizeof hl);
     h_init(&h, 12);
     h.cfg.auth_gate = g;
     h.cfg.hooks.login = hold_login;
     h.cfg.hooks.ud = &hl;
     h.cfg.auth_concurrency = 1;
-    h.cfg.auth_queue = 1;
+    h.cfg.auth_queue = 0;
     h_restart(&h);
     a = h_client(&h, 1004, "pw", "WAIT1", V2_ROLE_PILOT, 1);
     run_for(&h, 1 * SEC);
@@ -1238,6 +1241,200 @@ static void test_busy(void)
     jobgate_free(g);
 }
 
+/* ---- what needs a password check and what does not (net/gate.h) ---- */
+
+static a32 n_looks, n_checks, n_afters; /* the runs of kinds_auth */
+
+/* As app/auth.h: what the first look can tell it tells. A right password that
+ * is not remembered ("first") and a wrong one take a check. */
+static void kinds_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
+{
+    slice s = slice_make(secret, len);
+    int first = slice_eq(s, slice_cstr("first"));
+    (void)ctx;
+    switch (out->state.step++) {
+    case 0:
+        (void)a32_add(&n_looks, 1);
+        out->ok = slice_eq(s, slice_cstr("pw"));
+        out->unavailable = slice_eq(s, slice_cstr("paused"));
+        if (!out->ok && !out->unavailable && !slice_eq(s, slice_cstr("token")))
+            out->then = JOBGATE_CHECK;
+        break;
+    case 1:
+        (void)a32_add(&n_checks, 1);
+        out->then = first ? JOBGATE_PLAIN : 0;
+        break;
+    default:
+        (void)a32_add(&n_afters, 1);
+        out->then = 0;
+        out->ok = 1;
+        break;
+    }
+    out->max_rating = !out->ok || cid == 1002 ? 0 : 5;
+}
+
+static void runs_zero(void)
+{
+    a32_store(&n_looks, 0);
+    a32_store(&n_checks, 0);
+    a32_store(&n_afters, 0);
+}
+
+/* The simulation, and the threads of its gate beside it. */
+static void run_both(h2 *h, busy_gate *b, uint64_t us)
+{
+    uint64_t end = h->sm.now + us;
+    while (h->sm.now < end) {
+        run_for(h, 5 * MS);
+        busy_pump(b);
+    }
+}
+
+#define RUN_UNTIL(h, b, cond)                                \
+    do {                                                     \
+        int i_;                                              \
+        for (i_ = 0; i_ < 4000 && !(cond); i_++)             \
+            run_both(h, b, 5 * MS);                          \
+        T_ASSERT(cond);                                      \
+    } while (0)
+
+static unsigned long long busy_retries(const tcl *t)
+{
+    v2c_stats cs;
+    v2c_get_stats(t->c, &cs);
+    return cs.busy_retries;
+}
+
+static void test_checks(void)
+{
+    /* The answer (0: online), and the runs it took. */
+    static const struct { int cid; const char *secret; int code, checks, afters; } KIND[] = {
+        {1004, "wrong", V2_EC_AUTH_FAILED, 1, 0}, {1999, "nobody", V2_EC_AUTH_FAILED, 1, 0},
+        {1004, "token", V2_EC_AUTH_FAILED, 0, 0}, {1002, "pw", V2_EC_SUSPENDED, 0, 0},
+        {1003, "pw", V2_EC_SUSPENDED, 0, 0},      {1002, "first", V2_EC_SUSPENDED, 1, 1},
+        {1003, "first", V2_EC_SUSPENDED, 1, 1},   {1004, "first", 0, 1, 1},
+        {1004, "pw", 0, 0, 0},
+    };
+    h2 h;
+    tcl *t[6];
+    busy_gate b;
+    store_ban ban;
+    v2srv_stats st;
+    size_t i;
+
+    T_CASE("v2srv checks: a login is run as often as it asks for, and a ban counts whenever it is found right");
+    h_init(&h, 31);
+    h.cfg.auth = kinds_auth;
+    h_restart(&h);
+    memset(&ban, 0, sizeof ban);
+    snprintf(ban.kind, sizeof ban.kind, "cid");
+    snprintf(ban.target, sizeof ban.target, "1003");
+    snprintf(ban.reason, sizeof ban.reason, "test");
+    T_EQ_INT(store_ban_add(h.db, &ban), 0);
+    for (i = 0; i < sizeof KIND / sizeof KIND[0]; i++) {
+        runs_zero();
+        t[0] = h_client(&h, KIND[i].cid, KIND[i].secret, "KND1", V2_ROLE_PILOT, 1);
+        run_for(&h, 1 * SEC);
+        T_EQ_INT(t[0]->failed, KIND[i].code != 0);
+        T_EQ_INT(t[0]->fail_code, KIND[i].code);
+        T_EQ_INT(t[0]->online, KIND[i].code == 0);
+        T_EQ_INT(a32_load(&n_looks), 1);
+        T_EQ_INT(a32_load(&n_checks), KIND[i].checks);
+        T_EQ_INT(a32_load(&n_afters), KIND[i].afters);
+        v2c_stop(t[0]->c, sim_node_now(t[0]->n));
+        run_for(&h, 1 * SEC);
+    }
+    /* Without the store nobody knows whether it is right: the client is not
+     * told that it is wrong, and tries again by itself. */
+    t[0] = h_client(&h, 1004, "paused", "KND2", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(busy_retries(t[0]) == 1 && !t[0]->failed);
+    h_free(&h);
+
+    T_CASE("v2srv checks: whoever needs none is online while others wait for theirs");
+    busy_open(&b, 1);
+    h_init(&h, 32);
+    h.cfg.auth = kinds_auth;
+    h.cfg.auth_gate = b.g;
+    h_restart(&h);
+    runs_zero();
+    t[0] = h_client(&h, 1004, "wrong", "WTS1", V2_ROLE_PILOT, 1);
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 1);
+    t[1] = h_client(&h, 1005, "pw", "WTS2", V2_ROLE_PILOT, 1);
+    RUN_UNTIL(&h, &b, t[1]->online);
+    T_EQ_INT(t[0]->failed, 0);
+
+    T_CASE("v2srv checks: without a place for its check a login is refused busy, and tries again later");
+    t[2] = h_client(&h, 1999, "nobody", "WTS3", V2_ROLE_PILOT, 1);
+    t[3] = h_client(&h, 1004, "wrong", "WTS4", V2_ROLE_PILOT, 1);
+    RUN_UNTIL(&h, &b, busy_retries(t[2]) >= 1 && busy_retries(t[3]) >= 1);
+    T_EQ_INT(t[2]->failed + t[3]->failed, 0);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.login_busy >= 2);
+    T_EQ_INT(a32_load(&n_checks), 0);
+    busy_end(&b);
+    RUN_UNTIL(&h, &b, t[0]->failed && t[2]->failed && t[3]->failed);
+    T_EQ_INT(a32_load(&n_checks), 3);
+    h_free(&h);
+    busy_close(&b);
+
+    T_CASE("v2srv checks: a client that leaves gives its place back");
+    busy_open(&b, 1);
+    h_init(&h, 33);
+    h.cfg.auth = kinds_auth;
+    h.cfg.auth_gate = b.g;
+    h_restart(&h);
+    runs_zero();
+    t[0] = h_client(&h, 1004, "nobody", "GONE1", V2_ROLE_PILOT, 1);
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 1);
+    v2c_stop(t[0]->c, sim_node_now(t[0]->n));
+    t[0]->n->out.down = t[0]->n->in_down = 1;
+    run_both(&h, &b, 18 * SEC); /* the login times out */
+    T_EQ_INT(busy_waiting(&b), 0);
+
+    T_CASE("v2srv checks: draining and stopping while one waits");
+    t[1] = h_client(&h, 1004, "nobody", "DRN1", V2_ROLE_PILOT, 1);
+    RUN_UNTIL(&h, &b, busy_waiting(&b) == 1);
+    v2srv_drain(h.v, TR(server_notice_shutting_down));
+    run_both(&h, &b, 100 * MS);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    T_EQ_INT(busy_waiting(&b), 0);
+    run_both(&h, &b, 1 * SEC);
+    T_EQ_INT(t[1]->failed, 0); /* not told that its password is wrong: nobody looked */
+    T_EQ_INT(a32_load(&n_checks), 0);
+    h_free(&h);
+    busy_close(&b);
+
+    T_CASE("v2srv checks: waiting for one does not let an address try more than its limit");
+    busy_open(&b, 8);
+    h_init(&h, 34);
+    h.cfg.auth = kinds_auth;
+    h.cfg.auth_gate = b.g;
+    h.cfg.login_burst = 3;
+    h_restart(&h);
+    runs_zero();
+    {
+        tp_addr one = sim_addr4(10, 0, 7, 7, 40000);
+        client_ip = &one;
+        for (i = 0; i < 6; i++) {
+            char label[8];
+            snprintf(label, sizeof label, "MNY%u", (unsigned)i);
+            t[i] = h_client(&h, 1004, "nobody", label, V2_ROLE_PILOT, 1);
+        }
+        client_ip = NULL;
+    }
+    run_both(&h, &b, 2 * SEC);
+    T_EQ_INT(busy_waiting(&b), 1 + 3); /* the account's first of the day there has a place of its own */
+    T_EQ_INT(a32_load(&n_looks), 1 + 3);
+    busy_end(&b);
+    run_both(&h, &b, 2 * SEC);
+    T_EQ_INT(a32_load(&n_checks), 1 + 3);
+    h_free(&h);
+    busy_close(&b);
+}
+
 static void test_session_limits(void)
 {
     h2 h;
@@ -1262,8 +1459,10 @@ static void test_session_limits(void)
     run_for(&h, 2 * SEC);
     T_ASSERT(v2c_online(a1->c) && v2c_online(a2->c));
     T_ASSERT(!v2c_online(a3->c));
-    T_EQ_INT(a3->failed, 1);
-    T_EQ_INT(a3->fail_code, V2_EC_SERVER_FULL);
+    T_EQ_INT(a3->failed, 0); /* its client tries again by itself, see below */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.refused_per_ip, 1);
+    v2c_stop(a3->c, sim_node_now(a3->n));
     b = h_client(&h, 1007, "pw", "OTHER1", V2_ROLE_PILOT, 1);
     run_for(&h, 2 * SEC);
     T_ASSERT(v2c_online(b->c));
@@ -1293,14 +1492,19 @@ static void test_session_limits(void)
     T_EQ_INT((long long)st.sessions, 3);
     T_EQ_INT((long long)st.refused_per_ip, 1);
     T_EQ_INT((long long)st.refused_full, 1);
-    /* a2 leaves: its address has room again */
-    v2c_stop(a2->c, sim_node_now(a2->n));
-    run_for(&h, 3 * SEC);
+    /* a2 leaves: its address has room again, and the client that was refused
+     * meanwhile finds it without anybody's help */
+    v2c_stop(b->c, sim_node_now(b->n)); /* now only the address is full, not the server */
+    run_for(&h, 2 * SEC);
     client_ip = &nat;
     a3 = h_client(&h, 1006, "pw", "NAT3", V2_ROLE_PILOT, 1);
     client_ip = NULL;
-    run_for(&h, 3 * SEC);
+    run_for(&h, 10 * SEC);
+    T_ASSERT(!v2c_online(a3->c) && a3->failed == 0);
+    v2c_stop(a2->c, sim_node_now(a2->n));
+    run_for(&h, 14 * SEC);
     T_ASSERT(v2c_online(a3->c));
+    T_EQ_INT(a3->failed, 0);
     h_free(&h);
 
     T_CASE("v2srv new connections from an address with twice its limit are dropped before key work");
@@ -1334,18 +1538,60 @@ static void test_session_limits(void)
     T_EQ_INT((long long)st.sessions, 2);
     h_free(&h);
 
-    T_CASE("v2srv handshake drops per address are counted");
-    h_init(&h, 17);
-    h.cfg.max_per_ip = 0; /* only the transport's handshake rate (10/s, burst 20) */
+    T_CASE("v2srv one account has its own number of sessions from an address, unless the operator gave one");
+    for (i = 0; i < 2; i++) {
+        int k, on = 0;
+        h_init(&h, 19);
+        h.cfg.max_per_account = i ? 0 : 3;
+        h_restart(&h);
+        client_ip = &nat;
+        for (k = 0; k < 6; k++) {
+            char label[16];
+            snprintf(label, sizeof label, "ONE%d", k);
+            (void)h_client(&h, 1004, "pw", label, V2_ROLE_PILOT, 1);
+        }
+        run_for(&h, 1 * SEC);
+        b = h_client(&h, 1005, "pw", "FRIEND", V2_ROLE_PILOT, 1); /* somebody else there */
+        client_ip = NULL;
+        c = h_client(&h, 1004, "pw", "HOME", V2_ROLE_PILOT, 1); /* the same account from elsewhere */
+        run_for(&h, 1 * SEC);
+        for (k = 0; k < 6; k++)
+            on += v2c_online(h.cl[k].c);
+        T_EQ_INT(on, i ? 6 : 3);
+        T_ASSERT(v2c_online(b->c) && v2c_online(c->c));
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.refused_per_account, i ? 0 : 3);
+        for (k = 0; k < 6 && i == 0; k++)
+            if (h.cl[k].failed)
+                T_EQ_STR(h.cl[k].fail_text, T(server_v2_login_too_many_of_account));
+        h_free(&h);
+    }
+
+    T_CASE("v2srv all /64s of one IPv6 /48 together have 16 times the sessions of an address");
+    h_init(&h, 20);
+    h.cfg.max_per_ip = 1;
     h_restart(&h);
-    client_ip = &nat;
-    for (i = 0; i < 26; i++)
-        (void)h_client(&h, 1004 + (i % 3), "pw", "MANY", V2_ROLE_PILOT, 1);
-    client_ip = NULL;
-    run_for(&h, 1 * SEC);
-    v2srv_get_stats(h.v, &st);
-    T_ASSERT(st.hs_address_rate >= 1);
-    T_EQ_INT((long long)st.max_sessions, V2SRV_MAX_SESSIONS_DEFAULT);
+    for (i = 0; i < 20; i++) {
+        tp_addr six;
+        char label[16];
+        memset(&six, 0, sizeof six);
+        six.family = 6;
+        six.ip[0] = 0x20;
+        six.ip[1] = 0x01;
+        six.ip[5] = i == 19; /* the last one is somebody else's */
+        six.ip[7] = (uint8_t)i;
+        six.ip[15] = 1;
+        client_ip = &six;
+        snprintf(label, sizeof label, "SIX%d", (int)i);
+        b = h_client(&h, 1004 + ((int)i % 3), "pw", label, V2_ROLE_PILOT, 1);
+        client_ip = NULL;
+        run_for(&h, 500 * MS);
+        T_EQ_INT(v2c_online(b->c), i < 16 || i == 19);
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.refused_per_ip, i < 16 ? 0 : i == 19 ? 3 : i - 15);
+        if (i >= 16 && i < 19)
+            v2c_stop(b->c, sim_node_now(b->n)); /* it would try again */
+    }
     h_free(&h);
 }
 
@@ -4026,6 +4272,104 @@ static void test_time(void)
 }
 
 /* V2SRV_TEST=name runs one case (debugging). */
+/* ---- threads ---- */
+
+typedef struct {
+    job base; /* must be first */
+    mutex_t *mu;
+    int *running, *go;
+} long_job;
+
+static void long_run(job *j)
+{
+    long_job *k = (long_job *)j;
+    int go = 0;
+    mutex_lock(k->mu);
+    ++*k->running;
+    mutex_unlock(k->mu);
+    while (!go) {
+        thread_sleep_ms(1);
+        mutex_lock(k->mu);
+        go = *k->go;
+        mutex_unlock(k->mu);
+    }
+}
+
+static void long_done(job *j) { (void)j; }
+
+/* The server's own pools go by the rules of net/workers.h and net/fjpool.h
+ * (test_threads.c): here, that they are connected to them. */
+static void test_own_threads(void)
+{
+    v2srv_config vc;
+    v2srv_stats st;
+    loop *l = loop_new();
+    v2srv *v;
+    mutex_t mu;
+    long_job k[2];
+    int running = 0, go = 0, i, seen;
+    long long t = loop_now_ms();
+    T_CASE("v2srv starts without threads of its own; they come where the work waits");
+    mutex_init(&mu);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    T_EQ_INT(noise_keypair_generate(&vc.key), 0);
+    vc.auth = test_auth;
+    vc.build_threads = 2;
+    vc.hs_threads = 3;
+    vc.tick_hz = 1; /* no other deadline soon */
+    v = v2srv_start(&vc, l, NULL, NULL);
+    T_ASSERT(v != NULL);
+    v2srv_service(v);
+    v2srv_get_stats(v, &st);
+    T_EQ_INT(st.build_threads, 1);
+    T_EQ_INT(st.build_threads_max, 3);
+    T_EQ_INT(st.hs_threads, 0);
+    T_EQ_INT(st.hs_threads_max, 3);
+    for (i = 0; i < 2; i++) {
+        memset(&k[i], 0, sizeof k[i]);
+        k[i].base.run = long_run;
+        k[i].base.done = long_done;
+        k[i].mu = &mu;
+        k[i].running = &running;
+        k[i].go = &go;
+        workers_submit(v->hsw, &k[i].base);
+    }
+    for (i = seen = 0; i < 5000 && !seen; i++) {
+        thread_sleep_ms(1);
+        mutex_lock(&mu);
+        seen = running;
+        mutex_unlock(&mu);
+    }
+    T_EQ_INT(seen, 1);
+    T_ASSERT(v2srv_timeout_ms(v, 5000) <= WORKERS_GROW_MS);
+    v2srv_threads_tick(v, t + 60000, 0);
+    v2srv_get_stats(v, &st);
+    T_EQ_INT(st.hs_threads, 2);
+    fj_alone(v->pool, 1000000);
+    v2srv_threads_tick(v, t + 60000 + FJ_LOOK_MS, 100);
+    v2srv_get_stats(v, &st);
+    T_EQ_INT(st.build_threads, 2);
+    mutex_lock(&mu);
+    go = 1;
+    mutex_unlock(&mu);
+    T_CASE("v2srv: at rest all of them leave");
+    for (i = 0; i < 5000; i++) {
+        v2srv_threads_rest(v);
+        loop_run_once(l, 1);
+        v2srv_get_stats(v, &st);
+        if (st.hs_threads == 0)
+            break;
+    }
+    T_EQ_INT(st.hs_threads, 0);
+    T_EQ_INT(st.build_threads, 1);
+    v2srv_threads_tick(NULL, 1, 100);
+    v2srv_threads_rest(NULL);
+    v2srv_stop(v);
+    loop_free(l);
+    mutex_destroy(&mu);
+}
+
 static void run_case(const char *name, void (*fn)(void))
 {
     const char *only = getenv("V2SRV_TEST");
@@ -4114,6 +4458,409 @@ static void test_ticks(void)
     h_free(&h);
 }
 
+/* ---- nobody here (cfg.rest) ---- */
+
+#define HOUR (3600 * (uint64_t)SEC)
+
+static void rest_server(h2 *h, uint64_t seed, unsigned demo)
+{
+    h_init(h, seed);
+    h->sn->ep = NULL;
+    v2srv_stop(h->v);
+    h->cfg.rest = 1;
+    h->cfg.demo_pilots = demo;
+    h_server(h);
+}
+
+static void gone(tcl *t) /* and forgotten: nothing of it is polled any more */
+{
+    t->n->ep = NULL;
+    v2c_free(t->c);
+    t->c = NULL;
+}
+
+static void test_rest(void)
+{
+    static h2 h;
+    v2srv_stats st, was;
+    const v2srv_tick *t;
+    uint64_t n, i;
+    tcl *p;
+    T_CASE("v2srv rest: by default there are always ticks");
+    h_init(&h, 81);
+    run_for(&h, 20 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    T_ASSERT(h.v->ntick > 580);
+    h_free(&h);
+    T_EQ_INT(v2srv_resting(NULL), 1);
+
+    T_CASE("v2srv rest: with nobody there the ticks stop, and the last one is over");
+    rest_server(&h, 82, 0);
+    run_for(&h, SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0); /* not at once */
+    run_for(&h, 4 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    n = h.v->ntick;
+    T_ASSERT(n > 50 && n < 100);
+    T_EQ_INT(v2srv_tick_last(h.v), n);
+    t = v2srv_tick_get(h.v, n);
+    T_ASSERT(t != NULL && t->n == n && t->period_us < SEC);
+    T_ASSERT(v2srv_tick_get(h.v, n + 1) == NULL);
+    run_for(&h, HOUR / 2);
+    T_EQ_INT(h.v->ntick, n);
+    /* asked again and again, by whatever wakes the loop, it says the same */
+    for (i = 0; i < 100; i++)
+        T_ASSERT(v2srv_poll(h.v, h.sm.now + i) > h.sm.now + HOUR / 4);
+    T_EQ_INT(h.v->ntick, n);
+
+    T_CASE("v2srv rest: the first tick after the sleep is not late, and none was left out");
+    p = h_client(&h, 1004, "pw", "AFTER", V2_ROLE_PILOT, 1);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(p->online, 1);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    t = v2srv_tick_get(h.v, n + 1);
+    T_ASSERT(t != NULL && t->late_us == 0);
+    t = v2srv_tick_get(h.v, n); /* as it was: nothing of the sleep is in it */
+    T_ASSERT(t != NULL && t->period_us < SEC);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.ticks_skipped, 0);
+    T_ASSERT(st.rx_pps > 0.0 && st.rx_pps < 1000.0);
+    n = h.v->ntick;
+    run_for(&h, 10 * SEC);
+    T_ASSERT(h.v->ntick - n >= 298 && h.v->ntick - n <= 302); /* 30 a second, as ever */
+
+    T_CASE("v2srv rest: not while somebody is there, and again when the last one has gone");
+    run_for(&h, 60 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    v2c_stop(p->c, sim_node_now(p->n));
+    run_for(&h, SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0); /* what it left behind is told, and gone */
+    run_for(&h, 9 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((int)st.sessions, 0);
+    T_EQ_INT((int)st.connections, 0);
+    T_ASSERT(st.rx_pps == 0.0 && st.tx_pps == 0.0);
+    T_ASSERT(h.v->all == NULL && h.v->closing == NULL);
+    gone(p);
+
+    T_CASE("v2srv rest: one whose client died is there until its connection is over");
+    p = h_client(&h, 1005, "pw", "DIES", V2_ROLE_PILOT, 1);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(p->online, 1);
+    gone(p);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    run_for(&h, 120 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+
+    T_CASE("v2srv rest: a server that is to stop is awake");
+    v2srv_get_stats(h.v, &was);
+    v2srv_drain(h.v, NULL);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    run_for(&h, 5 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.tick_time.count > was.tick_time.count + 100);
+    T_EQ_INT(st.ticks_skipped, 0);
+    h_free(&h);
+}
+
+/* What waits in a server that sleeps, and what only runs out there. */
+static void test_rest_due(void)
+{
+    static h2 h;
+    uint64_t n;
+    tcl *p, *q;
+    long long purged;
+    T_CASE("v2srv rest: expired flight plans go every hour, and nothing else wakes it");
+    rest_server(&h, 83, 0);
+    run_for(&h, 10 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    purged = h.v->fp_purge_ms;
+    T_ASSERT(purged != 0);
+    n = h.v->ntick;
+    run_for(&h, HOUR - 12 * SEC);
+    T_EQ_INT(h.v->ntick, n);
+    T_EQ_INT(h.v->fp_purge_ms, purged);
+    run_for(&h, 10 * SEC);
+    T_ASSERT(h.v->fp_purge_ms - purged >= 3600000 && h.v->fp_purge_ms - purged < 3601000);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    T_ASSERT(h.v->ntick > n && h.v->ntick <= n + 70); /* two seconds of ticks in the hour */
+
+    T_CASE("v2srv rest: a sector that was held runs out in the sleep, without a wakeup");
+    p = h_client(&h, 1004, "pw", "TWR_A", V2_ROLE_ATC, 5);
+    run_for(&h, 3 * SEC);
+    claim(p, "EGLL_TWR");
+    run_for(&h, SEC);
+    T_EQ_INT(p->nsector, 1);
+    T_EQ_INT(p->sector_res[0], V2_SECTOR_GRANTED);
+    gone(p); /* no goodbye: it is held for it */
+    run_for(&h, 60 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    n = h.v->ntick;
+    run_for(&h, 1200 * SEC);
+    T_EQ_INT(h.v->ntick, n);
+    q = h_client(&h, 1005, "pw", "TWR_B", V2_ROLE_ATC, 5);
+    run_for(&h, 3 * SEC);
+    claim(q, "EGLL_TWR");
+    run_for(&h, SEC);
+    T_EQ_INT(q->nsector, 1);
+    T_EQ_INT(q->sector_res[0], V2_SECTOR_GRANTED);
+    gone(q);
+    h_free(&h);
+}
+
+static int busy_now;
+static int is_busy(void *ud)
+{
+    (void)ud;
+    return busy_now;
+}
+
+static void test_rest_left(void)
+{
+    static h2 h;
+    uint64_t n;
+    tcl *p;
+    T_CASE("v2srv rest: the control plane may need the ticks although nobody is here");
+    h_init(&h, 84);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.rest = 1;
+    h.cfg.hooks.busy = is_busy;
+    busy_now = 1;
+    h_server(&h);
+    run_for(&h, 20 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    busy_now = 0;
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    n = h.v->ntick;
+    busy_now = 1;
+    (void)v2srv_poll(h.v, h.sm.now);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    T_EQ_INT(h.v->ntick, n + 1);
+    busy_now = 0;
+    run_for(&h, 5 * SEC);
+
+    T_CASE("v2srv rest: a worker's answer that is still to come, too");
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    h.v->jobs++;
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    h.v->jobs--;
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+
+    /* Longer than times of 32 bits can be compared: 24.8 days, and once round
+     * in 49.7. Nothing that is kept may turn from the past into the future. */
+    T_CASE("v2srv rest: two months of it");
+    n = h.v->ntick;
+    run_for(&h, 60 * 24 * HOUR);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    T_ASSERT(h.v->ntick - n < 60u * 24u * 70u);
+    p = h_client(&h, 1004, "pw", "LATER", V2_ROLE_PILOT, 1);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(p->online, 1);
+    n = h.v->ntick;
+    run_for(&h, 10 * SEC);
+    T_ASSERT(h.v->ntick - n >= 298);
+    h_free(&h);
+}
+
+/* Demo aircraft: how far each one has flown (its angle), and that nobody sees
+ * a jump. */
+static double demo_flown(const v2srv *v, const double *from)
+{
+    double most = 0.0;
+    unsigned i;
+    for (i = 0; i < v->cfg.demo_pilots; i++) {
+        double d = fabs(v2s_demo_angle(v, i) - from[i]);
+        if (d > 180.0)
+            d = 360.0 - d;
+        if (d > most)
+            most = d;
+    }
+    return most;
+}
+
+static void demo_angles(const v2srv *v, double *out)
+{
+    unsigned i;
+    for (i = 0; i < v->cfg.demo_pilots; i++)
+        out[i] = v2s_demo_angle(v, i);
+}
+
+static void test_rest_demo(void)
+{
+    static h2 h;
+    demo_seen a, b;
+    double at[6];
+    tcl *p;
+    int i, k, round, stood;
+    uint64_t n;
+    T_CASE("v2srv rest: demo traffic stands still while nobody could see it");
+    rest_server(&h, 85, 6);
+    run_for(&h, 10 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+    demo_angles(h.v, at);
+    n = h.v->ntick;
+    run_for(&h, 600 * SEC);
+    T_EQ_INT(h.v->ntick, n);
+    run_for(&h, 60 * 24 * HOUR); /* and also over the wakeups in it */
+    T_ASSERT(demo_flown(h.v, at) == 0.0);
+    T_EQ_INT((int)h.v->ndemo_up, 6);
+    for (i = 0, stood = 0; i < (int)world_cap(h.v->wd); i++) {
+        const v2_motion *m = world_get(h.v->wd, (uint32_t)i) ? world_latest(h.v->wd, (uint32_t)i) : NULL;
+        if (m != NULL) {
+            T_EQ_INT(m->kind, V2_MODEL_STATIC);
+            T_ASSERT(v2_time_diff(h.v->now_ms, m->t0) >= 0 && v2_time_diff(h.v->now_ms, m->t0) < 3700000);
+            stood++;
+        }
+    }
+    T_EQ_INT(stood, 6);
+
+    T_CASE("v2srv rest: somebody watches the website: they fly, and the server is awake");
+    v2srv_watchers(h.v, 1);
+    run_for(&h, 10 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 0);
+    T_ASSERT(demo_flown(h.v, at) > 1.0 && demo_flown(h.v, at) < 90.0);
+    v2srv_watchers(h.v, 0);
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(v2srv_resting(h.v), 1);
+
+    T_CASE("v2srv rest: then they go on from where they were, for whoever comes");
+    for (round = 0; round < 2; round++) {
+        demo_angles(h.v, at);
+        run_for(&h, 20 * 60 * SEC);
+        T_ASSERT(demo_flown(h.v, at) == 0.0);
+        p = h_client(&h, 1004 + round, "pw", round ? "SEES2" : "SEES1", V2_ROLE_PILOT, 1);
+        fly(p, h.cfg.demo_lat, h.cfg.demo_lon, 300.0, 0.0);
+        run_for(&h, 4 * SEC);
+        T_EQ_INT(p->online, 1);
+        /* 4 s of flight, not 20 minutes: 260 kt on a radius of 1.5 nm is 2.8 degrees in a second */
+        T_ASSERT(demo_flown(h.v, at) > 0.5 && demo_flown(h.v, at) < 15.0);
+        memset(&a, 0, sizeof a);
+        a.c = p->c;
+        a.now = sim_node_now(p->n);
+        v2c_each(p->c, demo_each, &a);
+        T_EQ_INT(a.demo, 6);
+        T_EQ_INT(a.with_state, 6);
+        for (k = 0; k < 40; k++) { /* what the pilot is shown: no jump */
+            run_for(&h, SEC / 4);
+            memset(&b, 0, sizeof b);
+            b.c = p->c;
+            b.now = sim_node_now(p->n);
+            v2c_each(p->c, demo_each, &b);
+            T_EQ_INT(b.demo, 6);
+            for (i = 0; i < 6; i++) {
+                /* 330 kt for a quarter of a second are 42 m; one of these is 0.93 cm */
+                double d = fabs((double)b.lat[i] - (double)a.lat[i]) * 360.0 / 4294967296.0 * 60.0 * 1852.0;
+                T_ASSERT(b.session[i] == a.session[i] && d < 60.0);
+            }
+            a = b;
+        }
+        v2c_stop(p->c, sim_node_now(p->n));
+        run_for(&h, 10 * SEC);
+        gone(p);
+        T_EQ_INT(v2srv_resting(h.v), 1);
+    }
+    h_free(&h);
+}
+
+/* On real sockets: a plaintext client keeps it awake, the loop sleeps for as
+ * long as the server says, and a v2 client wakes it. */
+static void test_rest_real(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient fsd1;
+    noise_keypair key;
+    fsd_online o;
+    uint8_t priv[32];
+    uint64_t n, skipped;
+    long long until, t0;
+    v2srv_stats st;
+    int t;
+    T_CASE("v2srv rest: a plaintext client is somebody, too");
+    memset(&f, 0, sizeof f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 6, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    vc.rest = 1;
+    vc.demo_pilots = 3;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        return;
+    }
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 100);
+    until = loop_now_ms() + 3000;
+    while (loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_INT(v2srv_resting(f.v), 0);
+    T_ASSERT(f.v->ntick > 60);
+    tc_close(&fsd1);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (!v2srv_resting(f.v) && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_INT(v2srv_resting(f.v), 1);
+    v2srv_get_stats(f.v, &st);
+    skipped = st.ticks_skipped; /* a slow machine left some out before */
+    T_EQ_INT((int)fsd_connections(f.e.srv), 0);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("EIN100"), &o), 0); /* the demo traffic is still listed */
+
+    T_CASE("v2srv rest: the loop may sleep until the next purge, and does");
+    t = v2srv_timeout_ms(f.v, 100000000);
+    T_ASSERT(t > 3500000 && t <= 3600000);
+    T_EQ_INT(v2srv_timeout_ms(f.v, 1000), 1000);
+    n = f.v->ntick;
+    t0 = loop_now_ms();
+    while (loop_run_once(f.e.l, 300) > 0) /* what the end of the plaintext client still brings */
+        v2srv_service(f.v);
+    T_ASSERT(loop_now_ms() - t0 >= 290);
+    v2srv_service(f.v);
+    T_EQ_INT(f.v->ntick, n);
+
+    T_CASE("v2srv rest: a packet ends it, and what it brings about has the time of now");
+    v2srv_get_stats(f.v, &st);
+    T_ASSERT(st.ticks_skipped == skipped);
+    {
+        uint64_t old = f.v->now_us;
+        v2srv_woke(f.v, loop_now_us());
+        T_ASSERT(f.v->now_us > old);
+        old = f.v->now_us;
+        v2srv_woke(f.v, (long long)old - 5);
+        T_ASSERT(f.v->now_us == old);
+        v2srv_woke(NULL, 0);
+    }
+    (void)fx_client(&f, "WAKES", 1001);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (!f.t[0].online && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_INT(f.t[0].online, 1);
+    T_EQ_INT(v2srv_resting(f.v), 0);
+    T_ASSERT(f.v->ntick > n);
+    {
+        const v2srv_tick *k = v2srv_tick_get(f.v, n + 1);
+        T_ASSERT(k == NULL || k->late_us == 0);
+    }
+    v2c_free(f.c[0]);
+    f.nc = 0;
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+}
+
 void suite_v2srv(void)
 {
     log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
@@ -4132,6 +4879,7 @@ void suite_v2srv(void)
     run_case("relink", test_plan_relink);
     run_case("devkeys", test_devkeys_per_account);
     run_case("busy", test_busy);
+    run_case("checks", test_checks);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);
     run_case("net_epoch", test_net_epoch);
@@ -4148,6 +4896,11 @@ void suite_v2srv(void)
     run_case("split_listen", test_split_listen);
     run_case("name_moves", test_name_moves);
     run_case("name_of_many", test_name_of_many);
+    run_case("rest", test_rest);
+    run_case("rest due", test_rest_due);
+    run_case("rest left", test_rest_left);
+    run_case("rest demo", test_rest_demo);
+    run_case("threads", test_own_threads);
     log_set_level(LOG_INFO);
 }
 
@@ -4169,5 +4922,6 @@ void suite_v2srv_fsd(void)
     run_case("ticks", test_ticks);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);
+    run_case("rest_real", test_rest_real);
     log_set_level(LOG_INFO);
 }

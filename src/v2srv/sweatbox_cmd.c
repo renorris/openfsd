@@ -2375,10 +2375,13 @@ static void one(sbox *b, sb_client *c)
 
 void sb_commands(sbox *b)
 {
-    long long t0 = loop_now_us(), t1;
+    long long t0, t1;
     size_t i;
     int again = 1;
     sb_accounts_refill(b);
+    if (b->ncl == 0)
+        return;
+    t0 = loop_now_us();
     while (again) {
         again = 0;
         for (i = 0; i < b->ncl; i++) {

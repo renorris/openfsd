@@ -3,6 +3,7 @@
 
 /* Connection lifecycle: accept, framing, login, auth handoff, output queues,
  * deferred close and timeouts. All on the loop thread. */
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +44,7 @@ void fsd_config_defaults(fsd_config *c)
     c->max_vis_range_nm = 1500.0;
     c->edge_id = 1;
     c->max_clients = 1024;
-    c->max_clients_per_ip = 16;
+    c->max_clients_per_ip = 512; /* 300 people behind one address, some of them twice */
     c->login_burst = 10;
     c->login_per_minute = 10;
     c->auth_concurrency = 8;
@@ -102,7 +103,8 @@ void sess_send_buf(session *s, const buf *b)
     if (b->err) {
         /* A server-built packet that did not fit: sending the truncated
          * prefix would glue the next packet onto it. */
-        log_warn(TE(server_fsd_log_packet_dropped), s->callsign_len ? s->callsign : s->ip);
+        log_limited(&s->srv->flood_log, LOG_WARN, loop_now_ms(), TE(server_fsd_log_packet_dropped),
+                    s->callsign_len ? s->callsign : s->ip);
         return;
     }
     sess_send(s, b->p, b->len);
@@ -179,8 +181,23 @@ static void unregister(session *s)
     route_all(srv, s, TO_ALL, srv->scratch.p, srv->scratch.len);
 }
 
+static void wait_unlink(session *s)
+{
+    if (!s->in_waiting)
+        return;
+    if (s->wait_prev)
+        s->wait_prev->wait_next = s->wait_next;
+    else
+        s->srv->waiting = s->wait_next;
+    if (s->wait_next)
+        s->wait_next->wait_prev = s->wait_prev;
+    s->wait_prev = s->wait_next = NULL;
+    s->in_waiting = 0;
+}
+
 static void unlink_all(session *s)
 {
+    wait_unlink(s);
     if (s->all_prev)
         s->all_prev->all_next = s->all_next;
     else
@@ -195,6 +212,10 @@ static void unlink_all(session *s)
     if (s->addr) {
         s->addr->conns--;
         s->addr = NULL;
+    }
+    if (s->site) {
+        s->site->conns--;
+        s->site = NULL;
     }
 }
 
@@ -395,7 +416,8 @@ static void batch_apply(fsd_server *srv, size_t n)
             continue;
         if (s->overflow) {
             srv->st.overflows++;
-            log_warn(TE(server_fsd_log_queue_full), s->callsign_len ? s->callsign : s->ip);
+            log_limited(&srv->flood_log, LOG_WARN, loop_now_ms(), TE(server_fsd_log_queue_full),
+                        s->callsign_len ? s->callsign : s->ip);
             sess_close(s, TE(server_fsd_log_closed_output_overflow));
         } else if (it->status == SEND_ERROR) {
             sess_close(s, TE(server_fsd_log_closed_write_error));
@@ -425,9 +447,12 @@ void fsd_server_flush(fsd_server *srv)
     session *s, *next, **pp;
     int rounds, lazy_due = 0, wrote = 0;
     long long t0 = 0;
-    long long now = loop_now_ms();
-    unsigned was = loop_part(srv->l, LOOP_T_FSD);
+    long long now = loop_time_ms(srv->l);
+    unsigned was;
     srv->now_ms = now;
+    if (srv->lazy == NULL && srv->dirty == NULL && srv->lead == NULL && srv->graveyard == NULL)
+        return;
+    was = loop_part(srv->l, LOOP_T_FSD);
     /* Broadcasts wait for the coalesced flush: the first one queued after a
      * flush starts the clock, and everything queued until it runs out goes
      * in the same write. (A leading broadcast, sess_queue, is in srv->lead
@@ -531,6 +556,72 @@ static void refuse(sock_t c, text_ref why)
     sock_close(c);
 }
 
+/* Everybody who logs in does so within a second. An address at its bound gives
+ * up a connection of its own that has not after so long. */
+#define STUCK_MS 2000
+
+/* An IPv6 /48, or the address itself for IPv4. */
+static addr_ent *site_of(const session *s) { return s->site != NULL ? s->site : s->addr; }
+
+static int said_nothing(const session *s) { return s->state == SESS_IDENT && !s->got_ident && s->in.len == 0; }
+
+/* One that has not logged in, or is about to be closed, makes room for a new
+ * one. from NULL: of the /48 that has the most of them, in it of the address
+ * that has the most, the one that has waited for longest. Otherwise one of
+ * from's (an address or a /48): the oldest that is stuck, or if none is, the
+ * oldest that has sent nothing. Never somebody whose password is being checked.
+ * Costs as much as there are such connections. 1 if one was closed. */
+static int make_room(fsd_server *srv, const addr_ent *from, long long now)
+{
+    session *s, *next, *out = NULL;
+    const addr_ent *most = NULL;
+    for (s = srv->waiting; s; s = next) {
+        next = s->wait_next;
+        if (s->state == SESS_ONLINE)
+            wait_unlink(s);
+        else
+            s->addr->waiting = site_of(s)->waiting = 0;
+    }
+    for (s = srv->waiting; s; s = s->wait_next) {
+        if (s->state == SESS_AUTH)
+            continue;
+        s->addr->waiting++;
+        if (s->site != NULL)
+            s->site->waiting++;
+    }
+    /* Newest first: so the last of equals has waited for longest, and those who
+     * are stuck come after those who are not. */
+    for (s = srv->waiting; s; s = s->wait_next)
+        if (from == NULL && s->state != SESS_AUTH && (most == NULL || site_of(s)->waiting >= most->waiting))
+            most = site_of(s);
+    for (s = srv->waiting; s; s = s->wait_next) {
+        if (s->state == SESS_AUTH)
+            continue;
+        if (from == NULL) {
+            if (site_of(s) == most && (out == NULL || s->addr->waiting >= out->addr->waiting))
+                out = s;
+        } else if ((s->addr == from || s->site == from) &&
+                   (now - s->login_at_ms >= STUCK_MS || said_nothing(s))) {
+            out = s;
+        }
+    }
+    if (out == NULL)
+        return 0;
+    srv->st.made_room++;
+    sess_close(out, TE(server_fsd_log_closed_for_room));
+    return 1;
+}
+
+/* How many connections an IPv6 /48 may have: as many as four addresses, but no
+ * more than half of all, unless one address may have more than that. */
+static size_t site_cap(const fsd_config *c)
+{
+    size_t n = FSD_PER_48 * c->max_clients_per_ip;
+    if (c->max_clients != 0 && n > c->max_clients / 2u)
+        n = c->max_clients / 2u;
+    return n > c->max_clients_per_ip ? n : c->max_clients_per_ip;
+}
+
 static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
 {
     fsd_server *srv = ud;
@@ -543,19 +634,43 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         unsigned char rnd[8];
         char chal[16];
         session *s;
-        addr_ent *a;
+        addr_ent *a, *site = NULL;
+        char key[ADDR_KEY_MAX];
+        size_t cap = srv->cfg.max_clients_per_ip;
+        const addr_ent *over;
+        long long now;
+        int full;
         sock_t c = sock_accept(ls, ip, sizeof ip);
         if (c == SOCK_INVALID)
             return;
+        now = loop_now_ms();
         srv->st.accepts++;
-        a = addr_lookup(srv->addrs, ip, (double)srv->cfg.login_burst);
-        if (a == NULL || (srv->cfg.max_clients && srv->n_clients >= srv->cfg.max_clients)) {
+        a = addr_lookup(srv->addrs, ip);
+        if (a != NULL)
+            a->conns++; /* not idle: the next lookup leaves it alone */
+        if (a != NULL && addr_site(ip, key) == 0)
+            site = addr_lookup(srv->addrs, key);
+        if (a != NULL)
+            a->conns--;
+        over = NULL;
+        if (cap && a != NULL && a->conns >= cap)
+            over = a;
+        else if (cap && site != NULL && site->conns >= site_cap(&srv->cfg))
+            over = site;
+        full = srv->cfg.max_clients && srv->n_clients >= srv->cfg.max_clients;
+        if (over != NULL || full)
+            batch += 7; /* looking for somebody who gives way costs more */
+        if (over != NULL && make_room(srv, over, now)) {
+            over = NULL;
+            full = 0;
+        }
+        if (a == NULL || (over == NULL && full && !make_room(srv, NULL, now))) {
             srv->st.refused_full++;
             log_limited_info(&srv->addr_log, loop_now_ms(), TE(server_fsd_log_refused_full), ip);
             refuse(c, TR(server_fsd_login_full));
             continue;
         }
-        if (srv->cfg.max_clients_per_ip && a->conns >= srv->cfg.max_clients_per_ip) {
+        if (over != NULL) {
             srv->st.refused_per_ip++;
             log_limited_info(&srv->addr_log, loop_now_ms(), TE(server_fsd_log_refused_per_address), ip);
             refuse(c, TR(server_fsd_login_too_many_from_address));
@@ -581,6 +696,15 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         srv->n_clients++;
         s->addr = a;
         a->conns++;
+        s->site = site;
+        if (site != NULL)
+            site->conns++;
+        s->in_waiting = 1;
+        s->wait_next = srv->waiting;
+        if (srv->waiting)
+            srv->waiting->wait_prev = s;
+        srv->waiting = s;
+        fan_init(s->fan, now);
         if (loop_add(l, c, LOOP_READ, on_readable, s) != 0) {
             sess_close(s, TE(server_fsd_log_closed_loop_full));
             continue;
@@ -603,6 +727,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
 typedef struct auth_job auth_job;
 struct auth_job {
     gate_job g; /* the first member: the gate's job, whose first is the workers' */
+    pwg_try guard;
     session *s;
     int cid;
     char secret[512];
@@ -614,10 +739,9 @@ static void auth_run(job *j)
 {
     auth_job *a = (auth_job *)j; /* the gate job's first member */
     fsd_server *srv = a->s->srv; /* cfg is immutable after start */
-    memset(&a->res, 0, sizeof a->res);
     if (srv->cfg.auth)
         srv->cfg.auth(srv->cfg.auth_ctx, a->cid, a->secret, a->secret_len, &a->res);
-    memset(a->secret, 0, sizeof a->secret);
+    a->g.then = a->res.then;
 }
 
 static void send_server_line(session *s, slice line)
@@ -654,17 +778,43 @@ static int auth_stale(gate_job *g)
     return s->dead || s->state != SESS_AUTH;
 }
 
+/* What came of the check, for the limits on attempts. */
+static void auth_settle(auth_job *a)
+{
+    int known = a->g.ran && (a->res.ok || !a->res.unavailable);
+    pwg_done(a->s->srv->guard, &a->guard, !known ? PWG_UNCHECKED : a->res.ok ? PWG_RIGHT : PWG_WRONG, loop_now_ms());
+}
+
+/* Refused unchecked, which is not this client's fault. */
+static void login_busy(session *s)
+{
+    fsd_server *srv = s->srv;
+    srv->st.login_shed++;
+    log_limited_info(&srv->busy_log, loop_now_ms(), TE(server_fsd_log_login_refused_busy), s->ip, s->callsign);
+    sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_busy));
+}
+
+/* An account that logged in more often than log_each allows. */
+static void say_logins(int cid, unsigned long long more) { log_info(TE(server_fsd_log_logged_in_more), cid, more); }
+
 static void auth_done(job *j)
 {
     auth_job *a = (auth_job *)j;
     session *s = a->s;
     fsd_server *srv = s->srv;
     fsd_auth_result res = a->res;
-    int ran = a->g.ran;
+    int ran = a->g.ran, busy = a->g.busy;
     memset(a->secret, 0, sizeof a->secret); /* a check that never ran still holds it */
+    auth_settle(a);
     free(a);
     s->pending_jobs--;
-    if (!ran || s->dead || s->state != SESS_AUTH)
+    if (s->dead || s->state != SESS_AUTH)
+        return;
+    if (busy) {
+        login_busy(s);
+        return;
+    }
+    if (!ran)
         return;
 
     if (!res.ok && res.unavailable) {
@@ -689,8 +839,6 @@ static void auth_done(job *j)
     }
     s->max_rating = res.max_rating;
     s->id = peer_new_id(srv);
-    if (s->addr) /* only failed attempts count against the address */
-        addr_login_refund(s->addr, (double)srv->cfg.login_burst);
     if (!s->is_atc)
         s->range_m = srv->cfg.pilot_range_nm * METERS_PER_NM;
     switch (registry_add(srv->reg, s)) {
@@ -712,8 +860,9 @@ static void auth_done(job *j)
     srv->n_real_online++;
     srv->st.logins++;
     s->logon_unix = s->last_update_unix = unix_now();
-    log_info(TE(server_fsd_log_logged_in), s->callsign, s->cid, s->is_atc ? "atc" : "pilot",
-             s->client_name[0] ? s->client_name : "?", s->proto_rev, s->ip);
+    if (log_each_ok(&srv->login_log, s->cid, loop_now_ms(), say_logins))
+        log_info(TE(server_fsd_log_logged_in), s->callsign, s->cid, s->is_atc ? "atc" : "pilot",
+                 s->client_name[0] ? s->client_name : "?", s->proto_rev, s->ip);
 
     fsd_emit(srv, FSD_EVENT_LOGIN, s);
     if (srv->hooks.client_login) {
@@ -775,6 +924,42 @@ static void handle_ident(session *s, const fsd_packet *p)
     }
 }
 
+/* The limits on attempts have decided (net/pwguard.h): check the password, or
+ * refuse the login. At once from handle_add, or when others from the same
+ * address are done. Takes a. */
+static void auth_go(pwg_try *t, int verdict)
+{
+    auth_job *a = (auth_job *)(void *)((char *)t - offsetof(auth_job, guard));
+    session *s = a->s;
+    fsd_server *srv = s->srv;
+    long long now = loop_now_ms();
+    if (verdict == PWG_CHECK) {
+        a->g.first = t->known;
+        if (!auth_stale(&a->g) && jobgate_submit(srv->gate, &a->g) == JOBGATE_OK)
+            return;
+        pwg_done(srv->guard, t, PWG_UNCHECKED, now);
+    }
+    memset(a->secret, 0, sizeof a->secret);
+    free(a);
+    s->pending_jobs--;
+    if (verdict == PWG_GONE || s->dead || s->state != SESS_AUTH)
+        return;
+    if (verdict == PWG_CHECK) {
+        login_busy(s);
+        return;
+    }
+    srv->st.login_rate_limited++;
+    log_limited_info(&srv->addr_log, now,
+                     verdict == PWG_ACCOUNT     ? TE(server_fsd_log_login_refused_guessed)
+                     : verdict == PWG_TOO_OFTEN ? TE(server_fsd_log_login_refused_too_often)
+                                                : TE(server_fsd_log_login_refused_attempts),
+                     s->ip, s->callsign);
+    sess_fail(s, FSD_ERR_SERVER_FULL,
+              verdict == PWG_ACCOUNT     ? TR(server_fsd_login_guessed)
+              : verdict == PWG_TOO_OFTEN ? TR(server_fsd_login_too_often)
+                                         : TR(server_fsd_login_too_many_attempts));
+}
+
 static void handle_add(session *s, const fsd_packet *p)
 {
     fsd_server *srv = s->srv;
@@ -827,7 +1012,8 @@ static void handle_add(session *s, const fsd_packet *p)
         if (vatsim_auth_init(&s->client_auth, s->client_id, slice_cstr(s->client_challenge)) == 0)
             s->has_client_auth = 1;
         else
-            log_warn(TE(server_fsd_log_unknown_client), (int)cs.n, cs.p, (unsigned)s->client_id);
+            log_limited(&srv->ident_log, LOG_WARN, loop_now_ms(), TE(server_fsd_log_unknown_client), (int)cs.n, cs.p,
+                        (unsigned)s->client_id);
     }
     if (token.n == 0 || token.n >= sizeof a->secret) {
         srv->st.login_fail_credentials++;
@@ -837,22 +1023,10 @@ static void handle_add(session *s, const fsd_packet *p)
     if (srv->shed || jobgate_check(srv->gate) != JOBGATE_OK) {
         /* Overloaded, or as many password checks waiting as the workers
          * finish in a few seconds (FSD and v2 share them): refuse before
-         * spending one (and before the address's login budget, which is
-         * not this client's fault). */
-        srv->st.login_shed++;
-        log_limited_info(&srv->busy_log, loop_now_ms(), TE(server_fsd_log_login_refused_busy), s->ip, s->callsign);
-        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_busy));
+         * spending one. */
+        login_busy(s);
         return;
     }
-    if (srv->cfg.login_burst && s->addr &&
-        !addr_login_take(s->addr, loop_now_ms(), (double)srv->cfg.login_burst, (double)srv->cfg.login_per_minute)) {
-        srv->st.login_rate_limited++;
-        log_limited_info(&srv->addr_log, loop_now_ms(), TE(server_fsd_log_login_refused_attempts), s->ip,
-                         s->callsign);
-        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_too_many_attempts));
-        return;
-    }
-
     a = calloc(1, sizeof *a);
     if (a == NULL) {
         sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_no_room));
@@ -862,23 +1036,26 @@ static void handle_add(session *s, const fsd_packet *p)
     a->g.base.done = auth_done;
     a->g.owner = srv;
     a->g.stale = auth_stale;
+    a->g.then = JOBGATE_PLAIN;
     a->s = s;
     a->cid = s->cid;
     memcpy(a->secret, token.p, token.n);
     a->secret_len = token.n;
     s->state = SESS_AUTH;
     s->pending_jobs++;
-    if (jobgate_submit(srv->gate, &a->g) != JOBGATE_OK) {
-        /* Checked above; only a shed switched on by someone else in between. */
-        s->pending_jobs--;
-        memset(a->secret, 0, sizeof a->secret);
-        free(a);
-        srv->st.login_shed++;
-        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_busy));
-    }
+    a->guard.cid = s->cid;
+    a->guard.lane = PWG_LANE_FSD;
+    a->guard.password = !pwg_is_token(srv->guard, a->secret, a->secret_len);
+    a->guard.owner = srv;
+    a->guard.go = auth_go;
+    ok = pwg_ask(srv->guard, &a->guard, s->ip, loop_now_ms());
+    if (ok != PWG_WAIT)
+        auth_go(&a->guard, ok);
 }
 
 /* ---- online packets -------------------------------------------------------- */
+
+#define FAN_TELL_MS 10000
 
 static size_t min_fields(fsd_type t)
 {
@@ -898,6 +1075,31 @@ static size_t min_fields(fsd_type t)
     }
 }
 
+/* May this line go to the people it is for? The sender of a text hears that it
+ * did not, once in a while. */
+static int fan_ok(session *s, const fsd_packet *p)
+{
+    fsd_server *srv = s->srv;
+    long long now = loop_now_ms();
+    int kind;
+    fan_verdict v = srv->cfg.in_rate ? fan_take(s->fan, p, now, &kind) : FAN_OK;
+    if (v == FAN_OK)
+        return 1;
+    if (kind == FAN_TEXT)
+        srv->st.dropped_text++;
+    else
+        srv->st.dropped_other++;
+    if (v == FAN_CUT) {
+        srv->st.floods++;
+        log_limited(&srv->flood_log, LOG_WARN, now, TE(server_fsd_log_flood), s->callsign, s->cid, s->ip);
+        sess_fail(s, FSD_ERR_INVALID_CONTROL, TR(server_fsd_closed_flood));
+    } else if (kind == FAN_TEXT && (s->fan_told_ms == 0 || now - s->fan_told_ms >= FAN_TELL_MS)) {
+        s->fan_told_ms = now;
+        send_server_line(s, slice_cstr(TL(s->lang, server_fsd_too_many_lines)));
+    }
+    return 0;
+}
+
 static void handle_online(session *s, const fsd_packet *p)
 {
     slice src;
@@ -914,6 +1116,8 @@ static void handle_online(session *s, const fsd_packet *p)
         sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_too_few_fields));
         return;
     }
+    if (!fan_ok(s, p))
+        return;
     handle_packet(s->srv, s, p);
 }
 
@@ -1039,6 +1243,7 @@ static void handle_ready(session *s, unsigned ev)
             in_refill(s, now);
             if (s->in_tokens < 1.0) {
                 s->read_paused = 1; /* resumed by fsd_server_tick */
+                srv->st.in_pauses++;
                 update_events(s);
                 return;
             }
@@ -1108,13 +1313,18 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
     srv->gate = cfg->auth_gate;
     if (srv->gate == NULL)
         srv->gate = srv->own_gate = jobgate_new(w, cfg->auth_concurrency, cfg->auth_queue);
-    /* Room for every connection plus as many idle, rate-limited addresses. */
+    srv->guard = cfg->guard;
+    if (srv->guard == NULL)
+        srv->guard = srv->own_guard = pwg_new_random();
+    pwg_set_lane(srv->guard, PWG_LANE_FSD, cfg->login_burst, (double)cfg->login_per_minute);
+    /* Room for every connection plus as many idle addresses. */
     srv->addrs = addr_table_new(cfg->max_clients ? cfg->max_clients * 2u + 1024u : 65536u);
     buf_init(&srv->scratch, FSD_MAX_LINE * 2u);
     metric_hist_init(&srv->st.flush_lag, METRIC_BUCKETS_LAG, METRIC_BUCKETS_LAG_N);
     metric_hist_init(&srv->st.flush_time, METRIC_BUCKETS_FAST, METRIC_BUCKETS_FAST_N);
-    if (srv->reg == NULL || srv->addrs == NULL || srv->rbuf == NULL || srv->gate == NULL) {
+    if (srv->reg == NULL || srv->addrs == NULL || srv->rbuf == NULL || srv->gate == NULL || srv->guard == NULL) {
         jobgate_free(srv->own_gate);
+        pwg_free(srv->own_guard);
         registry_free(srv->reg);
         addr_table_free(srv->addrs);
         free(srv->rbuf);
@@ -1152,7 +1362,7 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
             return NULL;
         }
         sendpool_set_min_batch(srv->sp, cfg->write_batch_min);
-        log_info(TE(server_fsd_log_write_threads), sendpool_helpers(srv->sp));
+        log_info(TE(server_fsd_log_write_threads), sendpool_max(srv->sp));
     }
     for (i = 0; i < cfg->n_listen && i < 8; i++) {
         int port = 0;
@@ -1171,11 +1381,19 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
     return srv;
 }
 
+void fsd_server_threads_tick(fsd_server *srv, long long now_ms, unsigned busy_pct)
+{
+    sendpool_tick(srv->sp, now_ms, busy_pct);
+}
+
+void fsd_server_threads_rest(fsd_server *srv) { sendpool_rest(srv->sp); }
+
 void fsd_server_tick(fsd_server *srv)
 {
     long long now = loop_now_ms();
     session *s, *next;
     size_t backlog = 0, backlog_max = 0;
+    log_each_end(&srv->login_log, now, 0, say_logins);
     for (s = srv->all; s; s = next) {
         next = s->all_next;
         if (!s->dead) {
@@ -1216,7 +1434,7 @@ void fsd_server_tick(fsd_server *srv)
     srv->st.backlog_bytes = backlog;
     srv->st.backlog_max_bytes = backlog_max;
     jobgate_cancel(srv->gate, srv, 0); /* checks for sessions that left meanwhile */
-    addr_sweep(srv->addrs, now, (double)srv->cfg.login_burst, (double)srv->cfg.login_per_minute);
+    addr_sweep(srv->addrs);
     fsd_server_flush(srv);
 }
 
@@ -1233,9 +1451,14 @@ void fsd_server_stop(fsd_server *srv)
         loop_remove(srv->l, srv->listeners[i]);
         sock_close(srv->listeners[i]);
     }
+    log_each_end(&srv->login_log, 0, 1, say_logins);
     /* Checks that never reached a worker hold a reference to their session. */
+    pwg_cancel(srv->guard, srv);
     jobgate_cancel(srv->gate, srv, 1);
     jobgate_free(srv->own_gate);
+    srv->own_gate = NULL;
+    pwg_free(srv->own_guard);
+    srv->guard = srv->own_guard = NULL;
     for (s = srv->dirty; s; s = s->urgent_next)
         s->dirty &= (unsigned char)~SESS_URGENT;
     for (s = srv->lazy; s; s = s->flush_next)

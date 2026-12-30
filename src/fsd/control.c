@@ -185,6 +185,17 @@ int fsd_subscribe(fsd_server *srv, fsd_event_fn fn, void *ctx)
     return 0;
 }
 
+void fsd_unsubscribe(fsd_server *srv, fsd_event_fn fn, void *ctx)
+{
+    size_t i;
+    for (i = 0; i < srv->n_subs; i++) {
+        if (srv->subs[i].fn == fn && srv->subs[i].ctx == ctx) {
+            srv->subs[i] = srv->subs[--srv->n_subs];
+            return;
+        }
+    }
+}
+
 void fsd_get_stats(fsd_server *srv, fsd_stats *out)
 {
     session *s;
@@ -201,6 +212,7 @@ void fsd_get_stats(fsd_server *srv, fsd_stats *out)
             out->pilots++;
     }
     out->write_threads = sendpool_helpers(srv->sp);
+    out->write_threads_max = sendpool_max(srv->sp);
     sendpool_stats(srv->sp, &out->write_shared_batches, &out->write_helper_items);
     out->shedding = srv->shed;
     out->draining = srv->draining;

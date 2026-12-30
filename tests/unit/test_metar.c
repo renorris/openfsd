@@ -370,6 +370,17 @@ static void test_answers(void)
     T_EQ_STR(ask(l, m, "KJFK"), "KJFK 231230Z 00000KT");
     no_children();
     metar_free(m);
+
+    T_CASE("metar: if the system gives no thread, there is no weather, and the loop does not wait for the source");
+    m = start(l, 10);
+    thread_start_allow(0);
+    T_EQ_STR(ask(l, m, "EIDW"), "");
+    T_EQ_INT(started(m), 0);
+    thread_start_allow(-1);
+    T_EQ_STR(ask(l, m, "EIDW"), EIDW_REPORT); /* and there is the next time */
+    T_EQ_INT(started(m), 1);
+    no_children();
+    metar_free(m);
     loop_free(l);
 }
 
@@ -530,6 +541,19 @@ static void test_failing(void)
     loop_free(l);
 }
 
+/* What it says of its threads. */
+static int threads_say(metar *m, const char *want)
+{
+    buf b;
+    int yes;
+    buf_init(&b, 8192);
+    metar_metrics_cb(m, &b);
+    buf_putc(&b, '\0');
+    yes = !b.err && strstr(b.p, want) != NULL;
+    buf_free(&b);
+    return yes;
+}
+
 static void test_timeout(void)
 {
     loop *l = loop_new();
@@ -557,11 +581,24 @@ static void test_timeout(void)
         metar_lookup(m, st, on_answer, &g);
     }
     loop_run_once(l, 200);
+    /* One fetch hangs: the others get threads of their own, up to four. */
+    T_ASSERT(threads_say(m, "\nopenfsd_metar_threads 1\n"));
+    T_ASSERT(threads_say(m, "\nopenfsd_metar_threads_max 4\n"));
+    metar_threads_tick(m, 1000);
+    T_EQ_INT(metar_threads_wait_ms(m, 1000, 5000), 20);
+    for (t0 = 1020; t0 < 200000 && !threads_say(m, "\nopenfsd_metar_threads 4\n"); t0 += 20) {
+        metar_threads_tick(m, t0);
+        loop_run_once(l, 1);
+    }
+    T_ASSERT(threads_say(m, "\nopenfsd_metar_threads 4\n"));
+    T_EQ_INT(metar_threads_wait_ms(NULL, 1, 7), 7);
     t0 = loop_now_ms();
     metar_stop(m);
     T_ASSERT(loop_now_ms() - t0 < 5000);
     T_EQ_INT(g.answers, 22);
     no_children();
+    metar_threads_tick(m, 300000);
+    metar_threads_rest(m);
     metar_lookup(m, "EIDW", on_answer, &g);
     T_EQ_INT(g.answers, 23);
     T_EQ_STR(g.text, "");

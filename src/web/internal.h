@@ -9,6 +9,9 @@
 
 #include "core/buf.h"
 #include "core/text.h"
+#include "net/gate.h"
+#include "net/ipbudget.h"
+#include "net/ipcount.h"
 #include "proto/fsd.h"
 
 #define SESSION_COOKIE "ofsd_session"
@@ -20,11 +23,19 @@
 #define MAX_TOKENS_PER_USER 50
 #define WEB_PLAN_FIELDS 15       /* a flight plan's fields (plans.c) */
 #define WEB_PLANS_PER_ACCOUNT 32 /* stored plans an account may hold */
-#define RATE_SLOTS 2048
-#define RATE_BURST 10.0          /* password attempts per IP ... */
-#define RATE_PER_SEC (10.0 / 60) /* ... refilled at 10 per minute */
-#define MAX_PASSWORD_JOBS 16     /* bcrypt requests in flight from the web */
-#define LIVE_MAX_PER_IP 8
+#define PASSWORD_BURST 10        /* wrong passwords from one address ... */
+#define PASSWORD_PER_MINUTE 10   /* ... and as many more a minute (net/pwguard.h) */
+/* Password checks from the web at the workers, where they take turns with the 8
+ * of the logins, and waiting: as many as logins may, so that 300 people who sign
+ * in at once all get in. With one thread for them the last of so many waits for
+ * 13 s, or 40 s while the logins keep that thread busy too, within the 60 s that
+ * a page may take. Whoever has signed in from that address before goes first. */
+#define MAX_PASSWORD_JOBS 4
+#define MAX_PASSWORD_WAITING 256
+#define LIVE_MAX_SUBS 1024       /* one address may have them all while nobody else wants one: live_place */
+#define SESSIONS_PER_ACCOUNT 100 /* web sessions; a sign-in above it signs out the oldest */
+#define WORK_WAIT 512            /* requests that wait for a worker (limits.c), each up to 64 KiB */
+#define OPS_STATS_MS 250         /* so old may /readyz's statistics be */
 #define PURGE_EVERY_MS (3600LL * 1000) /* expired sessions (and tokens) */
 
 /* Sent with every response the web layer makes. */
@@ -38,45 +49,71 @@ typedef struct {
 
 typedef struct live_sub live_sub;
 
-/* One client key's password-attempt budget (token bucket). */
+/* The queue in front of the workers (limits.c). */
 typedef struct {
-    char ip[64];
-    double tokens;
-    long long last_ms;
-} rate_slot;
+    struct wreq *head, *tail;
+    unsigned waiting, max_waiting;
+    unsigned running, max_running;
+    unsigned long long turn; /* of the one that began last */
+} work_queue;
+
+/* What each address may ask for (limits.c): an allowance for each kind, so that
+ * who uses up one of them takes nothing else from the others at that address. */
+enum {
+    WEB_ASK_PAGE,  /* pages, and the API */
+    WEB_ASK_PART,  /* what a page loads by itself: styles, script, live stream */
+    WEB_ASK_FEED,  /* what programs ask for again and again: the feeds, who is online */
+    WEB_ASK_PROBE, /* a monitor: /healthz, /readyz */
+    WEB_ASKS
+};
+typedef struct {
+    ipbudget net, site; /* sock_ip_net; and for IPv6 the /48 */
+} web_asks;
+
+/* The overview's two tables as everybody but a supervisor sees them. */
+typedef struct {
+    buf b;
+    long long ms;
+} tables_cache;
 
 struct web {
     web_deps dep;
+    web_asks asks[WEB_ASKS];
+    work_queue work;
+    unsigned long long refused_rate, refused_busy; /* 429 for the first, 503 for a full queue */
+    tables_cache tables[TEXT_LANGS];
     /* datafeed cache */
-    buf feed;
+    http_shared *feed;
     unsigned long feed_gen;
     long long feed_ms;
-    int feed_valid;
     /* live snapshot cache: /api/v1/online and each new live subscriber */
-    buf snap;
+    http_shared *snap;
     unsigned long snap_gen;
     long long snap_ms;
-    int snap_valid;
     int snap_tracked; /* every change since the snapshot is still queued below */
     /* live stream */
     live_sub *subs;
-    size_t n_subs;
+    size_t n_subs, max_subs;
+    ipcount watching;        /* how many each address has */
     unsigned long long *dirty; /* session ids: callsigns are not unique */
     size_t n_dirty;
     live_gone *gone;
     size_t n_gone;
     int overflow;
     long long last_ping_ms;
+    long long live_ms;       /* the last live_tick */
     /* password rate limiting (loop thread) */
-    rate_slot rate[RATE_SLOTS];
-    rate_slot rate_overflow; /* shared by keys that find the table full */
-    int pw_inflight;
+    pwguard *guard;          /* who may try a password: dep.guard, or own_guard */
+    pwguard *own_guard;
+    jobgate *pw_gate;        /* password checks: MAX_PASSWORD_JOBS, MAX_PASSWORD_WAITING */
     /* periodic purge of expired rows */
     long long last_purge_ms;
     int purge_inflight;
     /* operations */
     http_server *http;
     long long started_unix;
+    buf ops_stats;           /* the part of /readyz that costs a walk over all sessions */
+    long long ops_stats_ms;
 };
 
 /* The viewer: who is making the request. */
@@ -91,9 +128,10 @@ typedef struct {
 typedef struct wreq wreq;
 typedef void (*wreq_fn)(wreq *q);
 
-/* One in-flight request that needs a worker. The job must stay first. */
+/* One in-flight request that needs a worker. The job must stay first. A
+ * request without a password has only the workers' part of it (g.base). */
 struct wreq {
-    job j;
+    gate_job g;
     web *w;
     http_req *r;
     viewer v;
@@ -104,7 +142,15 @@ struct wreq {
     char bearer[2048];         /* raw bearer token, if any */
     wreq_fn work;              /* worker: after auth resolution */
     wreq_fn finish;            /* loop: render and respond */
-    int pw_job;                /* counted in web.pw_inflight */
+    int pw_job;                /* through web.pw_gate; work asks web_password */
+    pwg_try guard;             /* with pw_job: the limits on attempts, and ... */
+    int pw_outcome;            /* ... what web_password said: PWG_RIGHT or PWG_WRONG; 0: nothing */
+    void (*too_many)(buf *b, text_lang lang, int account); /* too_many_fn */
+    struct {
+        fsd_auth_state state;
+        int rc, cid, below;
+        char text[256];
+    } pw;                      /* web_password's */
     /* scratch shared by endpoints */
     int status;
     int rc;
@@ -126,6 +172,13 @@ struct wreq {
     store_flightplan fps[WEB_PLANS_PER_ACCOUNT];
     void *extra; /* an endpoint's own malloc'd scratch, freed with the request */
     buf out;
+    /* limits.c */
+    wreq *next;
+    uint64_t net, site;      /* whose it is (sock_ip_net), and the /48 it is in */
+    int v6;
+    unsigned long long turn; /* one of its site has the next: the lowest */
+    unsigned long long net_turn; /* and among those of the site this one: the lowest */
+    int counted;             /* one of work.running */
 };
 
 /* plans.c: prefiled flight plans. The fields of a plan, in FSD order, by
@@ -142,8 +195,21 @@ int web_plan_fields(const char *callsign, const char *plan, char *text, size_t c
  * (worker). 0 or -1. */
 int web_plans_load(wreq *q);
 
+/* limits.c */
+void web_limits_init(web *w, uint64_t seed);
+void web_limits_free(web *w);
+void web_limits_tick(web *w, long long now_ms);
+/* May this client ask for this now? 0: it was answered with 429. */
+int web_admit(web *w, http_req *r);
+/* The same for so many units of one kind (limits.c says what they are). */
+int web_charge(web *w, http_req *r, int kind, unsigned cost);
+/* The worker is done with this request: the next one's turn. */
+void web_work_done(web *w, wreq *done);
+
 /* web.c */
 wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish);
+/* Runs work on a worker, then finish. Too many wait: it is answered with 503.
+ * q may be gone afterwards. */
 void wreq_submit(wreq *q);
 void wreq_free(wreq *q);
 int viewer_at_least(const viewer *v, int rating);
@@ -174,15 +240,22 @@ void ip_key(const char *ip, char out[64]);
  * settings (never the JWT secret), single-line where the value ends up in
  * FSD or servers.txt fields, and an http(s) base URL. */
 int setting_allowed(const char *key, const char *value);
-/* Password endpoints: 1 if this client may try now (consumes a token). */
-int rate_allow(web *w, const http_req *r);
-int rate_allow_key(web *w, const char *key, long long now_ms);
-/* Writes the JSON body of a 429 answer. */
-typedef void (*too_many_fn)(buf *b, text_lang lang);
-/* Start a job that verifies a password: rate limited per client IP and
- * capped in flight. When refused it responds itself (429 with too_many's
- * body, or a page if NULL; 503 when busy) and returns 0. */
-int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, too_many_fn too_many);
+/* Writes the JSON body of a 429 answer. account: too many wrong passwords for
+ * that account, not from this address. */
+typedef void (*too_many_fn)(buf *b, text_lang lang, int account);
+/* Start a job that verifies the password of cid (0: the request does not say
+ * whose, and work answers that): within the limits on attempts for each address
+ * and account (net/pwguard.h), and capped in flight. When refused it responds
+ * itself (429 with too_many's body, or a page if NULL; 503 when busy). work asks
+ * web_password, and may be called twice. */
+int start_password_job(web *w, http_req *r, int cid, wreq_fn work, wreq_fn finish, too_many_fn too_many);
+/* The same for a request that a worker has looked at already, from its finish. */
+void ask_password(wreq *q, int cid, wreq_fn work, wreq_fn finish);
+/* For work: auth_password (app/auth.h). 0 or < 0: the answer. > 0: there is none
+ * yet, so work returns, having changed nothing. It is called again after the
+ * check, and has to ask for the same account and password again. pw: at most 255
+ * bytes. */
+int web_password(wreq *q, int cid, const char *pw, int below, store_user *u);
 void respond_json(http_req *r, int status, const buf *b);
 void put_api_error(buf *b, const char *msg);
 void respond_api_error(http_req *r, int status, const char *msg);
@@ -210,14 +283,21 @@ int api_route(web *w, http_req *r);
 int data_route(web *w, http_req *r);
 void live_on_event(void *ctx, fsd_event ev, const fsd_online *o);
 void live_tick(web *w);
+int live_wait_ms(const web *w, long long now, int max_ms);
 void live_free(web *w);
+/* How large the two shared answers are now (0: not made yet). */
+size_t web_feed_bytes(const web *w);
+size_t web_snapshot_bytes(const web *w);
 void put_online_json(buf *b, const fsd_online *o, const char *server_ident);
 /* pages.c */
 int pages_route(web *w, http_req *r);
+void pages_tick(web *w, long long now_ms);
+void pages_free(web *w);
 /* Answer with a page that only says something: title (a few words), text. */
 void pages_note(web *w, http_req *r, int status, text_ref title, text_ref text);
 /* ops.c: /healthz, /readyz, /metrics */
 int ops_route(web *w, http_req *r);
+int ip_is_loopback(const char *ip);
 /* assets.c */
 int assets_route(http_req *r);
 const char *asset_url(const char *path); /* "/static/x" -> "/static/x?v=<hash>" */

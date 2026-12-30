@@ -9,6 +9,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "net/loop.h"
 #include "text/server.h"
 
 static const char JWT_HEADER[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
@@ -252,25 +253,52 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
     return 0;
 }
 
-/* A fixed bcrypt hash used to spend the same time on unknown CIDs. */
-static const char DUMMY_HASH[] = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+/* A hash that nobody's password is checked against, of the usual cost. */
+static const char NOBODY[] = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
-int auth_check_password(auth *a, int cid, slice password, store_user *u)
+enum { STEP_LOOK, STEP_CHECK, STEP_AFTER };
+
+/* 0, AUTH_WRONG (no such account) or AUTH_NO_ANSWER. */
+static int account(auth *a, int cid, store_user *u)
 {
     int rc = cid > 0 ? store_user_get(a->d, cid, u) : STORE_NOT_FOUND;
-    if (rc != 0) {
-        bcrypt_verify(password, slice_cstr(DUMMY_HASH));
-        return -1;
+    return rc == 0 ? 0 : rc == STORE_NOT_FOUND ? AUTH_WRONG : AUTH_NO_ANSWER;
+}
+
+static int too_low(const store_user *u, int below) { return below != 0 && u->network_rating < below; }
+
+int auth_password(auth *a, fsd_auth_state *t, int cid, slice password, int below, store_user *u)
+{
+    int rc, ran, right, cost;
+    long long begin;
+    if (t->step == STEP_CHECK) {
+        begin = pwpace_begin(a->pace);
+        cost = bcrypt_cost(slice_cstr(t->hash));
+        if (cost > BCRYPT_MAX_VERIFY_COST)
+            log_warn(TE(server_account_log_hash_too_costly), cid, BCRYPT_MAX_VERIFY_COST);
+        right = pwmem_verify(a->mem, cid, password, slice_cstr(t->hash), loop_now_ms(), &ran) == 1 && !t->refused;
+        if (ran && cost == AUTH_BCRYPT_COST) {
+            pwpace_took(a->pace, begin);
+        } else if (!right && pwpace_wait(a->pace, begin) != 0) {
+            (void)bcrypt_verify(password, slice_cstr(NOBODY));
+            pwpace_took(a->pace, begin);
+        }
+        t->step = STEP_AFTER;
+        return right ? AUTH_NEXT_PLAIN : AUTH_WRONG;
     }
-    if (bcrypt_cost(slice_cstr(u->password_hash)) < 0) {
-        /* No usable hash (e.g. created without a password): spend the same
-         * time as a real check so timing does not reveal such accounts. */
-        bcrypt_verify(password, slice_cstr(DUMMY_HASH));
-        return -1;
-    }
-    if (bcrypt_cost(slice_cstr(u->password_hash)) > BCRYPT_MAX_VERIFY_COST)
-        log_warn(TE(server_account_log_hash_too_costly), cid, BCRYPT_MAX_VERIFY_COST);
-    return bcrypt_verify(password, slice_cstr(u->password_hash)) == 1 ? 0 : -1;
+    rc = account(a, cid, u);
+    if (rc == AUTH_NO_ANSWER)
+        return rc;
+    if (t->step == STEP_AFTER)
+        return rc == 0 && strcmp(u->password_hash, t->hash) == 0 && !too_low(u, below) ? 0 : AUTH_WRONG;
+    if (rc == 0)
+        memcpy(t->hash, u->password_hash, sizeof t->hash);
+    t->refused = rc != 0 || too_low(u, below);
+    /* Asked for everybody: it takes a few microseconds. */
+    if (pwmem_knows(a->mem, cid, password, slice_cstr(rc == 0 ? t->hash : NOBODY), loop_now_ms()) && !t->refused)
+        return 0;
+    t->step = STEP_CHECK;
+    return AUTH_NEXT_CHECK;
 }
 
 text_ref auth_password_problem(slice password)
@@ -336,8 +364,9 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
     auth *a = ctx;
     slice cred = slice_make(secret, secret_len);
     store_user u;
+    int rc;
 
-    memset(out, 0, sizeof *out);
+    out->then = 0;
     if (auth_looks_like_jwt(cred)) {
         char key[129];
         auth_claims c;
@@ -356,8 +385,13 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
         fill_person(a->d, out, &u);
         return;
     }
-    if (auth_check_password(a, cid, cred, &u) != 0) {
-        out->unavailable = store_unavailable(a->d) != NULL;
+    rc = auth_password(a, &out->state, cid, cred, 0, &u);
+    if (rc > 0) {
+        out->then = rc;
+        return;
+    }
+    if (rc != 0) {
+        out->unavailable = rc == AUTH_NO_ANSWER || store_unavailable(a->d) != NULL;
         return;
     }
     out->ok = 1;

@@ -1657,6 +1657,56 @@ static void test_spoiled(const land *l)
     free(f);
 }
 
+/* The same junk from the start, in a file that is opened by its header alone, unread (terrain_reopen after a check long
+ * ago): the directory too can be anything that it lets pass, so tiles say of themselves what is not so. */
+static void test_unread(const land *l)
+{
+    size_t len = 0, i, tiles;
+    uint8_t *f = pack(l, &len), *own = f != NULL ? malloc(len) : NULL;
+    uint8_t id[TERRAIN_HDR];
+    unsigned pass, bad = 0, opened = 0;
+    T_CASE("the file is anything when it is opened again");
+    T_ASSERT(own != NULL && terrain_check(f, len, id, NULL, 0) == 0);
+    tiles = own != NULL ? (size_t)1 << (2u * f[10] - 17u) : 0;
+    for (pass = 0; own != NULL && pass < 24; pass++) {
+        terrain *t;
+        memcpy(own, f, len);
+        for (i = TERRAIN_HDR + 16u * tiles; i < len; i++)
+            own[i] = pass % 4u == 0 ? 0 : pass % 4u == 1 ? 0xff : (uint8_t)(rnd64() >> 56);
+        for (i = 0; i < tiles; i++) { /* heights: they may be from 0 to 32767. Only some of the passes have such */
+            uint8_t *e = own + TERRAIN_HDR + 16u * i;
+            uint32_t any = (uint32_t)(rnd64() >> 33);
+            int flat = e[0] == 0 && e[1] == 0 && e[2] == 0 && e[3] == 0;
+            if (pass < 4)
+                continue;
+            put16(e + 10, any & 0x7fffu);
+            put16(e + 12, flat ? any & 0x7fffu : any >> 15 & 0x7fffu);
+            if (flat)
+                put16(e + 8, any & 0x7fffu);
+        }
+        t = terrain_reopen(own, len, id, NULL, 0);
+        opened += t != NULL;
+        if (t != NULL)
+            bad += wild_paths(t, 3000);
+        terrain_close(t);
+        /* and any byte of the directory: refused, or no harm */
+        for (i = 0; i < 64; i++) {
+            size_t at = TERRAIN_HDR + rnd64() % (16u * tiles);
+            uint8_t was = own[at];
+            own[at] = (uint8_t)(rnd64() >> 56);
+            t = terrain_reopen(own, len, id, NULL, 0);
+            if (t != NULL)
+                bad += wild_paths(t, 50);
+            terrain_close(t);
+            own[at] = was;
+        }
+    }
+    T_EQ_INT(opened, 24);
+    T_EQ_INT(bad, 0);
+    free(own);
+    free(f);
+}
+
 /* What a careless cp does, over and over: the file is empty, then half of it
  * is there, then all, then something else. */
 typedef struct {
@@ -1851,6 +1901,7 @@ void suite_radio(void)
         test_anything(t);
         test_ocean(t);
         test_spoiled(&alps);
+        test_unread(&alps);
         test_cut_short(&alps);
     }
     terrain_close(t);

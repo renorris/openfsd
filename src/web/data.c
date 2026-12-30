@@ -12,8 +12,8 @@
 #include "web/internal.h"
 
 #define FEED_MIN_AGE_MS 5000
-#define LIVE_MAX_SUBS 256
 #define LIVE_PING_MS 15000
+#define LIVE_EVERY_MS 1000 /* changes are sent together this often (web_tick) */
 #define SNAP_MIN_AGE_MS 1000
 
 /* ---- JSON for one client ---- */
@@ -242,13 +242,17 @@ static void serve_feed(web *w, http_req *r)
     long long now = loop_now_ms();
     unsigned long gen = fsd_generation(w->dep.fsd);
     buf etag, h;
-    if (!w->feed_valid || (gen != w->feed_gen && now - w->feed_ms >= FEED_MIN_AGE_MS)) {
-        build_feed(w, &w->feed);
+    if (w->feed == NULL || (gen != w->feed_gen && now - w->feed_ms >= FEED_MIN_AGE_MS)) {
+        buf b;
+        buf_init(&b, 64u * 1024 * 1024);
+        build_feed(w, &b);
+        http_shared_free(w->feed);
+        w->feed = http_shared_new(&b);
+        buf_free(&b);
         w->feed_gen = gen;
         w->feed_ms = now;
-        w->feed_valid = !w->feed.err;
     }
-    if (!w->feed_valid) {
+    if (w->feed == NULL) {
         respond_text(r, 500, NOSNIFF, TL(request_lang(r, NULL), web_plain_no_datafeed));
         return;
     }
@@ -264,10 +268,13 @@ static void serve_feed(web *w, http_req *r)
     if (slice_eq(http_header(r, "If-None-Match"), buf_slice(&etag)))
         http_respond(r, 304, NULL, h.p, NULL, 0);
     else
-        http_respond_buf(r, 200, "application/json", h.p, &w->feed);
+        http_respond_shared(r, 200, "application/json", h.p, "", w->feed, "");
     buf_free(&etag);
     buf_free(&h);
 }
+
+size_t web_feed_bytes(const web *w) { return w->feed != NULL ? http_shared_body(w->feed).n : 0; }
+size_t web_snapshot_bytes(const web *w) { return w->snap != NULL ? http_shared_body(w->snap).n : 0; }
 
 /* ---- status and servers files ---- */
 
@@ -436,7 +443,7 @@ static void serve_servers_txt(web *w, http_req *r)
 struct live_sub {
     web *w;
     http_req *r;
-    char ip[64];
+    ipcount_who *who; /* whose it is */
     live_sub *next;
 };
 
@@ -447,6 +454,7 @@ static void live_unlink(web *w, live_sub *s)
         if (*pp == s) {
             *pp = s->next;
             w->n_subs--;
+            ipcount_leave(&w->watching, s->who);
             break;
         }
     }
@@ -500,55 +508,86 @@ static void build_snapshot(web *w, buf *b, int sse)
  * /api/v1/online may be up to SNAP_MIN_AGE_MS old. A new live subscriber
  * needs a snapshot that the deltas it will receive continue from: one built
  * since the last delta went out, with no change dropped since. */
-static const buf *live_snapshot(web *w, int for_stream)
+static http_shared *live_snapshot(web *w, int for_stream)
 {
     long long now = loop_now_ms();
     unsigned long gen = fsd_generation(w->dep.fsd);
-    int ok = w->snap_valid && gen == w->snap_gen;
-    if (!ok && w->snap_valid)
+    int ok = w->snap != NULL && gen == w->snap_gen;
+    if (!ok && w->snap != NULL)
         ok = for_stream ? w->snap_tracked : now - w->snap_ms < SNAP_MIN_AGE_MS;
     if (!ok) {
-        buf_reset(&w->snap);
-        build_snapshot(w, &w->snap, 0);
+        buf b;
+        buf_init(&b, 64u * 1024 * 1024);
+        build_snapshot(w, &b, 0);
+        http_shared_free(w->snap);
+        w->snap = http_shared_new(&b);
+        buf_free(&b);
         w->snap_gen = gen;
         w->snap_ms = now;
-        w->snap_valid = !w->snap.err;
         w->snap_tracked = w->n_subs > 0;
     }
-    return w->snap_valid ? &w->snap : NULL;
+    return w->snap;
+}
+
+/* Is there a place for one more of who, who is counted already? When all are
+ * taken, whoever has the most gives up their oldest: first the /48 that has the
+ * most, in it the address. Not if the newcomer would then be the one with the
+ * most: so nobody can take them all, and nobody loses one while some are left. */
+static int live_place(web *w, ipcount_who *who)
+{
+    live_sub *s, *old = NULL;
+    ipcount_who *most = who;
+    if (w->n_subs < w->max_subs)
+        return 1;
+    for (s = w->subs; s; s = s->next) {
+        int more = ipcount_cmp(s->who, most, 0);
+        if (more > 0 || (more == 0 && most != who && s->who->site == most->site)) { /* as many: the older, */
+            most = s->who;                                                         /* which is behind */
+            old = s;
+        }
+    }
+    if (old == NULL)
+        return 0;
+    live_unlink(w, old);
+    http_stream_end(old->r); /* live.js asks again in a while */
+    free(old);
+    return 1;
 }
 
 static void serve_live(web *w, http_req *r)
 {
     live_sub *s;
-    const buf *snap;
+    http_shared *snap;
     char ip[64];
-    const live_sub *o;
-    size_t same_ip = 0;
+    uint64_t net;
+    int v6;
+    ipcount_who *who;
     static const char head[] = "retry: 3000\nevent: snapshot\ndata: ";
     if (http_is_head(r)) {
         http_respond(r, 200, "text/event-stream", "Cache-Control: no-cache\r\n" NOSNIFF, NULL, 0);
         return;
     }
-    client_key(w, r, ip);
-    for (o = w->subs; o; o = o->next)
-        if (strcmp(o->ip, ip) == 0)
-            same_ip++;
-    if (w->n_subs >= LIVE_MAX_SUBS || same_ip >= LIVE_MAX_PER_IP) {
-        respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_too_many_live));
+    client_ip(w, r, ip);
+    v6 = sock_ip_net(ip, &net) == 1;
+    who = ipcount_join(&w->watching, net, v6);
+    if (who == NULL || !live_place(w, who)) {
+        ipcount_leave(&w->watching, who);
+        respond_text(r, 503, "Retry-After: 5\r\n" NOSNIFF, TL(request_lang(r, NULL), web_plain_too_many_live));
         return;
     }
     s = calloc(1, sizeof *s);
     if (s == NULL) {
+        ipcount_leave(&w->watching, who);
         respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_out_of_memory));
         return;
     }
     s->w = w;
     s->r = r;
-    memcpy(s->ip, ip, sizeof ip);
+    s->who = who;
     /* stream_begin never writes, so on_close cannot run before we link s. */
     if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n" NOSNIFF, live_on_close, s) != 0) {
         free(s); /* on_close was not installed */
+        ipcount_leave(&w->watching, who);
         respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_closed)); /* frees r */
         return;
     }
@@ -557,8 +596,8 @@ static void serve_live(web *w, http_req *r)
     w->n_subs++;
     snap = live_snapshot(w, 1);
     /* On a failed write on_close has already unlinked and freed s. */
-    if (snap && http_stream_write(r, head, sizeof head - 1) == 0 && http_stream_write(r, snap->p, snap->len) == 0)
-        http_stream_write(r, "\n\n", 2);
+    if (snap && http_stream_write(r, head, sizeof head - 1) == 0)
+        http_stream_write_shared(r, "", snap, "\n\n");
 }
 
 static int find_id(const unsigned long long *list, size_t n, unsigned long long id)
@@ -616,13 +655,15 @@ void live_on_event(void *ctx, fsd_event ev, const fsd_online *o)
     }
 }
 
-static void broadcast(web *w, const buf *b)
+static void broadcast(web *w, buf *b)
 {
     live_sub *s, *next;
-    for (s = w->subs; s; s = next) {
+    http_shared *all = http_shared_new(b); /* a few hundred KB for each reader otherwise */
+    for (s = w->subs; s && all != NULL; s = next) {
         next = s->next;
-        http_stream_write(s->r, b->p, b->len);
+        http_stream_write_shared(s->r, "", all, "");
     }
+    http_shared_free(all);
 }
 
 void live_tick(web *w)
@@ -630,6 +671,7 @@ void live_tick(web *w)
     long long now = loop_now_ms();
     buf b;
     size_t i;
+    w->live_ms = now;
     if (w->n_subs == 0) {
         w->n_dirty = w->n_gone = 0;
         w->overflow = 0;
@@ -679,12 +721,22 @@ void live_tick(web *w)
     w->overflow = 0;
 }
 
+int live_wait_ms(const web *w, long long now, int max_ms)
+{
+    long long left;
+    if (w->n_subs == 0)
+        return max_ms;
+    left = w->overflow || w->n_dirty || w->n_gone ? w->live_ms + LIVE_EVERY_MS - now : w->last_ping_ms + LIVE_PING_MS - now;
+    return left <= 0 ? 0 : left < max_ms ? (int)left : max_ms;
+}
+
 void live_free(web *w)
 {
     live_sub *s = w->subs, *next;
     for (; s; s = next) {
         next = s->next;
         s->r = NULL;
+        ipcount_leave(&w->watching, s->who);
         free(s);
     }
     w->subs = NULL;
@@ -711,9 +763,9 @@ int data_route(web *w, http_req *r)
     else if (slice_eq_cstr(p, "/api/v1/data/sweatbox-servers.json"))
         serve_servers_json(w, r, 1);
     else if (slice_eq_cstr(p, "/api/v1/online")) {
-        const buf *snap = live_snapshot(w, 0);
+        http_shared *snap = live_snapshot(w, 0);
         if (snap)
-            http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n" NOSNIFF, snap);
+            http_respond_shared(r, 200, "application/json", "Cache-Control: no-store\r\n" NOSNIFF, "", snap, "");
         else
             respond_text(r, 500, NOSNIFF, TL(request_lang(r, NULL), web_plain_no_snapshot));
     } else if (slice_eq_cstr(p, "/api/v1/live"))

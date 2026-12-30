@@ -1129,6 +1129,23 @@ static int pg_session_purge(store *s, long long now)
     OP_END
 }
 
+static int pg_session_beyond(store *s, int cid, int keep, unsigned char (*out)[32], int cap, int *n)
+{
+    PGresult *r;
+    int i;
+    OP_BEGIN(s, 0)
+    r = q(&o, "SELECT id_hash FROM web_sessions WHERE cid = $1 ORDER BY expires_at DESC, id_hash LIMIT $2 OFFSET $3",
+          "iii", cid, cap, keep);
+    if (r == NULL)
+        continue;
+    for (i = 0; i < PQntuples(r) && i < cap; i++)
+        gh32(r, i, 0, out[i]);
+    *n = i;
+    rc = 0;
+    PQclear(r);
+    OP_END
+}
+
 /* ---- API tokens ---- */
 
 #define TOKEN_COLS "id, cid, name, created_at, expires_at, last_used_at"
@@ -1863,6 +1880,7 @@ static const store_ops pg_ops = {
     .session_delete_cid = pg_session_delete_cid,
     .session_delete_cid_except = pg_session_delete_cid_except,
     .session_purge = pg_session_purge,
+    .session_beyond = pg_session_beyond,
     .token_create = pg_token_create,
     .token_find = pg_token_find,
     .token_list = pg_token_list,

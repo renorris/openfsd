@@ -6,11 +6,11 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "core/log.h"
 #include "core/text.h"
 #include "fsd/internal.h"
+#include "net/clock.h"
 #include "proto/build.h"
 #include "text/server.h"
 
@@ -146,7 +146,7 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
         s->heading = (int)(pbh.heading + 0.5) % 360;
     }
     registry_set_point(srv->reg, s, lat, lon, (double)s->altitude);
-    s->last_update_unix = (long long)time(NULL);
+    s->last_update_unix = clock_unix_s();
     fsd_emit(srv, FSD_EVENT_UPDATE, s);
 
     /* Send-fast: ask rev-101 pilots for high-rate updates while another
@@ -284,7 +284,7 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p)
         b = fwd(srv, p);
         route_ranged(srv, s, TO_ALL, b->p, b->len);
     }
-    s->last_update_unix = (long long)time(NULL);
+    s->last_update_unix = clock_unix_s();
     fsd_emit(srv, FSD_EVENT_UPDATE, s);
 }
 

@@ -748,6 +748,25 @@ static int sq_session_purge(store *s, long long now)
     return rc;
 }
 
+static int sq_session_beyond(store *s, int cid, int keep, unsigned char (*out)[32], int cap, int *n)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    *n = 0;
+    LOCK(d);
+    st = q(d, "SELECT id_hash FROM web_sessions WHERE cid = ? ORDER BY expires_at DESC, id_hash LIMIT ? OFFSET ?",
+           "iii", cid, cap, keep);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW)
+            if (*n < cap && sqlite3_column_bytes(st, 0) == 32)
+                memcpy(out[(*n)++], sqlite3_column_blob(st, 0), 32);
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
 /* ---- API tokens ---- */
 
 static int sq_token_create(store *s, int cid, const char *name, const unsigned char hash[32], long long created_at,
@@ -1477,6 +1496,7 @@ static const store_ops sqlite_ops = {
     .session_delete_cid = sq_session_delete_cid,
     .session_delete_cid_except = sq_session_delete_cid_except,
     .session_purge = sq_session_purge,
+    .session_beyond = sq_session_beyond,
     .token_create = sq_token_create,
     .token_find = sq_token_find,
     .token_list = sq_token_list,

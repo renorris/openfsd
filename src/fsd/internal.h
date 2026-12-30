@@ -17,6 +17,7 @@
 #include "fsd/control.h"
 #include "fsd/peer.h"
 #include "fsd/server.h"
+#include "net/pwguard.h"
 #include "proto/fsd.h"
 
 #define CALLSIGN_MAX 10
@@ -26,30 +27,48 @@
 
 /* ---- per-address limits (limits.c) -------------------------------------- */
 
-/* Connection count and login token bucket for one peer address. IPv6
+/* Connection count for one peer address. IPv6
  * addresses are grouped by /64, since one host usually holds a whole /64. */
 typedef struct addr_ent addr_ent;
 struct addr_ent {
     char key[ADDR_KEY_MAX];
     size_t conns;
-    double login_tokens;
-    long long login_ms;
+    size_t waiting;     /* scratch of make_room: how many of them have not logged in */
     addr_ent *next;
 };
 
 typedef struct addr_table addr_table;
 addr_table *addr_table_new(size_t max_entries);
 void addr_table_free(addr_table *t);
-/* The entry for `ip`, created with a full login bucket if new. When the
- * table is full an idle entry is recycled; NULL if none is idle. */
-addr_ent *addr_lookup(addr_table *t, const char *ip, double login_burst);
-/* Take one login token (refilling first). 1 if allowed. */
-int addr_login_take(addr_ent *e, long long now_ms, double burst, double per_minute);
-void addr_login_refund(addr_ent *e, double burst);
-/* Free entries with no connections whose login bucket has refilled. */
-void addr_sweep(addr_table *t, long long now_ms, double burst, double per_minute);
+/* The entry for `ip`, created if new. When the table is full an idle entry is
+ * recycled; NULL if none is idle. */
+addr_ent *addr_lookup(addr_table *t, const char *ip);
+/* Free entries with no connections. */
+void addr_sweep(addr_table *t);
 /* "192.0.2.1" stays as is; IPv6 becomes its /64 ("2001:db8:0:1::/64"). */
 void addr_key(const char *ip, char out[ADDR_KEY_MAX]);
+/* The /48 of an IPv6 address, as a name for addr_lookup. 0, or -1 for IPv4. */
+int addr_site(const char *ip, char out[ADDR_KEY_MAX]);
+
+/* ---- lines that go to many people (limits.c) -------------------------------
+ *
+ * What one client may send: two token buckets, refilled when they are used.
+ * FAN_TEXT is text messages, to one person too. FAN_OTHER is the lines for
+ * everybody in range, or for everybody, that clients send by themselves:
+ * positions (5 or 6 a second), questions, flight plans. */
+enum { FAN_TEXT, FAN_OTHER, FAN_KINDS };
+
+typedef struct {
+    double tokens; /* what is left */
+    double over;   /* dropped, less what the time since has forgiven */
+    long long ms;
+} fan_bucket;
+
+typedef enum { FAN_OK, FAN_DROP, FAN_CUT } fan_verdict;
+void fan_init(fan_bucket b[FAN_KINDS], long long now_ms);
+/* FAN_DROP: this line goes nowhere. FAN_CUT: nor does the client stop. *kind
+ * says which bucket it was. */
+fan_verdict fan_take(fan_bucket b[FAN_KINDS], const fsd_packet *p, long long now_ms, int *kind);
 
 /* ---- fast-position tiers (tiers.c) ----------------------------------------
  *
@@ -137,6 +156,9 @@ struct session {
     int pending_jobs;
     int metar_jobs;     /* METAR requests waiting for their answer */
     addr_ent *addr;     /* per-address counters; holds one of addr->conns */
+    addr_ent *site;     /* the same for its IPv6 /48, or NULL */
+    fan_bucket fan[FAN_KINDS];
+    long long fan_told_ms; /* when it was last told that a line was dropped */
     double in_tokens;   /* input byte budget (token bucket) */
     long long in_ms;    /* last refill */
     int read_paused;    /* out of input budget: not polled for reading */
@@ -192,6 +214,8 @@ struct session {
     long long logon_unix, last_update_unix;
 
     session *all_prev, *all_next;
+    session *wait_prev, *wait_next; /* srv->waiting */
+    int in_waiting;
     session *urgent_next;   /* link in srv->dirty */
     session *grave_next;
 };
@@ -294,14 +318,23 @@ struct fsd_server {
     struct { fsd_event_fn fn; void *ctx; } subs[8];
     size_t n_subs;
     size_t n_clients;      /* sessions in `all` */
+    /* Newest first: everybody who has not logged in (and some who have, until
+     * make_room comes across them). */
+    session *waiting;
     addr_table *addrs;
     /* Password checks: at most cfg.auth_concurrency on the workers, a
      * bounded number waiting (cfg.auth_gate, shared with v2 logins, or
      * own_gate), the rest refused. */
     jobgate *gate;
     jobgate *own_gate;
+    /* Who may try a password at all (cfg.guard, shared, or own_guard). */
+    pwguard *guard;
+    pwguard *own_guard;
     log_limit busy_log;    /* logins refused busy */
     log_limit addr_log;    /* connections refused: full, or too many from one address */
+    log_limit flood_log;   /* clients disconnected: they send too much, or do not read */
+    log_limit ident_log;   /* clients of an unknown kind */
+    log_each login_log;    /* who logged in, for each account */
     unsigned metar_inflight;
     int stopping;
     int draining;

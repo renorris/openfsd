@@ -230,6 +230,11 @@ static int r_session_purge(store *s, long long now)
     return simple(s, &op);
 }
 
+static int r_session_beyond(store *s, int cid, int keep, unsigned char (*out)[32], int cap, int *n)
+{
+    return LOPS(s)->session_beyond(LOCAL(s), cid, keep, out, cap, n);
+}
+
 /* ---- API tokens ---- */
 
 static int r_token_create(store *s, int cid, const char *name, const unsigned char hash[32], long long created_at,
@@ -656,6 +661,7 @@ static const store_ops repl_store_ops = {
     .session_delete_cid = r_session_delete_cid,
     .session_delete_cid_except = r_session_delete_cid_except,
     .session_purge = r_session_purge,
+    .session_beyond = r_session_beyond,
     .token_create = r_token_create,
     .token_find = r_token_find,
     .token_list = r_token_list,

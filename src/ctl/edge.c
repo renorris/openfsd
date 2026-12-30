@@ -120,7 +120,12 @@ static void each_local_up(void *ctx, const v2srv_session_view *s)
     v2srv_session_info si;
     uint8_t fac = 0, nf;
     uint32_t range, fq[V2_MAX_FREQS];
+    char ip[64];
     memset(&si, 0, sizeof si);
+    if (s->ip != NULL) {
+        v2srv_bare_ip(s->ip, ip);
+        si.ip = ip;
+    }
     si.id = s->id;
     si.label = s->label;
     si.cid = s->cid;
@@ -299,7 +304,7 @@ static void on_moved(ctl_edge *e, cr *r, int close)
 static ctl_pending *pending_new(ctl_edge *e, int kind, uint32_t timeout_ms)
 {
     ctl_pending *p;
-    if (e->npq == MAX_PENDING)
+    if (e->npq == MAX_PENDING || (e->stopping && timeout_ms != 0))
         return NULL;
     if (e->npq == e->cappq) {
         size_t nc = e->cappq ? e->cappq * 2u : 64u;
@@ -425,6 +430,8 @@ static void on_reply(ctl_edge *e, unsigned type, cr *r)
         res.language[0] = '\0';
         if (!r->err && r->pos < r->n)
             cr_str(r, res.language, sizeof res.language);
+        if (!r->err && r->pos < r->n && cr_u8(r) != 0 && res.result == V2SRV_LOGIN_BUSY)
+            res.result = V2SRV_LOGIN_GUESSED;
         if (r->err)
             return;
         if (p->done)
@@ -501,13 +508,14 @@ static void on_reply(ctl_edge *e, unsigned type, cr *r)
     pending_drop(e, at);
 }
 
+/* Those whose time is over; when stopping, all that somebody waits for. */
 static void pending_expire(ctl_edge *e)
 {
     uint32_t now = ctl_now_ms(e->c);
     size_t i = 0;
     while (i < e->npq) {
         ctl_pending *p = &e->pq[i];
-        if (p->deadline_ms == 0 || (int32_t)(now - p->deadline_ms) < 0) {
+        if (p->deadline_ms == 0 || (!e->stopping && (int32_t)(now - p->deadline_ms) < 0)) {
             i++;
             continue;
         }
@@ -776,6 +784,8 @@ void edge_session(ctl_edge *e, int event, const v2srv_session_info *s)
     cw_str(b, s->label ? s->label : "");
     cw_u8(b, s->facility);
     cw_u32(b, now - up); /* how long it has been online here: clocks differ */
+    if (op == CTL_SES_UP)
+        cw_str(b, s->ip ? s->ip : "");
     core_send(e, b);
 }
 
@@ -960,10 +970,20 @@ static void subs_mark(ctl_edge *e, uint32_t lat, uint32_t lon, uint32_t range_cm
     /* Binary angles: lat = (deg + 90) * 2^32 / 360, lon = deg * 2^32 / 360. */
     double lat_deg = (double)lat * (360.0 / 4294967296.0) - 90.0;
     double r_deg = (double)range_cm / (double)V2_NM_CM / 60.0;
-    double c = cos(lat_deg * 3.14159265358979 / 180.0);
-    double rlon = c > 0.02 ? r_deg / c : 360.0;
+    double rlon = 0.0;
     long la0, la1, lo0, lo1, la, lo;
     double cell_deg = 360.0 / 256.0;
+    int i;
+    /* Distances are measured with the cosine of the mean latitude, so the
+     * circle is widest somewhat nearer the pole than its centre. */
+    for (i = 0; i <= 16; i++) {
+        double up = r_deg * i / 16.0, c = cos((fabs(lat_deg) + up / 2.0) * 3.14159265358979 / 180.0);
+        double half = c > 0.02 ? sqrt(r_deg * r_deg - up * up) / c : 360.0;
+        if (fabs(lat_deg) + up > 90.0)
+            break;
+        if (half > rlon)
+            rlon = half;
+    }
     la0 = (long)floor((lat_deg + 90.0 - r_deg) / cell_deg);
     la1 = (long)floor((lat_deg + 90.0 + r_deg) / cell_deg);
     if (la0 < 0)
@@ -1029,8 +1049,10 @@ static void subs_flush(ctl_edge *e, int reset)
 
 void edge_subs_full(ctl_edge *e) { subs_flush(e, 1); }
 
-/* Cells our observers need: each one's range (pilots) or scope (ATC),
- * plus the margin, so aircraft are here before they come into view. */
+/* Cells our observers need: each one's range (pilots) or scope (ATC: around
+ * its position and each of its visibility centres), plus the margin, so
+ * aircraft are here before they come into view, and at least the tenth of
+ * the range beyond it to which they stay in view. */
 static void subs_update(ctl_edge *e)
 {
     world *w = e->w;
@@ -1040,12 +1062,16 @@ static void subs_update(ctl_edge *e)
         const world_ent *x = world_get(w, s);
         uint32_t lat, lon, range;
         int32_t alt;
+        unsigned k;
         if (x == NULL || (x->flags & WE_REMOTE) || !(x->flags & (WE_V2 | WE_FSD)))
             continue;
         if (!world_pass_pos(w, s, &lat, &lon, &alt))
             continue;
         range = x->info.kind != V2_ROLE_PILOT && x->scope.range_cm > 0 ? x->scope.range_cm : WORLD_PILOT_RANGE_CM;
-        subs_mark(e, lat, lon, range + margin, now);
+        range += range / 10u > margin ? range / 10u : margin; /* a scope keeps what it saw for a tenth more */
+        subs_mark(e, lat, lon, range, now);
+        for (k = 0; k < x->nvis; k++)
+            subs_mark(e, x->vis_lat[k], x->vis_lon[k], range, now);
     }
     subs_flush(e, 0);
 }
@@ -1217,6 +1243,8 @@ void edge_tick(ctl_edge *e, uint64_t now_us)
     }
 }
 
+int edge_busy(const ctl_edge *e) { return !e->registered || e->npq > 0; }
+
 void edge_pass(ctl_edge *e)
 {
     if (e->w == NULL)
@@ -1281,6 +1309,15 @@ void edge_attach(ctl_edge *e, v2srv *v)
     if (e->w)
         world_set_forward_hook(e->w, plane_forward_hook, e);
     edge_voice_attach(e);
+}
+
+/* The v2 server stops after this: whatever waits there for the core hears now
+ * that nothing comes, and so does whatever asks from now on. */
+void edge_stop(ctl_edge *e)
+{
+    e->stopping = 1;
+    pending_expire(e);
+    edge_attach(e, NULL);
 }
 
 void edge_free(ctl_edge *e)

@@ -423,6 +423,20 @@ int store_session_delete_cid_except(store *s, int cid, const unsigned char keep[
 
 int store_session_purge(store *s, long long now) { return WRITE(s, s->ops->session_purge(s, now)); }
 
+/* Read here, delete one by one: the replicated store has an operation for each
+ * delete already, and members of an older release know no other. */
+int store_session_trim(store *s, int cid, int keep)
+{
+    unsigned char ids[STORE_SESSION_TRIM][32];
+    int i, n = 0, rc = s->ops->session_beyond(s, cid, keep, ids, STORE_SESSION_TRIM, &n);
+    for (i = 0; rc == 0 && i < n; i++) {
+        rc = s->ops->session_delete(s, ids[i]);
+        if (rc == STORE_NOT_FOUND)
+            rc = 0; /* signed out meanwhile */
+    }
+    return rc;
+}
+
 /* ---- API tokens ---- */
 
 int store_token_create(store *s, int cid, const char *name, const unsigned char hash[32], long long expires_at,

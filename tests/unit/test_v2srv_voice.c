@@ -12,6 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "harness.h"
 #include "sim.h"
 #include "suites.h"
@@ -20,12 +25,15 @@
 #include "client/internal.h"
 #include "core/buf.h"
 #include "crypto/crypto.h"
+#include "net/clock.h"
 #include "net/fjpool.h"
+#include "net/fs.h"
 #include "radio/terrain.h"
 #include "store/store.h"
 #include "v2/opus.h"
 #include "v2/voice.h"
 #include "v2srv/internal.h"
+#include "v2srv/terrain_note.h"
 #include "v2srv/v2srv.h"
 
 #define SEC 1000000ull
@@ -104,6 +112,9 @@ struct vh {
     unsigned long long calls, most;
     int cid; /* the next client's account; 0: one of its own */
     int stall; /* the server does not get to run */
+    int juggle; /* threads come and go all the time */
+    long long juggled_ms;
+    int slow_us; /* what a datagram takes to send, of real time */
 };
 
 static void vauth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
@@ -123,7 +134,21 @@ static long long vunix(void *ud) { return 1780315200000LL + (long long)(((vh *)u
 static void vemit(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
 {
     vh *h = ud;
+    long long until = h->slow_us ? loop_now_us() + h->slow_us : 0;
     sim_transmit(&h->sm, h->sn, to, p, n);
+    while (h->slow_us && loop_now_us() < until)
+        ;
+}
+
+/* One thread more at a time up to all there may be, then none again. */
+static void juggle(vh *h)
+{
+    if (fj_helpers(h->v->pool) == fj_max(h->v->pool)) {
+        v2srv_threads_rest(h->v);
+    } else {
+        fj_alone(h->v->pool, FJ_LOOK_MS * 1000u);
+        v2srv_threads_tick(h->v, h->juggled_ms += FJ_LOOK_MS, 100);
+    }
 }
 
 static uint64_t vpump(sim *s, sim_node *n, uint64_t now)
@@ -136,6 +161,8 @@ static uint64_t vpump(sim *s, sim_node *n, uint64_t now)
         return UINT64_MAX;
     if (h->stall)
         return now + MS;
+    if (h->juggle)
+        juggle(h);
     if (!h->watch)
         return v2srv_poll(h->v, now);
     v2srv_get_stats(h->v, &a);
@@ -1009,6 +1036,251 @@ static void test_terrain_spoiled(void)
     }
 }
 #endif
+
+/* The real time, as the file system has it, and some: a file counts as settled 3 s after its last change. */
+static long long g_ahead_ms;
+static long long real_unix(void *ud)
+{
+    (void)ud;
+    return (long long)(clock_unix_ns() / 1000000) + g_ahead_ms;
+}
+
+static const char noted[] = "test_v2srv_voice.noted", note[] = "test_v2srv_voice.checked";
+
+/* A server starts with that terrain file and that note, and runs for a while: how often it read all of the file.
+ * *with: whether it uses one. */
+static unsigned checks(const char *at, int *with, uint64_t us)
+{
+    static vh h;
+    v2srv_stats st;
+    vh_config(&h, 2);
+    h.cfg.terrain = noted;
+    h.cfg.terrain_note = at;
+    h.cfg.unix_ms = real_unix;
+    vh_start(&h);
+    if (us > 0)
+        run(&h, us);
+    v2srv_get_stats(h.v, &st);
+    *with = st.voice_terrain;
+    vh_free(&h);
+    return st.voice_terrain_checks;
+}
+
+static int read_note(terrain_note *n)
+{
+    char text[2 * TERRAIN_NOTE_MAX];
+    size_t len;
+    FILE *f = fopen(note, "rb");
+    if (f == NULL)
+        return -1;
+    len = fread(text, 1, sizeof text, f);
+    fclose(f);
+    return terrain_note_parse(slice_make(text, len), n);
+}
+
+static void write_text(const char *path, const char *text, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+    T_ASSERT(f != NULL);
+    if (f != NULL) {
+        T_EQ_INT(fwrite(text, 1, n, f), (long long)n);
+        fclose(f);
+    }
+}
+
+static void write_note(const terrain_note *n)
+{
+    char text[TERRAIN_NOTE_MAX];
+    write_text(note, text, terrain_note_format(text, n));
+}
+
+/* What one start found good the next one does not read again. */
+static void test_terrain_noted(void)
+{
+    static const char other[] = "test_v2srv_voice.othernote";
+    terrain_note n, m;
+    int with = 0, i;
+    g_ahead_ms = 10000;
+    (void)remove(note);
+    T_CASE("voice: a terrain file is checked once, not at every start");
+    T_EQ_INT(wall_file(noted, 201, 205, 503, 503), 0);
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(with, 1);
+    T_EQ_INT(read_note(&n), 0);
+    for (i = 0; i < 3; i++) {
+        T_EQ_INT(checks(note, &with, (uint64_t)i * 65 * SEC), 0);
+        T_EQ_INT(with, 1);
+    }
+    T_EQ_INT(read_note(&m), 0);
+    T_EQ_INT(m.at_ms, n.at_ms); /* it stays as it was */
+
+    T_CASE("voice: without a data directory it is checked at every start");
+    for (i = 0; i < 2; i++) {
+        T_EQ_INT(checks(NULL, &with, 0), 1);
+        T_EQ_INT(with, 1);
+    }
+
+    T_CASE("voice: whatever is different brings the check back");
+    for (i = 0; i < 8; i++) {
+        T_EQ_INT(read_note(&m), 0);
+        switch (i) {
+        case 0: m.file.size++; break;
+        case 1: m.file.mtime--; break;
+        case 2: m.file.changed--; break;
+        case 3: m.file.ino++; break;
+        case 4: m.id[33] ^= 1u; break;            /* another SHA-256 in the header */
+        case 5: m.id[9] ^= 1u; break;             /* and another version */
+        case 6: m.at_ms += 3600 * 1000; break;    /* from the future */
+        default: m.at_ms = (long long)(m.file.changed / 1000000u) + 2000; break; /* when it had only just changed */
+        }
+        write_note(&m);
+        T_EQ_INT(checks(note, &with, 0), 1);
+        T_EQ_INT(with, 1);
+        T_EQ_INT(checks(note, &with, 0), 0); /* and that check is noted */
+        T_EQ_INT(with, 1);
+    }
+
+    T_CASE("voice: a note that is damaged");
+    write_text(note, "", 0);
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(checks(note, &with, 0), 0);
+    write_text(note, "openfsd-terrain-checked-v1 1 2 3", 32);
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(checks(note, &with, 0), 0);
+    T_EQ_INT(with, 1);
+
+    T_CASE("voice: another terrain file under the same name");
+    T_EQ_INT(wall_file(other, 10, 12, 10, 12), 0); /* of the same length */
+    (void)remove(noted);
+    T_EQ_INT(rename(other, noted), 0);
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(checks(note, &with, 0), 0);
+    T_EQ_INT(wall_file(noted, 201, 205, 503, 503), 0); /* written over */
+#ifndef _WIN32 /* there within one tick, and the time it was made is the same: write_note above has the rest */
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(checks(note, &with, 0), 0);
+    T_EQ_INT(chmod(noted, 0644), 0);
+    T_EQ_INT(chmod(noted, 0600), 0); /* the same bytes, but somebody was there */
+    T_EQ_INT(checks(note, &with, 0), 1);
+#endif
+    T_EQ_INT(with, 1);
+
+    T_CASE("voice: a file that has only just changed is checked again");
+    g_ahead_ms = 0;
+    T_EQ_INT(wall_file(noted, 201, 205, 503, 503), 0);
+    (void)remove(note);
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(read_note(&m), -1);
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(with, 1);
+    g_ahead_ms = 10000;
+
+    T_CASE("voice: a terrain file that is none is not noted");
+    write_text(noted, "not a terrain", 13);
+    T_EQ_INT(checks(note, &with, 0), 1);
+    T_EQ_INT(with, 0);
+    T_EQ_INT(read_note(&m), -1);
+    T_EQ_INT(checks(note, &with, 0), 1);
+
+    T_CASE("voice: the note cannot be written, which is no error");
+    T_EQ_INT(wall_file(noted, 201, 205, 503, 503), 0);
+    for (i = 0; i < 2; i++) {
+        T_EQ_INT(checks("test_v2srv_voice.nowhere/checked", &with, 0), 1);
+        T_EQ_INT(with, 1);
+    }
+#ifndef _WIN32
+    {
+        static const char dir[] = "test_v2srv_voice.dir", in[] = "test_v2srv_voice.dir/checked";
+        (void)remove(in);
+        T_EQ_INT(fs_mkdir(dir), 0);
+        T_EQ_INT(chmod(dir, 0500), 0);
+        if (access(dir, W_OK) != 0) { /* root may write there */
+            T_EQ_INT(checks(in, &with, 0), 1);
+            T_EQ_INT(checks(in, &with, 0), 1);
+            T_EQ_INT(with, 1);
+        }
+        T_EQ_INT(chmod(dir, 0700), 0);
+        T_EQ_INT(checks(in, &with, 0), 1);
+        T_EQ_INT(chmod(dir, 0500), 0);
+        T_EQ_INT(checks(in, &with, 0), 0); /* what is there is read all the same */
+        T_EQ_INT(with, 1);
+        T_EQ_INT(chmod(dir, 0700), 0);
+        (void)remove(in);
+        (void)remove(dir);
+    }
+#endif
+    (void)remove(note);
+    (void)remove(noted);
+}
+
+/* A file that came while the server ran is noted too. And one that is not what the note says, though nothing shows it:
+ * it is used unread, so it can be anything behind its directory. */
+static void test_terrain_unread(void)
+{
+    static vh h;
+    v2srv_stats st;
+    terrain_note n;
+    vcl *a, *b;
+    fs_id id;
+    int with = 0;
+    FILE *f;
+    g_ahead_ms = 10000;
+    T_CASE("voice: a terrain file that comes later is noted");
+    (void)remove(note);
+    (void)remove(noted);
+    vh_config(&h, 2);
+    h.cfg.terrain = noted;
+    h.cfg.terrain_note = note;
+    h.cfg.unix_ms = real_unix;
+    vh_start(&h);
+    T_EQ_INT(wall_file(noted, 201, 205, 503, 503), 0);
+    run(&h, 65 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.voice_terrain, 1);
+    T_EQ_INT(st.voice_terrain_checks, 1);
+    vh_free(&h);
+    T_EQ_INT(checks(note, &with, 0), 0);
+    T_EQ_INT(with, 1);
+
+    T_CASE("voice: with a note the start reads the header and the directory, and no more");
+    T_EQ_INT(read_note(&n), 0);
+    f = fopen(noted, "r+b");
+    T_ASSERT(f != NULL);
+    if (f != NULL) {
+        unsigned i;
+        T_EQ_INT(fseek(f, -3424, SEEK_END), 0); /* the one tile */
+        for (i = 0; i < 3424; i++)
+            fputc((int)(i * 151u + 3u) & 0xff, f);
+        fclose(f);
+    }
+    T_EQ_INT(checks(NULL, &with, 0), 1);
+    T_EQ_INT(with, 0); /* a check would see it */
+    T_EQ_INT(fs_identify(noted, &id), 0);
+    n.file = id;
+    n.at_ms = real_unix(NULL);
+    write_note(&n);
+    vh_config(&h, 2);
+    h.cfg.terrain = noted;
+    h.cfg.terrain_note = note;
+    h.cfg.unix_ms = real_unix;
+    vh_start(&h);
+    a = vclient(&h, "EIN1", V2_ROLE_PILOT);
+    b = vclient(&h, "BAW2", V2_ROLE_PILOT);
+    at(a, 53.1, -6.63, 1500);
+    at(b, 53.1, -5.32, 1500);
+    run(&h, 2 * SEC);
+    tune(a, 118600);
+    tune(b, 118600);
+    run(&h, SEC);
+    say(a, 1, 400 * MS); /* heard or not: over ground that is anything */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.voice_terrain, 1);
+    T_EQ_INT(st.voice_terrain_checks, 0);
+    T_ASSERT(a->online == 1 && b->online == 1 && a->offline == 0 && b->offline == 0);
+    vh_free(&h);
+    (void)remove(note);
+    (void)remove(noted);
+}
 
 /* ---- roles -------------------------------------------------------------------------------------- */
 
@@ -2245,6 +2517,7 @@ static void test_mute_edges(void)
 
 #define CROWD 46
 #define TALKERS 23
+#define JUGGLED (-3) /* up to three helpers that come and go */
 
 /* Everybody on one channel, half of them talking at once, and what each of
  * the others got, byte for byte and in order. */
@@ -2256,12 +2529,18 @@ static void crowd(int threads, unsigned budget, unsigned slice_us, unsigned gath
     int i;
     size_t k;
     vh_config(&h, 13);
-    h.cfg.build_threads = threads;
+    h.cfg.build_threads = threads < 0 ? -threads : threads;
     h.cfg.voice_budget = budget;
     h.cfg.voice_gather_us = gather_us;
     if (slice_us)
         h.cfg.voice_slice_us = slice_us;
     vh_start(&h);
+    h.juggle = threads < 0;
+    if (!h.juggle) {
+        fj_fill(h.v->pool);
+        v2s_snap_threads(h.v);
+        T_EQ_INT(fj_helpers(h.v->pool), threads);
+    }
     for (i = 0; i < CROWD; i++) {
         char label[16];
         rdef r[2] = {{122800, RXTX, 0, NULL}, {122800, V2_RADIO_RX, 0, NULL}};
@@ -2273,7 +2552,6 @@ static void crowd(int threads, unsigned budget, unsigned slice_us, unsigned gath
         radios(t[i], r, 2);
     }
     run(&h, 2 * SEC);
-    T_EQ_INT(fj_helpers(h.v->pool), threads);
     for (i = 0; i < TALKERS; i++)
         press(t[i], 1);
     if (slice_us) {
@@ -2337,6 +2615,52 @@ static void crowd(int threads, unsigned budget, unsigned slice_us, unsigned gath
     vh_free(&h);
 }
 
+/* Voice asks for no thread that is not there, so it has to tell what it could
+ * have shared: a server that is busy with nothing else gets its threads too. */
+static void test_threads_for_voice(void)
+{
+    static vh h;
+    vcl *t[CROWD];
+    rdef r = {122800, RXTX, 0, NULL};
+    int i;
+    T_CASE("voice: when it keeps the loop busy, threads come for it, one at a time");
+    vh_config(&h, 14);
+    h.cfg.build_threads = 2;
+    vh_start(&h);
+    for (i = 0; i < CROWD; i++) {
+        char label[16];
+        snprintf(label, sizeof label, "EIN%d", i + 100);
+        t[i] = vclient(&h, label, V2_ROLE_PILOT);
+        at(t[i], 53.0 + 0.05 * i, -6.3, 3000 + 10 * i);
+        run(&h, 100 * MS);
+        radios(t[i], &r, 1);
+    }
+    run(&h, 2 * SEC);
+    T_EQ_INT(fj_helpers(h.v->pool), 0);
+    v2srv_threads_rest(h.v);
+    v2srv_threads_tick(h.v, 1000, 100);
+    for (i = 0; i < TALKERS; i++)
+        press(t[i], 1);
+    run(&h, 100 * MS);
+    v2srv_threads_tick(h.v, 1300, 0); /* what it was until now does not count */
+    h.slow_us = 10; /* some 10 ms for each round of frames */
+    for (i = 0; i < 3; i++) {
+        v2srv_stats st;
+        run(&h, 200 * MS);
+        v2srv_threads_tick(h.v, 1600 + 300 * i, 100);
+        T_EQ_INT(fj_helpers(h.v->pool), i < 1 ? 1 : 2);
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT(st.build_threads, fj_helpers(h.v->pool) + 1u);
+        T_EQ_INT(st.build_threads_max, 3);
+        T_EQ_INT(st.voice_budget_now, 3 * 6000); /* that of all there may be: else none would be needed */
+    }
+    h.slow_us = 0;
+    v2srv_threads_rest(h.v);
+    T_EQ_INT(fj_helpers(h.v->pool), 0);
+    run(&h, 100 * MS);
+    vh_free(&h);
+}
+
 static void test_crowd(void)
 {
     static uint8_t one[CROWD][32], many[CROWD][32];
@@ -2349,6 +2673,10 @@ static void test_crowd(void)
     T_EQ_INT(a.voice_frames_out, (long long)b.voice_frames_out);
     T_ASSERT(b.voice_frames_out / b.voice_rounds > 600); /* large enough to be split, on average */
     T_EQ_INT(b.voice_dropped[V2SRV_VDROP_OVERLOAD], 0);
+    T_CASE("voice: the same bytes, whoever comes to the pool and leaves it meanwhile");
+    crowd(JUGGLED, 0, 0, 0, many, &b);
+    T_ASSERT(memcmp(one, many, sizeof one) == 0);
+    T_EQ_INT(a.voice_frames_out, (long long)b.voice_frames_out);
     T_CASE("voice: the pool gives everybody the same bytes when frames wait for others");
     crowd(0, 0, 0, 2000, one, &a);
     crowd(3, 0, 0, 2000, many, &b);
@@ -2358,6 +2686,10 @@ static void test_crowd(void)
     crowd(3, 300, 0, 0, many, &c);
     T_ASSERT(c.voice_dropped[V2SRV_VDROP_OVERLOAD] > 10000);
     T_ASSERT(c.voice_frames_out > 300u * 45u && c.voice_frames_out < 300u * 60u + 10000u);
+    T_CASE("voice: over the budget, whoever comes to the pool and leaves it meanwhile");
+    memcpy(one, many, sizeof one);
+    crowd(JUGGLED, 300, 0, 0, many, &c);
+    T_ASSERT(memcmp(one, many, sizeof one) == 0);
     T_CASE("voice: over the budget, on the loop thread");
     crowd(0, 300, 0, 0, one, &c);
     T_ASSERT(memcmp(one, many, sizeof one) == 0);
@@ -3058,6 +3390,8 @@ void suite_v2srv_voice(void)
     test_hill();
     test_terrain_live();
     test_terrain_ground();
+    test_terrain_noted();
+    test_terrain_unread();
 #ifndef _WIN32
     test_terrain_spoiled();
 #endif
@@ -3078,6 +3412,7 @@ void suite_v2srv_voice(void)
     test_mute_all();
     test_mute_edges();
     test_crowd();
+    test_threads_for_voice();
     test_names();
     test_names_full();
     test_overload();

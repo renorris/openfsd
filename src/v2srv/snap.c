@@ -470,7 +470,7 @@ static void build(v2srv *v)
     const uint32_t *due;
     size_t n, i, ndue, at, step, built = 0;
     unsigned w;
-    long long t0 = loop_now_us(), t1, busy = 0;
+    long long t0 = loop_last_us(v->l), t1 = t0, busy = 0; /* LOOP_T_SNAPSHOT just began */
     /* Only the observers with a tier due this tick (world_due): the loop
      * thread never walks the sessions that have nothing to build. */
     ndue = world_due(v->wd, v->now_ms, &due);
@@ -507,8 +507,8 @@ static void build(v2srv *v)
             v2s_voice_serve(v);
         /* Not the tick's time: connections may have heard something since, in
          * the steps before this one too. */
-        c.now_us = v2s_clock_us(v);
         t1 = loop_now_us();
+        c.now_us = v->cfg.external ? v2s_clock_us(v) : (uint64_t)t1;
         for (n = 0, i = at; i < end; i++) {
             world_ent *e = world_get(v->wd, due[i]);
             v2s_sess *s;
@@ -537,25 +537,27 @@ static void build(v2srv *v)
             o->n = 0;
         }
         built += n;
-        busy += loop_now_us() - t1;
+        busy -= t1;
+        t1 = loop_now_us();
+        busy += t1;
     }
     v->ticks[v->ntick % V2SRV_TICKS].sessions = (uint32_t)built;
     if (built == 0)
         return;
     v->build_us = v->build_us > 0 ? v->build_us * 0.75 + (double)busy / (double)built * 0.25
                                   : (double)busy / (double)built;
-    v->st.build_ms = (double)(loop_now_us() - t0) / 1000.0;
+    v->st.build_ms = (double)(t1 - t0) / 1000.0;
 }
 
-/* A tick begins: the one before it is over, with all that the loop did since. */
-static void tick_begin(v2srv *v, long long now)
+/* The last tick is over, with all that the loop did since it began. */
+static void tick_over(v2srv *v, long long now)
 {
     v2srv_tick *t = &v->ticks[v->ntick % V2SRV_TICKS];
     uint32_t wait = v2s_voice_wait_take(v);
     loop_times lt;
     unsigned i;
     loop_get_times(v->l, &lt);
-    if (v->ntick > 0) {
+    if (v->ntick > 0 && !v->tick_over) {
         t->period_us = (uint32_t)(now - t->at_us);
         for (i = 0; i < LOOP_T_N; i++)
             t->part_us[i] = (uint32_t)(lt.us[i] - v->tick_times.us[i]);
@@ -564,6 +566,19 @@ static void tick_begin(v2srv *v, long long now)
     }
     v->tick_times = lt;
     v->tick_records = v->st.state_records_out;
+}
+
+void v2s_tick_end(v2srv *v)
+{
+    tick_over(v, loop_time_us(v->l));
+    v->tick_over = v->ntick > 0;
+}
+
+static void tick_begin(v2srv *v, long long now)
+{
+    v2srv_tick *t;
+    tick_over(v, now);
+    v->tick_over = 0;
     v->ntick++;
     t = &v->ticks[v->ntick % V2SRV_TICKS];
     memset(t, 0, sizeof *t);
@@ -572,18 +587,18 @@ static void tick_begin(v2srv *v, long long now)
     t->late_us = v->now_us > v->next_tick_us ? (uint32_t)(v->now_us - v->next_tick_us) : 0;
 }
 
-uint64_t v2srv_tick_last(const v2srv *v) { return v->ntick > 0 ? v->ntick - 1u : 0; }
+uint64_t v2srv_tick_last(const v2srv *v) { return v->ntick > 0 && !v->tick_over ? v->ntick - 1u : v->ntick; }
 
 const v2srv_tick *v2srv_tick_get(const v2srv *v, uint64_t n)
 {
     const v2srv_tick *t = &v->ticks[n % V2SRV_TICKS];
-    return n > 0 && n < v->ntick && t->n == n ? t : NULL;
+    return n > 0 && n <= v2srv_tick_last(v) && t->n == n ? t : NULL;
 }
 
 void v2s_tick(v2srv *v)
 {
-    long long t0 = loop_now_us();
     unsigned was = loop_part(v->l, LOOP_T_OTHER);
+    long long t0 = loop_time_us(v->l);
     tick_begin(v, t0);
     /* Between the steps nothing points at a session or an entity, so the
      * loop may run there and pass voice on (v2s_voice_serve). */
@@ -607,7 +622,7 @@ void v2s_tick(v2srv *v)
     if (v->cfg.hooks.tick != NULL) /* positions to the other edges */
         v->cfg.hooks.tick(v->cfg.hooks.ud);
     (void)loop_part(v->l, was);
-    t0 = loop_now_us() - t0;
+    t0 = loop_last_us(v->l) - t0;
     v->ticks[v->ntick % V2SRV_TICKS].tick_us = (uint32_t)t0;
     metric_hist_observe(&v->st.tick_time, (double)t0 / 1e6);
     v->st.tick_ms = (double)t0 / 1000.0;
@@ -626,14 +641,30 @@ int v2s_snap_init(v2srv *v)
     return 0;
 }
 
+/* The scratch of the builders from w on. */
+static void out_free(v2srv *v, unsigned w)
+{
+    for (; w <= FJ_MAX_HELPERS; w++) {
+        v2s_out *o = &v->out[w];
+        free(o->pk);
+        free(o->msgs);
+        free(o->to);
+        o->pk = NULL;
+        o->msgs = NULL;
+        o->to = NULL;
+        o->n = o->cap = 0;
+    }
+}
+
+void v2s_snap_threads(v2srv *v)
+{
+    out_free(v, fj_helpers(v->pool) + 1u);
+    v2s_voice_threads(v);
+}
+
 void v2s_snap_free(v2srv *v)
 {
-    unsigned w;
     fj_stop(v->pool);
     v->pool = NULL;
-    for (w = 0; w <= FJ_MAX_HELPERS; w++) {
-        free(v->out[w].pk);
-        free(v->out[w].msgs);
-        free(v->out[w].to);
-    }
+    out_free(v, 0);
 }

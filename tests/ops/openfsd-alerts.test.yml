@@ -164,6 +164,25 @@ tests:
               description: "Either one address is opening many sessions (abuse) or many users share one address (an event behind NAT)."
               runbook: "docs/runbook.md#openfsdv2periprefusals"
 
+  # Website: 1200 refused in 10 minutes for both reasons together fires, 600 does not.
+  - interval: 1m
+    input_series:
+      - series: 'openfsd_web_refused_total{instance="a",job="openfsd",reason="rate"}'
+        values: '0+90x20'
+      - series: 'openfsd_web_refused_total{instance="a",job="openfsd",reason="busy"}'
+        values: '0+30x20'
+      - series: 'openfsd_web_refused_total{instance="b",job="openfsd",reason="rate"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: OpenfsdWebRefusals
+        exp_alerts:
+          - exp_labels: { severity: info, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "openfsd on a refused 1.2k website requests in 10 minutes"
+              description: "Somebody asks for far more pages than people do, or a reverse proxy is not named with --trusted-proxy."
+              runbook: "docs/runbook.md#openfsdwebrefusals"
+
   # FSD connection limit: 950 of 1000 fires; 950 with no limit (0) does not.
   - interval: 1m
     input_series:

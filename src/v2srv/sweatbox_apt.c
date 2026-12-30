@@ -1309,8 +1309,11 @@ void sb_apt_library_changed(sbox *b)
     fetches_again(b, 0);
 }
 
-/* Does anybody work in it now? */
-static int in_use(const sbox *b, const sb_sess *ss) { return v2_time_diff(b->v->now_ms, ss->used_ms) < SB_IDLE_PAUSE_MS; }
+/* Does anybody work in it now? Its time stands still while nobody is on the server. */
+static int in_use(const sbox *b, const sb_sess *ss)
+{
+    return !b->v->empty && v2_time_diff(b->v->now_ms, ss->used_ms) < SB_IDLE_PAUSE_MS;
+}
 
 /* Somebody is there who would see a change of the source, or wait for it. */
 static int anybody(const sbox *b)
@@ -1394,7 +1397,16 @@ int32_t sb_apt_due_in(const sbox *b, uint32_t now)
     return ms;
 }
 
-void sb_apt_empty(sbox *b) { index_over(b); }
+void sb_apt_empty(sbox *b)
+{
+    struct sb_fetch **at = &b->fetches;
+    index_over(b);
+    while (b->v->empty && *at != NULL) /* nobody waits for them, and to put them away later would wake the server */
+        if ((*at)->busy)
+            at = &(*at)->next;
+        else
+            fetch_free(at);
+}
 
 void sb_apt_stop(sbox *b)
 {

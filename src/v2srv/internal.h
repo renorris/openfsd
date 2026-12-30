@@ -157,6 +157,9 @@ struct v2s_sess {
     const char *close_why;
     v2s_sess *close_next;
     v2s_sess *all_prev, *all_next;
+    v2s_sess *quiet_prev, *quiet_next; /* no LOGIN yet (v2srv.quiet_head) */
+    uint8_t quiet;
+    uint8_t hello; /* no LOGIN has come: counted in v2srv.nhello */
     struct v2s_p2p_sess *p2p; /* peer to peer (p2p.c), NULL until the handshake */
     struct v2s_vsess *voice; /* voice (voice.c), NULL while offline or without the capability */
     /* flight plan: the encoded FLIGHT_PLAN message, kept in the store under
@@ -233,16 +236,17 @@ struct v2s_job {
 };
 void v2s_submit(struct v2srv *v, v2s_job *j);
 
-/* Per address (IPv4, or IPv6 /64): the login rate limit, and the
- * sessions counted against cfg.max_per_ip. Kept while it has sessions or
- * was used in the last two minutes. */
+/* Per address (IPv4, or IPv6 /64), and for all /64s of an IPv6 /48 together:
+ * the sessions counted against cfg.max_per_ip. Kept while it has any. */
 typedef struct {
     char key[64];
-    double tokens;
-    long long t;
-    unsigned sessions;      /* v2s_sess objects from here, in any state (the handshake limit) */
-    unsigned online;        /* of those, logged in (the login limit) */
+    unsigned n[3];          /* AC_* */
 } v2s_addr;
+enum {
+    AC_SESSIONS,            /* v2s_sess objects from here, in any state (the handshake limit) */
+    AC_ONLINE,              /* of those, logged in (the login limit) */
+    AC_QUIET                /* of those, without a LOGIN yet (quiet_add) */
+};
 
 /* One builder's output (snap.c). */
 typedef struct {
@@ -259,7 +263,6 @@ struct v2srv {
     workers *w;
     workers *hsw;           /* handshake key work (NULL: on the loop thread) */
     unsigned rx_sockets;    /* sockets the driver reads (tp_driver_shard_rx) */
-    unsigned hs_threads;
     fsd_server *fsd;
     tp_endpoint *ep;
     tp_driver *drv;
@@ -287,6 +290,8 @@ struct v2srv {
     unsigned auth_inflight;  /* checks out: on the gate (waiting or running) or at the core */
     jobgate *gate;           /* cfg.auth_gate or own_gate */
     jobgate *own_gate;
+    pwguard *guard;          /* cfg.guard or own_guard */
+    pwguard *own_guard;
     log_limit login_log;     /* refused logins, at info */
     /* timers (ms on the endpoint clock) */
     uint32_t now_ms;
@@ -296,6 +301,13 @@ struct v2srv {
     uint32_t next_pass_ms;
     uint32_t next_housekeep_ms;
     int draining, stopping;
+    /* cfg.rest: no ticks while nobody is here (server.c, "nobody here") */
+    uint8_t empty;               /* nobody is connected: the time of training sessions stands still */
+    uint8_t resting;             /* and there are no ticks either */
+    uint64_t busy_us;            /* the last time that somebody was here, or something was left to do */
+    uint64_t rested_us;          /* resting since then, */
+    uint64_t rest_until_us;      /* and until then at most */
+    size_t watchers;             /* v2srv_watchers */
     /* sectors and held plans */
     v2s_sector *sectors;
     size_t nsectors, capsectors;
@@ -314,6 +326,9 @@ struct v2srv {
     size_t nkilled, capkilled;
     uint32_t kills; /* added here, ever */
     int killed_saving, killed_dirty; /* killed.c: the list goes to the store */
+    v2s_sess *quiet_head, *quiet_tail; /* handshake done, no LOGIN yet: the oldest first */
+    size_t nquiet, quiet_max;
+    size_t nhello; /* of nsess, those without a LOGIN: the quiet ones, and those whose handshake or end is under way */
     v2s_addr *addrs;
     size_t naddrs, capaddrs;
     /* Open-addressing indexes of the two arrays (entry + 1, 0 empty; a
@@ -342,6 +357,7 @@ struct v2srv {
     size_t ndemo_up;        /* of those, flying now */
     v2srv_tick ticks[V2SRV_TICKS]; /* by number, modulo; the newest is not over yet (snap.c) */
     uint64_t ntick;              /* its number; 0: none yet */
+    uint8_t tick_over;           /* it is over, and no other has begun: resting */
     loop_times tick_times;       /* the loop's times and the records sent when it began */
     unsigned long long tick_records;
     /* per-second rates (housekeeping) */
@@ -421,6 +437,7 @@ void v2s_pdelta_set(v2srv *v, uint32_t slot, v2s_pdelta *pd, int32_t ft);
  * edges are told of the newest one once in a pass (a second). */
 void v2s_ground_set(v2srv *v, uint32_t slot, int known, int32_t ft);
 void v2s_tick(v2srv *v);
+void v2s_tick_end(v2srv *v); /* none comes for now: what the loop does from here on belongs to none */
 void v2s_pass(v2srv *v);
 void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n);
 /* Resumed on a new connection: tells the sender its demand again. */
@@ -428,6 +445,7 @@ void v2s_demand_resume(v2s_sess *s);
 void v2s_on_dgram_outcome(v2s_sess *s, uint64_t cookie, int acked);
 int v2s_snap_init(v2srv *v);
 void v2s_snap_free(v2srv *v);
+void v2s_snap_threads(v2srv *v); /* helpers came to v->pool, or left it */
 void v2s_world_info(const v2s_sess *s, world_info *in);
 
 /* bridge.c: plaintext FSD interop (all no-ops without an FSD server) */
@@ -468,6 +486,10 @@ void v2s_acc_step(v2srv *v);
  * peer (a kick): it leaves and comes back later. free: all leave. */
 int v2s_demo_start(v2srv *v);
 void v2s_demo_step(v2srv *v);
+/* With nobody here (cfg.rest): when there have to be ticks for it all the
+ * same, in ms, most_ms if not before. */
+uint64_t v2s_demo_due_in(const v2srv *v, uint64_t most_ms);
+double v2s_demo_angle(const v2srv *v, unsigned i); /* where on its circle, degrees; for tests */
 void v2s_demo_peer_closed(void *v2srv_ud, void *demo);
 void v2s_demo_free(v2srv *v);
 /* The session id of a demo aircraft that is an FSD peer's user (0: none);
@@ -481,8 +503,10 @@ fsd_peer *v2s_demo_peer(v2srv *v, uint64_t id, uint32_t *slot);
 int v2s_voice_init(v2srv *v);
 int v2s_voice_start(v2srv *v);
 void v2s_voice_free(v2srv *v);
+void v2s_voice_threads(v2srv *v); /* as v2s_snap_threads, which calls it */
 int v2s_voice_on(const v2srv *v);
 int v2s_voice_active(const v2srv *v); /* something is on the air */
+int v2s_voice_busy(const v2srv *v);   /* or is to be, or its end is not told yet */
 /* tp_voice_fn and tp_round_fn (ud: the v2srv): a frame came, the receive
  * round is through. */
 void v2s_voice_frame(void *ud, const tp_voice_rx *rx);
@@ -534,6 +558,11 @@ void v2s_sbx_step(v2srv *v); /* each tick, before world_forward */
  * 1 while something is on its way there. */
 void v2s_sbx_put_away(v2srv *v);
 int v2s_sbx_putting_away(const v2srv *v);
+void v2s_sbx_empty(v2srv *v); /* v->empty changed: the time of its sessions stands still, or goes on */
+int v2s_sbx_busy(const v2srv *v); /* nobody is here, but it has something to do in the next ticks */
+/* When it has next: a session to put away, a save to try again (ms, most_ms
+ * if not before). */
+uint64_t v2s_sbx_due_in(const v2srv *v, uint64_t most_ms);
 void v2s_sbx_drain(v2srv *v);
 void v2s_sbx_free(v2srv *v);
 /* A client left (either protocol). */
@@ -582,6 +611,7 @@ void v2s_fp_touch(v2s_sess *s);
 void v2s_fp_detach(v2s_sess *s);
 void v2s_fp_lookup(v2s_sess *s);
 void v2s_fp_housekeep(v2srv *v);
+uint64_t v2s_fp_purge_in(const v2srv *v, uint64_t most_ms); /* the next purge of expired plans, in ms */
 void v2s_fp_announce(v2s_sess *s);
 /* Text of a virtual aircraft on a frequency: to every client that sees it, of
  * either protocol (route.c). */

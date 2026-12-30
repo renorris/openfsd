@@ -18,7 +18,8 @@
  * ASCII of bounded length.
  *
  * Everything here is the loop thread's; only curl is waited for elsewhere,
- * on threads of its own, so a slow source never holds up a login.
+ * on threads of its own (at most four, while there are fetches), so a slow
+ * source never holds up a login.
  */
 #ifndef OPENFSD_APP_METAR_H
 #define OPENFSD_APP_METAR_H
@@ -70,12 +71,17 @@ const char *metar_url_problem(const char *url);
  * none. out holds METAR_TEXT_MAX + 1 bytes. */
 int metar_parse(slice body, const char *station, char *out);
 
-/* Start (threads, log line). Without curl it still starts, and has no
+/* Start (log line). Without curl it still starts, and has no
  * reports. NULL out of memory or on a bad url. */
 metar *metar_new(loop *l, const metar_config *c);
 /* The servers' hook (fsd_metar_fn, ctx: the metar). */
 void metar_lookup(void *ctx, const char *station, fsd_metar_done done, void *ud);
 void metar_get_stats(const metar *m, metar_stats *out);
+/* The threads that wait for curl, as workers_wait_ms, workers_tick and
+ * workers_rest. m may be NULL. */
+int metar_threads_wait_ms(metar *m, long long now_ms, int max_ms);
+void metar_threads_tick(metar *m, long long now_ms);
+void metar_threads_rest(metar *m);
 /* The openfsd_metar_* series; nothing when it is off (ctx: the metar). */
 void metar_metrics_cb(void *ctx, buf *out);
 /* Kill the running fetches and answer everyone who waits (no report); so are

@@ -446,6 +446,15 @@ static void test_disk(void)
     T_EQ_INT(get(l, w, T0), 1);
     winds_free(w);
 
+    T_CASE("winds: if the system gives no thread, there are none, and the loop does not wait for the source");
+    w = start(l, "ok", NULL);
+    thread_start_allow(0);
+    T_EQ_INT(get(l, w, T0), -1);
+    T_EQ_INT((long long)stats(w).fetched, 0);
+    thread_start_allow(-1);
+    T_EQ_INT(get(l, w, T0), 1);
+    winds_free(w);
+
     T_CASE("winds: a folder that cannot be written: without it");
     w = start(l, "ok", DIR "/winds-20261227.grib2/x");
     T_EQ_INT(get(l, w, T0), 1);

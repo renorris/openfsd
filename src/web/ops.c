@@ -5,7 +5,7 @@
  * /metrics (Prometheus text format) and /metrics/live (the same samples and
  * every tick, for a screen that follows the server). Unauthenticated except
  * the metrics, cheap, and answered on the loop thread without touching the
- * store. */
+ * store. Each address may ask 1000 times a second for the first two (limits.c). */
 #include <string.h>
 
 #include "core/compat.h"
@@ -37,12 +37,67 @@ static void serve_healthz(web *w, http_req *r)
     buf_free(&b);
 }
 
+/* /readyz also says how much there is to do, and that takes a walk over all
+ * sessions: so it is counted at most four times a second, when somebody asks.
+ * Only this: whether the server is ready is looked at for every answer (when a
+ * server moves to another machine, never are both of them ready). */
+static void put_ops_stats(web *w, buf *out)
+{
+    buf *b = &w->ops_stats;
+    long long now = loop_now_ms();
+    v2srv_stats vs;
+    v2srv_sweatbox_stats sb;
+    if (w->dep.v2 == NULL)
+        return;
+    if (b->len > 0 && !b->err && now - w->ops_stats_ms < OPS_STATS_MS) {
+        buf_put(out, b->p, b->len);
+        return;
+    }
+    w->ops_stats_ms = now;
+    buf_free(b);
+    buf_init(b, 4096);
+    v2srv_get_stats(w->dep.v2, &vs);
+    buf_puts(b, ",\"v2\":{\"port\":");
+    buf_put_u64(b, v2srv_port(w->dep.v2));
+    buf_puts(b, ",\"sessions\":");
+    buf_put_u64(b, vs.sessions);
+    buf_puts(b, ",\"connections\":");
+    buf_put_u64(b, vs.connections);
+    buf_puts(b, ",\"rx_pps\":");
+    buf_put_fixed(b, vs.rx_pps, 1);
+    buf_puts(b, ",\"tx_pps\":");
+    buf_put_fixed(b, vs.tx_pps, 1);
+    buf_puts(b, ",\"rx_bytes_per_s\":");
+    buf_put_fixed(b, vs.rx_bytes_per_s, 0);
+    buf_puts(b, ",\"tx_bytes_per_s\":");
+    buf_put_fixed(b, vs.tx_bytes_per_s, 0);
+    buf_puts(b, ",\"snapshot_build_ms\":");
+    buf_put_fixed(b, vs.build_ms, 3);
+    buf_puts(b, ",\"tick_ms\":");
+    buf_put_fixed(b, vs.tick_ms, 3);
+    buf_puts(b, ",\"resumes\":");
+    buf_put_u64(b, vs.resumes);
+    buf_putc(b, '}');
+    v2srv_get_sweatbox(w->dep.v2, 0, &sb);
+    if (sb.have) {
+        buf_puts(b, ",\"sweatbox\":{\"enabled\":");
+        put_bool(b, sb.on);
+        buf_puts(b, ",\"sessions\":");
+        buf_put_u64(b, sb.sessions);
+        buf_puts(b, ",\"aircraft\":");
+        buf_put_u64(b, sb.aircraft);
+        buf_putc(b, '}');
+    }
+    buf_put(out, b->p, b->len);
+}
+
 static void serve_readyz(web *w, http_req *r)
 {
     buf b;
     health_report rep;
     int i;
     if (w->dep.health) {
+        health_ask(w->dep.health, loop_now_ms());
         health_check(w->dep.health, loop_now_ms(), TEXT_ENGLISH, &rep);
     } else {
         memset(&rep, 0, sizeof rep);
@@ -84,42 +139,7 @@ static void serve_readyz(web *w, http_req *r)
         json_put_string(&b, rep.reasons[i]);
     }
     buf_putc(&b, ']');
-    if (w->dep.v2) {
-        v2srv_stats vs;
-        v2srv_sweatbox_stats sb;
-        v2srv_get_stats(w->dep.v2, &vs);
-        buf_puts(&b, ",\"v2\":{\"port\":");
-        buf_put_u64(&b, v2srv_port(w->dep.v2));
-        buf_puts(&b, ",\"sessions\":");
-        buf_put_u64(&b, vs.sessions);
-        buf_puts(&b, ",\"connections\":");
-        buf_put_u64(&b, vs.connections);
-        buf_puts(&b, ",\"rx_pps\":");
-        buf_put_fixed(&b, vs.rx_pps, 1);
-        buf_puts(&b, ",\"tx_pps\":");
-        buf_put_fixed(&b, vs.tx_pps, 1);
-        buf_puts(&b, ",\"rx_bytes_per_s\":");
-        buf_put_fixed(&b, vs.rx_bytes_per_s, 0);
-        buf_puts(&b, ",\"tx_bytes_per_s\":");
-        buf_put_fixed(&b, vs.tx_bytes_per_s, 0);
-        buf_puts(&b, ",\"snapshot_build_ms\":");
-        buf_put_fixed(&b, vs.build_ms, 3);
-        buf_puts(&b, ",\"tick_ms\":");
-        buf_put_fixed(&b, vs.tick_ms, 3);
-        buf_puts(&b, ",\"resumes\":");
-        buf_put_u64(&b, vs.resumes);
-        buf_putc(&b, '}');
-        v2srv_get_sweatbox(w->dep.v2, 0, &sb);
-        if (sb.have) {
-            buf_puts(&b, ",\"sweatbox\":{\"enabled\":");
-            put_bool(&b, sb.on);
-            buf_puts(&b, ",\"sessions\":");
-            buf_put_u64(&b, sb.sessions);
-            buf_puts(&b, ",\"aircraft\":");
-            buf_put_u64(&b, sb.aircraft);
-            buf_putc(&b, '}');
-        }
-    }
+    put_ops_stats(w, &b);
     buf_putc(&b, '}');
     http_respond_buf(r, rep.ready ? 200 : 503, "application/json", OPS_HEADERS, &b);
     buf_free(&b);
@@ -127,7 +147,7 @@ static void serve_readyz(web *w, http_req *r)
 
 /* ---- /metrics ---- */
 
-static int is_loopback(const char *ip)
+int ip_is_loopback(const char *ip)
 {
     return strncmp(ip, "127.", 4) == 0 || strcmp(ip, "::1") == 0;
 }
@@ -146,7 +166,7 @@ static int metrics_allowed(web *w, http_req *r, int *status)
         *status = 401;
         return 0;
     }
-    if (is_loopback(http_peer_ip(r)) && http_header(r, "X-Forwarded-For").n == 0 &&
+    if (ip_is_loopback(http_peer_ip(r)) && http_header(r, "X-Forwarded-For").n == 0 &&
         http_header(r, "Forwarded").n == 0 && http_header(r, "X-Real-IP").n == 0)
         return 1;
     *status = 403;
@@ -183,6 +203,7 @@ static void render_health(web *w, buf *b)
     health_report rep;
     if (w->dep.health == NULL)
         return;
+    health_ask(w->dep.health, loop_now_ms());
     health_get_stats(w->dep.health, &hs);
     health_check(w->dep.health, loop_now_ms(), TEXT_ENGLISH, &rep);
     prom_gauge1(b, "openfsd_ready", TE(web_log_metrics_ready), rep.ready);
@@ -199,6 +220,23 @@ static void render_health(web *w, buf *b)
                   hs.probe_failures);
 }
 
+/* Password checks of every kind of login, the website's too. */
+static void render_passwords(web *w, buf *b)
+{
+    pwmem_stats m;
+    pwg_stats g;
+    pwmem_get_stats(w->dep.a != NULL ? w->dep.a->mem : NULL, &m);
+    pwg_get_stats(w->guard, &g);
+    prom_head(b, "openfsd_password_attempts_refused_total", "counter",
+              TE(web_log_metrics_password_attempts_refused_total));
+    labeled(b, "openfsd_password_attempts_refused_total", "for", "address", g.refused_address);
+    labeled(b, "openfsd_password_attempts_refused_total", "for", "account", g.refused_account);
+    prom_head(b, "openfsd_password_checks_total", "counter", TE(web_log_metrics_password_checks_total));
+    labeled(b, "openfsd_password_checks_total", "by", "bcrypt", m.bcrypts);
+    labeled(b, "openfsd_password_checks_total", "by", "memory", m.right + m.wrong);
+    prom_gauge1(b, "openfsd_passwords_remembered", TE(web_log_metrics_passwords_remembered), (double)m.entries);
+}
+
 static void render_fsd(web *w, buf *b)
 {
     fsd_stats f;
@@ -212,6 +250,7 @@ static void render_fsd(web *w, buf *b)
     prom_head(b, "openfsd_fsd_refused_total", "counter", TE(web_log_metrics_fsd_refused_total));
     labeled(b, "openfsd_fsd_refused_total", "reason", "full", f.refused_full);
     labeled(b, "openfsd_fsd_refused_total", "reason", "per_ip", f.refused_per_ip);
+    prom_counter1(b, "openfsd_fsd_made_room_total", TE(web_log_metrics_fsd_made_room_total), f.made_room);
     prom_counter1(b, "openfsd_fsd_logins_total", TE(web_log_metrics_fsd_logins_total), f.logins);
     prom_head(b, "openfsd_fsd_login_failures_total", "counter", TE(web_log_metrics_fsd_login_failures_total));
     labeled(b, "openfsd_fsd_login_failures_total", "reason", "credentials", f.login_fail_credentials);
@@ -222,6 +261,11 @@ static void render_fsd(web *w, buf *b)
     prom_counter1(b, "openfsd_fsd_kicks_total", TE(web_log_metrics_fsd_kicks_total), f.kicks);
     prom_counter1(b, "openfsd_fsd_output_overflows_total", TE(web_log_metrics_fsd_output_overflows_total), f.overflows);
     prom_counter1(b, "openfsd_fsd_lines_received_total", TE(web_log_metrics_fsd_lines_received_total), f.lines_in);
+    prom_head(b, "openfsd_fsd_lines_dropped_total", "counter", TE(web_log_metrics_fsd_lines_dropped_total));
+    labeled(b, "openfsd_fsd_lines_dropped_total", "kind", "text", f.dropped_text);
+    labeled(b, "openfsd_fsd_lines_dropped_total", "kind", "other", f.dropped_other);
+    prom_counter1(b, "openfsd_fsd_floods_total", TE(web_log_metrics_fsd_floods_total), f.floods);
+    prom_counter1(b, "openfsd_fsd_input_pauses_total", TE(web_log_metrics_fsd_input_pauses_total), f.in_pauses);
     prom_counter1(b, "openfsd_fsd_lines_relayed_total", TE(web_log_metrics_fsd_lines_relayed_total), f.relayed);
     prom_counter1(b, "openfsd_fsd_received_bytes_total", TE(web_log_metrics_fsd_received_bytes_total), f.bytes_in);
     prom_counter1(b, "openfsd_fsd_sent_bytes_total", TE(web_log_metrics_fsd_sent_bytes_total), f.bytes_out);
@@ -237,6 +281,7 @@ static void render_fsd(web *w, buf *b)
     prom_hist(b, "openfsd_fsd_flush_lag_seconds", TE(web_log_metrics_fsd_flush_lag_seconds), &f.flush_lag);
     prom_hist(b, "openfsd_fsd_flush_duration_seconds", TE(web_log_metrics_fsd_flush_duration_seconds), &f.flush_time);
     prom_gauge1(b, "openfsd_write_pool_threads", TE(web_log_metrics_write_pool_threads), f.write_threads);
+    prom_gauge1(b, "openfsd_write_pool_threads_max", TE(web_log_metrics_write_pool_threads_max), f.write_threads_max);
     prom_counter1(b, "openfsd_write_pool_shared_batches_total", TE(web_log_metrics_write_pool_shared_batches_total),
                   f.write_shared_batches);
     prom_counter1(b, "openfsd_write_pool_helper_items_total", TE(web_log_metrics_write_pool_helper_items_total),
@@ -308,6 +353,7 @@ static void render_v2(web *w, buf *b, int scrape)
     labeled(b, "openfsd_v2_refused_total", "reason", "full", v.refused_full);
     labeled(b, "openfsd_v2_refused_total", "reason", "per_ip", v.refused_per_ip);
     labeled(b, "openfsd_v2_refused_total", "reason", "per_ip_handshake", v.refused_per_ip_hs);
+    labeled(b, "openfsd_v2_refused_total", "reason", "per_account", v.refused_per_account);
     prom_counter1(b, "openfsd_v2_resumes_total", TE(web_log_metrics_v2_resumes_total), v.resumes);
     prom_counter1(b, "openfsd_v2_resume_failures_total", TE(web_log_metrics_v2_resume_failures_total),
                   v.resume_failures);
@@ -332,6 +378,7 @@ static void render_v2(web *w, buf *b, int scrape)
                   v.messages_in);
     prom_counter1(b, "openfsd_v2_messages_sent_total", TE(web_log_metrics_v2_messages_sent_total), v.messages_out);
     prom_gauge1(b, "openfsd_v2_snapshot_threads", TE(web_log_metrics_v2_snapshot_threads), v.build_threads);
+    prom_gauge1(b, "openfsd_v2_snapshot_threads_max", TE(web_log_metrics_v2_snapshot_threads_max), v.build_threads_max);
     prom_gauge1(b, "openfsd_v2_tick_seconds", TE(web_log_metrics_v2_tick_seconds), v.tick_ms / 1000.0);
     prom_gauge1(b, "openfsd_v2_snapshot_build_seconds", TE(web_log_metrics_v2_snapshot_build_seconds),
                 v.build_ms / 1000.0);
@@ -360,6 +407,7 @@ static void render_v2(web *w, buf *b, int scrape)
                   v.p2p_device_keys);
     render_voice(b, &v);
     prom_gauge1(b, "openfsd_v2_handshake_threads", TE(web_log_metrics_v2_handshake_threads), v.hs_threads);
+    prom_gauge1(b, "openfsd_v2_handshake_threads_max", TE(web_log_metrics_v2_handshake_threads_max), v.hs_threads_max);
     prom_gauge1(b, "openfsd_v2_handshakes_pending", TE(web_log_metrics_v2_handshakes_pending), (double)v.hs_pending);
     prom_counter1(b, "openfsd_v2_handshakes_shed_total", TE(web_log_metrics_v2_handshakes_shed_total), v.hs_shed);
     prom_head(b, "openfsd_v2_handshakes_dropped_total", "counter", TE(web_log_metrics_v2_handshakes_dropped_total));
@@ -367,6 +415,10 @@ static void render_v2(web *w, buf *b, int scrape)
     labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "limit", v.hs_refused);
     labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "bad_cookie", v.hs_bad_cookie);
     labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "reply_budget", v.hs_replies_dropped);
+    prom_head(b, "openfsd_v2_connections_ended_total", "counter", TE(web_log_metrics_v2_connections_ended_total));
+    labeled(b, "openfsd_v2_connections_ended_total", "reason", "half_open", v.half_open_ended);
+    labeled(b, "openfsd_v2_connections_ended_total", "reason", "no_login", v.quiet_ended);
+    prom_counter1(b, "openfsd_v2_packets_over_limit_total", TE(web_log_metrics_v2_packets_over_limit_total), v.rx_conn_limited);
     prom_gauge1(b, "openfsd_v2_max_sessions", TE(web_log_metrics_v2_max_sessions), (double)v.max_sessions);
     prom_counter1(b, "openfsd_v2_receive_overload_total", TE(web_log_metrics_v2_receive_overload_total), v.rx_busy);
     prom_counter1(b, "openfsd_v2_receive_kernel_drops_total", TE(web_log_metrics_v2_receive_kernel_drops_total),
@@ -418,6 +470,20 @@ static void render_http(web *w, buf *b)
     prom_gauge1(b, "openfsd_http_connections", TE(web_log_metrics_http_connections), (double)hs.connections);
     prom_counter1(b, "openfsd_http_connections_accepted_total", TE(web_log_metrics_http_connections_accepted_total),
                   hs.accepted);
+    prom_counter1(b, "openfsd_http_connections_refused_total", TE(web_log_metrics_http_connections_refused_total),
+                  hs.refused);
+    prom_head(b, "openfsd_http_connections_dropped_total", "counter",
+              TE(web_log_metrics_http_connections_dropped_total));
+    labeled(b, "openfsd_http_connections_dropped_total", "reason", "room", hs.dropped[HTTP_DROP_ROOM]);
+    labeled(b, "openfsd_http_connections_dropped_total", "reason", "slow", hs.dropped[HTTP_DROP_SLOW]);
+    labeled(b, "openfsd_http_connections_dropped_total", "reason", "memory", hs.dropped[HTTP_DROP_MEMORY]);
+    prom_head(b, "openfsd_http_buffer_bytes", "gauge", TE(web_log_metrics_http_buffer_bytes));
+    labeled(b, "openfsd_http_buffer_bytes", "of", "requests", hs.body_bytes);
+    labeled(b, "openfsd_http_buffer_bytes", "of", "answers", hs.out_bytes);
+    prom_head(b, "openfsd_web_refused_total", "counter", TE(web_log_metrics_web_refused_total));
+    labeled(b, "openfsd_web_refused_total", "reason", "rate", w->refused_rate);
+    labeled(b, "openfsd_web_refused_total", "reason", "busy", w->refused_busy);
+    prom_gauge1(b, "openfsd_web_work_waiting", TE(web_log_metrics_web_work_waiting), w->work.waiting);
     prom_head(b, "openfsd_http_requests_total", "counter", TE(web_log_metrics_http_requests_total));
     for (code = 100; code < 600; code++) {
         unsigned long long n = http_status_count(w->http, code);
@@ -462,8 +528,10 @@ static void render_loop(web *w, buf *b)
     prom_counter1(b, "openfsd_loop_passes_total", TE(web_log_metrics_loop_passes_total), t.passes);
 }
 
-static void refuse_metrics(http_req *r, int status)
+static void refuse_metrics(web *w, http_req *r, int status)
 {
+    if (!web_charge(w, r, WEB_ASK_FEED, 1))
+        return;
     if (status == 401)
         respond_text(r, 401, "WWW-Authenticate: Bearer\r\n" NOSNIFF, TL(request_lang(r, NULL), web_plain_metrics_token));
     else
@@ -483,9 +551,11 @@ static void render_all(web *w, buf *out, int scrape)
     render_loop(w, &b);
     workers_get_stats(w->dep.w, &ws);
     prom_gauge1(&b, "openfsd_worker_threads", TE(web_log_metrics_worker_threads), ws.threads);
+    prom_gauge1(&b, "openfsd_worker_threads_max", TE(web_log_metrics_worker_threads_max), ws.max);
     prom_gauge1(&b, "openfsd_worker_queue_depth", TE(web_log_metrics_worker_queue_depth), ws.queued);
     prom_gauge1(&b, "openfsd_worker_jobs_running", TE(web_log_metrics_worker_jobs_running), ws.running);
     prom_counter1(&b, "openfsd_worker_jobs_total", TE(web_log_metrics_worker_jobs_total), ws.completed);
+    render_passwords(w, &b);
     render_fsd(w, &b);
     render_v2(w, &b, scrape);
     render_sweatbox(w, &b, scrape);
@@ -509,7 +579,7 @@ static void serve_metrics(web *w, http_req *r)
     buf b;
     int status = 0;
     if (!metrics_allowed(w, r, &status)) {
-        refuse_metrics(r, status);
+        refuse_metrics(w, r, status);
         return;
     }
     buf_init(&b, 1024u * 1024u);
@@ -574,7 +644,7 @@ static void serve_live(web *w, http_req *r)
     int status = 0;
     size_t i, e;
     if (!metrics_allowed(w, r, &status)) {
-        refuse_metrics(r, status);
+        refuse_metrics(w, r, status);
         return;
     }
     if (http_form_get(http_query(r), "after", after, sizeof after) == 0 && after[0] != '\0' &&
@@ -608,11 +678,14 @@ int ops_route(web *w, http_req *r)
     slice m = http_method(r), p = http_path(r);
     if (!slice_eq_cstr(m, "GET") && !slice_eq_cstr(m, "HEAD"))
         return 0;
-    if (slice_eq_cstr(p, "/healthz"))
-        serve_healthz(w, r);
-    else if (slice_eq_cstr(p, "/readyz"))
-        serve_readyz(w, r);
-    else if (slice_eq_cstr(p, "/metrics"))
+    if (slice_eq_cstr(p, "/healthz") || slice_eq_cstr(p, "/readyz")) {
+        if (!web_charge(w, r, WEB_ASK_PROBE, 1))
+            return 1;
+        if (slice_eq_cstr(p, "/healthz"))
+            serve_healthz(w, r);
+        else
+            serve_readyz(w, r);
+    } else if (slice_eq_cstr(p, "/metrics"))
         serve_metrics(w, r);
     else if (slice_eq_cstr(p, "/metrics/live"))
         serve_live(w, r);
