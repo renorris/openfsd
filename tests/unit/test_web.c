@@ -1178,6 +1178,11 @@ static void rate_kinds(void)
         T_ASSERT(0);
         return;
     }
+    /* The same allowances, but hardly refilled, however slow this machine is. */
+    for (i = 0; i < WEB_ASKS; i++) {
+        ipbudget_free(&st.wb->asks[i].net);
+        ipbudget_init(&st.wb->asks[i].net, 1, 10000, 100, 1);
+    }
     flood(&st, "/api/v1/data/status.txt", "192.0.2.80", 12000, "HTTP/1.1 200", "HTTP/1.1 429", &ok, &slow);
     T_ASSERT(slow > 0);
     for (i = 0; i < 20; i++) {
@@ -1827,23 +1832,24 @@ static void check_cases(void)
     req(&st, "GET", "/account", cookie, NULL, resp, sizeof resp);
     T_ASSERT(csrf_of(resp, csrf) == 0);
     for (i = 0; i < 2; i++) { /* the right one: nothing to count */
-        pwg_stats g0, g1;
+        const char *from = i ? "198.51.100.121" : "198.51.100.120";
+        long long now;
+        int left, fresh;
         pwmem_free(st.a.mem);
         st.a.mem = pwmem_new(0);
-        pwg_sweep(st.wb->guard, loop_now_ms());
-        pwg_get_stats(st.wb->guard, &g0);
         stopper_put(&st, &sp);
         snprintf(body, sizeof body, "csrf=%s&current=%s&password=thirdpassword", csrf, i ? "nope" : "anotherpass");
-        ask(&st, &a[0], "/account/password", FORM, i ? "198.51.100.121" : "198.51.100.120", cookie, body);
+        ask(&st, &a[0], "/account/password", FORM, from, cookie, body);
         wait_checks(&st, 1, 0);
         store_session_delete_cid_except(st.d, 2, NULL);
         stopper_close(&st, &sp);
         t0 = loop_now_ms();
         T_EQ_INT(answered(&st, a, 1, t0, t0 + 10000), 1);
         close_all(a, 1);
-        pwg_sweep(st.wb->guard, loop_now_ms());
-        pwg_get_stats(st.wb->guard, &g1);
-        T_EQ_INT((long long)g1.places - (long long)g0.places, i); /* its address owes something */
+        now = loop_now_ms();
+        left = tries_left(st.wb->guard, PWG_LANE_NONE, 2, from, now);
+        fresh = tries_left(st.wb->guard, PWG_LANE_NONE, 2, "198.51.100.122", now); /* nobody was there */
+        T_ASSERT(fresh > 0 && (i ? left == fresh - 1 : left >= fresh));
         if (i == 0) {
             req(&st, "POST", "/login", "Content-Type: application/" FORM "\r\n", "cid=2&password=anotherpass", resp,
                 sizeof resp);
