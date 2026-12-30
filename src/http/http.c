@@ -606,7 +606,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         /* A trusted reverse proxy carries everyone's connections: only the
          * global cap applies to it. */
         if (srv->n_conns >= srv->cfg.max_conns ||
-            (!(srv->cfg.trusted_proxy && strcmp(ip, srv->cfg.trusted_proxy) == 0) &&
+            (!(srv->cfg.trusted_proxy && sock_ip_same(ip, srv->cfg.trusted_proxy)) &&
              per_ip(srv, group) >= srv->cfg.max_conns_per_ip)) {
             sock_close(s); /* over the cap: refuse without reading */
             continue;

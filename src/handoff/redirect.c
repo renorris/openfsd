@@ -177,7 +177,7 @@ int handoff_redirect_main(const char *db_path, const char *listen, const noise_k
         goto out;
     if (ho_places_parse(slice_cstr(st->peer), &r.there) != 0 || (l = loop_new()) == NULL)
         goto out;
-    if (v2srv_split_listen(listen, host, sizeof host, &port) != 0 || udp_open(&sock, host, port, 0) != 0) {
+    if (v2srv_split_listen(listen, host, sizeof host, &port) != 0 || udp_open(&sock, host, port, UDP_ANSWER_FROM) != 0) {
         log_error(TE(server_handoff_log_cannot_listen), listen);
         goto out;
     }

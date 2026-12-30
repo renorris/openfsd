@@ -918,9 +918,10 @@ static int server_main(int argc, char **argv)
 {
     const char *fsd_addr = env_or("OPENFSD_FSD_LEGACY", env_or("OPENFSD_FSD_ADDR", NULL)); /* NULL: not given */
     const char *fsd_idle = env_or("OPENFSD_FSD_IDLE_TIMEOUT", "");
-    const char *v2_listen = env_or("OPENFSD_V2_LISTEN", "0.0.0.0:6810");
+    const char *v2_listen = env_or("OPENFSD_V2_LISTEN", ":6810");
     const char *v2_key_opt = env_or("OPENFSD_V2_KEY", "");
     const char *v2_host = env_or("OPENFSD_V2_PUBLIC_HOST", "");
+    char v2_host6[64];
     const char *notice_opt = env_or("OPENFSD_UPDATE_NOTICE", "");
     const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
     const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
@@ -1235,6 +1236,11 @@ static int server_main(int argc, char **argv)
     if (ro.role != ROLE_ALL && (!v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
         log_error(TE(server_log_role_needs_v2), ro.role_text);
         return 2;
+    }
+    if (v2_host[0] == '[' && strlen(v2_host) - 1u <= sizeof v2_host6 && v2_host[strlen(v2_host) - 1u] == ']') {
+        memcpy(v2_host6, v2_host + 1, strlen(v2_host) - 2u); /* an IPv6 address as it stands in a link */
+        v2_host6[strlen(v2_host) - 2u] = '\0';
+        v2_host = v2_host6;
     }
     if (parse_demo(demo_n, demo_at, &demo_pilots, &demo_lat, &demo_lon) != 0)
         return 2;

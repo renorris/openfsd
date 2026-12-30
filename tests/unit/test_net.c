@@ -1,6 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -708,22 +715,65 @@ static int wait_readable(sock_t s, int ms)
     return (ev & LOOP_READ) != 0;
 }
 
+static sock_t connect6(int port)
+{
+    struct sockaddr_in6 sa;
+    sock_t s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    memset(&sa, 0, sizeof sa);
+    sa.sin6_family = AF_INET6;
+    sa.sin6_port = htons((unsigned short)port);
+    ((uint8_t *)&sa.sin6_addr)[15] = 1; /* ::1 */
+    if (s != SOCK_INVALID && connect(s, (struct sockaddr *)&sa, (int)sizeof sa) != 0) {
+        sock_close(s);
+        s = SOCK_INVALID;
+    }
+    return s;
+}
+
+static void test_ip_same(void)
+{
+    T_CASE("one address in several spellings");
+    T_ASSERT(sock_ip_same("10.0.0.1", "10.0.0.1") && !sock_ip_same("10.0.0.1", "10.0.0.2"));
+    T_ASSERT(sock_ip_same("2001:db8::a", "2001:0DB8:0::000A") && !sock_ip_same("2001:db8::a", "2001:db8::b"));
+    T_ASSERT(sock_ip_same("127.0.0.1", "::1") && sock_ip_same("::1", "127.0.0.2"));
+    T_ASSERT(!sock_ip_same("127.0.0.1", "10.0.0.1") && !sock_ip_same("::1", "::2") && !sock_ip_same("", "::1"));
+}
+
 static void test_dual_stack(void)
 {
-    int port = 0;
-    sock_t l = sock_listen("[::]:0", 4, &port), c, a = SOCK_INVALID;
-    char ip[64] = "";
-    T_CASE("[::] listens on both families and reports IPv4 peers as IPv4");
-    if (l == SOCK_INVALID)
-        return; /* no IPv6 on this host */
-    c = sock_connect_loopback(port);
-    T_ASSERT(c != SOCK_INVALID);
-    if (wait_readable(l, 2000))
-        a = sock_accept(l, ip, sizeof ip);
-    T_ASSERT(a != SOCK_INVALID);
-    T_EQ_STR(ip, "127.0.0.1");
-    sock_close(a);
-    sock_close(c);
+    static const char *const any[] = {"[::]:0", ":0"};
+    char addr[32];
+    int i, k, port = 0;
+    sock_t l = sock_listen(any[0], 4, &port);
+    if (l == SOCK_INVALID) {
+        fprintf(stderr, "net: this computer has no IPv6, a test is left out\n");
+        return;
+    }
+    sock_close(l);
+    for (i = 0; i < 2; i++) {
+        T_CASE(i == 0 ? "[::] listens on both families and reports IPv4 peers as IPv4" : "so does a port alone");
+        l = sock_listen(any[i], 4, &port);
+        T_ASSERT(l != SOCK_INVALID);
+        for (k = 0; k < 2; k++) {
+            sock_t c = k == 0 ? sock_connect_loopback(port) : connect6(port), a = SOCK_INVALID;
+            char ip[64] = "";
+            T_ASSERT(c != SOCK_INVALID);
+            if (wait_readable(l, 2000))
+                a = sock_accept(l, ip, sizeof ip);
+            T_ASSERT(a != SOCK_INVALID);
+            T_EQ_STR(ip, k == 0 ? "127.0.0.1" : "::1");
+            sock_close(a);
+            sock_close(c);
+        }
+        sock_close(l);
+    }
+    T_CASE("a port that another program has for IPv4 is taken");
+    l = sock_listen("0.0.0.0:0", 4, &port);
+    T_ASSERT(l != SOCK_INVALID);
+    snprintf(addr, sizeof addr, ":%d", port);
+    T_ASSERT(sock_listen(addr, 4, NULL) == SOCK_INVALID);
+    snprintf(addr, sizeof addr, "[::]:%d", port);
+    T_ASSERT(sock_listen(addr, 4, NULL) == SOCK_INVALID);
     sock_close(l);
 }
 
@@ -1026,6 +1076,7 @@ void suite_net(void)
     test_loop_times();
     test_listen_addr();
     test_dual_stack();
+    test_ip_same();
     test_ip_group();
 #ifndef _WIN32
     test_accept_emfile();

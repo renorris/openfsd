@@ -223,13 +223,41 @@ static int split_addr(const char *addr, char *host, size_t hostlen, char *port, 
     return 0;
 }
 
-sock_t sock_listen(const char *addr, int backlog, int *bound_port)
+#ifndef __linux__
+/* Whether IPv4's half of a port is free. macOS gives out "[::]" for both
+ * families while another program has 0.0.0.0, which then gets all of IPv4. */
+static int v4_free(const char *port)
 {
-    char host[256], port[16];
+    struct sockaddr_in sa;
+    sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int p, on = 1, ok;
+    if (s == SOCK_INVALID || slice_to_int(slice_cstr(port), 0, 65535, &p) != 0)
+        p = 0;
+#ifndef _WIN32
+    if (s != SOCK_INVALID)
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
+#else
+    (void)on;
+#endif
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((unsigned short)p);
+    ok = s == SOCK_INVALID || p == 0 || bind(s, (struct sockaddr *)&sa, sizeof sa) == 0;
+    if (s != SOCK_INVALID)
+        sock_close(s);
+    return ok;
+}
+#endif
+
+/* host: not empty. */
+static sock_t listen_on(const char *host, const char *port, int backlog)
+{
     struct addrinfo hints, *res = NULL, *ai;
     sock_t s = SOCK_INVALID;
-    if (split_addr(addr, host, sizeof host, port, sizeof port) != 0)
+#ifndef __linux__
+    if (strcmp(host, "::") == 0 && !v4_free(port))
         return SOCK_INVALID;
+#endif
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -237,13 +265,10 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
 #ifdef AI_NUMERICSERV
     hints.ai_flags |= AI_NUMERICSERV;
 #endif
-    if (getaddrinfo(host[0] ? host : NULL, port, &hints, &res) != 0)
+    if (getaddrinfo(host, port, &hints, &res) != 0)
         return SOCK_INVALID;
-    /* Prefer IPv4 for the wildcard, matching main (tcp4). */
     for (ai = res; ai != NULL; ai = ai->ai_next) {
         int on = 1;
-        if (!host[0] && ai->ai_family != AF_INET)
-            continue;
         s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == SOCK_INVALID)
             continue;
@@ -270,6 +295,22 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
         s = SOCK_INVALID;
     }
     freeaddrinfo(res);
+    return s;
+}
+
+sock_t sock_listen(const char *addr, int backlog, int *bound_port)
+{
+    char host[256], port[16];
+    sock_t s;
+    if (split_addr(addr, host, sizeof host, port, sizeof port) != 0)
+        return SOCK_INVALID;
+    if (host[0]) {
+        s = listen_on(host, port, backlog);
+    } else { /* ":8000": every address there is, and only IPv4's on a host without IPv6 */
+        s = listen_on("::", port, backlog);
+        if (s == SOCK_INVALID)
+            s = listen_on("0.0.0.0", port, backlog);
+    }
     if (s != SOCK_INVALID && bound_port != NULL) {
         struct sockaddr_storage ss;
         socklen_t sl = sizeof ss;
@@ -357,6 +398,16 @@ sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
         }
     }
     return c;
+}
+
+static int to_itself(const char *ip) { return strncmp(ip, "127.", 4) == 0 || strcmp(ip, "::1") == 0; }
+
+int sock_ip_same(const char *a, const char *b)
+{
+    unsigned char x[16], y[16];
+    if (strcmp(a, b) == 0 || (to_itself(a) && to_itself(b)))
+        return 1;
+    return inet_pton(AF_INET6, a, x) == 1 && inet_pton(AF_INET6, b, y) == 1 && memcmp(x, y, sizeof x) == 0;
 }
 
 void sock_ip_group(const char *ip, char *out, size_t out_len)

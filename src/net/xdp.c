@@ -260,11 +260,20 @@ int udp_xdp_attach(udp_sock *u, const char *ifname, unsigned queue, unsigned fla
     uint32_t idx, i;
     int ifindex, rc, zc;
     uint16_t port;
-    if (u->xdp != NULL || u->v6 || ifname == NULL)
+    if (u->xdp != NULL || ifname == NULL || getsockname(u->fd, (struct sockaddr *)&ss, &sl) != 0)
         return -1;
-    if (getsockname(u->fd, (struct sockaddr *)&ss, &sl) != 0 || ss.ss_family != AF_INET)
-        return -1;
-    port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
+    if (ss.ss_family == AF_INET6) {
+        /* "::" has IPv4's datagrams too, and those go this way; IPv6's stay with the kernel. */
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)&ss;
+        int only6 = 1;
+        socklen_t ol = sizeof only6;
+        if (!IN6_IS_ADDR_UNSPECIFIED(&s6->sin6_addr) ||
+            getsockopt(u->fd, IPPROTO_IPV6, IPV6_V6ONLY, &only6, &ol) != 0 || only6)
+            return -1;
+        port = ntohs(s6->sin6_port);
+    } else {
+        port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
+    }
     ifindex = (int)if_nametoindex(ifname);
     if (ifindex == 0) {
         log_warn(TE(common_xdp_log_no_interface), ifname);

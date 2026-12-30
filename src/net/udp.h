@@ -35,6 +35,8 @@
 typedef struct {
     uint8_t family; /* 4 or 6 */
     uint8_t ip[16]; /* IPv4 in the first 4 bytes, rest zero */
+    uint8_t local;  /* which of our own addresses they wrote to, and so have to get answers from: a
+                       number that udp.c gave it, 0 unknown (UDP_ANSWER_FROM). No part of who they are */
     uint16_t port;
 } udp_addr;
 
@@ -49,12 +51,17 @@ typedef struct {
 #define UDP_V6ONLY 2u    /* IPv6 socket without IPv4-mapped traffic */
 #define UDP_RECV_GRO 4u  /* ask for receive coalescing (Linux); see above */
 #define UDP_NO_GSO 8u    /* never send segmentation offload (benchmarks, debugging) */
+#define UDP_ANSWER_FROM 16u /* a server on "::": note which IPv6 address each datagram was sent to
+                               (udp_addr.local). A computer usually has several, and left alone the system
+                               answers from the one it likes best: the client, and every firewall on the way,
+                               waits for the one it wrote to */
 
 #define UDP_FEAT_GSO 1u
 #define UDP_FEAT_GRO 2u
 #define UDP_FEAT_XDP 4u          /* an AF_XDP path is attached */
 #define UDP_FEAT_XDP_NATIVE 8u   /* ... with the XDP program in the driver (else generic/SKB mode) */
 #define UDP_FEAT_XDP_ZEROCOPY 16u /* ... and zero-copy frames (else copy mode) */
+#define UDP_FEAT_LOCAL 32u       /* UDP_ANSWER_FROM works on this socket */
 
 #define UDP_GRO_BUF 65536u /* receive buffer a UDP_RECV_GRO socket needs per message */
 #define UDP_GSO_MAX_SEGS 64 /* most datagrams in one segmentation-offload send */
@@ -73,7 +80,9 @@ typedef struct {
 } udp_msg;
 
 /* Bind host ("0.0.0.0", "::", "127.0.0.1", NULL = "::") and port (0 = any).
- * Sets large socket buffers (best effort). 0 ok, -1 error (logged). */
+ * "::" is every address of this host, IPv4 and IPv6 (but with UDP_V6ONLY);
+ * without IPv6 on this host, IPv4's. Sets large socket buffers (best
+ * effort). 0 ok, -1 error (logged). */
 int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags);
 void udp_close(udp_sock *u);
 /* Bound port, 0 on error. */
@@ -151,11 +160,20 @@ void udp_xdp_counts(const udp_sock *u, uint64_t *rx, uint64_t *tx);
 
 /* "1.2.3.4" or "::1" plus a port into an address. 0 ok, -1 bad text. */
 int udp_addr_parse(udp_addr *a, const char *ip, uint16_t port);
-/* The IPv4 address this host would use to reach the internet (no packet is
- * sent), as text. 0 ok, -1 none (no route). */
+/* The address this host would use to reach the internet (no packet is
+ * sent), as text: IPv4's, or IPv6's where there is no way out with IPv4.
+ * 0 ok, -1 none (no route). */
 int udp_guess_local_ip(char *out, size_t cap);
+/* Whether this host can send to the internet with this family (a route: no
+ * packet is sent). */
+int udp_has_route(int family);
 /* An address literal, or a host name looked up with the system resolver
- * (blocking: at startup or on a worker thread). IPv4 first. 0 ok, -1 none. */
+ * (blocking: at startup or on a worker thread): at most one address of each
+ * family, first the one to try first. That is IPv4's, unless this host has
+ * no way out with IPv4, and one with IPv6. How many (0 to max). */
+#define UDP_RESOLVE_MAX 2
+int udp_resolve_all(udp_addr *a, int max, const char *host, uint16_t port);
+/* The first of them. 0 ok, -1 none. */
 int udp_resolve(udp_addr *a, const char *host, uint16_t port);
 /* "1.2.3.4:5" or "[::1]:5" for logs. */
 void udp_addr_format(const udp_addr *a, char *out, size_t cap);

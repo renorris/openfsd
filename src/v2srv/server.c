@@ -27,7 +27,7 @@
 void v2srv_config_defaults(v2srv_config *c)
 {
     memset(c, 0, sizeof *c);
-    c->listen = "0.0.0.0:6810";
+    c->listen = ":6810";
     c->edge_id = 1;
     c->server_version = "openfsd";
     c->network_name = "";
@@ -1888,28 +1888,30 @@ uint16_t v2srv_port(const v2srv *v) { return v->port; }
 
 int v2srv_split_listen(const char *s, char *host, size_t cap, uint16_t *port)
 {
-    const char *colon = strrchr(s, ':');
-    size_t hn;
-    unsigned long p = V2SRV_DEFAULT_PORT;
-    if (colon == NULL) {
-        hn = strlen(s);
-    } else {
-        char *end;
-        hn = (size_t)(colon - s);
-        p = strtoul(colon + 1, &end, 10);
-        if (*end != '\0' || p > 65535u)
+    size_t n = strlen(s), hn;
+    const char *after = s + n; /* the host: ":port", or nothing */
+    int p = (int)V2SRV_DEFAULT_PORT;
+    udp_addr six;
+    if (s[0] == '[') {
+        const char *end = strchr(s, ']');
+        if (end == NULL || end == s + 1)
             return -1;
+        after = end + 1;
+        hn = (size_t)(end - ++s);
+    } else {
+        /* Two colons and no brackets: an IPv6 address, without a port. */
+        if (udp_addr_parse(&six, s, 0) != 0 && strchr(s, ':') != NULL)
+            after = strchr(s, ':');
+        hn = (size_t)(after - s);
     }
-    if (hn >= 1 && s[0] == '[' && s[hn - 1u] == ']') {
-        s++;
-        hn -= 2u;
-    }
+    if (*after != '\0' && (*after != ':' || slice_to_int(slice_cstr(after + 1), 0, 65535, &p) != 0))
+        return -1;
     if (hn >= cap)
         return -1;
     memcpy(host, s, hn);
     host[hn] = '\0';
     if (hn == 0)
-        v2s_strcpy(host, cap, "0.0.0.0");
+        v2s_strcpy(host, cap, "::"); /* and IPv4 */
     *port = (uint16_t)p;
     return 0;
 }
@@ -2015,7 +2017,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         return NULL;
     }
     if (!v->cfg.external) {
-        if (v2srv_split_listen(v->cfg.listen ? v->cfg.listen : "0.0.0.0:6810", host, sizeof host, &port) != 0) {
+        if (v2srv_split_listen(v->cfg.listen ? v->cfg.listen : ":6810", host, sizeof host, &port) != 0) {
             log_error(TE(server_v2_log_bad_listen_address), v->cfg.listen);
             v2srv_stop(v);
             return NULL;
@@ -2029,7 +2031,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             nrx = RX_SOCKETS_MAX;
         if (!udp_reuseport_balances() || v->pool == NULL)
             nrx = 1;
-        if (udp_open(&v->sock, host, port, nrx > 1 ? UDP_REUSEPORT : 0u) != 0) {
+        if (udp_open(&v->sock, host, port, nrx > 1 ? UDP_REUSEPORT | UDP_ANSWER_FROM : UDP_ANSWER_FROM) != 0) {
             v2srv_stop(v);
             return NULL;
         }
@@ -2043,7 +2045,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         if (v2s_voice_on(v) && snd >= 0 && snd < V2SRV_SNDBUF_LOW)
             log_warn(TE(server_v2_log_voice_send_buffer), snd / 1024, V2SRV_SNDBUF);
         for (i = 1; i < nrx; i++) {
-            if (udp_open(&extra[i - 1u], host, udp_local_port(&v->sock), UDP_REUSEPORT) != 0)
+            if (udp_open(&extra[i - 1u], host, udp_local_port(&v->sock), UDP_REUSEPORT | UDP_ANSWER_FROM) != 0)
                 break;
             (void)udp_set_buffers(&extra[i - 1u], V2SRV_RCVBUF, v2s_voice_on(v) ? V2SRV_SNDBUF : 0, NULL, NULL);
         }

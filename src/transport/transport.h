@@ -54,6 +54,7 @@
 typedef struct {
     uint8_t family; /* 4 or 6 */
     uint8_t ip[16]; /* IPv4 in the first 4 bytes, rest zero */
+    uint8_t local;  /* udp_addr's: which of our addresses they wrote to; no part of the path's name */
     uint16_t port;
     uint16_t via;   /* our own socket the address is reached through: 0 the endpoint's, else one of
                        the owner's more sockets (tp_driver_sock_add; peer to peer opens some). The

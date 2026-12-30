@@ -117,6 +117,7 @@ void tp_addr_from_udp(tp_addr *t, const udp_addr *u)
     t->family = u->family;
     memcpy(t->ip, u->ip, sizeof t->ip);
     t->port = u->port;
+    t->local = u->local;
 }
 
 static more_sock *find_more(const tp_driver *d, uint16_t via)
@@ -149,6 +150,7 @@ void tp_addr_to_udp(udp_addr *u, const tp_addr *t)
     u->family = t->family;
     memcpy(u->ip, t->ip, sizeof u->ip);
     u->port = t->port;
+    u->local = t->local;
 }
 
 static void set_write_interest(tp_driver *d, int on)

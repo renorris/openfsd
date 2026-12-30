@@ -36,6 +36,10 @@ sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len);
 /* Key for per-address accounting: an IPv4 address as is, an IPv6 address
  * truncated to its /64 (one subscriber usually holds a whole /64). */
 void sock_ip_group(const char *ip, char *out, size_t out_len);
+/* Whether two addresses, as text, are the same one, however they are spelled.
+ * All addresses of this computer to itself (127.x, ::1) are: a program that
+ * connects to "localhost" may come from either. */
+int sock_ip_same(const char *a, const char *b);
 /* Connect to 127.0.0.1:port (blocking). Used by tests and the Windows wakeup pair. */
 sock_t sock_connect_loopback(int port);
 

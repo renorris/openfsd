@@ -305,7 +305,8 @@ backup_check = "Check a database or a backup for damage."
 v2_listen = """
 The address and UDP port where people connect with the
 openfsd client (v2, encrypted). off: nobody can.
-Default: 0.0.0.0:6810. Env: OPENFSD_V2_LISTEN"""
+Default: :6810 (every address, IPv4 and IPv6).
+Env: OPENFSD_V2_LISTEN"""
 v2_key = """
 The file with the server's private key, created at the first
 start. Clients recognise the server by this key: keep it.
@@ -936,7 +937,7 @@ core = "ctl: this is the core server; people connect to the edge servers"
 core_in_group = "ctl: this is a core server while it leads its cluster; people connect to the edge servers"
 relay = "relay: server {number:u}, region {region}, listening on {address}"
 relay_no_region = "relay: server {number:u}, without a region, listening on {address}"
-relay_bad_address = "relay: --v2-listen: \"{address}\" is not an address and port such as 0.0.0.0:6810"
+relay_bad_address = "relay: --v2-listen: \"{address}\" is not an address and port such as :6810 or 192.0.2.7:6810"
 
 # openfsdctl reads this line: "cannot listen on" and the address.
 relay_cannot_listen = "relay: cannot listen on {address}"
@@ -14298,8 +14299,8 @@ eight_addresses = "at most 8 addresses"
 commas = "commas between the addresses"
 
 # "off" is typed.
-listen = "an address and port such as 0.0.0.0:6810 or :8000"
-listen_or_off = "an address and port such as 0.0.0.0:6810 or :8000, or off"
+listen = "an address and port such as 192.0.2.7:6810, or :8000 for every address"
+listen_or_off = "an address and port such as 192.0.2.7:6810, or :6810 for every address, or off"
 
 # For the port of plaintext FSD: that it is officially unsupported has to be said. "off" is typed.
 listen_fsd = "an address and port such as 127.0.0.1:6809 (officially unsupported), several with commas between them, or off"
@@ -14829,15 +14830,15 @@ other_text = "A name or an IP address that leads to this machine, without a port
 
 title = "Your domain name"
 
-# DNS record, type A: what somebody has to enter where they manage their domain. {address}: this machine's.
+# DNS record: what somebody has to enter where they manage their domain. {type}: A or AAAA. {address}: this machine's.
 hint = """
 People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, \
-add a DNS record of type A with this name and the value {address}. You can also do that after the setup."""
+add a DNS record of type {type} with this name and the value {address}. You can also do that after the setup."""
 
 # The same, when this machine's address on the internet is not known.
 hint_unknown = """
 People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, \
-add a DNS record of type A with this name and the machine's public address as the value. You can also do that after the \
+add a DNS record of type A (IPv4) or AAAA (IPv6) with this name and the machine's public address as the value. You can also do that after the \
 setup."""
 
 # While DNS is asked; "…" follows.
@@ -14846,10 +14847,10 @@ looking_up = "Looking up {domain}"
 # "leads": the name has an address in DNS, or has none.
 nowhere = "That name has no address yet"
 nowhere_text = """
-DNS has no address for {domain}. Add the record now (type A, value {address}), and go on with the setup meanwhile. It \
+DNS has no address for {domain}. Add the record now (type {type}, value {address}), and go on with the setup meanwhile. It \
 takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works."""
 nowhere_text_unknown = """
-DNS has no address for {domain}. Add the record now (type A, with this machine's public address as the value), and go \
+DNS has no address for {domain}. Add the record now (type A or AAAA, with this machine's public address as the value), and go \
 on with the setup meanwhile. It takes minutes, sometimes hours, until everybody sees it. From then on people can \
 connect, and HTTPS works."""
 go_on = "Go on"
@@ -14892,8 +14893,8 @@ The website is at http://{domain}:{port}. If that program is a web server, it ca
 HTTPS: see "Behind your own web server" in docs/install.md."""
 
 # Why there is no HTTPS yet. These come after "No HTTPS yet: ", so they have no full stop at their end.
-why_nowhere = "{domain} has no address yet. It needs a DNS record of type A with the value {address}"
-why_nowhere_unknown = "{domain} has no address yet. It needs a DNS record of type A with this machine's public address as the value"
+why_nowhere = "{domain} has no address yet. It needs a DNS record of type {type} with the value {address}"
+why_nowhere_unknown = "{domain} has no address yet. It needs a DNS record of type A or AAAA with this machine's public address as the value"
 why_ports = "the certificate has not come yet. Ports 80 and 443 of this machine must be open to the internet"
 why_ports_router = """
 the certificate has not come yet. Ports 80 and 443 of this machine must be open to the internet, in the router or \
@@ -15302,8 +15303,8 @@ send_link = "Send your users the openfsd client, {url}, and this join link. They
 no_link = "(the server has not made its join link yet. To see it later: sudo openfsdctl link)"
 
 # {warn} here and below: a sign. {address}: this server's.
-no_dns = "{warn} {domain} has no address yet. The link works as soon as the name has a DNS record of type A with the value {address}."
-no_dns_unknown = "{warn} {domain} has no address yet. The link works as soon as the name has a DNS record of type A with this machine's public address as the value."
+no_dns = "{warn} {domain} has no address yet. The link works as soon as the name has a DNS record of type {type} with the value {address}."
+no_dns_unknown = "{warn} {domain} has no address yet. The link works as soon as the name has a DNS record of type A or AAAA with this machine's public address as the value."
 private = """
 {warn} {address} is a private address: only people in the same network can use this link. For people on the internet, \
 run {command} and choose a domain name or your public address."""
@@ -17416,7 +17417,7 @@ said = "These facts are from {time}."
 ssh_wrong = "USER@HOST or USER@HOST:PORT, such as root@203.0.113.5"
 
 # The same.
-caddr_wrong = "a numeric address and port, such as 10.0.0.5:{port}"
+caddr_wrong = "a numeric address and port, such as 10.0.0.5:{port} or [fd00::5]:{port}"
 
 # {why}: what it said.
 look_failed = "The login works, but the machine could not be checked: {why}."

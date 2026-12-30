@@ -2566,6 +2566,27 @@ EOF
     is "$(target_host root@10.0.0.9)|$(target_host root@x.example.org:22)" "203.0.113.9|x.example.org" "the address for clients"
     is "$(target_caddr)" "10.0.0.9:7100" "the address in the core"
     row a all 1 - - - | sed 's/a.example.org/10.0.0.1/' | fleet; is "$(target_host root@10.0.0.9)" 10.0.0.9 "the address in a private network"
+    # and of machines that have only IPv6
+    TF=([hostname]=b.example.org [primary_ip]=2001:db8::9 [public_ip]=2001:db8::9); is "$(target_host 'root@[2001:db8::7]:22')|$(target_host root@2001:db8::7)|$(target_host root@b)" "2001:db8::7|2001:db8::7|2001:db8::9" "the IPv6 address for clients"
+    is "$(target_caddr)" "[2001:db8::9]:7100" "the IPv6 address in the core"
+    TF=([hostname]=b.example.org [primary_ip]=fd00::9 [public_ip]=2001:db8::9)
+    row a all 1 1 voter '[fd00::1]:7100' | fleet; is "$(target_caddr)" "[fd00::9]:7100" "the private IPv6 address in the core"
+    row a all 1 1 voter '[2001:db8::1]:7100' | fleet; is "$(target_caddr)" "[2001:db8::9]:7100" "the public IPv6 address in the core"
+    for v in 10.0.0.5:7100 '[fd00::5]:7100'; do v_caddr "$v" >/dev/null || echo "$v is no address in the core"; done
+    for v in fd00::5 '[fd00::5]' b.example.org:7100 '[b]:7100'; do ! v_caddr "$v" >/dev/null || echo "$v is an address in the core"; done
+    for v in 'root@[2001:db8::7]:2222 root@2001:db8::7 2222' 'root@2001:db8::7 root@2001:db8::7 -' 'root@[2001:db8::7] root@2001:db8::7 -' 'root@b:2222 root@b 2222' 'root@b root@b -'; do
+        read -r x y z <<<"$v"; ssh_args "$x"; p=-; for ((i = 0; i < ${#SSH_ARGS[@]}; i++)); do [ "${SSH_ARGS[i]}" != -p ] || p=${SSH_ARGS[i + 1]}; done; is "$SSH_DEST $p" "$y $z" "how ssh is told $x"
+    done
+    for v in ::1 fd12::1 FE80::1 10.1.2.3 100.64.0.1; do is_private_ip "$v" || echo "$v is not private"; done
+    for v in 2001:db8::1 203.0.113.9 fd.example.org 100.128.0.1; do ! is_private_ip "$v" || echo "$v is private"; done
+    is "$(in_url 2001:db8::1):80 $(in_url '[::1]'):80 $(in_url a.b):80 $(norm_host 'http://[2001:DB8::1]/x') $(norm_host '2001:db8::1')" "[2001:db8::1]:80 [::1]:80 a.b:80 2001:db8::1 2001:db8::1" "an address before a port"
+    is "$(W_PUB=2001:db8::1 dns_text T_setup_https_why_nowhere T_setup_https_why_nowhere_unknown x.org)" "$(tf T_setup_https_why_nowhere x.org AAAA 2001:db8::1)" "the DNS record of an IPv6 address"
+    is "$(getent() { [ "$1" != ahostsv4 ] || return 0; printf '%s\n' '::ffff:192.0.2.1 STREAM' '2001:db8::5 STREAM x' '2001:db8::6 DGRAM'; }; resolve_host x.org)" 2001:db8::5 "a name with IPv6 only"
+    (W_PUB=203.0.113.9 W_LAN=10.0.0.9; ip() { echo '2: eth0    inet6 2001:db8::9/64 scope global'; }; own_ip 2001:db8::9 && own_ip 10.0.0.9 && own_ip ::1 && ! own_ip 2001:db8::99 && ! own_ip 2001:db8:: && ! own_ip '' && ! own_ip 192.0.2.1) || echo "which addresses are this machine's"
+    is "$(as_root() { echo "$*"; }; fw_kind() { echo firewalld; }; conf_or() { :; }; as_root_kv() { :; }; log() { :; }; fw_open 7100/udp '[fd00::5]'; fw_open 7100/udp 10.0.0.5)" "firewall-cmd -q --permanent --add-rich-rule=rule family=ipv6 source address=fd00::5 port port=7100 protocol=udp accept
+firewall-cmd -q --reload
+firewall-cmd -q --permanent --add-rich-rule=rule family=ipv4 source address=10.0.0.5 port port=7100 protocol=udp accept
+firewall-cmd -q --reload" "the firewall for one other server"
     v_new_node a >/dev/null && echo "a name in use is taken"; v_new_node c || echo "a new name is refused"
     exit 0
 ) >"$together/network" 2>&1 || fail "the tests of the network did not run to their end"

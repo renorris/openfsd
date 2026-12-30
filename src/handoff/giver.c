@@ -9,13 +9,14 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "core/thread.h"
 #include "db/backup.h"
 #include "db/db.h"
 #include "handoff/handoff.h"
 #include "handoff/wire.h"
 #include "net/loop.h"
 #include "text/server.h"
+
+#include "core/thread.h" /* windows.h: after winsock2.h */
 
 #define BUDGET ((uint64_t)16 << 20) /* bytes a second to the other one: voice goes out beside it */
 #define READY_MS 10000u

@@ -9,9 +9,10 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "core/thread.h"
 #include "handoff/wire.h"
 #include "text/server.h"
+
+#include "core/thread.h" /* windows.h: after winsock2.h */
 
 #define SUFFIX ".handoff"
 #define FILE_MAX (HO_KILLED_MAX + 2048u)

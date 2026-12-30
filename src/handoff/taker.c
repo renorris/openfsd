@@ -8,7 +8,6 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "db/db.h"
 #include "handoff/handoff.h"
@@ -18,6 +17,8 @@
 #include "net/udp.h"
 #include "text/server.h"
 #include "transport/driver.h"
+
+#include "core/thread.h" /* windows.h: after winsock2.h */
 
 #define RETRY_MIN_MS 500
 #define RETRY_MAX_MS 15000
@@ -404,7 +405,7 @@ static int setup(handoff_taker *t)
     tp_config tc;
     udp_sock us;
     t->l = loop_new();
-    if (t->l == NULL || (udp_open(&us, NULL, 0, 0) != 0 && udp_open(&us, "0.0.0.0", 0, 0) != 0))
+    if (t->l == NULL || udp_open(&us, NULL, 0, 0) != 0)
         return -1;
     tp_config_default(&tc);
     tc.static_key = t->cfg.key;

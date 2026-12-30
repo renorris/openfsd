@@ -245,7 +245,7 @@ int ho_edge_list(buf *b, uint32_t serial, unsigned edge, const uint8_t pub[32], 
         if (v2_edge_host_put(host[i], sizeof host[i], t) != 0)
             return -1;
         e->edge = (uint16_t)edge;
-        e->flags = i < there->n ? 0u : V2_EDGE_DRAINING;
+        e->flags = i < there->n ? (uint8_t)0 : (uint8_t)V2_EDGE_DRAINING;
         e->host = slice_cstr(host[i]);
         e->port = a->port;
         e->key = slice_make((const char *)pub, 32);

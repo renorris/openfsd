@@ -1438,19 +1438,25 @@ ensure_tools() { # the tools this script needs on every node
 primary_ip() {
     local ip
     ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)
+    [ -z "$ip" ] && ip=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | sed -n 's/.* src \([0-9a-f:]*\).*/\1/p' | head -n1)
     [ -z "$ip" ] && ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     printf '%s' "$ip"
 }
 
-# This machine's public IPv4 address as the internet sees it. Asks a public
-# "what is my IP" service (api.ipify.org, then icanhazip.com); set
-# OPENFSD_NO_IP_LOOKUP=1 to never ask.
+# This machine's public address as the internet sees it: IPv4, or IPv6 when it
+# has no other. Asks a public "what is my IP" service (api.ipify.org, then
+# icanhazip.com); set OPENFSD_NO_IP_LOOKUP=1 to never ask.
 public_ip() {
     local ip
     if [ -z "${OPENFSD_NO_IP_LOOKUP:-}" ]; then
         ip=$(curl -4 -fsS -m 4 https://api.ipify.org 2>/dev/null || curl -4 -fsS -m 4 https://icanhazip.com 2>/dev/null)
         ip=$(trim "$ip")
-        case $ip in *[!0-9.]* | "") ip= ;; esac
+        is_ip4 "$ip" || ip=$(primary_ip)
+        if ! is_ip4 "$ip"; then
+            ip=$(curl -6 -fsS -m 4 https://api6.ipify.org 2>/dev/null || curl -6 -fsS -m 4 https://icanhazip.com 2>/dev/null)
+            ip=$(trim "$ip")
+        fi
+        is_ip "$ip" || ip=
     fi
     [ -z "$ip" ] && ip=$(primary_ip)
     printf '%s' "$ip"
@@ -1459,13 +1465,28 @@ public_ip() {
 is_private_ip() {
     case $1 in
     10.* | 192.168.* | 127.* | 169.254.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) return 0 ;;
+    ::1 | [fF][cCdD]*:* | [fF][eE][89abAB]*:*) return 0 ;;
     esac
     return 1
 }
 
-resolve_host() { # the first IPv4 address of a name
-    getent ahostsv4 "$1" 2>/dev/null | awk 'NR==1{print $1}'
+resolve_host() { # an address of a name: the first IPv4 one, or else the first of IPv6
+    local ip
+    ip=$(getent ahostsv4 "$1" 2>/dev/null | awk 'NR==1{print $1}')
+    [ -n "$ip" ] || ip=$(getent ahostsv6 "$1" 2>/dev/null | awk '$1 !~ /^::ffff:/{print $1; exit}')
+    printf '%s' "$ip"
 }
+# Is it an address of this machine, or of the router in front of it? (W_PUB and W_LAN)
+own_ip() {
+    case $1 in
+    "") return 1 ;;
+    "${W_PUB:-}" | "${W_LAN:-}" | 127.* | ::1) return 0 ;; # 127, ::1: only this machine's own list of names says so
+    *:*) grep -qF " $1/" < <(ip -6 -o addr show 2>/dev/null) ;;
+    *) return 1 ;;
+    esac
+}
+in_url() { case $1 in \[*) printf '%s' "$1" ;; *:*) printf '[%s]' "$1" ;; *) printf '%s' "$1" ;; esac; } # a host as it stands before :PORT
+no_brackets() { local h=${1#[}; printf '%s' "${h%]}"; } # and as it is
 
 # ----------------------------------------------------------------------------
 # Releases
@@ -2187,7 +2208,7 @@ cmd_facts() {
     printf 'state=%s\nstate_kind=%s\nproblem=%s\nsince_epoch=%s\n' "$ST_WORD" "$ST_KIND" "$ST_WHY" "$ST_SINCE"
     printf 'role=%s\nedge_id=%s\nregion=%s\n' "$(node_role)" "$(env_or OPENFSD_EDGE_ID "")" "$(env_or OPENFSD_REGION "")"
     printf 'http_base=%s\n' "$(http_base 2>/dev/null)"
-    printf 'v2_listen=%s\nv2_host=%s\nhttp=%s\nfsd_legacy=%s\n' "$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810)" \
+    printf 'v2_listen=%s\nv2_host=%s\nhttp=%s\nfsd_legacy=%s\n' "$(env_or OPENFSD_V2_LISTEN :6810)" \
         "$(env_or OPENFSD_V2_PUBLIC_HOST "")" "$(http_addr)" "$(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809)"
     printf 'cluster_id=%s\ncluster_node=%s\nwitness=%s\n' "$(env_or OPENFSD_CLUSTER_ID "")" \
         "$(env_or OPENFSD_CLUSTER_NODE_ID "")" "$(is_witness && echo 1 || echo 0)"
@@ -2235,7 +2256,8 @@ fw_kind() {
 # has none, so they are noted in FIREWALL_PORTS).
 fw_open() {
     local pp=$1 from=${2:-} port=${1%/*} proto=${1#*/} rule
-    rule="rule family=ipv4 source address=$from port port=$port protocol=$proto accept"
+    from=$(no_brackets "$from")
+    rule="rule family=$(case $from in *:*) echo ipv6 ;; *) echo ipv4 ;; esac) source address=$from port port=$port protocol=$proto accept"
     case $(fw_kind) in
     ufw)
         if [ -n "$from" ]; then
@@ -2300,7 +2322,7 @@ fw_close() { # PORT/PROTO[@FROM_IP]: take out a rule of ours
 # The ports this node's settings need open.
 fw_ports() {
     local v2 h f
-    v2=$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810)
+    v2=$(env_or OPENFSD_V2_LISTEN :6810)
     [ "$v2" != off ] && [ -n "$v2" ] && echo "${v2##*:}/udp"
     h=$(http_addr)
     case $h in
@@ -2967,7 +2989,7 @@ port_holder() {
 }
 # The ports the new server will listen on, "tcp 8000" lines, from the answers (W_*)
 want_ports() {
-    local a v=${W_V2:-$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810)}
+    local a v=${W_V2:-$(env_or OPENFSD_V2_LISTEN :6810)}
     [ "$v" = off ] || echo "udp ${v##*:}"
     printf 'tcp %s\n' "${W_WEB##*:}"
     [ "$W_LEGACY" = 1 ] && for a in ${W_FSD//,/ }; do printf 'tcp %s\n' "${a##*:}"; done
@@ -4863,8 +4885,10 @@ ssh_args() { # TARGET -> arguments for ssh (in SSH_ARGS) and the host (SSH_DEST)
     local t=$1 port=''
     case $t in
     *@\[*\]:*) port=${t##*:}; t=${t%:*} ;;
+    *:*:*) ;;
     *@*:*) port=${t##*:}; t=${t%:*} ;;
     esac
+    case $t in *@\[*\]) t=${t%%@*}@$(no_brackets "${t#*@}") ;; esac
     [ -d "$HOME/.ssh" ] || mkdir -m 0700 "$HOME/.ssh" 2>/dev/null
     SSH_ARGS=(-o BatchMode=yes -o ConnectTimeout=$((${SSH_QUICK:-0} ? 4 : 10)) -o ServerAliveInterval=5 -o ServerAliveCountMax=3
         -o StrictHostKeyChecking=accept-new -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/openfsdctl-%C"
@@ -5296,7 +5320,7 @@ fleet_core_links() { # comma-separated join links of the core nodes, in order; a
         [ -n "$l" ] || l=$(SSH_QUICK=1 node_ctl "$n" link 2>/dev/null </dev/null)
         if [ -z "$l" ]; then
             host=$(fleet_field "$n" 4) key=$(fleet_field "$n" 10) port=$(fleet_fact "$n" v2_listen)
-            [ -z "$host" ] || [ -z "$key" ] || l="openfsd://$host:${port:+${port##*:}}#$key"
+            [ -z "$host" ] || [ -z "$key" ] || l="openfsd://$(in_url "$host"):${port:+${port##*:}}#$key"
             [ -n "$port" ] || l=${l/:#/:6810#}
         fi
         [ -n "$l" ] && out=${out:+$out,}$l
@@ -5790,6 +5814,7 @@ fs_start_edge() { # TARGET ROLE EDGE_ID REGION HOST NAME
         sleep 1
     done
     links=$(tr ',' '\n' <<<"$links" | sed 's|^openfsd://||;s|#.*||' | paste -sd, - | sed 's/,/, /g') port=${links##*:}
+    case $links in *:[0-9]*) ;; *) port=6810 ;; esac # a link without one
     log "$(tf T_fleet_edge_outside "$6" "${EDGE_WAIT:-25}" "$TARGET_HEALTH" "$links")"
     log "$(tf T_fleet_edge_port "$port" "$(fleet_cores | paste -sd, - | sed 's/,/, /g')" "$6" "$(fleet_cores | head -n1)")"
     return 1
@@ -5899,7 +5924,7 @@ fs_member_start() { # TARGET NAME ID ROLE CADDR HOST EDGE-NUMBER
     peers=$(list_add "$(fleet_peers)" "$id@$caddr#$(cat "$RUN/$n.ckey")$suffix")
     shared_from "$first" "$t" || { log "$(tf T_fleet_settings_unread "$first")"; return 1; }
     target_set "$t" "$n" OPENFSD_CLUSTER_ID="$cid" OPENFSD_CLUSTER_NODE_ID="$id" OPENFSD_CLUSTER_PEERS="$peers" \
-        OPENFSD_CLUSTER_DIR="$DATA/cluster" OPENFSD_CLUSTER_LISTEN="0.0.0.0:${caddr##*:}" \
+        OPENFSD_CLUSTER_DIR="$DATA/cluster" OPENFSD_CLUSTER_LISTEN="[::]:${caddr##*:}" \
         ${erole:+OPENFSD_ROLE="$erole"} ${ekeys:+OPENFSD_EDGE_KEYS="$ekeys"} OPENFSD_V2_PUBLIC_HOST="$host" \
         OPENFSD_EDGE_ID="$num" OPENFSD_CORE= OPENFSD_REGION= "${SHARED[@]}"
 }
@@ -6109,7 +6134,7 @@ fs_group_start_first() { # CID A1
     peers=$(cat "$RUN/peers")
     cfg_begin || return 1
     { cfg_set OPENFSD_CLUSTER_ID "$1" && cfg_set OPENFSD_CLUSTER_NODE_ID 1 && cfg_set OPENFSD_CLUSTER_PEERS "$peers" &&
-        cfg_set OPENFSD_CLUSTER_DIR "$(cluster_dir)" && cfg_set OPENFSD_CLUSTER_LISTEN "0.0.0.0:$(port_of "$2")" &&
+        cfg_set OPENFSD_CLUSTER_DIR "$(cluster_dir)" && cfg_set OPENFSD_CLUSTER_LISTEN "[::]:$(port_of "$2")" &&
         cfg_set OPENFSD_V2_KEY "$(v2_key_path)"; } || { cfg_unwritten; return 1; }
     cfg_commit
 }
@@ -6121,7 +6146,7 @@ fs_group_start_other() { # TARGET CID ID HOST ADDR EDGE-NUMBER NAME
     echo "$7" | as_root tee -a "$ETC/group-started" >/dev/null || return 1 # from here on it may run, whatever we hear
     target_set "$1" "$7" OPENFSD_CLUSTER_ID="$2" OPENFSD_CLUSTER_NODE_ID="$3" \
         OPENFSD_CLUSTER_PEERS="$(cat "$RUN/peers")" OPENFSD_CLUSTER_DIR="$DATA/cluster" \
-        OPENFSD_CLUSTER_LISTEN="0.0.0.0:${5##*:}" OPENFSD_ROLE="$role" ${ekeys:+OPENFSD_EDGE_KEYS="$ekeys"} \
+        OPENFSD_CLUSTER_LISTEN="[::]:${5##*:}" OPENFSD_ROLE="$role" ${ekeys:+OPENFSD_EDGE_KEYS="$ekeys"} \
         OPENFSD_V2_PUBLIC_HOST="$4" OPENFSD_EDGE_ID="$6" OPENFSD_CORE= OPENFSD_REGION= "${SHARED[@]}"
 }
 fs_group_wait() { # ID=NAME=ADDR...
@@ -8027,7 +8052,7 @@ norm_host() {
     h=$(trim "$1")
     case $h in *://*) h=${h#*://} ;; esac
     h=${h%%/*}
-    printf '%s' "${h,,}"
+    no_brackets "${h,,}"
 }
 v_host() { is_host "$(norm_host "$1")" || { echo "$T_setup_check_host"; return 1; }; }
 v_pw() { # bcrypt takes 72 bytes, not characters
@@ -8183,7 +8208,7 @@ wiz_defaults() { # PUBLIC-IP
         # behind Caddy only this machine reaches it: that is not somebody's own choice, and goes with HTTPS
         case $W_WEB in 127.0.0.1:*) if [ "${W_HTTPS:-}" = caddy ] || [ "$(conf_or HTTPS none)" = caddy ]; then W_WEB=:${W_WEB##*:}; fi ;; '') W_WEB=:8000 ;; esac
     fi
-    W_V2=${W_V2:-$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810)}
+    W_V2=${W_V2:-$(env_or OPENFSD_V2_LISTEN :6810)}
     [ -n "${W_BACKUPS:-}" ] || case $(env_or OPENFSD_BACKUP_INTERVAL 6h) in off | 0) W_BACKUPS=0 ;; *) W_BACKUPS=1 ;; esac
     W_FIREWALL=${W_FIREWALL:-$([ "$(conf_or FIREWALL on)" = off ] && echo 0 || echo 1)}
     W_AUTOUPD=${W_AUTOUPD:-$([ "$(conf_or AUTO_UPDATE on)" = off ] && echo 0 || echo 1)}
@@ -8192,16 +8217,16 @@ wiz_defaults() { # PUBLIC-IP
     W_FSD=${W_FSD:-0.0.0.0:6809} W_IDLE=${W_IDLE:-}
 }
 # The website's address as people type it
-# dns_text TEXT TEXT-UNKNOWN ARG...: a text about the DNS record this server needs, whose last argument is the server's
-# public address; the second one when that is not known (no lookup)
-dns_text() { if is_private_ip "$W_PUB"; then tf "$2" "${@:3}"; else tf "$1" "${@:3}" "$W_PUB"; fi; }
+# dns_text TEXT TEXT-UNKNOWN ARG...: a text about the DNS record this server needs, whose last arguments are its type and
+# the server's public address; the second one when that is not known (no lookup)
+dns_text() { if is_private_ip "$W_PUB"; then tf "$2" "${@:3}"; else tf "$1" "${@:3}" "$(case $W_PUB in *:*) echo AAAA ;; *) echo A ;; esac)" "$W_PUB"; fi; }
 web_local() { [ "$W_HTTPS" = none ] && case $W_WEB in 127.* | localhost:* | "[::1]:"*) ;; *) false ;; esac; } # behind the operator's own web server
 web_url() {
     local p=${W_WEB##*:}
     case $W_HTTPS in
     caddy) printf 'https://%s' "$W_DOMAIN" ;;
-    keep) printf '%s' "${LG["$W_MIGRATE|url"]:-http://$W_HOST:$p}" ;;
-    *) if [ -n "${IS_URL:-}" ] && addr_same; then printf '%s' "$IS_URL"; elif web_local; then printf 'http://%s' "$W_WEB"; else printf 'http://%s%s' "$W_HOST" "$([ "$p" = 80 ] || echo ":$p")"; fi ;;
+    keep) printf '%s' "${LG["$W_MIGRATE|url"]:-http://$(in_url "$W_HOST"):$p}" ;;
+    *) if [ -n "${IS_URL:-}" ] && addr_same; then printf '%s' "$IS_URL"; elif web_local; then printf 'http://%s' "$W_WEB"; else printf 'http://%s%s' "$(in_url "$W_HOST")" "$([ "$p" = 80 ] || echo ":$p")"; fi ;;
     esac
 }
 
@@ -8259,7 +8284,7 @@ wiz_addr() {
         wiz_port tcp "${W_WEB##*:}" || continue
         web=$REPLY
         [ "$W_V2" = off ] || wiz_port udp "${W_V2##*:}" || continue
-        [ "$W_V2" = off ] || [ "$REPLY" = "${W_V2##*:}" ] || W_V2=0.0.0.0:$REPLY
+        [ "$W_V2" = off ] || [ "$REPLY" = "${W_V2##*:}" ] || W_V2=:$REPLY
         [ "$web" = "${W_WEB##*:}" ] || W_WEB=:$web
         W_ADDR=$k W_HOST=$host W_DOMAIN=$dom W_HTTPS=$https
         return 0
@@ -8274,9 +8299,9 @@ wiz_domain() {
         dom=$(norm_host "$REPLY")
         busy "$(tf T_setup_domain_looking_up "$dom")$G_ELL"
         dns=$(resolve_host "$dom")
-        case $dns in
-        "$W_PUB" | "$W_LAN" | 127.*) ;; # 127: only this machine's own list of names says so
-        '')
+        case $(own_ip "$dns" && echo own):$dns in
+        own:*) ;;
+        :)
             ui_confirm "$T_setup_domain_nowhere" "$(dns_text T_setup_domain_nowhere_text T_setup_domain_nowhere_text_unknown "$dom")" yes "$T_setup_domain_go_on" "$T_setup_domain_again" || continue ;;
         *)
             ui_confirm "$T_setup_domain_elsewhere" "$(tf T_setup_domain_elsewhere_text "$dom" "$dns" "$W_PUB" "$W_PUB")" no "$T_setup_domain_use_anyway" "$T_setup_domain_again" || continue ;;
@@ -8793,9 +8818,9 @@ sa_https() {
         dns=$(resolve_host "$W_DOMAIN")
         [ -z "$dns" ] || log "$T_setup_https_waiting"
         caddy_works "$W_DOMAIN" "$([ -n "$dns" ] && echo 40 || echo 5)" && return 0
-        case $dns in
-        '') HTTPS_WHY=$(dns_text T_setup_https_why_nowhere T_setup_https_why_nowhere_unknown "$W_DOMAIN") ;;
-        "$W_PUB" | "$W_LAN" | 127.*) if behind_nat; then HTTPS_WHY=$T_setup_https_why_ports_router; else HTTPS_WHY=$T_setup_https_why_ports; fi ;;
+        case $(own_ip "$dns" && echo own):$dns in
+        :) HTTPS_WHY=$(dns_text T_setup_https_why_nowhere T_setup_https_why_nowhere_unknown "$W_DOMAIN") ;;
+        own:*) if behind_nat; then HTTPS_WHY=$T_setup_https_why_ports_router; else HTTPS_WHY=$T_setup_https_why_ports; fi ;;
         *)
             if is_private_ip "$W_PUB"; then HTTPS_WHY=$(tf T_setup_https_why_which "$W_DOMAIN" "$dns")
             else HTTPS_WHY=$(tf T_setup_https_why_elsewhere "$W_DOMAIN" "$dns" "$W_PUB" "$W_PUB"); fi
@@ -8820,7 +8845,7 @@ sa_settings() {
     fw_ports >"$RUN/ports-before"
     was=$(conf_or HTTPS none)
     sa_put OPENFSD_V2_PUBLIC_HOST "$W_HOST" "" || return 1
-    sa_put OPENFSD_V2_LISTEN "$W_V2" 0.0.0.0:6810 || return 1
+    sa_put OPENFSD_V2_LISTEN "$W_V2" :6810 || return 1
     # behind Caddy only this machine needs it, except for clients that are set to the old address
     [ -z "$W_MIGRATE" ] || as_root_kv set "$CONF" MOVED 1
     [ "$W_HTTPS" = caddy ] && [ ! -e "$RUN/https-why" ] && [ "$(conf_or MOVED 0)" = 0 ] && web=127.0.0.1:${W_WEB##*:}
@@ -8966,7 +8991,7 @@ moved_passwords() {
 # The ports that must be open in front of this machine, for people
 ports_words() {
     local p out='' w v2 web
-    v2=$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810) web=$(http_addr)
+    v2=$(env_or OPENFSD_V2_LISTEN :6810) web=$(http_addr)
     for p in $(fw_ports); do
         case $p in
         "${v2##*:}/udp") w=T_setup_done_port_clients ;;
@@ -8989,10 +9014,10 @@ setup_summary_text() {
         printf '%s\n' "${WRAP[@]}"
     }
     web=$(web_url)
-    [ ! -e "$RUN/https-why" ] || web="http://$W_HOST:${W_WEB##*:}"
+    [ ! -e "$RUN/https-why" ] || web="http://$(in_url "$W_HOST"):${W_WEB##*:}"
     if ! is_ip "$W_HOST" && [ -z "$(resolve_host "$W_HOST")" ]; then
         nodns=1
-        [ "$W_HTTPS" = keep ] || web="http://$W_PUB:${W_WEB##*:}"
+        [ "$W_HTTPS" = keep ] || web="http://$(in_url "$W_PUB"):${W_WEB##*:}"
     fi
     link=$(join_link)
     pw=$(cat "$RUN/admin_pw" 2>/dev/null)
@@ -10180,7 +10205,7 @@ backup_to_computer() { # FILE: a command to run over there. Only root can read o
         root_fn backup_copy "$f" "$t" || { ui_msg "$T_backups_not_copied" "$(tf T_backups_no_room "$DATA/backups")" err; return 0; }
         f=$t made=1
     fi
-    ui_msg "$T_backups_computer" "$T_backups_scp"$'\n\n'"scp $u@$host:$f ."$'\n\n'"$T_backups_scp_safe$([ $made = 0 ] || echo " $(tf T_backups_scp_delete "rm $f")")"$'\n\n'"$(tf T_backups_scp_key "$key")" ok keep
+    ui_msg "$T_backups_computer" "$T_backups_scp"$'\n\n'"scp $(case $host in *:*) echo "'$u@[$host]:$f'" ;; *) echo "$u@$host:$f" ;; esac) ."$'\n\n'"$T_backups_scp_safe$([ $made = 0 ] || echo " $(tf T_backups_scp_delete "rm $f")")"$'\n\n'"$(tf T_backups_scp_key "$key")" ok keep
 }
 
 # ---- logs ---------------------------------------------------------------------------------
@@ -10270,7 +10295,7 @@ scr_share() {
 # ---- network (fleet) -----------------------------------------------------------------
 
 v_ssh() { [[ $1 =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9._-]*)(:[0-9]{1,5})?$ ]] || { echo "$T_target_ssh_wrong"; return 1; }; }
-v_caddr() { is_listen "$1" && is_ip4 "${1%:*}" || { tf T_target_caddr_wrong "$CLUSTER_PORT"; return 1; }; }
+v_caddr() { is_listen "$1" && is_ip "$(no_brackets "${1%:*}")" || { tf T_target_caddr_wrong "$CLUSTER_PORT" "$CLUSTER_PORT"; return 1; }; }
 
 # ---- the network -------------------------------------------------------------------------
 #
@@ -10806,7 +10831,7 @@ scr_make_group() {
         T[i]=$TARGET NM[i]=$(free_name) A[i]=$(target_caddr) H[i]=$(target_host "$TARGET") M[i]=${TF[mark]:-} S[i]=$(machine_words) O[i]="$(declare -p TF)"
     done
     [ "${NM[2]}" != "${NM[3]}" ] || NM[3]+=-2 # cloud images: every machine is called debian
-    id=$(group_id) a1=$(primary_ip):$CLUSTER_PORT
+    id=$(group_id) a1=$(in_url "$(primary_ip)"):$CLUSTER_PORT
     R3=voter
     online=$(net_online)
     while :; do
@@ -12450,7 +12475,7 @@ cmd_install() {
         --domain) val "$1" "${2:-}" v_domain; W_DOMAIN=$(norm_host "$2"); shift ;;
         --no-https) nohttps=1 ;;
         --web-port) val "$1" "${2:-}" v_port; W_WEB=:$((10#$2)); shift ;;
-        --client-port) val "$1" "${2:-}" v_port; W_V2=0.0.0.0:$((10#$2)); shift ;;
+        --client-port) val "$1" "${2:-}" v_port; W_V2=:$((10#$2)); shift ;;
         --server-name) val "$1" "${2:-}" v_name; W_NAME=$(trim "$2"); shift ;;
         --location) val "$1" "${2:-}" v_name; W_LOCATION=$(trim "$2"); shift ;;
         --legacy-fsd) W_LEGACY=1 ;;
@@ -12806,7 +12831,7 @@ target_look() {
 # The address clients use for the machine in TF: what is used for SSH, unless that is a private address or a nickname.
 target_host() { # TARGET
     local h=${1#*@}
-    case $h in *:*:*) ;; *:*) h=${h%:*} ;; esac
+    case $h in \[*) h=${h%%]*} h=${h#[} ;; *:*:*) ;; *:*) h=${h%:*} ;; esac
     if is_ip "$h" && ! is_private_ip "$h"; then printf '%s' "$h"; return; fi
     case $h in *.*[A-Za-z]) printf '%s' "$h"; return ;; esac
     # a network inside a private one: its core has a private address as well
@@ -12818,7 +12843,8 @@ target_caddr() {
     local ip=${TF[primary_ip]:-} other
     other=$(fleet_nodes | awk -F'\t' '$9!="-" && $9!=""{print $9; exit}')
     if is_private_ip "$ip" && ! is_private_ip "${other:-$(primary_ip)}" && [ -n "${TF[public_ip]:-}" ]; then ip=${TF[public_ip]}; fi
-    printf '%s:%s' "$ip" "$CLUSTER_PORT"
+    other=$(no_brackets "${other%:*}")
+    printf '%s:%s' "$(in_url "$ip")" "$CLUSTER_PORT"
 }
 cmd_fleet_add() { # USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G] [--cluster-addr IP:PORT] [--replace] [--yes]
     local t='' name='' role=edge host='' region='' caddr='' why replace=0 force=0
@@ -12932,7 +12958,7 @@ cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 
     run_dir
     fleet_ensure_self
     fleet_newest || return 1
-    addr=${addr:-$(primary_ip):$CLUSTER_PORT}
+    addr=${addr:-$(in_url "$(primary_ip)"):$CLUSTER_PORT}
     target_look "$t2" || return 1
     n2=${n2:-${TF[hostname]%%.*}} a2=${a2:-$(target_caddr)} h2=${h2:-$(target_host "$t2")} mark=${TF[mark]:-}
     fleet_vet "$n2" voter || die "$t2: $VET_NO"
@@ -13730,8 +13756,8 @@ texts_en() {
     T_validate_website_needed='an address and a port, not off: openfsdctl asks the website whether the server is healthy. 127.0.0.1:8000 hides it from everybody else'
     T_validate_eight_addresses='at most 8 addresses'
     T_validate_commas='commas between the addresses'
-    T_validate_listen='an address and port such as 0.0.0.0:6810 or :8000'
-    T_validate_listen_or_off='an address and port such as 0.0.0.0:6810 or :8000, or off'
+    T_validate_listen='an address and port such as 192.0.2.7:6810, or :8000 for every address'
+    T_validate_listen_or_off='an address and port such as 192.0.2.7:6810, or :6810 for every address, or off'
     T_validate_listen_fsd='an address and port such as 127.0.0.1:6809 (officially unsupported), several with commas between them, or off'
     T_validate_host='a name or an IP address, without a port, such as fsd.example.org'
     T_validate_ip='an IP address such as 127.0.0.1'
@@ -13965,12 +13991,12 @@ Delete everything?'
     T_setup_addr_other_title='The address people use'
     T_setup_addr_other_text='A name or an IP address that leads to this machine, without a port.'
     T_setup_domain_title='Your domain name'
-    T_setup_domain_hint='People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, add a DNS record of type A with this name and the value %s. You can also do that after the setup.'
-    T_setup_domain_hint_unknown='People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, add a DNS record of type A with this name and the machine'\''s public address as the value. You can also do that after the setup.'
+    T_setup_domain_hint='People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, add a DNS record of type %s with this name and the value %s. You can also do that after the setup.'
+    T_setup_domain_hint_unknown='People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, add a DNS record of type A (IPv4) or AAAA (IPv6) with this name and the machine'\''s public address as the value. You can also do that after the setup.'
     T_setup_domain_looking_up='Looking up %s'
     T_setup_domain_nowhere='That name has no address yet'
-    T_setup_domain_nowhere_text='DNS has no address for %s. Add the record now (type A, value %s), and go on with the setup meanwhile. It takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works.'
-    T_setup_domain_nowhere_text_unknown='DNS has no address for %s. Add the record now (type A, with this machine'\''s public address as the value), and go on with the setup meanwhile. It takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works.'
+    T_setup_domain_nowhere_text='DNS has no address for %s. Add the record now (type %s, value %s), and go on with the setup meanwhile. It takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works.'
+    T_setup_domain_nowhere_text_unknown='DNS has no address for %s. Add the record now (type A or AAAA, with this machine'\''s public address as the value), and go on with the setup meanwhile. It takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works.'
     T_setup_domain_go_on='Go on'
     T_setup_domain_again='Type another name'
     T_setup_domain_elsewhere='That name leads to another machine'
@@ -13988,8 +14014,8 @@ Delete everything?'
     T_setup_https_again_hint='Choose this when you have stopped that program or given it another port.'
     T_setup_https_without='Go on without HTTPS'
     T_setup_https_without_hint='The website is at http://%s:%s. If that program is a web server, it can pass the website on with its own HTTPS: see "Behind your own web server" in docs/install.md.'
-    T_setup_https_why_nowhere='%s has no address yet. It needs a DNS record of type A with the value %s'
-    T_setup_https_why_nowhere_unknown='%s has no address yet. It needs a DNS record of type A with this machine'\''s public address as the value'
+    T_setup_https_why_nowhere='%s has no address yet. It needs a DNS record of type %s with the value %s'
+    T_setup_https_why_nowhere_unknown='%s has no address yet. It needs a DNS record of type A or AAAA with this machine'\''s public address as the value'
     T_setup_https_why_ports='the certificate has not come yet. Ports 80 and 443 of this machine must be open to the internet'
     T_setup_https_why_ports_router='the certificate has not come yet. Ports 80 and 443 of this machine must be open to the internet, in the router or cloud firewall too'
     T_setup_https_why_which='the certificate has not come yet. %s leads to %s: that must be this server, with ports 80 and 443 open to the internet'
@@ -14196,8 +14222,8 @@ password of version 0.1 no longer works'
     T_setup_done_accounts='Create an account for each of your users: on the website, or with %s, under Users.'
     T_setup_done_send_link='Send your users the openfsd client, %s, and this join link. They open the link, or paste it into the client:'
     T_setup_done_no_link='(the server has not made its join link yet. To see it later: sudo openfsdctl link)'
-    T_setup_done_no_dns='%s %s has no address yet. The link works as soon as the name has a DNS record of type A with the value %s.'
-    T_setup_done_no_dns_unknown='%s %s has no address yet. The link works as soon as the name has a DNS record of type A with this machine'\''s public address as the value.'
+    T_setup_done_no_dns='%s %s has no address yet. The link works as soon as the name has a DNS record of type %s with the value %s.'
+    T_setup_done_no_dns_unknown='%s %s has no address yet. The link works as soon as the name has a DNS record of type A or AAAA with this machine'\''s public address as the value.'
     T_setup_done_private='%s %s is a private address: only people in the same network can use this link. For people on the internet, run %s and choose a domain name or your public address.'
     T_setup_done_router='%s This machine is behind the address %s, as %s. People on the internet can use the link only when these ports are forwarded to %s in your router, or opened in your cloud provider'\''s firewall:'
     T_setup_done_ports='Ports to open, if a router or a cloud provider'\''s firewall is in front of this machine: %s'
@@ -15014,7 +15040,7 @@ password of version 0.1 no longer works'
     T_facts_clock_wrong='not set automatically (NTP)'
     T_facts_said='These facts are from %s.'
     T_target_ssh_wrong='USER@HOST or USER@HOST:PORT, such as root@203.0.113.5'
-    T_target_caddr_wrong='a numeric address and port, such as 10.0.0.5:%s'
+    T_target_caddr_wrong='a numeric address and port, such as 10.0.0.5:%s or [fd00::5]:%s'
     T_target_look_failed='The login works, but the machine could not be checked: %s.'
     T_target_look_silent='The login works, but the machine gave no answer when it was checked.'
     T_target_busy='Logging in to %s to see what is there'

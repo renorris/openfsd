@@ -12,7 +12,7 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 
 | Flag | Environment | Default |  |
 |---|---|---|---|
-| `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | v2 (encrypted UDP) listen address; `off` disables |
+| `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `:6810` | v2 (encrypted UDP) listen address, by default every IPv4 and IPv6 address; `off` disables |
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database (on a cluster member: in `--cluster-dir`) | the server's static key, created on first run; clients pin it, so back it up |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | the listen address, else this machine's address | host named in the join link |
 | `--update-notice PATH` | `OPENFSD_UPDATE_NOTICE` | `update-available` beside the database | a file naming a newer release, one line (openfsdctl writes it); administrators get a notice of it when they log in; `off` disables |

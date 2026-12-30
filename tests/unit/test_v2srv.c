@@ -1936,6 +1936,34 @@ static void test_killed_restart(void)
     h_free(&h);
 }
 
+static void test_split_listen(void)
+{
+    static const struct {
+        const char *in, *host;
+        int port;
+    } good[] = {{":6810", "::", 6810}, {":0", "::", 0}, {"", "::", 6810}, {"0.0.0.0:7000", "0.0.0.0", 7000},
+                {"10.0.0.1", "10.0.0.1", 6810}, {"[::]:7000", "::", 7000}, {"[2001:db8::7]:1", "2001:db8::7", 1},
+                {"[2001:db8::7]", "2001:db8::7", 6810}, {"2001:db8::7", "2001:db8::7", 6810}, {"::", "::", 6810},
+                {"localhost:65535", "localhost", 65535}};
+    static const char *const bad[] = {"a:", ":x", ":65536", ":-1", "[::1", "[]:5", "[::1]5", "[::1]:", "a:b:5", "1:2:3"};
+    size_t i;
+    T_CASE("v2srv: the address to listen on");
+    for (i = 0; i < sizeof good / sizeof good[0]; i++) {
+        char host[64];
+        uint16_t port = 9;
+        T_EQ_INT(v2srv_split_listen(good[i].in, host, sizeof host, &port), 0);
+        T_EQ_STR(host, good[i].host);
+        T_EQ_INT(port, good[i].port);
+    }
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char host[64];
+        uint16_t port;
+        if (v2srv_split_listen(bad[i], host, sizeof host, &port) != -1)
+            t_fail(__FILE__, __LINE__, "accepted %s", bad[i]);
+        t_checks++;
+    }
+}
+
 /* ---- a server that moves, and its name with it ---------------------------------------------- */
 
 static uint64_t name_wait(h2 *h, tcl *p, uint64_t max)
@@ -4053,6 +4081,7 @@ void suite_v2srv(void)
     run_case("motd blank lines", test_motd_blank_lines);
     run_case("language choice", test_language_choice);
     run_case("node_switch", test_node_switch);
+    run_case("split_listen", test_split_listen);
     run_case("name_moves", test_name_moves);
     log_set_level(LOG_INFO);
 }

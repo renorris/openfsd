@@ -2035,7 +2035,7 @@ group *group_start(const group_config *c)
             goto fail;
         }
     } else {
-        snprintf(host, sizeof host, "%s", strchr(self->host, ':') ? "::" : "0.0.0.0");
+        snprintf(host, sizeof host, "::"); /* IPv4 and IPv6: members may have either */
         port = self->port;
     }
     if (fs_mkdir(c->dir) != 0) {
@@ -2059,7 +2059,7 @@ group *group_start(const group_config *c)
     g->l = loop_new();
     if (g->l == NULL || loop_add(g->l, g->wake[0], LOOP_READ, on_wake, g) != 0)
         goto fail;
-    if (udp_open(&g->us, host, port, 0) != 0) {
+    if (udp_open(&g->us, host, port, UDP_ANSWER_FROM) != 0) {
         log_error(TE(server_cluster_log_no_listen), host, (unsigned)port);
         goto fail;
     }

@@ -283,7 +283,7 @@ typedef struct {
 } v2srv_handoff;
 
 typedef struct {
-    const char *listen;          /* "host:port"; default "0.0.0.0:6810" */
+    const char *listen;          /* "host:port"; default ":6810", which is every address, IPv4 and IPv6 */
     const char *join_host;       /* host named in the join link; NULL: the listen host, or this machine */
     unsigned edge_id;            /* top 16 bits of session ids (default 1) */
     noise_keypair key;           /* static key (keys_load_or_create_static) */

@@ -7,18 +7,23 @@
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE /* SO_REUSEPORT */
 #endif
+#ifdef __APPLE__
+#define __APPLE_USE_RFC_3542 1 /* IPV6_RECVPKTINFO */
+#endif
 
 #include "net/udp.h"
 
 #include <stdio.h>
 #include <string.h>
 
+#include "core/atomic.h"
 #include "core/log.h"
 #include "net/udp_xdp.h"
 #include "text/common.h"
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
+#include <ws2ipdef.h>
 #include <mswsock.h>
 #define sock_errno() WSAGetLastError()
 #define WOULD_BLOCK(e) ((e) == WSAEWOULDBLOCK)
@@ -102,6 +107,58 @@ static int from_sockaddr(udp_addr *a, const struct sockaddr_storage *ss)
     return -1;
 }
 
+/* ---- the address they wrote to (UDP_ANSWER_FROM) ---- */
+
+/* Our own IPv6 addresses that somebody has written to. One table for all
+ * sockets, since another one may send the answer. It only grows: threads read
+ * it freely, and one at a time adds to it. When it is full, the system picks. */
+#define LOCALS 64u /* fewer than 256: udp_addr.local */
+static uint8_t locals[LOCALS][16];
+static a32 nlocals, locals_busy;
+
+static uint8_t find_local(const uint8_t ip[16], uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        if (memcmp(locals[i], ip, 16) == 0)
+            return (uint8_t)(i + 1u);
+    return 0;
+}
+
+static uint8_t note_local(const uint8_t ip[16])
+{
+    static const uint8_t none[16];
+    uint32_t n = a32_load(&nlocals);
+    uint8_t at = find_local(ip, n);
+    if (at != 0 || n == LOCALS)
+        return at;
+    /* IPv4 (mapped) is left to the system; so are fe80::/10, which needs an interface too, and multicast. */
+    if (memcmp(ip, v4mapped_prefix, 12) == 0 || memcmp(ip, none, 16) == 0 || ip[0] == 0xff ||
+        (ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80))
+        return 0;
+    if (a32_swap(&locals_busy, 1) != 0)
+        return 0; /* another thread adds one: the next datagram will do */
+    n = a32_load(&nlocals);
+    at = find_local(ip, n);
+    if (at == 0 && n < LOCALS) {
+        memcpy(locals[n], ip, 16);
+        a32_store(&nlocals, n + 1u);
+        at = (uint8_t)(n + 1u);
+    }
+    a32_store(&locals_busy, 0);
+    return at;
+}
+
+/* Its address as in6_pktinfo wants it. 0: send as the system likes. */
+static int local_info(const udp_sock *u, const udp_addr *to, struct in6_pktinfo *pi)
+{
+    if (to->local == 0 || to->family != 6 || (u->feat & UDP_FEAT_LOCAL) == 0 || to->local > a32_load(&nlocals))
+        return 0;
+    memset(pi, 0, sizeof *pi);
+    memcpy(&pi->ipi6_addr, locals[to->local - 1u], 16);
+    return 1;
+}
+
 typedef union {
     struct sockaddr_in v4;
     struct sockaddr_in6 v6;
@@ -170,38 +227,83 @@ int udp_addr_parse(udp_addr *a, const char *ip, uint16_t port)
     return 0;
 }
 
-int udp_resolve(udp_addr *a, const char *host, uint16_t port)
+/* The address our packets would have. 0, or -1. */
+static int way_out(int family, struct sockaddr_storage *me)
+{
+    /* Connecting a UDP socket sends nothing; it only picks the route. Neither
+     * address is ever answered: TEST-NET-1, and IPv6's for documentation. */
+    struct sockaddr_in6 to6;
+    struct sockaddr_in to4;
+    sa_len_t ml = (sa_len_t)sizeof *me;
+    sock_t fd = socket(family == 6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    int ok;
+    if (fd == SOCK_INVALID)
+        return -1;
+    memset(me, 0, sizeof *me);
+    memset(&to4, 0, sizeof to4);
+    memset(&to6, 0, sizeof to6);
+    to4.sin_family = AF_INET;
+    to4.sin_port = htons(9);
+    to6.sin6_family = AF_INET6;
+    to6.sin6_port = htons(9);
+    (void)inet_pton(AF_INET, "192.0.2.1", &to4.sin_addr);
+    (void)inet_pton(AF_INET6, "2001:db8::1", &to6.sin6_addr);
+    ok = (family == 6 ? connect(fd, (struct sockaddr *)&to6, (sa_len_t)sizeof to6)
+                      : connect(fd, (struct sockaddr *)&to4, (sa_len_t)sizeof to4)) == 0 &&
+         getsockname(fd, (struct sockaddr *)me, &ml) == 0;
+    sock_close(fd);
+    return ok ? 0 : -1;
+}
+
+int udp_has_route(int family)
+{
+    static const uint8_t none[16];
+    struct sockaddr_storage ss;
+    udp_addr me;
+    return way_out(family, &ss) == 0 && from_sockaddr(&me, &ss) == 0 && memcmp(me.ip, none, 16) != 0;
+}
+
+int udp_resolve_all(udp_addr *a, int max, const char *host, uint16_t port)
 {
     struct addrinfo hints, *res = NULL, *ai;
-    int rc = -1;
-    if (udp_addr_parse(a, host, port) == 0)
+    udp_addr got[UDP_RESOLVE_MAX];
+    int n = 0, i;
+    if (max <= 0 || host == NULL || host[0] == '\0')
         return 0;
-    if (host == NULL || host[0] == '\0')
-        return -1;
+    if (udp_addr_parse(a, host, port) == 0)
+        return 1;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
     if (getaddrinfo(host, NULL, &hints, &res) != 0)
-        return -1;
-    for (int pass = 0; pass < 2 && rc != 0; pass++) {
-        for (ai = res; ai != NULL && rc != 0; ai = ai->ai_next) {
-            memset(a, 0, sizeof *a);
-            a->port = port;
-            if (pass == 0 && ai->ai_family == AF_INET) {
-                const struct sockaddr_in *sin = (const struct sockaddr_in *)(const void *)ai->ai_addr;
-                memcpy(a->ip, &sin->sin_addr, 4);
-                a->family = 4;
-                rc = 0;
-            } else if (pass == 1 && ai->ai_family == AF_INET6) {
-                const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)(const void *)ai->ai_addr;
-                memcpy(a->ip, &s6->sin6_addr, 16);
-                a->family = 6;
-                rc = 0;
-            }
-        }
+        return 0;
+    for (ai = res; ai != NULL && n < UDP_RESOLVE_MAX; ai = ai->ai_next) {
+        struct sockaddr_storage ss;
+        memset(&ss, 0, sizeof ss);
+        if (ai->ai_addr == NULL || (size_t)ai->ai_addrlen > sizeof ss)
+            continue;
+        memcpy(&ss, ai->ai_addr, (size_t)ai->ai_addrlen);
+        if (from_sockaddr(&got[n], &ss) != 0 || (n == 1 && got[1].family == got[0].family))
+            continue;
+        got[n++].port = port;
     }
     freeaddrinfo(res);
-    return rc;
+    if (n == 2) {
+        int first6 = !udp_has_route(4) && udp_has_route(6);
+        if ((got[0].family == 6) != first6) {
+            udp_addr x = got[0];
+            got[0] = got[1];
+            got[1] = x;
+        }
+    }
+    for (i = 0; i < n && i < max; i++)
+        a[i] = got[i];
+    return i;
+}
+
+int udp_resolve(udp_addr *a, const char *host, uint16_t port)
+{
+    return udp_resolve_all(a, 1, host, port) == 1 ? 0 : -1;
 }
 
 void udp_addr_format(const udp_addr *a, char *out, size_t cap)
@@ -224,13 +326,77 @@ static void set_int_opt(sock_t fd, int level, int name, int v)
     (void)setsockopt(fd, level, name, (const char *)&v, (sa_len_t)sizeof v);
 }
 
+#ifdef _WIN32
+static LPFN_WSARECVMSG recv_msg; /* one for the whole process, by way of any socket */
+#endif
+
+/* Datagrams on this socket come with the address they were sent to. */
+static void ask_local(udp_sock *u)
+{
+#ifdef _WIN32
+    GUID id = WSAID_WSARECVMSG;
+    LPFN_WSARECVMSG fn = NULL;
+    DWORD one = 1, got = 0;
+    if (WSAIoctl(u->fd, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof id, &fn, sizeof fn, &got, NULL, NULL) != 0 ||
+        fn == NULL || setsockopt(u->fd, IPPROTO_IPV6, IPV6_PKTINFO, (const char *)&one, (sa_len_t)sizeof one) != 0)
+        return;
+    recv_msg = fn;
+#else
+    int one = 1;
+    if (setsockopt(u->fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, &one, (sa_len_t)sizeof one) != 0)
+        return;
+#endif
+    u->feat |= UDP_FEAT_LOCAL;
+}
+
+/* A socket on "::" can be had: not without IPv6 in the kernel, nor in a
+ * container that has only IPv4. */
+static int have_any6(void)
+{
+    struct sockaddr_in6 s6;
+    sock_t fd = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    int ok;
+    if (fd == SOCK_INVALID)
+        return 0;
+    memset(&s6, 0, sizeof s6);
+    s6.sin6_family = AF_INET6;
+    ok = bind(fd, (struct sockaddr *)&s6, (sa_len_t)sizeof s6) == 0;
+    sock_close(fd);
+    return ok;
+}
+
+#ifndef __linux__
+/* Whether IPv4's half of a port is free. macOS gives out "::" for both
+ * families while another program has 0.0.0.0, which then gets all of IPv4. */
+static int v4_free(uint16_t port)
+{
+    struct sockaddr_in s4;
+    sock_t fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    int ok;
+    if (fd == SOCK_INVALID)
+        return 1; /* no IPv4 here */
+    memset(&s4, 0, sizeof s4);
+    s4.sin_family = AF_INET;
+    s4.sin_port = htons(port);
+    ok = bind(fd, (struct sockaddr *)&s4, (sa_len_t)sizeof s4) == 0;
+    sock_close(fd);
+    return ok;
+}
+#endif
+
 int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
 {
     udp_addr a;
     struct sockaddr_storage ss;
     sa_len_t sl;
+    int any;
     if (host == NULL)
         host = "::";
+    any = strcmp(host, "::") == 0;
+    if (any && !(flags & UDP_V6ONLY) && !have_any6()) {
+        host = "0.0.0.0";
+        any = 0;
+    }
     u->fd = SOCK_INVALID;
     u->v6 = 0;
     u->feat = 0;
@@ -293,6 +459,15 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
     } else {
         sl = to_sockaddr(u, &a, &ss);
     }
+#ifndef __linux__
+    if (any && port != 0 && !(flags & (UDP_V6ONLY | UDP_REUSEPORT)) && !v4_free(port)) {
+        log_error(TE(common_net_log_bind_failed), host, (unsigned)port, (int)sock_errno());
+        udp_close(u);
+        return -1;
+    }
+#endif
+    if (any && (flags & UDP_ANSWER_FROM))
+        ask_local(u);
     if (bind(u->fd, (struct sockaddr *)&ss, sl) != 0) {
         log_error(TE(common_net_log_bind_failed), host, (unsigned)port, (int)sock_errno());
         udp_close(u);
@@ -441,40 +616,77 @@ static int transient_error(int e)
 #endif
 }
 
-#if defined(__linux__)
+#ifndef _WIN32
 
-/* Room for one int-sized control message, aligned for cmsghdr (whose
- * fields are at most size_t). */
+/* Room for the control messages in use: an int's (offloads) and our address.
+ * Aligned for cmsghdr, whose fields are at most size_t. */
 typedef union {
     size_t align;
-    char b[CMSG_SPACE(sizeof(int))];
+    char b[CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct in6_pktinfo))];
 } udp_cbuf;
 
-/* The GRO segment size in a received message's control data, 0 if none.
- * The headers are walked by hand: musl's CMSG_NXTHDR converts a negative
- * long to size_t, which -Wsign-conversion refuses. */
-static size_t gro_seg(struct msghdr *h)
+/* What a received message's control data says: the GRO segment size, and
+ * which of our addresses it was sent to; 0 if it does not. The headers are
+ * walked by hand: musl's CMSG_NXTHDR converts a negative long to size_t,
+ * which -Wsign-conversion refuses. */
+static void read_ctl(const struct msghdr *h, size_t *seg, uint8_t *local)
 {
     size_t off = 0, len = (size_t)h->msg_controllen;
     const char *base = (const char *)h->msg_control;
+    *seg = 0;
+    *local = 0;
     while (base != NULL && off < len && len - off >= sizeof(struct cmsghdr)) {
         struct cmsghdr c;
         size_t clen;
         memcpy(&c, base + off, sizeof c);
         clen = (size_t)c.cmsg_len;
         if (clen < CMSG_LEN(0) || clen > len - off)
-            return 0;
+            return;
+#ifdef __linux__
         if (c.cmsg_level == SOL_UDP && c.cmsg_type == UDP_GRO_OPT && clen >= CMSG_LEN(sizeof(int))) {
             int v;
             memcpy(&v, base + off + CMSG_LEN(0), sizeof v);
-            return v > 0 ? (size_t)v : 0;
+            *seg = v > 0 ? (size_t)v : 0;
+        }
+#endif
+        if (c.cmsg_level == IPPROTO_IPV6 && c.cmsg_type == IPV6_PKTINFO && clen >= CMSG_LEN(sizeof(struct in6_pktinfo))) {
+            struct in6_pktinfo pi;
+            memcpy(&pi, base + off + CMSG_LEN(0), sizeof pi);
+            *local = note_local((const uint8_t *)&pi.ipi6_addr);
         }
         if (CMSG_SPACE(clen - CMSG_LEN(0)) > len - off)
-            return 0;
+            return;
         off += CMSG_SPACE(clen - CMSG_LEN(0));
     }
-    return 0;
 }
+
+/* One more control message to send. */
+static void add_ctl(struct msghdr *h, udp_cbuf *cb, int level, int type, const void *p, size_t n)
+{
+    size_t at = h->msg_control != NULL ? (size_t)h->msg_controllen : 0;
+    struct cmsghdr c;
+    if (at == 0)
+        memset(cb, 0, sizeof *cb);
+    memset(&c, 0, sizeof c);
+    c.cmsg_level = level;
+    c.cmsg_type = type;
+    c.cmsg_len = (socklen_t)CMSG_LEN(n);
+    memcpy(cb->b + at, &c, sizeof c);
+    memcpy(cb->b + at + CMSG_LEN(0), p, n);
+    h->msg_control = cb->b;
+    h->msg_controllen = (socklen_t)(at + CMSG_SPACE(n));
+}
+
+static void add_local(const udp_sock *u, const udp_addr *to, struct msghdr *h, udp_cbuf *cb)
+{
+    struct in6_pktinfo pi;
+    if (local_info(u, to, &pi))
+        add_ctl(h, cb, IPPROTO_IPV6, IPV6_PKTINFO, &pi, sizeof pi);
+}
+
+#endif
+
+#if defined(__linux__)
 
 static int kernel_recv_batch(udp_sock *u, udp_msg *m, int n);
 
@@ -503,7 +715,7 @@ static int kernel_recv_batch(udp_sock *u, udp_msg *m, int n)
     struct iovec iov[UDP_BATCH];
     struct sockaddr_storage ss[UDP_BATCH];
     udp_cbuf cb[UDP_BATCH];
-    int i, got, out = 0, gro = (u->feat & UDP_FEAT_GRO) != 0;
+    int i, got, out = 0, ctl = (u->feat & (UDP_FEAT_GRO | UDP_FEAT_LOCAL)) != 0;
     if (n > UDP_BATCH)
         n = UDP_BATCH;
     if (n <= 0)
@@ -516,7 +728,7 @@ static int kernel_recv_batch(udp_sock *u, udp_msg *m, int n)
         mh[i].msg_hdr.msg_namelen = sizeof ss[i];
         mh[i].msg_hdr.msg_iov = &iov[i];
         mh[i].msg_hdr.msg_iovlen = 1;
-        if (gro) {
+        if (ctl) {
             mh[i].msg_hdr.msg_control = cb[i].b;
             mh[i].msg_hdr.msg_controllen = sizeof cb[i].b;
         }
@@ -534,6 +746,8 @@ static int kernel_recv_batch(udp_sock *u, udp_msg *m, int n)
         return -1;
     }
     for (i = 0; i < got; i++) {
+        uint8_t local = 0;
+        size_t seg = 0;
         if (mh[i].msg_hdr.msg_flags & MSG_TRUNC)
             continue;
         if (from_sockaddr(&m[out].addr, &ss[i]) != 0)
@@ -546,9 +760,10 @@ static int kernel_recv_batch(udp_sock *u, udp_msg *m, int n)
             memmove(m[out].buf, m[i].buf, mh[i].msg_len);
         }
         m[out].len = mh[i].msg_len;
-        m[out].seg = gro ? gro_seg(&mh[i].msg_hdr) : 0;
-        if (m[out].seg >= m[out].len)
-            m[out].seg = 0;
+        if (ctl)
+            read_ctl(&mh[i].msg_hdr, &seg, &local);
+        m[out].seg = seg < m[out].len ? seg : 0;
+        m[out].addr.local = local;
         out++;
     }
     return out;
@@ -563,7 +778,8 @@ static int gso_run(const udp_msg *m, int i, int n, int left)
     size_t seg = m[i].len, total = m[i].len;
     while (i + k < n && k < left && k < UDP_GSO_MAX_SEGS && m[i + k - 1].len == seg && m[i + k].len <= seg &&
            m[i + k].len > 0 && total + m[i + k].len <= 65000u && m[i + k].addr.port == m[i].addr.port &&
-           m[i + k].addr.family == m[i].addr.family && memcmp(m[i + k].addr.ip, m[i].addr.ip, 16) == 0) {
+           m[i + k].addr.family == m[i].addr.family && m[i + k].addr.local == m[i].addr.local &&
+           memcmp(m[i + k].addr.ip, m[i].addr.ip, 16) == 0) {
         total += m[i + k].len;
         k++;
     }
@@ -625,17 +841,10 @@ static int kernel_send_batch(udp_sock *u, const udp_msg *m, int n)
             mh[k].msg_hdr.msg_iov = &iov[used];
             mh[k].msg_hdr.msg_iovlen = (size_t)r;
             if (r > 1) {
-                struct cmsghdr *c;
                 uint16_t segsz = (uint16_t)m[i].len;
-                memset(cb[k].b, 0, sizeof cb[k].b);
-                mh[k].msg_hdr.msg_control = cb[k].b;
-                mh[k].msg_hdr.msg_controllen = CMSG_SPACE(sizeof segsz);
-                c = CMSG_FIRSTHDR(&mh[k].msg_hdr);
-                c->cmsg_level = SOL_UDP;
-                c->cmsg_type = UDP_SEGMENT;
-                c->cmsg_len = CMSG_LEN(sizeof segsz);
-                memcpy(CMSG_DATA(c), &segsz, sizeof segsz);
+                add_ctl(&mh[k].msg_hdr, &cb[k], SOL_UDP, UDP_SEGMENT, &segsz, sizeof segsz);
             }
+            add_local(u, &m[i].addr, &mh[k].msg_hdr, &cb[k]);
             runs[k] = r;
             used += r;
             i += r;
@@ -675,6 +884,7 @@ int udp_send_many(udp_sock *u, const udp_msg *m, int n)
     struct mmsghdr mh[UDP_SEND_MANY];
     struct iovec iov[UDP_SEND_MANY];
     sa_any sa[UDP_SEND_MANY];
+    udp_cbuf cb[UDP_SEND_MANY];
     int done = 0;
     if (u->xdp != NULL)
         return udp_send_batch(u, m, n);
@@ -693,6 +903,7 @@ int udp_send_many(udp_sock *u, const udp_msg *m, int n)
             h->msg_namelen = sl;
             h->msg_iov = &iov[k];
             h->msg_iovlen = 1;
+            add_local(u, &x->addr, h, &cb[k]);
         }
         if (k == 0) {
             done++;
@@ -717,6 +928,129 @@ int udp_send_many(udp_sock *u, const udp_msg *m, int n)
 
 #else /* one system call per datagram */
 
+#ifdef _WIN32
+/* A control message is a WSACMSGHDR and its data, each filled up to a whole
+ * number of pointers. (Windows' macros for it do not pass -Wsign-conversion.) */
+#define CTL_UP(n) (((n) + sizeof(size_t) - 1u) & ~(sizeof(size_t) - 1u))
+#define CTL_HEAD CTL_UP(sizeof(WSACMSGHDR))
+typedef union {
+    size_t align;
+    char b[CTL_HEAD + CTL_UP(sizeof(struct in6_pktinfo)) + 64u];
+} ctl_buf;
+
+/* recvfrom, and which of our addresses it was sent to. */
+static long recv_one(const udp_sock *u, udp_msg *m, struct sockaddr_storage *ss, sa_len_t *sl, uint8_t *local)
+{
+    ctl_buf cb;
+    size_t at;
+    WSABUF data;
+    WSAMSG h;
+    WSACMSGHDR c;
+    DWORD got = 0;
+    *local = 0;
+    if ((u->feat & UDP_FEAT_LOCAL) == 0) /* too long fails with WSAEMSGSIZE, here as below */
+        return recvfrom(u->fd, (char *)m->buf, (int)m->cap, 0, (struct sockaddr *)ss, sl);
+    memset(&h, 0, sizeof h);
+    data.buf = (char *)m->buf;
+    data.len = (ULONG)m->cap;
+    h.name = (struct sockaddr *)ss;
+    h.namelen = *sl;
+    h.lpBuffers = &data;
+    h.dwBufferCount = 1;
+    h.Control.buf = cb.b;
+    h.Control.len = (ULONG)sizeof cb.b;
+    if (recv_msg(u->fd, &h, &got, NULL, NULL) != 0)
+        return -1;
+    for (at = 0; at + CTL_HEAD <= h.Control.len; at += CTL_UP(c.cmsg_len)) {
+        struct in6_pktinfo pi;
+        memcpy(&c, cb.b + at, sizeof c);
+        if (c.cmsg_len < CTL_HEAD || c.cmsg_len > h.Control.len - at)
+            break;
+        if (c.cmsg_level != IPPROTO_IPV6 || c.cmsg_type != IPV6_PKTINFO || c.cmsg_len < CTL_HEAD + sizeof pi)
+            continue;
+        memcpy(&pi, cb.b + at + CTL_HEAD, sizeof pi);
+        *local = note_local((const uint8_t *)&pi.ipi6_addr);
+    }
+    return (long)got;
+}
+
+static long send_one(const udp_sock *u, const udp_msg *m, struct sockaddr_storage *ss, sa_len_t sl)
+{
+    ctl_buf cb;
+    struct in6_pktinfo pi;
+    WSABUF data;
+    WSAMSG h;
+    WSACMSGHDR c;
+    DWORD sent = 0;
+    if (!local_info(u, &m->addr, &pi))
+        return sendto(u->fd, (const char *)m->buf, (int)m->len, 0, (struct sockaddr *)ss, sl);
+    memset(&h, 0, sizeof h);
+    memset(&cb, 0, sizeof cb);
+    data.buf = (char *)m->buf;
+    data.len = (ULONG)m->len;
+    h.name = (struct sockaddr *)ss;
+    h.namelen = sl;
+    h.lpBuffers = &data;
+    h.dwBufferCount = 1;
+    h.Control.buf = cb.b;
+    h.Control.len = (ULONG)(CTL_HEAD + CTL_UP(sizeof pi));
+    memset(&c, 0, sizeof c);
+    c.cmsg_level = IPPROTO_IPV6;
+    c.cmsg_type = IPV6_PKTINFO;
+    c.cmsg_len = CTL_HEAD + sizeof pi;
+    memcpy(cb.b, &c, sizeof c);
+    memcpy(cb.b + CTL_HEAD, &pi, sizeof pi);
+    return WSASendMsg(u->fd, &h, 0, &sent, NULL, NULL) == 0 ? (long)sent : -1;
+}
+#else
+/* recvfrom silently cuts a datagram longer than the buffer; recvmsg says so
+ * (MSG_TRUNC): then the length is more than the buffer has room for. */
+static long recv_one(const udp_sock *u, udp_msg *m, struct sockaddr_storage *ss, sa_len_t *sl, uint8_t *local)
+{
+    struct msghdr mh;
+    struct iovec iov;
+    udp_cbuf cb;
+    size_t seg;
+    long got;
+    memset(&mh, 0, sizeof mh);
+    iov.iov_base = m->buf;
+    iov.iov_len = m->cap;
+    mh.msg_name = ss;
+    mh.msg_namelen = *sl;
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    if (u->feat & UDP_FEAT_LOCAL) {
+        mh.msg_control = cb.b;
+        mh.msg_controllen = sizeof cb.b;
+    }
+    got = (long)recvmsg(u->fd, &mh, 0);
+    *local = 0;
+    if (got >= 0 && (mh.msg_flags & MSG_TRUNC))
+        return (long)m->cap + 1;
+    if (got >= 0 && mh.msg_control != NULL)
+        read_ctl(&mh, &seg, local);
+    return got;
+}
+
+static long send_one(const udp_sock *u, const udp_msg *m, struct sockaddr_storage *ss, sa_len_t sl)
+{
+    struct msghdr mh;
+    struct iovec iov;
+    udp_cbuf cb;
+    if (m->addr.local == 0)
+        return (long)sendto(u->fd, m->buf, m->len, 0, (struct sockaddr *)ss, sl);
+    memset(&mh, 0, sizeof mh);
+    iov.iov_base = m->buf;
+    iov.iov_len = m->len;
+    mh.msg_name = ss;
+    mh.msg_namelen = sl;
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    add_local(u, &m->addr, &mh, &cb);
+    return (long)sendmsg(u->fd, &mh, 0);
+}
+#endif
+
 int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
 {
     int out = 0, attempts = 0;
@@ -726,29 +1060,10 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
         struct sockaddr_storage ss;
         sa_len_t sl = (sa_len_t)sizeof ss;
         long got;
+        uint8_t local;
         int e;
         attempts++;
-#ifdef _WIN32
-        /* too long fails with WSAEMSGSIZE (below) */
-        got = recvfrom(u->fd, (char *)m[out].buf, (int)m[out].cap, 0, (struct sockaddr *)&ss, &sl);
-#else
-        {
-            /* recvfrom silently cuts a datagram longer than the buffer;
-             * recvmsg says so (MSG_TRUNC), and it is dropped. */
-            struct msghdr mh;
-            struct iovec iov;
-            memset(&mh, 0, sizeof mh);
-            iov.iov_base = m[out].buf;
-            iov.iov_len = m[out].cap;
-            mh.msg_name = &ss;
-            mh.msg_namelen = sl;
-            mh.msg_iov = &iov;
-            mh.msg_iovlen = 1;
-            got = (long)recvmsg(u->fd, &mh, 0);
-            if (got >= 0 && (mh.msg_flags & MSG_TRUNC))
-                continue;
-        }
-#endif
+        got = recv_one(u, &m[out], &ss, &sl, &local);
         if (got < 0) {
             e = (int)sock_errno();
             if (INTERRUPTED(e))
@@ -764,7 +1079,8 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
             return out > 0 ? out : -1;
         }
         if ((size_t)got > m[out].cap || from_sockaddr(&m[out].addr, &ss) != 0)
-            continue;
+            continue; /* the first: too long */
+        m[out].addr.local = local;
         m[out].len = (size_t)got;
         m[out].seg = 0;
         out++;
@@ -784,11 +1100,7 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
             done++;
             continue;
         }
-#ifdef _WIN32
-        r = sendto(u->fd, (const char *)m[done].buf, (int)m[done].len, 0, (struct sockaddr *)&ss, sl);
-#else
-        r = (long)sendto(u->fd, m[done].buf, m[done].len, 0, (struct sockaddr *)&ss, sl);
-#endif
+        r = send_one(u, &m[done], &ss, sl);
         if (r >= 0) {
             done++;
             continue;
@@ -820,22 +1132,13 @@ int udp_send_many(udp_sock *u, const udp_msg *m, int n) { return udp_send_batch(
 
 int udp_guess_local_ip(char *out, size_t cap)
 {
-    /* Connecting a UDP socket sends nothing; it only picks the route, and
-     * with it the address this host would use to reach the internet. */
-    struct sockaddr_in to, me;
-    sa_len_t ml = (sa_len_t)sizeof me;
-    sock_t fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    int ok = -1;
-    if (fd == SOCK_INVALID)
-        return -1;
-    memset(&to, 0, sizeof to);
-    to.sin_family = AF_INET;
-    to.sin_port = htons(9);
-    (void)inet_pton(AF_INET, "192.0.2.1", &to.sin_addr); /* TEST-NET-1: never answered */
-    if (connect(fd, (struct sockaddr *)&to, (sa_len_t)sizeof to) == 0 &&
-        getsockname(fd, (struct sockaddr *)&me, &ml) == 0 && me.sin_addr.s_addr != 0 &&
-        inet_ntop(AF_INET, &me.sin_addr, out, NTOP_LEN(cap)) != NULL)
-        ok = 0;
-    sock_close(fd);
-    return ok;
+    static const uint8_t none[16];
+    struct sockaddr_storage ss;
+    udp_addr me;
+    int f;
+    for (f = 4; f <= 6; f += 2)
+        if (way_out(f, &ss) == 0 && from_sockaddr(&me, &ss) == 0 && memcmp(me.ip, none, 16) != 0 &&
+            inet_ntop(me.family == 6 ? AF_INET6 : AF_INET, me.ip, out, NTOP_LEN(cap)) != NULL)
+            return 0;
+    return -1;
 }

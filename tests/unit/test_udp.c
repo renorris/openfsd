@@ -3,6 +3,7 @@
 
 /* UDP sockets and the v2 transport over real sockets on 127.0.0.1, driven
  * by the event loop (whichever backend this build uses). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,7 +11,9 @@
 #include "suites.h"
 
 #include "net/fjpool.h"
+#include "core/log.h"
 #include "net/loop.h"
+#include "net/netif.h"
 #include "net/udp.h"
 #include "transport/driver.h"
 #include "transport/transport.h"
@@ -1243,8 +1246,93 @@ static void test_xdp_fallback(void)
     udp_close(&b);
 }
 
+/* A computer has several IPv6 addresses: whoever writes to one of them gets
+ * the answer from that one. The same through another socket on the port, and
+ * through each of the ways to send. */
+static void test_answer_from(void)
+{
+    netif_addr ifs[32];
+    udp_addr at[33];
+    udp_sock srv, cl;
+    int n = 1, k = netif_addrs(ifs, 32), i, j, way;
+    T_CASE("udp: answers come from the address that was written to");
+    log_set_level(LOG_ERROR + 1);
+    i = udp_open(&cl, "::1", 0, 0);
+    log_set_level(LOG_INFO);
+    if (i != 0) {
+        fprintf(stderr, "udp: this computer has no IPv6, a test is left out\n");
+        return;
+    }
+    T_EQ_INT(udp_open(&srv, "::", 0, UDP_ANSWER_FROM), 0);
+    T_ASSERT((srv.feat & UDP_FEAT_LOCAL) != 0);
+    udp_addr_parse(&at[0], "::1", 0);
+    for (i = 0; i < k; i++)
+        if (ifs[i].addr.family == 6 && !(ifs[i].addr.ip[0] == 0xfe && (ifs[i].addr.ip[1] & 0xc0) == 0x80))
+            at[n++] = ifs[i].addr;
+    for (i = 0; i < n; i++) {
+        uint8_t b[3][8];
+        udp_msg m[3];
+        at[i].port = udp_local_port(&srv);
+        for (way = 0; way < 2; way++) {
+            long long until = loop_now_ms() + 1000;
+            int got = 0;
+            memset(m, 0, sizeof m);
+            for (j = 0; j < 3; j++) {
+                m[j].buf = b[j];
+                m[j].cap = sizeof b[j];
+                m[j].len = 8;
+                m[j].addr = at[i];
+                memset(b[j], j, 8);
+            }
+            T_EQ_INT(udp_send_batch(&cl, m, 3), 3);
+            while (got < 3 && loop_now_ms() < until)
+                got += udp_recv_batch(&srv, m + got, 3 - got);
+            if (got == 0) /* the way from ::1 to a real address of ours is not open on every system */
+                continue;
+            T_EQ_INT(got, 3);
+            T_ASSERT(m[0].addr.local != 0 && m[0].addr.local == m[2].addr.local);
+            T_EQ_INT(way == 0 ? udp_send_batch(&srv, m, 3) : udp_send_many(&srv, m, 3), 3);
+            for (got = 0, until = loop_now_ms() + 1000; got < 3 && loop_now_ms() < until;)
+                got += udp_recv_batch(&cl, m + got, 3 - got);
+            T_EQ_INT(got, 3);
+            for (j = 0; j < got; j++)
+                T_ASSERT(memcmp(m[j].addr.ip, at[i].ip, 16) == 0 && m[j].addr.port == at[i].port);
+        }
+    }
+    udp_close(&cl);
+    udp_close(&srv);
+    T_CASE("udp: a port that another program has for IPv4 is taken");
+    T_EQ_INT(udp_open(&cl, "0.0.0.0", 0, 0), 0);
+    log_set_level(LOG_ERROR + 1);
+    T_EQ_INT(udp_open(&srv, "::", udp_local_port(&cl), 0), -1);
+    log_set_level(LOG_INFO);
+    udp_close(&cl);
+}
+
+static void test_names(void)
+{
+    udp_addr a[UDP_RESOLVE_MAX];
+    char s[80];
+    int n;
+    T_CASE("udp: addresses of a name");
+    T_EQ_INT(udp_resolve_all(a, 2, "203.0.113.7", 6810), 1);
+    udp_addr_format(&a[0], s, sizeof s);
+    T_EQ_STR(s, "203.0.113.7:6810");
+    T_EQ_INT(udp_resolve_all(a, 2, "2001:db8::7", 6810), 1);
+    udp_addr_format(&a[0], s, sizeof s);
+    T_EQ_STR(s, "[2001:db8::7]:6810");
+    n = udp_resolve_all(a, 2, "localhost", 5);
+    T_ASSERT(n >= 1 && a[0].port == 5 && a[n - 1].port == 5 && (n == 1 || a[0].family != a[1].family));
+    T_EQ_INT(udp_resolve_all(a, 2, "", 5), 0);
+    T_EQ_INT(udp_resolve_all(a, 0, "::1", 5), 0);
+    if (udp_guess_local_ip(s, sizeof s) == 0)
+        T_ASSERT(udp_addr_parse(&a[0], s, 0) == 0 && (udp_has_route(a[0].family)));
+}
+
 void suite_udp(void)
 {
+    test_answer_from();
+    test_names();
     T_CASE("sock_global_init");
     T_EQ_INT(sock_global_init(), 0);
     test_addr();

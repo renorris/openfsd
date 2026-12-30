@@ -225,7 +225,7 @@ static void public_address(roles *r, const v2srv_config *vc, const char *listen,
     uint16_t port = 6810;
     host[0] = '\0';
     if (listen != NULL)
-        (void)cnet_parse_hostport(listen, strlen(listen), host, sizeof host, &port);
+        (void)v2srv_split_listen(listen, host, sizeof host, &port);
     if (vc != NULL && vc->join_host != NULL && vc->join_host[0])
         memcpy(r->host, vc->join_host, strlen(vc->join_host) < sizeof r->host ? strlen(vc->join_host) + 1u : 1u);
     else if (host[0] && strcmp(host, "0.0.0.0") != 0 && strcmp(host, "::") != 0)
@@ -427,14 +427,14 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
     if (r->c == NULL)
         goto out;
     host[0] = '\0';
-    if (cnet_parse_hostport(listen, strlen(listen), host, sizeof host, &port) != 0) {
+    if (v2srv_split_listen(listen, host, sizeof host, &port) != 0) {
         log_error(TE(server_roles_log_relay_bad_address), listen);
         goto out;
     }
     l = loop_new();
     if (l == NULL)
         goto out;
-    if (udp_open(&sock, host[0] ? host : NULL, port, 0) != 0) {
+    if (udp_open(&sock, host, port, UDP_ANSWER_FROM) != 0) {
         log_error(TE(server_roles_log_relay_cannot_listen), listen);
         goto out;
     }

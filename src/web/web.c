@@ -377,7 +377,7 @@ void client_ip(const web *w, const http_req *r, char out[64])
 {
     const char *peer = http_peer_ip(r);
     size_t n = strlen(peer);
-    if (w->dep.trusted_proxy && strcmp(peer, w->dep.trusted_proxy) == 0) {
+    if (w->dep.trusted_proxy && sock_ip_same(peer, w->dep.trusted_proxy)) {
         /* The proxy's own line is the last one; earlier lines (and earlier
          * hops within a line) are whatever the client sent. */
         slice x = http_header_last(r, "X-Forwarded-For");
