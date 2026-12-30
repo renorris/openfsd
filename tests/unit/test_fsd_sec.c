@@ -1545,6 +1545,44 @@ static void wait_cases(void)
     mutex_destroy(&counter_mu);
 }
 
+/* What the server says for a v2 session or a training aircraft is no flood. */
+static void peer_fan_case(void)
+{
+    env e;
+    fsd_config c;
+    fsd_peer_info in;
+    fsd_peer *p;
+    char line[128];
+    int i;
+    T_CASE("sec: the server's own sessions have no limit on their lines");
+    env_config(&c);
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    T_ASSERT(c.in_rate > 0);
+    memset(&in, 0, sizeof in);
+    in.id = fsd_new_session_id(e.srv);
+    in.label = "EIN1";
+    in.real_name = in.client_name = in.ip = "";
+    in.rating = in.max_rating = 1;
+    p = fsd_peer_add(e.srv, &in);
+    T_ASSERT(p != NULL);
+    for (i = 0; p != NULL && i < 3000; i++) {
+        snprintf(line, sizeof line, i % 2 ? "@N:%s:1200:1:40.00000:-74.00000:400:120:0:0" : "#TM%s:@22800:hello",
+                 fsd_peer_alias(p));
+        fsd_peer_input(p, slice_cstr(line));
+        pump(&e, 0);
+        if (fsd_peer_count(e.srv) != 1)
+            break;
+    }
+    T_EQ_INT(i, 3000);
+    T_EQ_INT((int)(e.srv->st.dropped_text + e.srv->st.dropped_other + e.srv->st.floods), 0);
+    if (fsd_peer_count(e.srv) == 1)
+        fsd_peer_remove(p, "");
+    env_stop(&e);
+}
+
 /* ---- input throttle ---- */
 
 static void throttle_cases(void)
@@ -1596,6 +1634,7 @@ void suite_fsd_sec(void)
     checked_stay();
     login_log_cases();
     fan_cases();
+    peer_fan_case();
     login_cases();
     check_cases();
     wait_cases();

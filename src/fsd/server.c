@@ -1080,13 +1080,14 @@ static size_t min_fields(fsd_type t)
 }
 
 /* May this line go to the people it is for? The sender of a text hears that it
- * did not, once in a while. */
+ * did not, once in a while. A peer's lines are the server's own, and whoever
+ * is behind them has v2's limits. */
 static int fan_ok(session *s, const fsd_packet *p)
 {
     fsd_server *srv = s->srv;
     long long now = loop_now_ms();
     int kind;
-    fan_verdict v = srv->cfg.in_rate ? fan_take(s->fan, p, now, &kind) : FAN_OK;
+    fan_verdict v = srv->cfg.in_rate && !s->is_peer ? fan_take(s->fan, p, now, &kind) : FAN_OK;
     if (v == FAN_OK)
         return 1;
     if (kind == FAN_TEXT)
