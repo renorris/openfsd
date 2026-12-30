@@ -136,6 +136,6 @@ The old server needs free space for two copies of its database.
 ## Tests
 
 `make handoff-check` runs the drill (`tests/handoff/drill.py`): servers that move while accounts are created without a
-pause, where either server or both are killed at random moments, and servers that move back. Every confirmed account must
-be on the server in the end, and the two may never be ready at the same time. The unit tests (`handoff`) move clients between two servers on real
-sockets, with IPv4 and IPv6, and go through every way in which it can fail.
+pause, where either server or both are killed at random moments, and servers that move back. Every confirmed account
+must be on the server in the end, and the two may never be ready at the same time. The unit tests (`handoff`) move
+clients between two servers on real sockets, with IPv4 and IPv6, and go through every way in which it can fail.
