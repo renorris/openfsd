@@ -47,6 +47,8 @@
 #   make handoff-check a server moves to another place under load, and either one is killed
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
+#   make idle-check  ./openfsd with nobody on it: no wakeups, no processor time, and awake at once for whoever
+#                   comes (python3, standard library only; about half a minute)
 #   make sweatbox-check  the sweatbox over loopback: ./openfsd, an instructor on the adapter library and a
 #                   student on a plaintext client, a restart, 200 aircraft (python3, standard library only)
 #   make text       after a change to [ctl...] in locale/en.toml: its texts into install.sh (locale/README.md)
@@ -217,7 +219,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test handoff-check fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test handoff-check idle-check fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         clients-check-input clients-check-live clients-check-cli clients-check-launcher \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
@@ -391,7 +393,7 @@ windows:
 # the server. The adapter library and the GUI client link it.
 CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
                           $(BUILD)/src/sweatbox/% $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
-                          $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
+                          $(BUILD)/src/net/loop%.o $(BUILD)/src/net/clock.o $(BUILD)/src/net/vdso.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
                           $(BUILD)/src/net/srv.o $(BUILD)/src/net/netif.o $(BUILD)/src/net/portmap.o $(BUILD)/src/net/portmap_wire.o \
                           $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH)
 
@@ -863,6 +865,7 @@ $(BUILD)/%.o: %.c | $(TEXT_STAMP)
 	$(CC) $(ALL_CFLAGS) -MMD -MP -c -o $@ $<
 
 contract: $(BIN)
+	python3 tests/contract/options_check.py ./$(BIN)
 	python3 tests/contract/openapi_check.py ./$(BIN)
 
 # The schemas of the sweatbox's files (docs/schemas/) against the unit tests' files. Needs jsonschema (pip).
@@ -875,6 +878,12 @@ crash-test: $(BIN)
 # A server moves to another place while people write to it, and either one is killed (docs/handoff.md).
 handoff-check: $(BIN)
 	python3 tests/handoff/drill.py ./$(BIN)
+
+$(BUILD)/idle-silent: $(BUILD)/tests/idle/silent.o $(ADAPTER_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(VOICE_LIBS) $(ADAPTER_LIBS)
+
+idle-check: $(BIN) $(BUILD)/adapter-probe $(BUILD)/idle-silent
+	python3 tests/idle/idle_check.py ./$(BIN) $(BUILD)/adapter-probe $(BUILD)/idle-silent
 
 sweatbox-check: $(BIN) $(BUILD)/adapter-probe
 	python3 tests/sweatbox/e2e.py ./$(BIN) $(BUILD)/adapter-probe
@@ -906,6 +915,6 @@ hooks:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(TEXT_FILES:%=%.d) $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(VOICE_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(SBXUI_OBJ:.o=.d) $(wildcard $(BUILD)/tests/gui/*.d) $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
+-include $(TEXT_FILES:%=%.d) $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(VOICE_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(SBXUI_OBJ:.o=.d) $(wildcard $(BUILD)/tests/gui/*.d) $(BUILD)/tests/adapter/probe.d $(BUILD)/tests/idle/silent.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d) $(BUILD)/adapters/native/tests/stub.d

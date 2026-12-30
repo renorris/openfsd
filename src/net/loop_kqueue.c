@@ -43,6 +43,7 @@ typedef struct {
 
 struct loop {
     loop_clock clock; /* first: loop_part */
+    loop_waker waker; /* then: loop_wake */
     int kq;
     entry *tab; /* by descriptor */
     size_t cap, count;
@@ -68,6 +69,7 @@ void loop_free(loop *l)
 {
     if (l == NULL)
         return;
+    loop_waker_close(l);
     close(l->kq);
     free(l->tab);
     free(l);
@@ -187,7 +189,7 @@ int loop_run_once(loop *l, int timeout_ms)
     }
     was = loop_wait_begin(l, timeout_ms);
     n = kevent(l->kq, NULL, 0, l->evs, LOOP_BATCH, tsp);
-    loop_wait_done(l, was);
+    loop_wait_done(l, was, n);
     if (n < 0) /* a signal is not a failure; the caller treats -1 as fatal */
         return errno == EINTR ? 0 : -1;
     /* Gather: one set of events per descriptor. */

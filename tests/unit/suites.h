@@ -15,6 +15,7 @@
     X(noise)        \
     X(keys)         \
     X(net)          \
+    X(clock)        \
     X(http)         \
     X(registry)     \
     X(fsd)          \

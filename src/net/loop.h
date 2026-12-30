@@ -49,6 +49,21 @@ void loop_remove(loop *l, sock_t s);
  * at once when no socket is registered. */
 int loop_run_once(loop *l, int timeout_ms);
 
+/* For a loop that sleeps for a long time: after loop_wakeable (once, 0 or -1)
+ * loop_wake ends the wait that is on or else the next one, at once. Call it
+ * after setting whatever the loop looks at between two waits: a flag alone,
+ * set just before the loop goes to sleep, would wait for the next deadline.
+ * From any thread, and from a signal handler; errno stays as it was. Without
+ * loop_wakeable, or for NULL, it does nothing. */
+int loop_wakeable(loop *l);
+void loop_wake(loop *l);
+
+/* fn runs after every wait of the loop, before any callback: what has to be
+ * put right before the first work after a sleep. now_us: when the wait ended
+ * (loop_now_us). NULL: none. */
+typedef void (*loop_woke_fn)(void *ud, long long now_us);
+void loop_on_woke(loop *l, loop_woke_fn fn, void *ud);
+
 /* Where the time of the loop's thread goes. Every moment belongs to one part,
  * so the parts together are the time that has passed: it waits, or it does
  * what loop_part was told last. Costs one look at the clock per change. */
@@ -72,14 +87,40 @@ typedef struct {
 /* From now on the thread works on this part. Returns the part before, to go
  * back to: parts nest. Loop thread only; l may be NULL (nothing is counted). */
 unsigned loop_part(loop *l, unsigned part);
+/* Back to the part before, for one that found nothing to do: next to no time
+ * has passed, so nobody looks at the clock again. */
+void loop_part_none(loop *l, unsigned was);
+/* The time (loop_now_us) for what is done right now, counted as loop_part
+ * counts it, so that nobody looks at the clock twice in a row for nothing:
+ *   loop_look     looks. Whatever was done before, this is the time now.
+ *   loop_time_us  the last look's time if nothing was done since: straight
+ *                 after loop_look, and straight after a wait in which nothing
+ *                 was ready. Otherwise it looks. A callback or a change of
+ *                 part in between is seen here; other work is not: after some
+ *                 of it, and to measure how long something takes, look.
+ *   loop_last_us  the last look's time, however old: when this part began, or
+ *                 when the one before it ended.
+ *   loop_time_ms  loop_time_us for whoever compares with loop_now_ms.
+ * Loop thread only; for a NULL loop each of them reads the clock. */
+long long loop_look(loop *l);
+long long loop_time_us(loop *l);
+long long loop_time_ms(loop *l);
+long long loop_last_us(const loop *l);
 /* All of it until now; zeros for a NULL loop. Loop thread only. */
 void loop_get_times(loop *l, loop_times *out);
+/* How busy the loop's thread is, in percent: the share of the last quarter of
+ * a second (some eight snapshot ticks) in which it worked. Not waiting for
+ * sockets, and not blocked either (a disk, a CPU that others have): neither is
+ * a load that another thread could take. Loop thread only, once a pass, after
+ * loop_run_once: it reads no clock but that thread's own, 20 times a second. */
+unsigned loop_busy_pct(loop *l);
 /* "wait", "receive"...: a label for metrics. */
 const char *loop_part_name(unsigned part);
 
 /* Monotonic clock in milliseconds. */
 long long loop_now_ms(void);
-/* The same clock in microseconds, for timing short operations. Thread-safe. */
+/* The same clock in microseconds, on every system: what one of them stamped may
+ * be compared with the other. Thread-safe. */
 long long loop_now_us(void);
 /* Unix time in microseconds: the system's clock, which can be set or slewed. */
 long long loop_unix_us(void);

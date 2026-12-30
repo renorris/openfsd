@@ -43,6 +43,7 @@ typedef struct {
 
 struct loop {
     loop_clock clock; /* first: loop_part */
+    loop_waker waker; /* then: loop_wake */
     pollfd_t *fds;
     entry *ents;
     size_t n, cap, live;
@@ -69,6 +70,7 @@ void loop_free(loop *l)
 {
     if (l == NULL)
         return;
+    loop_waker_close(l);
     free(l->fds);
     free(l->ents);
     free(l->map);
@@ -259,7 +261,7 @@ int loop_run_once(loop *l, int timeout_ms)
         return 0;
     was = loop_wait_begin(l, timeout_ms);
     r = do_poll(l->fds, l->n, timeout_ms);
-    loop_wait_done(l, was);
+    loop_wait_done(l, was, r);
     if (r < 0) {
         /* Transient: a signal, or the kernel briefly out of memory. The
          * caller treats -1 as fatal and stops both servers. */

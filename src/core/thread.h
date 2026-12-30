@@ -25,6 +25,9 @@ typedef pthread_cond_t cond_t;
 typedef void (*thread_fn)(void *arg);
 
 int thread_start(thread_t *t, thread_fn fn, void *arg);
+/* Tests: so many more threads, and then thread_start fails as when the system
+ * gives none. -1: as many as it gives. Set while nothing starts any. */
+void thread_start_allow(int more);
 void thread_join(thread_t t);
 /* Nobody will join it. It may outlive the caller's wish to be gone, so on
  * Windows the DLL whose code it runs then stays loaded until the process
@@ -52,8 +55,19 @@ void cond_wait(cond_t *c, mutex_t *m);
 void cond_signal(cond_t *c);
 void cond_broadcast(cond_t *c);
 
-/* Processors this process may run on (at least 1). */
+/* Processors' worth of time this process can have (at least 1): those that
+ * are online, or fewer when it may not run on all of them (Linux: taskset,
+ * CPUAffinity= of systemd, a container's set) or has a quota for the CPU (a
+ * container's, or CPUQuota= of systemd). A quota is rounded up. Reads files:
+ * ask at the start, not again and again. */
 unsigned thread_cpu_count(void);
+/* The quota alone, as Linux has it: proc is /proc/self/cgroup, and mount where
+ * the cgroups are, /sys/fs/cgroup. That of the process's own group and those
+ * above it, the least of all; v2 and v1. 0: none. */
+unsigned thread_cpu_quota(const char *proc, const char *mount);
+/* The time in microseconds that the calling thread has worked, or -1 if the
+ * system does not say. Windows counts it in steps of some 16 ms. */
+long long thread_cpu_us(void);
 
 /* Files whose path is UTF-8 on every system: what the adapter library and the
  * GUI client have. Windows' own fopen takes a path as text in the computer's
@@ -88,5 +102,7 @@ int file_seek(FILE *f, uint64_t at);
 /* Block the calling thread for about ms milliseconds (worker threads only:
  * the storage backends back off with it between retries). */
 void thread_sleep_ms(unsigned ms);
+/* The same, as exactly as the system can. */
+void thread_sleep_us(long long us);
 
 #endif

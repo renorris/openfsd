@@ -103,6 +103,9 @@ out_of_memory = "There was no memory left for the connection."
 # The other side sent what no openfsd program sends.
 # max 256
 malformed_frame = "The other side sent data that cannot be read."
+# Far more than any openfsd program sends.
+# max 256
+too_many_packets = "The other side sent far too much data."
 # The first exchange, with which a connection begins, was not finished in time.
 # max 256
 handshake_timeout = "The connection was not completed in time."
@@ -124,6 +127,14 @@ cannot_receive = "transport: could not set up the sockets that receive"
 [common.threads.log]
 fjpool_fewer = "threads: only {started:u} of {wanted:u} helper threads could be started: the work is done with these"
 worker_not_started = "threads: could not start worker thread {number:u}"
+no_worker = "threads: could not start a worker thread: the main thread does this work, and everything else waits meanwhile"
+# The same for a thread that was to download something (weather reports, winds).
+no_worker_download = "threads: could not start a worker thread: this download is left out, and tried again when somebody needs it"
+
+# Threads start only when there is work for them, and end again when there is not. Each of these is logged once.
+# "Slow work" waits for something, such as the disk. {most}: the most threads there can be for it.
+more_workers = "threads: slow work had to wait: a second thread does it now, and there can be {most:u}"
+more_helpers = "threads: the main thread is very busy: another thread helps it now, and there can be {most:u}"
 
 # Sockets (src/net/sock.c, udp.c). {error}: the system's error number.
 [common.net.log]
@@ -335,9 +346,10 @@ This server's number in a network of several servers. Each
 needs its own. Default: 1, in a cluster the --node-id.
 Range: 1 to 65535. Env: OPENFSD_EDGE_ID"""
 v2_logins_per_min = """
-v2 logins from one IP address: this many at once, and this
-many each minute. 0: no limit per address of any kind, for
-load tests only. Default: 10. Env: OPENFSD_V2_LOGINS_PER_MIN"""
+Wrong passwords from one IP address over v2: this many at
+once, and this many each minute. 0: no limit per address of
+any kind, for load tests only. Default: 10.
+Env: OPENFSD_V2_LOGINS_PER_MIN"""
 v2_max_sessions = """
 How many can be online over v2. The server refuses more
 logins as full. 0: no limit. Default: 20000.
@@ -346,9 +358,9 @@ Env: OPENFSD_V2_MAX_SESSIONS"""
 # IPv6: a /64 is a block of addresses, usually one household or company.
 v2_max_per_ip = """
 How many can be online over v2 from one IP address (IPv6:
-from one /64). Raise it for an event where many people share
-an address. 0: no limit. Default: 16.
-Env: OPENFSD_V2_MAX_PER_IP"""
+from one /64). Raise it for an event where even more people
+share an address. 0: no limit. Default: 1024, and 16 of one
+account. Env: OPENFSD_V2_MAX_PER_IP"""
 v2_handshakes_per_s = """
 New v2 connections per second, for all addresses together.
 The others try again by themselves, so a rush does not
@@ -502,7 +514,8 @@ store = """
 The same as --db. Env: OPENFSD_STORE, which wins over
 OPENFSD_DB"""
 workers = """
-Threads that check passwords and use the database.
+At most this many threads check passwords and use the
+database. A thread starts only when its work has to wait.
 Default: 4. Range: 1 to 64."""
 fsd_max_clients = """
 Connections in all. 0: no limit. Default: 1024.
@@ -510,10 +523,10 @@ Env: OPENFSD_FSD_MAX_CLIENTS"""
 fsd_max_per_ip = """
 Connections from one IP address (IPv6: from one /64). Raise
 it for an event where many people share an address.
-0: no limit. Default: 16. Env: OPENFSD_FSD_MAX_PER_IP"""
+0: no limit. Default: 512. Env: OPENFSD_FSD_MAX_PER_IP"""
 fsd_logins_per_min = """
-Logins from one IP address: this many at once, and this many
-each minute. 0: no limit. Default: 10.
+Wrong passwords from one IP address: this many at once, and
+this many each minute. 0: no limit. Default: 10.
 Env: OPENFSD_FSD_LOGINS_PER_MIN"""
 
 # Above the options --fsd-max-clients to --fsd-write-threads. Lines of up to 78 characters. It has to say that
@@ -542,7 +555,8 @@ NM:MS,...,*:MS. Up to NM away one every MS ms; * is every
 other distance. off: every one is sent. Default: default,
 which is {default}. Env: OPENFSD_FSD_TIERS"""
 fsd_write_threads = """
-Threads that help to send data to the clients. 0: none.
+At most this many threads help to send data to the clients.
+One starts only when the main thread is very busy. 0: none.
 Default: one for each CPU after the first, at most 7.
 Range: 0 to 63. Env: OPENFSD_FSD_WRITE_THREADS"""
 log_level = """
@@ -750,6 +764,12 @@ store = "store: the database is {backend}"
 
 # {backend}: how the system reports events, "epoll".
 event_loop = "net: event loop uses {backend}"
+
+# Somebody guesses the password of an account from many addresses. At most one line an hour for each account. {cid}: the
+# account. {count}: attempts at all accounts that were refused like this since the start.
+password_guessing = """
+login: too many wrong passwords for CID {cid:d}; further attempts from new addresses are refused without a check until \
+fewer come ({count:llu} refused so far)"""
 
 # The only place where the first password is ever shown.
 # openfsdctl reads this line.
@@ -1246,6 +1266,8 @@ url_password = "it must not have a user name or password in it"
 
 # What the metrics are (/metrics, docs/operations.md): in the monitoring program, beside the metric's name.
 metric_source_up = "0 while weather reports cannot be fetched: curl is missing or the last fetches failed."
+metric_threads = "Threads that wait for weather reports now. They start when a report is asked for."
+metric_threads_max = "The most threads that can wait for weather reports."
 metric_fetches = "Weather reports the server asked the source for."
 metric_requests = "Clients' requests for weather reports that were answered."
 
@@ -1563,6 +1585,10 @@ full = "This server is full. Try again later."
 # max 256
 too_many_from_address = "There are too many connections from your internet address. Disconnect another client, or ask the network's staff."
 
+# Address: the IP address the person connects from.
+# max 256
+too_many_of_account = "This account is connected too many times from your internet address. Disconnect another client first."
+
 # The client came back too late, or from another account: the person has to log in again.
 # max 256
 resume_expired = "Your earlier session can no longer be continued. Connect again."
@@ -1589,7 +1615,18 @@ label_invalid = "A callsign has 2 to 10 characters: A to Z, 0 to 9, \"-\" and \"
 
 # More than ten a minute from one IP address.
 # max 256
-too_many_attempts = "Too many logins came from your internet address. Wait a minute, then try again."
+too_many_attempts = "Too many wrong passwords came from your internet address. Wait a minute, then try again."
+
+# Somebody is guessing the password of this account, from many places. This attempt was refused without a look at its
+# password, which may have been the right one. CID: the number of a person's account.
+# max 256
+guessed = """
+Too many wrong passwords came in for this CID, so this one was not checked. Connect from an internet address that you \
+used before, or try again in a few minutes."""
+
+# More than a hundred logins of one account at once, and then more than one a second: a program that goes wrong.
+# max 256
+too_often = "This account logs in too often. Wait a minute, then try again."
 
 # The client signs in with something other than a password or a key of the computer.
 # max 256
@@ -1789,7 +1826,7 @@ mute_sweatbox = "Aircraft of the sweatbox have no voice, so they cannot be muted
 
 [server.v2.log]
 
-listening = "v2: listening on UDP port {port:u} as edge server {edge:u}; snapshot threads: {snapshot:u}, handshake threads: {handshake:u}, receive sockets: {sockets:u}"
+listening = "v2: listening on UDP port {port:u} as edge server {edge:u}; snapshot threads: at most {snapshot:u}, handshake threads: at most {handshake:u}, receive sockets: {sockets:u}"
 
 # The join link without its port (--v2-link-port off). The record is what the owner of the name enters in the DNS.
 link_record = "v2: the join link has no port. It works when the DNS has this record: {service}.{name}. SRV 0 0 {port:u} {target}."
@@ -1849,6 +1886,8 @@ voice_send_buffer = "voice: the kernel gives the v2 socket a send buffer of only
 # The terrain file: the heights of the ground, which hide a station behind a mountain. {why}: one of the lines after it, or
 # of [server.v2.terrain.log].
 terrain = "voice: terrain from {path} ({columns:u} x {rows:u} cells)"
+# The same, but the server has read and checked all of this file at an earlier start, and did not do it again.
+terrain_noted = "voice: terrain from {path} ({columns:u} x {rows:u} cells), checked at an earlier start"
 terrain_off = "voice: terrain is off (OPENFSD_TERRAIN): radio waves travel over a smooth earth"
 terrain_none = "voice: no terrain file {path}: radio waves travel over a smooth earth"
 terrain_bad = "voice: terrain file {path}: {why}; radio waves travel over a smooth earth"
@@ -1905,6 +1944,10 @@ other_file = "another file than the one that was checked"
 # The first message after a login, when the operator has written no message of the day.
 greeting = "Connected to openfsd"
 
+# Somebody's client sent more than a hundred text messages in a few seconds. The server did not pass on the last ones. They
+# read it among their text messages.
+too_many_lines = "You send messages too fast. Some of them were not passed on."
+
 # Why a login was refused. The server sends the text in a line "$ER...", the client shows it, and the connection is closed.
 # Clients may compare these: the English must not change. ISO-8859-1 at best, as in [server.fsd].
 [server.fsd.login]
@@ -1914,7 +1957,14 @@ full = "Server full"
 
 # Address: the IP address the person connects from.
 too_many_from_address = "Too many connections from your address"
-too_many_attempts = "Too many login attempts from your address; try again later"
+too_many_attempts = "Too many wrong passwords from your address; try again later"
+
+# Somebody is guessing the password of this account, from many addresses. This attempt was refused without a look at its
+# password. Address: the IP address the person connects from.
+guessed = "Too many wrong passwords for this CID; log in from an address you used before, or try again later"
+
+# More than a hundred logins of one account at once, and then more than one a second: a program that goes wrong.
+too_often = "This account logs in too often; try again in a minute"
 
 # The servers of this network cannot store anything at the moment (they are read-only), and a login has to.
 paused = "Logins are paused (server cluster read-only); try again shortly"
@@ -2024,13 +2074,16 @@ no_memory = "The server is out of memory. Try again later."
 relabel_failed = "The server could not change your callsign. Connect again with the new one."
 shutting_down = "The server is shutting down. Try again in a few minutes."
 
+# Their client went on sending hundreds of lines a second after the server had stopped passing them on.
+flood = "Your client sent far too many messages, so the server disconnected it."
+
 [server.fsd.log]
 
 listening = "fsd: listening on {address} (port {port:d})"
 
 # openfsdctl finds the port by the words "cannot listen on IP:PORT", here and in the other parts of the server.
 no_listen = "fsd: cannot listen on {address}"
-write_threads = "fsd: threads that write to clients: {count:u}"
+write_threads = "fsd: threads that help to write to clients: at most {count:u}"
 range_index = "fsd: looking for who is in range with {kernel}"
 tiers_off = "fsd: every fast position goes to every pilot in range (tiers are off)"
 tiers = "fsd: fast positions go to a pilot at most once in an interval, by the distance: {tiers}"
@@ -2039,10 +2092,15 @@ refused_full = "fsd: refused {address}: the server is full"
 refused_per_address = "fsd: refused {address}: too many connections from this address"
 login_refused_busy = "fsd: login from {address} ({callsign}) refused: the server is too busy to check it"
 login_refused_attempts = "fsd: login from {address} ({callsign}) refused: too many attempts from this address"
+login_refused_guessed = "fsd: login from {address} ({callsign}) refused: too many wrong passwords for this CID"
+login_refused_too_often = "fsd: login from {address} ({callsign}) refused: this account logs in too often"
 unknown_client = "fsd: {callsign:.*s} uses client id 0x{client:04x}, which this server does not know: it can log in, but the server cannot answer its challenge"
 logged_in = "fsd: {callsign} logged in (cid {cid:d}, {role}, {client}, rev {revision:d}) from {address}"
+# After 20 lines like the one before for one account within a minute, in place of the rest. {count}: how many were left out.
+logged_in_more = "fsd: cid {cid:d} logged in more often within a minute (lines like these that were left out: {count:llu})"
 packet_dropped = "fsd: a packet for {callsign} was too large and was not sent"
 queue_full = "fsd: {callsign} output queue full, disconnecting"
+flood = "fsd: disconnecting {callsign} (cid {cid:d}) at {address}: it goes on sending far more messages than the server passes on"
 closing = "fsd: closing {callsign} ({address}) {reason}"
 close = "fsd: close {callsign} ({address}) {reason}"
 kicking = "fsd: disconnecting {callsign}: {reason}"
@@ -2061,6 +2119,7 @@ closed_loop_full = "loop full"
 closed_peer = "peer closed"
 closed_throttled = "closed by the client while the server had stopped reading from it"
 closed_login_timeout = "login timeout"
+closed_for_room = "not logged in, and a new connection needed the place"
 closed_idle = "idle timeout"
 closed_deadline = "close deadline"
 closed_stopping = "server stopping"
@@ -3001,6 +3060,11 @@ forbidden_title = "Not allowed"
 forbidden = "This page needs a higher rating than yours."
 too_many_title = "Too many attempts"
 too_many = "There were too many attempts to sign in from your address. Wait a minute, then try again."
+# Somebody is guessing the password of this account, from many places. This attempt was refused without a look at its
+# password, which may have been the right one. CID: the number of a person's account.
+guessed = """
+Too many wrong passwords came in for this CID, so this one was not checked. Use an internet connection that you signed \
+in from before, or try again in a few minutes."""
 busy_title = "Server busy"
 busy = "Many people are signing in. Go back, wait a moment and try again."
 
@@ -3459,6 +3523,8 @@ not_found = "not found"
 # A form on another website sent this. A person sees it in the browser.
 cross_site = "This form was sent from another website, so it was refused."
 busy = "The server is busy. Try again in a moment."
+# A person, a program, or many people who share one address on the internet, asked for very many pages in a few seconds.
+too_many_requests = "Too many requests came from your network at once. Wait a few seconds, then try again."
 out_of_memory = "The server is out of memory."
 # The list of who is online, for other programs.
 no_datafeed = "The server could not make the list of people online."
@@ -3492,6 +3558,12 @@ invalid_json = "invalid JSON body"
 not_found = "not found"
 # 429.
 too_many = "too many attempts; try again later"
+# 429 too: many wrong passwords for this account came from other addresses, and this one was not looked at.
+guessed = "too many wrong passwords for this CID; try again later, or from an address used before"
+# 429: too much was asked for in a few seconds, whatever it was.
+too_many_requests = "too many requests; try again in a few seconds"
+# 503.
+busy = "the server is busy; try again in a moment"
 # 401. openfsdctl looks for "CID".
 login_wrong = "Bad CID and/or password"
 # 401: the token to get a new sign-in with (without the word CID).
@@ -3554,6 +3626,8 @@ wrong = "Invalid CID and/or password"
 suspended = "This account is suspended or inactive"
 internal = "Internal server error"
 too_many = "Too many attempts; try again later"
+# Many wrong passwords for this account came from other addresses, and this one was not looked at.
+guessed = "Too many wrong passwords for this CID; try again later, or from an address you used before"
 
 
 # ---- /metrics ----
@@ -3578,11 +3652,15 @@ fsd_max_connections = "Most FSD connections allowed, --fsd-max-clients (0: no li
 fsd_clients = "FSD clients online."
 fsd_accepts_total = "FSD connections accepted."
 fsd_refused_total = "FSD connections refused before the login."
+fsd_made_room_total = "FSD connections that had not logged in and were closed because a new one needed the place."
 fsd_logins_total = "FSD logins that worked."
 fsd_login_failures_total = "FSD logins refused."
 fsd_kicks_total = "FSD clients disconnected by a supervisor or administrator, or because their account was changed."
 fsd_output_overflows_total = "FSD clients disconnected because too much was waiting to be sent to them."
 fsd_lines_received_total = "FSD lines received from clients."
+fsd_lines_dropped_total = "FSD lines not passed on because the client sent too many: text messages, or other lines for many people."
+fsd_floods_total = "FSD clients disconnected because they went on sending too many lines."
+fsd_input_pauses_total = "How often the server stopped reading from an FSD client for a moment because it had sent too much."
 fsd_lines_relayed_total = "FSD lines passed on to other clients, counted once for each receiver."
 fsd_received_bytes_total = "FSD bytes received."
 fsd_sent_bytes_total = "FSD bytes sent."
@@ -3594,7 +3672,8 @@ fsd_output_backlog_max_bytes = "FSD data waiting to be sent to the client with t
 fsd_shedding_logins = "1 while new FSD logins are refused because the server is overloaded."
 fsd_flush_lag_seconds = "How late collected FSD lines were sent (--fsd-flush-ms)."
 fsd_flush_duration_seconds = "How long it took to send collected FSD lines to all clients."
-write_pool_threads = "Threads that help the main loop to send data to FSD clients."
+write_pool_threads = "Threads that help the main loop to send data to FSD clients now. They start when it is very busy."
+write_pool_threads_max = "The most threads that can help to send data to FSD clients (--fsd-write-threads)."
 write_pool_shared_batches_total = "Times the write threads helped to send."
 write_pool_helper_items_total = "Writes done by the write threads."
 v2_connections = "v2 connections, logged in or not."
@@ -3602,7 +3681,7 @@ v2_sessions = "v2 sessions online."
 v2_logins_total = "v2 logins that worked, resumed sessions included."
 v2_login_failures_total = "v2 logins refused."
 v2_logins_busy_total = "v2 logins refused because too many passwords waited for their check or the server was overloaded; the clients try again. Also counted as failures."
-v2_refused_total = "v2 logins and connections refused by a limit. full: --v2-max-sessions; per_ip: --v2-max-per-ip; per_ip_handshake: a new connection from an address with twice that many."
+v2_refused_total = "v2 logins and connections refused by a limit. full: --v2-max-sessions; per_ip: --v2-max-per-ip; per_ip_handshake: a new connection from an address with twice that many; per_account: too many sessions of one account from one address."
 v2_resumes_total = "v2 sessions resumed after a break in the connection."
 v2_resume_failures_total = "v2 sessions that could not be resumed: the resume token had expired, was used before or was not genuine."
 v2_kicks_total = "v2 clients disconnected by a supervisor or administrator."
@@ -3620,7 +3699,8 @@ v2_state_records_sent_total = "v2 positions (STATE records) sent to clients."
 v2_demands_sent_total = "Requests to clients for how often to send their position (DEMAND)."
 v2_messages_received_total = "v2 messages received, positions and voice not included."
 v2_messages_sent_total = "v2 messages sent, positions and voice not included."
-v2_snapshot_threads = "Threads that prepare the positions for v2 clients, the main thread included."
+v2_snapshot_threads = "Threads that prepare the positions for v2 clients now, the main thread included. More start when it is very busy."
+v2_snapshot_threads_max = "The most threads that can prepare the positions for v2 clients, the main thread included."
 v2_tick_seconds = "How long the last round of sending positions to v2 clients took."
 v2_snapshot_build_seconds = "How long the last round took to prepare and send the positions."
 v2_interest_pass_seconds = "How long the last update of who sees whom took, all its steps together."
@@ -3640,10 +3720,13 @@ v2_p2p_rendezvous_total = "Times the server told two pilots each other's address
 v2_p2p_samples_total = "Positions sent directly between pilots that the server compared with its own."
 v2_p2p_mismatches_total = "Compared positions that did not match what the sender told the server."
 v2_p2p_device_keys_total = "Device keys registered for direct connections."
-v2_handshake_threads = "Threads that set up the encryption of new v2 connections."
+v2_handshake_threads = "Threads that set up the encryption of new v2 connections now. They start when somebody connects."
+v2_handshake_threads_max = "The most threads that can set up the encryption of new v2 connections. 0: the main thread does it."
 v2_handshakes_pending = "New v2 connections waiting for their encryption."
 v2_handshakes_shed_total = "New v2 connections not answered because too many came at once, for all addresses together. Clients try again."
 v2_handshakes_dropped_total = "First packets of v2 connections not answered, by reason. address_rate: too many from one address; limit: too many connections, or the packet was refused; bad_cookie: the cookie was not made for this address; reply_budget: too many answers were due."
+v2_connections_ended_total = "v2 connections closed to make room for newer ones, the oldest first. half_open: the other side never finished connecting; no_login: it connected and did not log in."
+v2_packets_over_limit_total = "v2 packets dropped because one connection sent far more than any client does."
 v2_max_sessions = "Most v2 clients online allowed, --v2-max-sessions (0: no limit)."
 v2_receive_overload_total = "Times the receive queues of v2 were filling up, so that new connections were not answered for a while."
 v2_receive_kernel_drops_total = "v2 packets the system dropped because a receive queue was full (Linux)."
@@ -3687,6 +3770,11 @@ sweatbox_step_seconds = "How long the last step of all training sessions took."
 sweatbox_step_max_seconds = "Longest step of all training sessions since the last scrape."
 http_connections = "Website connections open."
 http_connections_accepted_total = "Website connections accepted."
+http_connections_refused_total = "Website connections closed at once because all places were taken."
+http_connections_dropped_total = "Website connections the server closed: idle when somebody new needed the place, too slow, or using too much memory."
+http_buffer_bytes = "Memory for requests that are still coming in, and for answers that nobody has read yet."
+web_refused_total = "Website requests refused because one address sent too many (429), or too many were waiting (503)."
+web_work_waiting = "Website requests that wait for a free worker thread."
 http_requests_total = "Answers of the website and the API, by status code."
 backups_total = "Scheduled backups since the server started, by result."
 backup_last_success_timestamp_seconds = "When the last backup was written, in Unix time (0: none since the server started)."
@@ -3695,10 +3783,14 @@ backup_last_size_bytes = "Size of the last backup."
 backup_running = "1 while a backup is being written."
 build_info = "Always 1; the version is a label."
 process_start_time_seconds = "When the server started, in Unix time."
-worker_threads = "Worker threads: they check passwords and use the database (--workers)."
+worker_threads = "Worker threads now: they check passwords and use the database. More start when their work has to wait."
+worker_threads_max = "The most worker threads there can be (--workers)."
 worker_queue_depth = "Database and password jobs waiting for a worker thread."
 worker_jobs_running = "Jobs that worker threads do now."
 worker_jobs_total = "Jobs that worker threads have finished."
+password_attempts_refused_total = "Logins refused before their password was checked: too many wrong ones from that address, or for that account from everywhere."
+password_checks_total = "Passwords checked at a login or on the website. bcrypt: a worker thread calculated for it; memory: the answer was known from an earlier login."
+passwords_remembered = "Accounts whose password the server knows from a login in the last 24 hours, as a fingerprint in memory."
 
 
 # ======================================================================================================================
@@ -14658,11 +14750,11 @@ v2_max_sessions_help = "When this many are online, the server is full and refuse
 
 # Address: an IP address.
 v2_max_per_ip_label = "Connections per IP address"
-v2_max_per_ip_help = "How many can be online from one IP address. Raise it for an event where many people share one internet connection. 0: no limit."
+v2_max_per_ip_help = "How many can be online from one IP address. Raise it for an event where even more people share one internet connection. 0: no limit."
 
 # Address: an IP address.
-v2_logins_per_min_label = "Sign-ins a minute per IP address"
-v2_logins_per_min_help = "Makes it slow to guess passwords. One address can use all of them at once. 0: no limit, and none of the other limits per address either, which is only for load tests."
+v2_logins_per_min_label = "Wrong passwords a minute per IP address"
+v2_logins_per_min_help = "Makes it slow to guess passwords. Right ones do not count. One address can use all of them at once. 0: no limit, and none of the other limits per address either, which is only for load tests."
 
 # Without the setting it is 500 for each thread that does this work: half the CPUs of the machine, from 1 to 4.
 v2_handshakes_per_s_label = "New connections per second"
@@ -14679,7 +14771,7 @@ fsd_max_per_ip_help = "How many can be online this way from one IP address, or f
 
 # As above: officially unsupported, in both.
 fsd_logins_per_min_label = "Plaintext FSD sign-ins (officially unsupported)"
-fsd_logins_per_min_help = "How often one IP address can try to sign in this way in a minute. 0: no limit. Connecting this way is officially unsupported."
+fsd_logins_per_min_help = "How many wrong passwords one IP address can try this way in a minute. 0: no limit. Connecting this way is officially unsupported."
 
 # As above: officially unsupported, in both.
 fsd_idle_timeout_label = "Plaintext FSD idle time (officially unsupported)"
@@ -14703,8 +14795,8 @@ fsd_tiers_label = "Fast positions by distance"
 fsd_tiers_help = "For plaintext FSD (officially unsupported): pilots far from each other get each other's fast positions less often, so the server sends less. off: every position goes to everybody in range. Or your own pairs of distance (NM) and time (ms), such as 5:400,15:1200,*:2400."
 
 # Threads: parts of the server's program that work side by side. CPU: a core of the processor.
-fsd_write_threads_label = "Threads that send"
-fsd_write_threads_help = "For plaintext FSD (officially unsupported): with more threads, a server with several CPUs sends to many clients faster. 0: the main thread does it alone."
+fsd_write_threads_label = "Threads that send, at most"
+fsd_write_threads_help = "For plaintext FSD (officially unsupported): so many threads can help the main thread to send to many clients. One starts only when the main thread is very busy. 0: it always works alone."
 fsd_write_threads_default = "CPUs minus 1, at most 7"
 
 # The server is overloaded when one of the next four limits is passed for 3 seconds. What follows is decided by the
@@ -17362,6 +17454,10 @@ row_database = "Database answers in"
 row_jobs = "Jobs waiting for a worker"
 # max 26
 row_workers = "Workers"
+# Beside the names of two rows, "Workers" and "Snapshot threads": how many there are now, and how many there can be. They
+# start when there is work for them.
+# max 19
+of_most = "{count} of at most {most}"
 # max 26
 row_website = "Website connections"
 # max 26
