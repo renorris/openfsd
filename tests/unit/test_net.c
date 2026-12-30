@@ -431,9 +431,14 @@ static void test_gate_runs(void)
         s = steps_new(i, 3, &o, log, &nlog, &busy);
         s->holds = &hold;
         T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+        for (n = 0; n < 2000; n++) {
+            turn(l, w, &t);
+            jobgate_get_stats(g, &st);
+            if (st.running == 1 && (int)st.waiting + nlog == i - 1)
+                break;
+        }
+        T_ASSERT(n < 2000);
     }
-    for (i = 0; i < 2000 && nlog < 1; i++)
-        turn(l, w, &t);
     T_EQ_INT(nlog, 1);
     T_EQ_INT(log[0], -31);
     T_EQ_INT(busy, 1);
@@ -543,14 +548,14 @@ static void test_gate_runs(void)
         s = steps_new(i, 3, &o, log, &nlog, &busy);
         s->holds = &hold;
         T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
+        for (n = 0; n < 2000; n++) {
+            turn(l, w, &t);
+            jobgate_get_stats(g, &st);
+            if (st.running == 1 && (int)st.waiting == i - 1)
+                break;
+        }
+        T_ASSERT(n < 2000);
     }
-    for (i = 0; i < 2000; i++) {
-        turn(l, w, &t);
-        jobgate_get_stats(g, &st);
-        if (st.running == 1 && st.waiting == 1)
-            break;
-    }
-    T_EQ_INT(st.waiting, 1);
     s = steps_new(3, 2, &o, log, &nlog, &busy);
     s->looks = &look;
     T_EQ_INT(jobgate_submit(g, &s->g), JOBGATE_OK);
@@ -1081,8 +1086,8 @@ static void test_loop_wake(void)
     }
     T_ASSERT(i < 100);
     t0 = loop_now_ms();
-    T_EQ_INT(loop_run_once(l, 30), 0); /* asleep again */
-    T_ASSERT(loop_now_ms() - t0 >= 25);
+    T_EQ_INT(loop_run_once(l, 60), 0); /* asleep again */
+    T_ASSERT(loop_now_ms() - t0 >= 40); /* Windows ends a wait up to a tick of 16 ms early */
 
 #ifndef _WIN32
     T_CASE("loop wake: a signal, whether it comes in the wait or just before it");

@@ -2391,6 +2391,8 @@ static void turn_cases(void)
     }
 
     T_CASE("web checks: a website that stops takes along what waits at its gate, and at a guard that others use too");
+    jobgate_free(st.wb->pw_gate);
+    st.wb->pw_gate = jobgate_new(st.w, 1, 16); /* nobody has to give way */
     stopper_put(&st, &sp);
     for (i = 0; i < 3; i++) {
         ask(&st, &a[i], "/j", FORM, "198.51.100.30", "", "cid=2&password=nope");
@@ -2408,7 +2410,10 @@ static void turn_cases(void)
     ask(&st, &a[7], "/j", FORM, "198.51.100.32", "", "cid=2&password=nope"); /* waits for somebody else's */
     for (i = 0; i < 2000 && (pwg_get_stats(g, &gs), gs.waiting < 2); i++)
         pump(&st, 1);
-    T_EQ_INT(gs.waiting, 2);
+    wait_checks(&st, 1, 5);
+    pump(&st, 20);
+    pwg_get_stats(g, &gs);
+    T_EQ_INT(gs.waiting, 2); /* the address's last one, and the one behind somebody else's */
     stack_stop_web(&st);
     {
         jobgate_stats js;
