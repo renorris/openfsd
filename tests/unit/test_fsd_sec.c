@@ -1089,6 +1089,7 @@ static void login_cases(void)
     login_pilot(&e, &t[0], "AC3", 1000, 101); /* with epoch 0 */
     T_ASSERT(online(&e, &t[0], "AC3"));
     T_EQ_INT(fsd_disconnect_older(e.srv, 1000, 0, TR(web_disconnect_account_changed)), 0);
+    T_EQ_INT(fsd_disconnect_older(e.srv, 1000, (unsigned)-1, TR(web_disconnect_account_changed)), 0); /* the change before */
     T_EQ_INT((long long)fsd_count(e.srv), 1);
     T_EQ_INT(fsd_disconnect_older(e.srv, 1000, 1, TR(web_disconnect_account_changed)), 1);
     T_ASSERT(tc_closed(&e, &t[0]));

@@ -2076,7 +2076,7 @@ static int v2_told(stack *st, int cid, unsigned was)
         if (store_user_get(st->d, cid, &u) == 0)
             T_EQ_INT((long long)a.epoch, u.token_epoch);
         else
-            T_EQ_INT((long long)a.epoch, (long long)was + 1);
+            T_ASSERT(a.epoch - was > 1u && a.epoch - was < FSD_EPOCHS_LATER); /* another change came right before, unseen */
         return a.why;
     }
     return 0;

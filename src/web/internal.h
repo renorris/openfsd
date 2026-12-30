@@ -229,6 +229,10 @@ void language_tag(text_lang l, char *out); /* STORE_LANGUAGE_MAX bytes */
  * they do, on every server of the network, and no resume token from before
  * counts. Loop thread. */
 void account_gone(wreq *q);
+/* The epoch of a deletion is so much later than the account's last one that was
+ * seen: there may have been another change right before. (Less than
+ * FSD_EPOCHS_LATER.) */
+#define ACCOUNT_DELETED_STEP 512u
 /* Saves q->user, which was `was` when this request read it. A password takes a
  * while to hash, and somebody else may have changed the account meanwhile: what
  * this request leaves alone is as they left it, so nobody's suspension is

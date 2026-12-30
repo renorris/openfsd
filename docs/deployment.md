@@ -216,8 +216,8 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   the edge it reconnects to. The core deletes expired plans; give it and every edge the same
   `--flight-plan-relink`. Prefiling (`/api/v1/flightplans`) works on the core's web interface;
   an edge's answers `404`.
-- **Kills** are pushed to the edge that has the session, also from the website of a core that has no clients itself.
-  **Bans** are looked up at each login: a new one does not end a session.
+- **Kills** are pushed to the edge that has the session. The website of a core without clients of its own shows nobody, and
+  can disconnect nobody by hand. **Bans** are looked up at each login: a new one does not end a session.
 - **Accounts are the core's.** An edge that has a website of its own signs people in there with the accounts of its own
   database. They are not those that people connect with, and a change to them disconnects nobody.
 - **Subscriptions.** Each edge subscribes to the sim-area cells its clients can see, plus a

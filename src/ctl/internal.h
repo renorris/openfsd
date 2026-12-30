@@ -135,8 +135,6 @@ void core_tick(ctl_core *k, uint64_t now_us);
 int core_busy(const ctl_core *k);
 /* An account was changed in the core's store: its sessions end on every edge. */
 void core_account(ctl_core *k, const v2srv_account *a);
-/* Close a session, on whatever edge it is. 0, or -1: nobody has it. */
-int core_kick(ctl_core *k, uint64_t id, const char *reason);
 void core_each_remote(ctl_core *k, uint16_t except_edge, v2srv_each_fn fn, void *ctx);
 void core_stats(ctl_core *k, ctl_stats *st);
 void core_metrics(ctl_core *k, buf *out);

@@ -40,6 +40,8 @@
 #define V2S_METAR_PER_SESSION 8
 #define V2S_METAR_TOTAL 32u
 
+#define V2S_KILLED_ROWS 32u /* killed.c: rows of a server in the store */
+
 enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 
 #define V2S_SESS_MAGIC 0x5332u /* v2s_sess.magic (V2SRV_FOREIGN_MAGIC marks the others) */
@@ -330,7 +332,9 @@ struct v2srv {
     v2srv_account *accounts; /* that were changed, the oldest first */
     size_t naccounts, capaccounts;
     uint32_t kills; /* added here to either, ever */
-    int killed_saving, killed_dirty; /* killed.c: the list goes to the store */
+    int killed_saving, killed_dirty; /* killed.c: the list goes to the store, or has to */
+    long long killed_retry_ms;       /* not before, if it could not be written */
+    uint64_t killed_rows[V2S_KILLED_ROWS]; /* what is in this server's rows, as a hash; 0: nothing */
     int killed_reading, killed_again; /* and is read again */
     v2s_sess *quiet_head, *quiet_tail; /* handshake done, no LOGIN yet: the oldest first */
     size_t nquiet, quiet_max;
@@ -555,15 +559,19 @@ int v2s_was_killed(const v2srv *v, uint64_t id);
 int v2s_killed_add(v2srv *v, uint64_t id);
 void v2s_killed_load(v2srv *v);
 void v2s_killed_save(v2srv *v);
+void v2s_killed_tick(v2srv *v, long long now); /* tries again what could not be written, once somebody is there */
 size_t v2s_killed_read(v2srv *v, slice text, int tell);
 void v2s_killed_again(v2srv *v);
 /* Accounts that were changed (v2srv_account). old: a session or token of this
  * epoch is from before the change. login_epoch: the epoch of a session whose
- * login was right just now; known 0: the core did not say it. login_old_text:
+ * login was right just now; known 0: the core did not say it. core_login_old:
+ * the core said that a login is right, and read the account as of epoch; was it
+ * changed meanwhile? kills: v2srv_kills when it was asked. login_old_text:
  * why, for one that v2srv_login_old refuses. */
 int v2s_epoch_before(uint32_t epoch, uint32_t now); /* of the same account, a change or some earlier */
 int v2s_account_old(const v2srv *v, int cid, uint32_t epoch);
 uint32_t v2s_login_epoch(const v2srv *v, int cid, int known, uint32_t epoch);
+int v2s_core_login_old(v2srv *v, int cid, uint32_t epoch, uint32_t kills);
 text_ref v2s_login_old_text(const v2srv *v, int cid);
 
 /* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All

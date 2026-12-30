@@ -475,7 +475,7 @@ static void user_delete_work(wreq *q)
         return;
     }
     q->gone_cid = q->cid;
-    q->gone_epoch = (unsigned)q->user.token_epoch + 1u; /* it never had that one */
+    q->gone_epoch = (unsigned)q->user.token_epoch + ACCOUNT_DELETED_STEP;
     q->gone_why = V2SRV_ACCOUNT_DELETED;
     q->status = 200;
 }

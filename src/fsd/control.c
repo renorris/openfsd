@@ -145,7 +145,7 @@ int fsd_disconnect_older(fsd_server *srv, int cid, unsigned epoch, text_ref reas
     int n = 0;
     for (s = srv->all; s; s = next) {
         next = s->all_next;
-        if (s->cid != cid || s->is_peer || (s->state == SESS_ONLINE && s->epoch == epoch))
+        if (s->cid != cid || s->is_peer || (s->state == SESS_ONLINE && s->epoch - epoch < FSD_EPOCHS_LATER))
             continue;
         if (s->state == SESS_ONLINE)
             kill_session(srv, s, text_get(s->lang, reason));

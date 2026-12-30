@@ -767,7 +767,8 @@ void account_gone(wreq *q)
     const web_deps *d = &q->w->dep;
     if (q->gone_cid == 0 || (d->v2 != NULL && v2srv_cfg(d->v2)->hooks.login != NULL))
         return; /* on an edge the accounts here are not those that people connect with */
-    (void)fsd_disconnect_cid(d->fsd, q->gone_cid, v2srv_account_text(q->gone_why));
+    /* Not whoever has logged in since. */
+    (void)fsd_disconnect_older(d->fsd, q->gone_cid, q->gone_epoch, v2srv_account_text(q->gone_why));
     v2srv_account_changed(d->v2, q->gone_cid, q->gone_epoch, q->gone_why);
 }
 

@@ -212,6 +212,7 @@ typedef struct {
     uint32_t epoch;
     uint8_t why;             /* V2SRV_ACCOUNT_*: what its people are told */
     long long until;         /* remembered so long, Unix s */
+    uint32_t heard;          /* v2srv_kills with it, on this server alone */
 } v2srv_account;
 
 typedef struct {

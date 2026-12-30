@@ -381,7 +381,8 @@ edge can do so without its core.
 The server remembers killed sessions for as long as a token lasts, and changed accounts for a day, so that an edge that was
 cut off from its core still hears of them. Beyond 1,024 changed accounts it forgets the oldest, but none whose tokens could
 still be good. Both are kept across a restart: the list is in the store, in the configuration table
-(`v2.killed.<edge>`), as `<session>:<until>` and `@<cid>/<epoch>/<why>:<until>`.
+(`v2.killed.<edge>` and, with a number from 1 to 31, `v2.killed.<edge>.<n>`), as `<session>:<until>` and
+`@<cid>/<epoch>/<why>:<until>`.
 
 ### In a cluster
 

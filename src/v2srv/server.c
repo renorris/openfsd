@@ -1114,9 +1114,9 @@ static int over_session_limits(v2s_sess *s, int cid);
 
 /* The account was changed after this login read it, and those who were online
  * have been sent away already: refused, and its client asks again by itself. */
-static int changed_meanwhile(v2s_sess *s, uint32_t epoch)
+static int changed_meanwhile(v2s_sess *s, int old)
 {
-    if (!v2srv_login_old(s->srv, s->cid, epoch))
+    if (!old)
         return 0;
     login_fail(s, V2_EC_UNAVAILABLE, v2s_login_old_text(s->srv, s->cid));
     return 1;
@@ -1176,7 +1176,7 @@ static void auth_done(job *j)
         login_fail(s, V2_EC_RATING_TOO_HIGH, TR(server_v2_login_level_too_high));
         return;
     }
-    if (changed_meanwhile(s, res.epoch))
+    if (changed_meanwhile(s, v2srv_login_old(v, s->cid, res.epoch)))
         return;
     s->max_rating = res.max_rating;
     s->epoch = res.epoch;
@@ -1201,6 +1201,7 @@ typedef struct {
     v2srv *v;
     v2s_sess *s; /* kept alive by pending_jobs */
     pwg_try guard;
+    uint32_t kills; /* v2srv_kills when the core was asked */
 } hook_login;
 
 static void hook_login_done(void *ctx, const v2srv_login_res *r)
@@ -1208,6 +1209,7 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
     hook_login *h = ctx;
     v2srv *v = h->v;
     v2s_sess *s = h->s;
+    uint32_t kills = h->kills;
     v->auth_inflight--;
     pwg_done(v->guard, &h->guard,
              r->result == V2SRV_LOGIN_OK || r->result == V2SRV_LOGIN_BANNED ? PWG_RIGHT
@@ -1244,7 +1246,7 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
         login_fail(s, V2_EC_RATING_TOO_HIGH, TR(server_v2_login_level_too_high));
         return;
     }
-    if (r->has_epoch && changed_meanwhile(s, r->epoch))
+    if (r->has_epoch && changed_meanwhile(s, v2s_core_login_old(v, s->cid, r->epoch, kills)))
         return;
     s->max_rating = r->max_rating;
     s->epoch = v2s_login_epoch(v, s->cid, r->has_epoch, r->epoch);
@@ -1608,6 +1610,7 @@ static int login_ask_core(auth_job *a)
     h->v = v;
     h->s = s;
     h->guard = a->guard;
+    h->kills = v->kills;
     req.cid = a->cid;
     req.secret = (const uint8_t *)a->secret;
     req.secret_len = a->secret_len;
@@ -2019,6 +2022,7 @@ static void housekeep(v2srv *v)
     }
     jobgate_cancel(v->gate, v, 0); /* waiting checks of sessions that have gone */
     log_each_end(&v->online_log, now, 0, say_logins);
+    v2s_killed_tick(v, now);
     v2s_sectors_expire(v);
     v2s_fp_housekeep(v);
     v2s_p2p_housekeep(v);

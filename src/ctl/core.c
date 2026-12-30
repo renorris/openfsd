@@ -677,23 +677,17 @@ static void put_account(buf *b, const v2srv_account *a)
     cw_i64(b, a->until);
 }
 
-static int kill_at(ctl_core *k, uint64_t id, uint16_t edge, const char *reason)
+static void kill_at(ctl_core *k, uint64_t id, uint16_t edge, const char *reason)
 {
     core_edge *t = edge_by_id(k, edge);
     buf *b = &k->c->mb2;
     if (t == NULL || t->link == NULL)
-        return -1;
+        return;
     buf_reset(b);
     cw_u8(b, CT_KILL);
     cw_u64(b, id);
-    cw_str(b, reason ? reason : "");
-    return link_send_buf(t->link, b);
-}
-
-int core_kick(ctl_core *k, uint64_t id, const char *reason)
-{
-    const core_sess *s = sess_get(k, id);
-    return s != NULL ? kill_at(k, id, s->edge, reason) : -1;
+    cw_str(b, reason);
+    (void)link_send_buf(t->link, b);
 }
 
 void core_account(ctl_core *k, const v2srv_account *a)
@@ -714,7 +708,7 @@ void core_account(ctl_core *k, const v2srv_account *a)
         }
         for (j = 0; j < k->ns; j++) /* it does not say in which language its people read */
             if (k->s[j].used && !k->s[j].orphan && k->s[j].edge == e->id && k->s[j].cid == a->cid)
-                (void)kill_at(k, k->s[j].id, e->id, text_get(TEXT_ENGLISH, v2srv_account_text(a->why)));
+                kill_at(k, k->s[j].id, e->id, text_get(TEXT_ENGLISH, v2srv_account_text(a->why)));
     }
 }
 
@@ -733,6 +727,8 @@ static void send_accounts(ctl_core *k, ctl_link *l)
         cw_u16(b, 0);
         for (n = 0; n < 500u && v2srv_account_at(k->c->v2, i, &a); n++, i++)
             put_account(b, &a);
+        if (b->err) /* no memory */
+            return;
         b->p[at] = (char)(n >> 8);
         b->p[at + 1u] = (char)n;
         if (n > 0)
@@ -1379,9 +1375,10 @@ static void on_kill_req(ctl_core *k, cr *r)
 {
     uint64_t target = cr_u64(r);
     char reason[257];
+    const core_sess *s;
     cr_str(r, reason, sizeof reason);
-    if (!r->err)
-        (void)core_kick(k, target, reason);
+    if (!r->err && (s = sess_get(k, target)) != NULL)
+        kill_at(k, target, s->edge, reason);
 }
 
 /* ---- peer to peer across edges -------------------------------------------------------------- */

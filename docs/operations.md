@@ -727,6 +727,10 @@ web sessions and API tokens created since then stop working and users sign in ag
 state is not in the database, so nothing else is affected. Restoring into a newer openfsd
 release is fine: the schema is migrated on first start.
 
+Accounts that were suspended after the backup are not suspended any more, and a password from before a change is good again:
+do both again. In a network with [edge servers](deployment.md), look afterwards whether everybody whom you suspend has gone.
+Somebody who was online on an edge all the time may stay, and has to be disconnected there by hand.
+
 ## Testing recovery
 
 - `make crash-test` starts the server, creates accounts from two threads, `SIGKILL`s it in the

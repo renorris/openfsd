@@ -63,6 +63,9 @@ servers have this. Beside a server of v2.0.0-rc.1 or an older one:
 | newer | older | Whoever is online there is disconnected, with a reason in English. A resume token from before the change still works there, for up to three minutes after its session ended |
 | older | newer | As before: whoever is online on an edge stays until they leave. New logins get the account as it is now |
 
+In a [group](clustering.md) a member of the older release does not hear of accounts that are changed on the others: whoever is
+online there stays until they leave.
+
 Either release takes the other's resume tokens. There is one exception: for a day after an account changed, newer servers refuse
 the tokens that an older one gives it. Its client then logs in with the password by itself, and has a new session.
 
@@ -102,7 +105,7 @@ clients to update. The parts that cross a version boundary, and what to do with 
 | Cluster, control-plane and transport messages | Append fields; readers skip what they do not know. Never bump a strict format byte (`RSM_VERSION`, `SNAP_VERSION`, `HELLO_VERSION`, `RAFT_WIRE_VERSION`, `CTL_VERSION`): a server of the previous release would drop every peer of the new one. |
 | Voice between servers (`src/ctl/vwire.h`) | Servers tell each other what they can in the hello of a link (`CTL_CAP_*` in `src/ctl/wire.h`). A server that does not announce voice is sent none, and voice goes around a relay that does not. So while a network is updated, people on servers of both kinds hear each other only once both are new; everything else goes on. Append fields to a transmission's info; a new kind of record needs a new capability. |
 | Files of the sweatbox (`src/v2srv/sweatbox_lib.c`) | Rows of the settings table that every server of a group reads. Append fields to the row about a file. An older server skips a row that it cannot read and takes its place for a free one, so a new kind of file, and one that older servers must not give to everybody, gets places of its own behind theirs (`SB_NAV_SLOTS`, `SB_OWN_SLOTS`). They do not look there. |
-| Killed sessions and changed accounts (`src/v2srv/killed.c`) | A row of the settings table for each server (`v2.killed.<edge>`), and the text that a server hands over with. A server skips an entry that it cannot read, so a new kind of entry begins with a character that is no hexadecimal digit. The epoch in a resume token is where older servers have random bits: neither the length nor the version of the token changes. |
+| Killed sessions and changed accounts (`src/v2srv/killed.c`) | Rows of the settings table for each server (`v2.killed.<edge>` and `v2.killed.<edge>.<n>`; older servers read all that begin so, and write the first), and the text that a server hands over with. A server skips an entry that it cannot read, so a new kind of entry begins with a character that is no hexadecimal digit. The epoch in a resume token is where older servers have random bits: neither the length nor the version of the token changes. |
 | v2 client protocol | New messages and fields are optional; a client that does not know them still works. Features clients may lack are negotiated through `CLIENT_INFO` / `SERVER_INFO` capabilities. |
 | Classic FSD | Unchanged lines, relayed verbatim, while the server still has it: it is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported), so nothing new is added for it and it may go away. |
 | What openfsdctl reads | `make ctl-check` fails until `install.sh` follows (docs/install.md). |

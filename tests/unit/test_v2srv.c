@@ -2552,6 +2552,29 @@ static void test_node_switch(void)
 }
 
 /* The same after a restart: the list is in the store. */
+/* The rows that a server keeps of killed sessions and changed accounts (killed.c): |one|other| */
+static void add_row(void *ctx, const char *key, const char *value)
+{
+    char *all = ctx;
+    size_t n = strlen(all);
+    (void)key;
+    if (value[0] && n + strlen(value) + 3u < 512u)
+        snprintf(all + n, 512u - n, "%s%s|", n ? "" : "|", value);
+}
+
+static void clear_rows(store *db)
+{
+    char key[32];
+    unsigned i;
+    for (i = 0; i < V2S_KILLED_ROWS; i++) {
+        if (i == 0)
+            snprintf(key, sizeof key, "v2.killed.1");
+        else
+            snprintf(key, sizeof key, "v2.killed.1.%u", i);
+        T_EQ_INT(store_config_set(db, key, ""), 0);
+    }
+}
+
 static void test_killed_restart(void)
 {
     h2 h;
@@ -2559,7 +2582,7 @@ static void test_killed_restart(void)
     v2c_resume tok, other;
     uint8_t priv[32], priv2[32];
     uint64_t as, bs;
-    char row[64];
+    char row[512];
     int i;
     T_CASE("v2srv a killed session's tokens are good for nothing after a restart either");
     h_init(&h, 23);
@@ -2604,8 +2627,9 @@ static void test_killed_restart(void)
     T_ASSERT(v2srv_killed_at(h.v, 0) == 0x2f);
     T_ASSERT(v2srv_killed_at(h.v, 1) == 0);
     v2srv_session_killed(h.v, 0xabcdef0123456789ull); /* the next one takes the old ones' place in the store */
-    T_EQ_INT(store_config_get(h.db, "v2.killed.1", row, sizeof row), 0);
-    T_ASSERT(strncmp(row, "2f:99999999999,abcdef0123456789:18000", 37) == 0);
+    row[0] = '\0';
+    T_EQ_INT(store_config_prefix(h.db, "v2.killed.1", add_row, row), 0);
+    T_ASSERT(strstr(row, "|2f:99999999999|") != NULL && strstr(row, "|abcdef0123456789:18000") != NULL);
     h_free(&h);
 }
 
@@ -2737,7 +2761,7 @@ static void test_account(void)
             h_restart(&h);
         } else if (round == 1) { /* what the server before says: nothing is in the store */
             v2srv_killed_list(h.v, &list, 65536);
-            T_EQ_INT(store_config_set(h.db, "v2.killed.1", ""), 0);
+            clear_rows(h.db);
             h_restart(&h);
             T_EQ_INT((long long)h.v->naccounts, 0);
             v2srv_open(h.v, buf_slice(&list));
@@ -2859,6 +2883,103 @@ static void told_killed(void *ud, uint64_t id)
     (void)ud;
     (void)id;
     net_told.killed++;
+}
+
+/* A store like a group's, which takes no value of 8192 bytes (cluster/rsm.c). */
+static struct {
+    const store_ops *real;
+    store_ops mine;
+    int writes, broken;
+} group_like;
+
+static int config_set_group(store *s, const char *key, const char *value)
+{
+    group_like.writes++;
+    if (group_like.broken || strlen(value) >= 8192u)
+        return -1;
+    return group_like.real->config_set(s, key, value);
+}
+
+static void count_row(void *ctx, const char *key, const char *value)
+{
+    int *n = ctx;
+    (void)key;
+    *n += value[0] != '\0';
+}
+
+static void test_account_many(void)
+{
+    enum { FIRST = 20000, MANY = 1500 };
+    h2 h;
+    int i, n, old, killed;
+    T_CASE("v2srv many accounts that were changed in a day: all of them are kept, also in a group's store");
+    acct_init(&h, 66);
+    group_like.real = h.db->ops;
+    group_like.mine = *h.db->ops;
+    group_like.mine.config_set = config_set_group;
+    group_like.writes = group_like.broken = 0;
+    h.db->ops = &group_like.mine;
+    for (i = 0; i < MANY; i++) {
+        h.unix_ms += 100;
+        v2srv_account_changed(h.v, FIRST + i, 7, V2SRV_ACCOUNT_CHANGED);
+        if (i % 3 == 0)
+            v2srv_session_killed(h.v, 0x1000100000000u + (uint64_t)i * 0x9E3779B97u);
+    }
+    run_for(&h, 1 * SEC);
+    n = 0;
+    T_EQ_INT(store_config_prefix(h.db, "v2.killed.", count_row, &n), 0);
+    T_EQ_INT(n, V2S_KILLED_ROWS);
+    h_restart(&h);
+    for (i = old = killed = 0; i < MANY; i++) {
+        old += v2srv_login_old(h.v, FIRST + i, 6);
+        killed += i % 3 == 0 && v2s_was_killed(h.v, 0x1000100000000u + (uint64_t)i * 0x9E3779B97u);
+    }
+    T_EQ_INT(old, MANY);
+    T_EQ_INT(killed, MANY / 3);
+
+    for (i = 1; i < MANY; i++)
+        if (h.v->accounts[i].until < h.v->accounts[i - 1].until)
+            break;
+    T_EQ_INT(i, MANY); /* the oldest first, whatever row they were in */
+
+    T_CASE("v2srv one more change is one row more to write, and nothing new is none");
+    group_like.writes = 0;
+    v2srv_account_changed(h.v, FIRST, 8, V2SRV_ACCOUNT_CHANGED);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(group_like.writes, 1);
+    v2srv_account_changed(h.v, FIRST, 8, V2SRV_ACCOUNT_CHANGED);
+    v2s_killed_save(h.v);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(group_like.writes, 1);
+
+    T_CASE("v2srv what could not be written is tried again");
+    group_like.broken = 1;
+    v2srv_account_changed(h.v, FIRST, 9, V2SRV_ACCOUNT_CHANGED);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(group_like.writes, 2);
+    group_like.broken = 0;
+    run_for(&h, 7 * SEC);
+    T_EQ_INT(group_like.writes, 3);
+    h_restart(&h);
+    T_ASSERT(v2srv_login_old(h.v, FIRST, 8));
+
+    T_CASE("v2srv more of them in one row than it has room for: the newest are kept");
+    for (i = 1; i <= 400; i++)
+        v2srv_account_changed(h.v, 32 * i, 7, V2SRV_ACCOUNT_CHANGED);
+    run_for(&h, 1 * SEC);
+    h_restart(&h);
+    T_ASSERT(!v2srv_login_old(h.v, 32, 6) && v2srv_login_old(h.v, 32 * 400, 6) && v2srv_login_old(h.v, 32 * 320, 6));
+
+    T_CASE("v2srv and the rows are empty again when nothing of them counts any more");
+    h.unix_ms += 2 * 86400 * 1000LL;
+    run_for(&h, 2 * SEC);
+    v2srv_account_changed(h.v, FIRST, 10, V2SRV_ACCOUNT_CHANGED);
+    run_for(&h, 1 * SEC);
+    n = 0;
+    T_EQ_INT(store_config_prefix(h.db, "v2.killed.", count_row, &n), 0);
+    T_EQ_INT(n, 1);
+    h.db->ops = group_like.real;
+    h_free(&h);
 }
 
 static void test_account_rows(void)
@@ -5807,6 +5928,7 @@ void suite_v2srv(void)
     run_case("account", test_account);
     run_case("account login", test_account_login);
     run_case("account rows", test_account_rows);
+    run_case("account many", test_account_many);
     run_case("bans", test_bans);
     run_case("client token", test_client_token);
     run_case("client time", test_client_time);

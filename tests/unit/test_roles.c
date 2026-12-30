@@ -2761,6 +2761,47 @@ static void account_case(int kind)
     rn_free(&r);
 }
 
+static void restored_case(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *x;
+    v2c_resume old;
+    store_user u;
+    char key[32];
+    int i;
+    T_CASE("roles: the core's database is replaced by a copy from before an account was changed: it is as in the copy");
+    rn_init(&r, 78);
+    n1 = add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    change_account(&r, 1005, 5, V2SRV_ACCOUNT_PASSWORD);
+    x = add_client(&r, n2, 1005, "CPY1", V2_ROLE_PILOT);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(x->online, 1);
+    token_of(&r, x, &old);
+    v2c_stop(x->c, sim_node_now(x->n));
+    change_account(&r, 1005, 5, V2SRV_ACCOUNT_PASSWORD);
+    run_for(&r, 1 * SEC);
+    refused_token(&r, n2, 1005, &old);
+    node_crash(n1);
+    T_EQ_INT(store_user_get(r.db, 1005, &u), 0);
+    u.token_epoch -= 2;
+    T_EQ_INT(store_user_update(r.db, &u), 0);
+    T_EQ_INT(store_config_set(r.db, "v2.killed.1", ""), 0);
+    for (i = 1; i < 32; i++) {
+        snprintf(key, sizeof key, "v2.killed.1.%d", i);
+        T_EQ_INT(store_config_set(r.db, key, ""), 0);
+    }
+    run_for(&r, 1 * SEC);
+    node_restart(n1);
+    run_for(&r, 6 * SEC);
+    x = add_client(&r, n2, 1005, "CPY2", V2_ROLE_PILOT);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(x->online, 1);
+    rn_free(&r);
+}
+
 static void test_account(void)
 {
     rn r;
@@ -2774,6 +2815,7 @@ static void test_account(void)
 
     account_case(NK_AIO);
     account_case(NK_CORE);
+    restored_case();
 
     T_CASE("roles: an edge that is cut off from the core keeps its people, and hears of a changed account when it is back");
     rn_init(&r, 72);
@@ -2854,11 +2896,6 @@ static void test_account(void)
     T_ASSERT(v2c_online(b->c));
     refused_token(&r, n3, 1004, &ta);
 
-    T_CASE("roles: a kick from the website of a core without clients");
-    T_EQ_INT(v2srv_kick(n1->v, b->session, "Behave"), 0);
-    T_ASSERT(v2srv_kick(n1->v, 12345, "Nobody") != 0);
-    run_for(&r, 1 * SEC);
-    T_ASSERT(!v2c_online(b->c));
     rn_free(&r);
 
     T_CASE("roles: bans and ratings count for a login on an edge, and nobody comes in while the store does not say");
