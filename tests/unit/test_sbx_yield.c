@@ -248,12 +248,12 @@ static void test_hold_short_anywhere(int manual)
                 xy p = c->way->p[q].p;
                 double least = 1e9;
                 size_t g, best = 0;
-                for (g = 0; g < s->g.np; g++)
-                    if (sbx_xy_dist(s->g.p[g], p) < least && a.s[s->g.surf[g]].kind != SBX_PARKING && a.s[s->g.surf[g]].name[0] != '\0') {
-                        least = sbx_xy_dist(s->g.p[g], p);
+                for (g = 0; g < s->f->g.np; g++)
+                    if (sbx_xy_dist(s->f->g.p[g], p) < least && a.s[s->f->g.surf[g]].kind != SBX_PARKING && a.s[s->f->g.surf[g]].name[0] != '\0') {
+                        least = sbx_xy_dist(s->f->g.p[g], p);
                         best = g;
                     }
-                snprintf(line, sizeof line, "hs %s", a.s[s->g.surf[best]].name);
+                snprintf(line, sizeof line, "hs %s", a.s[s->f->g.surf[best]].name);
                 was = way_keep(c->way);
                 len = c->way->len;
                 pick = c->held;

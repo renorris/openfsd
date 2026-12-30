@@ -11,6 +11,12 @@
  * zero. So both sides can grow without a new version. Strings that are too
  * long are cut at a character by the writer; of a list that is longer than the
  * reader knows, the rest is passed over.
+ *
+ * A session can have several airports. All of that is said to a client whose
+ * `watch` has the word `airports`; another one hears of the primary airport
+ * only, as before there were more. While a session has that one alone, its
+ * records are byte for byte what they were: max_airports, airports and at are
+ * left out at the end of theirs when they say nothing.
  */
 #ifndef OPENFSD_V2_SWEATBOX_H
 #define OPENFSD_V2_SWEATBOX_H
@@ -35,7 +41,8 @@ uint32_t v2_sbx_file_max(int kind); /* bytes a file of this kind may have; 0: th
 /* SWEATBOX_FILE.op */
 enum { V2_SBX_OP_PUT = 1 /* C>S: store it */, V2_SBX_OP_GET = 2 /* C>S: send it (no data) */,
        V2_SBX_OP_DATA = 3 /* S>C: here it is */,
-       V2_SBX_OP_LIVE = 4 /* S>C: the airport, or the navigation data, of the session joined */ };
+       V2_SBX_OP_LIVE = 4 /* S>C: the airport, or the navigation data, of the session joined. To a client that says `airports`:
+                           * each airport, name is its ICAO, and all pieces of one come before those of the next */ };
 /* SWEATBOX_REPLY.kind */
 enum { V2_SBX_R_LINE = 1 /* more follows */, V2_SBX_R_OK = 2 /* done; the last line, may be empty */,
        V2_SBX_R_ERROR = 3 /* refused, why */, V2_SBX_R_REPORT = 4 /* id 0: a pilot's report */,
@@ -43,7 +50,8 @@ enum { V2_SBX_R_LINE = 1 /* more follows */, V2_SBX_R_OK = 2 /* done; the last l
 
 enum { V2_SBX_K_SERVER = 1, V2_SBX_K_SESSION = 2, V2_SBX_K_CURRENT = 3, V2_SBX_K_SESSION_GONE = 4,
        V2_SBX_K_AIRCRAFT = 5, V2_SBX_K_GONE = 6, V2_SBX_K_FILE = 7, V2_SBX_K_FILE_GONE = 8, V2_SBX_K_RESET = 9,
-       V2_SBX_K_ROUTE = 10, V2_SBX_K_FMS = 11, V2_SBX_K_FMS_LINE = 12 };
+       V2_SBX_K_ROUTE = 10, V2_SBX_K_FMS = 11, V2_SBX_K_FMS_LINE = 12,
+       V2_SBX_K_AIRPORT = 13, V2_SBX_K_AIRPORT_GONE = 14, V2_SBX_K_SOURCE = 15, V2_SBX_K_FOUND = 16 };
 
 typedef struct {                 /* SERVER: what this operator may do here */
     uint8_t enabled;             /* the sweatbox is on */
@@ -52,8 +60,11 @@ typedef struct {                 /* SERVER: what this operator may do here */
     uint8_t min_rating;          /* to operate */
     uint32_t max_sessions, max_aircraft;
     uint32_t max_navdata;        /* bytes a file with navigation data may have; 0: this server knows none */
+    uint32_t max_airports;       /* airports in one session, and AIRPORT records come; 0: an older server, or this client did not
+                                  * say `airports`: the session has one, and only SESSION tells of it */
 } v2_sbx_server;
 
+#define V2_SBX_AIRPORTS_MAX 128u /* 16 codes of 7 characters, a blank between */
 #define V2_SBX_WINDS 24u
 typedef struct {                 /* the wind at an altitude */
     uint32_t ft;
@@ -63,11 +74,10 @@ typedef struct {                 /* the wind at an altitude */
 enum { V2_SBX_WIND_REAL = 1, V2_SBX_WIND_NONE = 2 };                               /* v2_sbx_session.wind_base */
 enum { V2_SBX_WIND_BY_HAND = 1, V2_SBX_WIND_REPORT = 2, V2_SBX_WIND_ESTIMATE = 3 }; /* .wind_from */
 enum { V2_SBX_WIND_NO_SOURCE = 1, V2_SBX_WIND_COMING = 2, V2_SBX_WIND_LOST = 3 };  /* .wind_lack */
-
 typedef struct {                 /* SESSION: one of those running */
     uint32_t id;                 /* 1.. */
     char name[33];
-    char icao[8];                /* "" before an airport is loaded */
+    char icao[8];                /* its primary airport, "" before one is loaded */
     char airport[V2_SBX_FILENAME_MAX + 1];
     char owner[11];              /* callsign */
     uint32_t owner_cid;
@@ -90,6 +100,8 @@ typedef struct {                 /* SESSION: one of those running */
     int32_t forecast_min, report_min; /* minutes since the forecast and the airport's report were made; -1: there is none */
     uint32_t nwind;
     v2_sbx_wind aloft[V2_SBX_WINDS]; /* above its airport, from low to high */
+    char airports[V2_SBX_AIRPORTS_MAX]; /* the ICAOs of the airports that are worked, the primary first, a blank between.
+                                  * "": icao alone (or an older server) */
 } v2_sbx_session;
 
 typedef struct {                 /* AIRCRAFT of the session joined */
@@ -156,6 +168,7 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     /* what a controller entered about it last, in their own client: suggestions for the clearance; 0: nothing */
     uint32_t atc_squawk;         /* digits as a decimal number */
     uint32_t atc_temp_ft, atc_cruise_ft; /* temporary and final altitude */
+    char at[8];                  /* the ICAO of the airport it belongs to. "": the primary one, v2_sbx_session.icao (or an older server) */
 } v2_sbx_aircraft;
 
 enum { V2_SBX_CLR_OLD = 0,       /* an older server, which has no IFR clearances */
@@ -261,18 +274,76 @@ typedef struct {                 /* FILE of the server's library */
     char source[48];             /* navigation data: where it is from, as the file says */
 } v2_sbx_file;
 
+enum { V2_SBX_APT_COMING = 1, V2_SBX_APT_HERE = 2, V2_SBX_APT_NOBODY = 3 /* nobody has it */ };
+enum { V2_SBX_FROM_LIBRARY = 1, V2_SBX_FROM_SERVER = 2 /* its airport data: SOURCE */,
+       V2_SBX_FROM_FILE = 3 /* a scenario or a saved session brought it along */ };
+typedef struct {                 /* AIRPORT of the session joined, only to a client that says `airports`. AIRPORT_GONE: only icao */
+    char icao[8];
+    char name[48];               /* "" not known */
+    int32_t lat_e7, lon_e7;      /* 0, 0: not known */
+    int32_t field_ft;
+    int32_t var10;               /* variation, tenths of a degree, east positive */
+    uint8_t state;               /* V2_SBX_APT_* */
+    uint8_t primary;             /* 1: v2_sbx_session.icao */
+    uint8_t worked;              /* 1: its arrivals wait for a clearance; 0: it runs by itself */
+    uint8_t source;              /* V2_SBX_FROM_*, 0 not known */
+    char file[V2_SBX_FILENAME_MAX + 1]; /* its name in the library, "" */
+    uint32_t gen;                /* another number: another layout, which follows as LIVE. 0: it has none yet */
+    uint32_t aircraft;           /* that belong to it */
+    uint32_t inbound;            /* filed to it, and near */
+    uint32_t waiting;            /* of its aircraft, those that wait for an instruction */
+    /* The wind there, each as in v2_sbx_session, which has what is the same everywhere: wind_base, wind_lack, forecast_min. While
+     * there is no layout: "", 0, -1, none. */
+    char wind[24];
+    uint8_t wind_from;
+    int32_t report_min;
+    uint32_t nwind;
+    v2_sbx_wind aloft[V2_SBX_WINDS];
+} v2_sbx_airport;
+
+enum { V2_SBX_SOURCE_NONE = 0 /* this server cannot have them */, V2_SBX_SOURCE_OFF = 1 /* no administrator has added them */,
+       V2_SBX_SOURCE_COMING = 2, V2_SBX_SOURCE_READY = 3, V2_SBX_SOURCE_FAILED = 4 /* it tries again by itself */ };
+typedef struct {                 /* SOURCE: the airports the server has beside its library's; only to a client that says `airports` */
+    uint8_t state;               /* V2_SBX_SOURCE_* */
+    uint8_t percent;             /* of them that is there, while they are COMING */
+} v2_sbx_source;
+
+#define V2_SBX_FOUND_MAX 20u
+typedef struct {
+    char icao[8];                /* or the code it is known by, where it has none */
+    char name[48];
+    int32_t lat_e7, lon_e7;      /* 0, 0: not known */
+    uint8_t library;             /* 1: it is in the library */
+} v2_sbx_hit;
+typedef struct {                 /* FOUND: the answer to the command `find`, before the reply that ends it */
+    uint32_t id;                 /* the command's */
+    uint8_t coming;              /* 1: the list of SOURCE is not there yet: the same command finds more later */
+    uint32_t nhit;
+    v2_sbx_hit hit[V2_SBX_FOUND_MAX]; /* the best first */
+} v2_sbx_found;
+
+typedef struct {                 /* CURRENT */
+    uint32_t id;                 /* the session this operator is in, 0: none */
+    char at[8];                  /* the airport of it where they work: commands that name none are about this one. "": the primary one.
+                                  * Only to a client that says `airports` */
+} v2_sbx_current;
+
 typedef struct {
     uint8_t kind;                /* V2_SBX_K_* */
     union {
         v2_sbx_server server;
         v2_sbx_session session;
-        uint32_t id;             /* CURRENT (0: none), SESSION_GONE */
+        v2_sbx_current current;
+        uint32_t id;             /* SESSION_GONE */
         v2_sbx_aircraft ac;
         uint64_t gone;           /* GONE: the aircraft's session */
         v2_sbx_route route;
         v2_sbx_fms fms;
         v2_sbx_fms_line line;
         v2_sbx_file file;        /* FILE, FILE_GONE (kind, name and owner_cid: each account has navigation data by its own names) */
+        v2_sbx_airport airport;  /* AIRPORT, AIRPORT_GONE */
+        v2_sbx_source source;
+        v2_sbx_found found;
         /* RESET: forget the aircraft; all of them follow (joined another session, or went back in time) */
     } u;
 } v2_sbx_record;

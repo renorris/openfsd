@@ -121,6 +121,9 @@ static int on_its_way_in(const v2_sbx_aircraft *a)
            a->st == SBX_ST_FLYING;
 }
 
+/* Does it belong to this airport? Another one of the session can have a runway or a stand of the same name. */
+static int of(const sbx_apt *a, const v2_sbx_aircraft *ac) { return ac->at[0] == '\0' || a->icao[0] == '\0' || strcmp(ac->at, a->icao) == 0; }
+
 int sba_runway(const sbx_apt *a, const v2_sbx_aircraft *ac, size_t n, int landing, char rules, char out[SBX_NAME_MAX + 1])
 {
     size_t i, k;
@@ -133,7 +136,7 @@ int sba_runway(const sbx_apt *a, const v2_sbx_aircraft *ac, size_t n, int landin
             const char *name = e ? a->s[i].name2 : a->s[i].name;
             int score = 0;
             for (k = 0; k < n && name[0] != '\0'; k++)
-                if (strcmp(ac[k].runway, name) == 0)
+                if (strcmp(ac[k].runway, name) == 0 && of(a, &ac[k]))
                     score += on_its_way_in(&ac[k]) != (landing != 0) ? 1 : (char)ac[k].rules == rules ? 1000 : 30; /* the rest: better than nothing */
             if (score > most) {
                 most = score;
@@ -184,7 +187,7 @@ int sba_stand_free(const sbx_apt *a, const v2_sbx_aircraft *ac, size_t n, size_t
     const sbx_surface *s = &a->s[surface];
     size_t k;
     for (k = 0; k < n; k++)
-        if (ac[k].on_ground && (strcmp(ac[k].on, s->name) == 0 || (s->npt > 0 && sbx_dist_ft(place(&ac[k]), s->pt[0]) < STAND_FT)))
+        if (ac[k].on_ground && ((of(a, &ac[k]) && strcmp(ac[k].on, s->name) == 0) || (s->npt > 0 && sbx_dist_ft(place(&ac[k]), s->pt[0]) < STAND_FT)))
             return 0;
     return s->kind == SBX_PARKING;
 }
@@ -243,7 +246,7 @@ static double behind(const sbx_apt *a, const v2_sbx_aircraft *ac, size_t n, cons
         return nm;
     for (k = 0; k < n; k++) {
         double d;
-        if (ac[k].on_ground || ac[k].st != SBX_ST_FINAL || strcmp(ac[k].runway, runway) != 0)
+        if (ac[k].on_ground || ac[k].st != SBX_ST_FINAL || strcmp(ac[k].runway, runway) != 0 || !of(a, &ac[k]))
             continue;
         d = sbx_dist_nm(place(&ac[k]), r.threshold);
         if (d < FINAL_NM)
@@ -287,6 +290,18 @@ static void puts_lower(gm_str *s, const char *z)
 
 static void miles(gm_str *s, double nm) { gm_str_fixed(s, nm, nm == floor(nm) ? 0 : 1); }
 
+/* "28R 8" at the airport that has to be named: "ksfo/28R 8"; "@101": "@ksfo/101". */
+static void at_airport(gm_str *s, const sba_form *f, const char *where)
+{
+    if (f->airport[0] != '\0') {
+        if (where[0] == '@')
+            gm_str_putc(s, *where++);
+        puts_lower(s, f->airport);
+        gm_str_putc(s, '/');
+    }
+    puts_lower(s, where);
+}
+
 static void one(gm_str *s, const sba_form *f, const char *where)
 {
     char r, w, e;
@@ -298,7 +313,7 @@ static void one(gm_str *s, const sba_form *f, const char *where)
     gm_str_putc(s, ' ');
     gm_str_putc(s, lower(e));
     gm_str_putc(s, ' ');
-    puts_lower(s, where);
+    at_airport(s, f, where);
     if (f->type[0] != '\0') {
         gm_str_putc(s, ' ');
         gm_str_puts(s, f->type);
@@ -345,10 +360,12 @@ int sba_lines(const sba_form *in, const sbx_apt *a, const v2_sbx_aircraft *ac, s
         if (f.how == SBA_STAND && q == a->ns)
             return 0;
         gm_str_puts(&s, f.how == SBA_STAND ? "departures " : "arrivals ");
-        if (f.how == SBA_FINAL) {
-            puts_lower(&s, f.runway);
+        if (f.how == SBA_FINAL)
+            at_airport(&s, &f, f.runway);
+        else if (f.airport[0] != '\0')
+            puts_lower(&s, f.airport);
+        if (f.how == SBA_FINAL || f.airport[0] != '\0')
             gm_str_putc(&s, ' ');
-        }
         gm_str_u64(&s, (uint64_t)count);
         if (f.how == SBA_FINAL) {
             gm_str_putc(&s, ' ');

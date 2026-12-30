@@ -682,10 +682,10 @@ static ac *lined_up(sbx_sim *s, const char *type, const char *rw)
     sbx_pt o = here(0, 0);
     ac *c = fly_ac(s, type, o, 5000, 0, 0);
     rwview v;
-    T_EQ_INT(rw_find(&s->g, rw, &v), 0);
+    T_EQ_INT(rw_find(&s->f->g, rw, &v), 0);
     c->nav = NAV_HEADING;
     c->pub.on_ground = 1;
-    ac_place(s, c, sbx_from_xy(&s->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
+    ac_place(s, c, sbx_from_xy(&s->f->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
     c->surf = c->rw_surf = v.surf;
     c->rw_end = v.end;
     c->pub.st = SBX_ST_POSITION;
@@ -810,7 +810,7 @@ static void fly_final(landing *o, flown *f, const char *rw, double secs)
     const ac *c = sim_get(f->s, f->id);
     rwview v;
     double end = f->t + secs, nm = 1e9;
-    T_EQ_INT(rw_find(&f->s->g, rw, &v), 0);
+    T_EQ_INT(rw_find(&f->s->f->g, rw, &v), 0);
     o->at3 = o->at1 = o->down = 1e9;
     while (f->t < end && !c->pub.on_ground) {
         flown_step(f);
@@ -897,8 +897,8 @@ static void vectors(void)
         landing l;
         ac *c;
         rwview rv;
-        T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
-        th.pos = sbx_from_xy(&s->g.pl, rw_at(&rv, rv.thr, 0.0));
+        T_EQ_INT(rw_find(&s->f->g, "28L", &rv), 0);
+        th.pos = sbx_from_xy(&s->f->g.pl, rw_at(&rv, rv.thr, 0.0));
         c = fly_ac(s, v[i].type, sbx_offset(th.pos, v[i].brg - 3, v[i].nm), v[i].alt, v[i].hdg - 3, i == 3 ? 100 : 200);
         memset(&a, 0, sizeof a);
         T_EQ_INT(fms_approach(s, c, "ils28l", "vectors", 1, &a), 0);

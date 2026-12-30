@@ -76,6 +76,7 @@ int bn_sees(const char *z);           /* has it somewhere, on a part or on the m
 int bn_says(const char *text);
 int bn_count(const char *z);          /* how many texts are exactly z */
 int bn_click_on(const char *z);       /* the last text that is exactly z: 1, or 0 and a failed check */
+void bn_control(void);                /* from an editor back to Control, with the button at the left of the bar */
 /* The words of the screens are in locale/: a test looks for T(key). With values, bn_fill(T(key), ...): eight at a
  * time. bn_ask: as it is on a button that asks for more, with an ellipsis. */
 const char *bn_fill(const char *text, ...) TEXT_PRINTF(1, 2);
@@ -95,8 +96,13 @@ int bn_dots(void);
  * words stand in the place of that button, others end in front of them. Rows with the same boxes below each other are a table. */
 int bn_ragged(struct nk_rect part, float edge);
 struct nk_rect bn_window(void);       /* all of it */
+/* The buttons and fields whose middle is in this part, from left to right: how many. */
+int bn_boxes(struct nk_rect part, struct nk_rect *out, int most);
 /* A sum over everything the last frame would draw: the same picture, the same number. */
 uint64_t bn_hash(void);
 size_t bn_vertices(void);
+/* The made-up airports of our tests stand in HOME where X-Plane has its own; 0: they are gone again. Before bn_open. HOME has to be a
+ * folder of the test (sbxui.c), never a person's own: X-Plane may be there. */
+void bn_xplane(int there);
 
 #endif

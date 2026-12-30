@@ -1421,7 +1421,7 @@ static void plan_as_text(int width, int height, float at_scale, int tag)
     CHECK(strcmp(text_of(cs), "LUMIX KUGAN BANOR NOWHR XXDK") == 0 && desk_sent() == n0);
     CHECK(strcmp(tab()->nav->preview, "fp a320 110 eidw lumix kugan banor nowhr xxdk") == 0);
     CHECK(bn_sees("NOWHR") && bn_sees_like(bn_fill(T(gui_sweatbox_plan_missing), "NOWHR")));
-    ctl_fit_all(tab());
+    ctl_fit_all(tab(), 0);
     bn_wait(1.0);
     shot("text-changed", tag);
     /* another aircraft, and what was begun for this one is still there */

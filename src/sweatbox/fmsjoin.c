@@ -360,18 +360,18 @@ int fms_choose(const sbx_sim *s, const ac *c, const fplan *p, size_t from, int b
     }
     if (fms_ahead_of(p, from, c->pub.pos, hdg, r, f->around ? FAHEAD_AROUND : 0, j) == 0)
         return 0;
-    if (f->around && p->app_at < p->n && fms_elsewhere(s, p))
+    if (f->around && p->app_at < p->n && fms_elsewhere(s, c, p))
         return approach_again(p, c->pub.pos, hdg, j);
     if (end < p->n || f->around || p->n == 0)
         return -1;
-    if (fms_elsewhere(s, p)) { /* the airport itself */
+    if (fms_elsewhere(s, c, p)) { /* the airport itself */
         join_at(p, p->n - 1u, 0, j);
         return p->there.kind != 0 && stop(&p->v[p->n - 1u]) && fms_same_place(&p->there, &p->v[p->n - 1u].fix) ? 0 : -1;
     }
     /* the end of its arrival, where it waits for an approach: unless it is there */
     for (i = p->n; i-- > 0 && !stop(&p->v[i]);)
         ;
-    if (i >= p->n || p->arr[0] == '\0' || !s->have_apt || (c->nav == NAV_FMS && c->plan->n > 0 && (size_t)f->leg < c->plan->n && fleg_is_hold(&c->plan->v[f->leg])))
+    if (i >= p->n || p->arr[0] == '\0' || !sim_have(s) || (c->nav == NAV_FMS && c->plan->n > 0 && (size_t)f->leg < c->plan->n && fleg_is_hold(&c->plan->v[f->leg])))
         return -1;
     join_at(p, i, 0, j);
     return 0;
@@ -506,7 +506,7 @@ int fms_on_course(sbx_sim *s, ac *c, char joins[12])
 static int nothing_ahead(sbx_sim *s, const ac *c, fms_answer *a)
 {
     const fplan *p = c->plan;
-    int waits = p->arr[0] != '\0' && !fms_elsewhere(s, p) && p->app_at >= p->n;
+    int waits = p->arr[0] != '\0' && !fms_elsewhere(s, c, p) && p->app_at >= p->n;
     return fms_refuse(s, a, "%s", waits ? TL(s->cfg.lang, sweatbox_fms_needs_approach) : TL(s->cfg.lang, sweatbox_fms_plan_over));
 }
 
@@ -692,7 +692,7 @@ int fms_direct_over(sbx_sim *s, ac *c, const char *const *fix, size_t n, double 
     }
     fdraft_init(&d, c->plan);
     if (c->plan == NULL) {
-        copy_str(d.h.arr, sizeof d.h.arr, strlen(s->apt.icao) < sizeof d.h.arr ? s->apt.icao : "");
+        copy_str(d.h.arr, sizeof d.h.arr, strlen(s->f->apt.icao) < sizeof d.h.arr ? s->f->apt.icao : "");
         d.h.var = (float)fms_var(s);
     }
     from = c->plan != NULL ? (size_t)clampd(c->fms.leg, 0.0, (double)d.n) : 0;
@@ -796,7 +796,7 @@ void fms_filed(sbx_sim *s, ac *c)
         return; /* those altitudes are published */
     /* near its destination it does not climb to its level once more */
     if (i < p->n && level > alt && !fms_climbing(&p->v[i]) &&
-        (p->v[i].sec >= FSEC_STAR || (!fms_elsewhere(s, p) && end > i && fms_ahead(c, end - 1u) < 150.0 * NM_FT)))
+        (p->v[i].sec >= FSEC_STAR || (!fms_elsewhere(s, c, p) && end > i && fms_ahead(c, end - 1u) < 150.0 * NM_FT)))
         level = fmax(alt, fmin(c->hold_alt, level));
     c->hold_alt = f->level = level;
     f->top = 0.0;

@@ -38,10 +38,10 @@ static uint32_t lined_up(sbx_sim *s, const char *add, const char *rw)
     uint32_t id = play_add(s, add);
     ac *c = sim_get(s, id);
     rwview v;
-    T_ASSERT(c != NULL && rw_find(&s->g, rw, &v) == 0);
+    T_ASSERT(c != NULL && rw_find(&s->f->g, rw, &v) == 0);
     c->nav = NAV_HEADING;
     c->pub.on_ground = 1;
-    ac_place(s, c, sbx_from_xy(&s->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
+    ac_place(s, c, sbx_from_xy(&s->f->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
     c->surf = c->rw_surf = v.surf;
     c->rw_end = v.end;
     c->pub.st = SBX_ST_POSITION;
@@ -68,7 +68,7 @@ static const fplan *plan(sbx_sim *s, uint32_t id)
     return c != NULL && c->plan != NULL ? c->plan : &none;
 }
 
-static double from_field(const sbx_sim *s, uint32_t id) { return sbx_dist_nm(play_at(s, id)->pos, s->g.pl.o); }
+static double from_field(const sbx_sim *s, uint32_t id) { return sbx_dist_nm(play_at(s, id)->pos, s->f->g.pl.o); }
 
 /* The destination is here, for the simulation and in what everybody sees, and nothing of the old way is left. */
 static void comes_here(sbx_sim *s, uint32_t id, const char *what)
@@ -84,8 +84,8 @@ static void comes_here(sbx_sim *s, uint32_t id, const char *what)
     if (p->app[0] != '\0' && fapp_find(s, "XXDB", p->app) == NULL)
         t_fail(__FILE__, __LINE__, "%s: it still has the approach %s of the other airport", what, p->app);
     for (i = (size_t)(c->fms.leg > 0 ? c->fms.leg : 0); i < p->n; i++)
-        if (sbx_dist_nm(p->v[i].fix.pos, s->g.pl.o) > 100.0 && fleg_ends_at_fix(&p->v[i])) {
-            t_fail(__FILE__, __LINE__, "%s: it still goes to %s, %.0f miles away", what, p->v[i].fix.id, sbx_dist_nm(p->v[i].fix.pos, s->g.pl.o));
+        if (sbx_dist_nm(p->v[i].fix.pos, s->f->g.pl.o) > 100.0 && fleg_ends_at_fix(&p->v[i])) {
+            t_fail(__FILE__, __LINE__, "%s: it still goes to %s, %.0f miles away", what, p->v[i].fix.id, sbx_dist_nm(p->v[i].fix.pos, s->f->g.pl.o));
             return;
         }
 }
@@ -581,7 +581,7 @@ static void test_saved(void)
     was = sim_get(s, id)->from_rw;
     now = sim_get(t, id)->from_rw;
     T_ASSERT(was > 0 && now > 0); /* the same runway, which can have another number now */
-    T_EQ_STR(rw_name(&t->g, (now - 1) / 2, (now - 1) % 2), rw_name(&s->g, (was - 1) / 2, (was - 1) % 2));
+    T_EQ_STR(rw_name(&t->f->g, (now - 1) / 2, (now - 1) % 2), rw_name(&s->f->g, (was - 1) / 2, (was - 1) % 2));
     T_EQ_STR(play_at(t, id)->contact, "TOWER 118.6");
     T_EQ_INT((int)play_at(t, id)->contact_khz, 118600);
     buf_free(&b);

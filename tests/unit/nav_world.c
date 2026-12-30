@@ -13,21 +13,21 @@
 
 /* ---- places ------------------------------------------------------------------- */
 
-static double true_of(double mag) { return sbx_norm360(mag + NAV_WORLD_VAR); }
+/* What is made now: the airport with everything around it can be somewhere else too, under another name. */
+static const char *country = "XX"; /* what the region XX is this time */
+static const char *home = APT;     /* and the airport */
+static sbx_pt home_at = {NAV_WORLD_LAT, NAV_WORLD_LON};
+static double variation = NAV_WORLD_VAR;
+
+static double true_of(double mag) { return sbx_norm360(mag + variation); }
 static sbx_pt go(sbx_pt from, double mag, double nm) { return sbx_offset(from, true_of(mag), nm); }
 
-static const char *country = "XX"; /* what the region XX is this time */
 static const char *in_country(const char *region) { return strcmp(region, "XX") == 0 ? country : region; }
+static const char *of_airport(const char *apt) { return strcmp(apt, APT) == 0 ? home : apt; }
 
 static void put(char *dst, size_t cap, const char *s) { snprintf(dst, cap, "%s", s); }
 
-static sbx_pt arp(void)
-{
-    sbx_pt p;
-    p.lat = NAV_WORLD_LAT;
-    p.lon = NAV_WORLD_LON;
-    return p;
-}
+static sbx_pt arp(void) { return home_at; }
 
 /* Runways: the middle of each from the reference point, and half its length. */
 typedef struct {
@@ -169,10 +169,10 @@ static void point(sbx_nav_pt *p, const char *id, const char *region, const char 
     memset(p, 0, sizeof *p);
     put(p->id, sizeof p->id, id);
     put(p->region, sizeof p->region, in_country(region));
-    put(p->apt, sizeof p->apt, apt);
+    put(p->apt, sizeof p->apt, of_airport(apt));
     p->kind = (unsigned char)kind;
     p->pos = at;
-    p->var = (float)NAV_WORLD_VAR;
+    p->var = (float)variation;
 }
 
 static int fill_points(sbx_navb *b)
@@ -181,7 +181,7 @@ static int fill_points(sbx_navb *b)
     sbx_pt at;
     size_t i;
     int bad = 0;
-    point(&p, APT, "XX", "", SBX_NV_AIRPORT, arp());
+    point(&p, home, "XX", "", SBX_NV_AIRPORT, arp());
     put(p.name, sizeof p.name, "XANDUB INTL");
     p.elev_ft = NAV_WORLD_ELEV;
     p.trans_alt = 5000;
@@ -268,7 +268,7 @@ static void ref(sbx_navb_ref *r, const char *id, const char *region, const char 
     memset(r, 0, sizeof *r);
     put(r->id, sizeof r->id, id);
     put(r->region, sizeof r->region, in_country(region));
-    put(r->apt, sizeof r->apt, apt);
+    put(r->apt, sizeof r->apt, of_airport(apt));
     r->kind = (unsigned char)kind;
 }
 
@@ -367,7 +367,7 @@ static void hold(legs *l, int term, const char *fix, double inbound, char way, i
 
 static int route(sbx_navb *b, int kind, const char *id, int part, const char *trans, const char *way, char type, legs *l)
 {
-    int rc = sbx_navb_route(b, APT, kind, id, part, trans, way, type, l->v, l->n);
+    int rc = sbx_navb_route(b, home, kind, id, part, trans, way, type, l->v, l->n);
     l->n = 0;
     return rc;
 }
@@ -843,7 +843,33 @@ int nav_world_fill_in(sbx_navb *b, const char *region)
     return rc;
 }
 
-const sbx_nav *nav_world(void)
+static void at_home(void)
+{
+    country = "XX";
+    home = APT;
+    home_at.lat = NAV_WORLD_LAT;
+    home_at.lon = NAV_WORLD_LON;
+    variation = NAV_WORLD_VAR;
+}
+
+static void away(void)
+{
+    home_at = sbx_offset(home_at, NAV_TWIN_BRG, NAV_TWIN_NM);
+    country = "XY";
+    home = NAV_TWIN;
+    variation = NAV_TWIN_VAR;
+}
+
+static int fill_twin(sbx_navb *b)
+{
+    int rc;
+    away();
+    rc = fill_points(b) != 0 || fill_sids(b) != 0 || fill_stars(b) != 0 || fill_ils(b) != 0 || fill_rnav(b) != 0 || fill_others_app(b) != 0 ? -1 : 0;
+    at_home();
+    return rc;
+}
+
+static const sbx_nav *made(int twin)
 {
     sbx_navb *b = sbx_navb_new();
     const sbx_nav *n = NULL;
@@ -851,11 +877,14 @@ const sbx_nav *nav_world(void)
     char err[300];
     memset(&cut, 0, sizeof cut);
     cut.icao = APT;
-    if (b != NULL && nav_world_fill(b) == 0 && sbx_navb_make(b, &cut, &n, NULL, TEXT_ENGLISH, err, sizeof err) != 0)
+    if (b != NULL && nav_world_fill(b) == 0 && (!twin || fill_twin(b) == 0) && sbx_navb_make(b, &cut, &n, NULL, TEXT_ENGLISH, err, sizeof err) != 0)
         fprintf(stderr, "nav_world: %s\n", err);
     sbx_navb_free(b);
     return n;
 }
+
+const sbx_nav *nav_world(void) { return made(0); }
+const sbx_nav *nav_world_twin(void) { return made(1); }
 
 /* ---- on the ground --------------------------------------------------------------------------------- */
 
@@ -883,9 +912,9 @@ int nav_world_apt(sbx_apt *a)
     char name[8];
     int bad = 0;
     sbx_apt_init(a);
-    put(a->icao, sizeof a->icao, APT);
+    put(a->icao, sizeof a->icao, home);
     put(a->name, sizeof a->name, "Xandub");
-    a->magvar = -NAV_WORLD_VAR; /* west positive there */
+    a->magvar = -variation; /* west positive there */
     a->field_ft = NAV_WORLD_ELEV;
     a->pattern_ft = NAV_WORLD_ELEV + 1500;
     a->unsaid = 0;
@@ -917,4 +946,13 @@ int nav_world_apt(sbx_apt *a)
     if (bad)
         sbx_apt_free(a);
     return bad ? -1 : 0;
+}
+
+int nav_world_twin_apt(sbx_apt *a)
+{
+    int rc;
+    away();
+    rc = nav_world_apt(a);
+    at_home();
+    return rc;
 }

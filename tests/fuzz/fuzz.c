@@ -56,6 +56,9 @@
  * on disk, with its checksum put right). What is read has to be written and read
  * again as the same, and an airport that was converted has no errors. Seeds are
  * the files in tests/fixtures/sweatbox/.
+ * "aptpack" reads bytes as a pack of airports, as they are and with their checksums
+ * put right (tests/unit/apt_pack.h): what is found in one lies in it, and is as
+ * long as the list says.
  * "nav" reads bytes as a file of navigation data, with its length and checksum
  * put right (seeds: the invented world of tests/unit/nav_world.h, whole and cut
  * small). What is read has only numbers that are finite and only points that are
@@ -89,9 +92,11 @@
 #include <string.h>
 #include <time.h>
 
+#include "apt_pack.h"
 #include "client/stun.h"
 #include "cluster/raft.h"
 #include "core/buf.h"
+#include "core/inflate.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "core/slice.h"
@@ -101,13 +106,13 @@
 #include "crypto/noise.h"
 #include "ctl/vwire.h"
 #include "ctl/wire.h"
-#include "gui/inflate.h"
 #include "gui/unzip.h"
 #include "nav_world.h"
 #include "net/portmap_wire.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
 #include "sweatbox/aptdat.h"
+#include "sweatbox/aptpack.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
 #include "sweatbox/nav424.h"
@@ -143,13 +148,13 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
     T_V2DEMAND, T_RAFT, T_ACCONFIG, T_OPUS, T_V2VOICE, T_CTLVOICE, T_STUN, T_ROUTER, T_SWEATBOX, T_SESSION, T_APT, T_AIR,
-    T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_NAV, T_NAVXP, T_NAV424, T_ZIP, T_INFLATE, T_GRIB, T_GRIBIDX, T_METAR,
+    T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_APTPACK, T_NAV, T_NAVXP, T_NAV424, T_ZIP, T_INFLATE, T_GRIB, T_GRIBIDX, T_METAR,
     T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
                                                   "v2demand", "raft", "acconfig", "opus", "v2voice", "ctlvoice", "stun", "router", "sweatbox", "session",
-                                                  "apt",   "air",   "airport",  "scenario", "aptdat",  "aptindex", "nav",
+                                                  "apt",   "air",   "airport",  "scenario", "aptdat",  "aptindex", "aptpack", "nav",
                                                   "navxp", "nav424", "zip", "inflate", "grib", "gribidx", "metar"};
 
 typedef struct {
@@ -1493,6 +1498,36 @@ static const sbx_nav *sweatbox_nav(void)
     return n;
 }
 
+/* The same airport 30 miles to the north, by the name of EITU. */
+static sbx_field *sweatbox_second(void)
+{
+    static sbx_field *f;
+    if (f == NULL) {
+        char text[sizeof SWEATBOX_APT], err[200], *p = text;
+        memcpy(text, SWEATBOX_APT, sizeof text);
+        memcpy(strstr(text, "EITT"), "EITU", 4);
+        while ((p = strstr(p, "\n53.4")) != NULL)
+            *(p += 4) = '9';
+        f = sbx_field_make(slice_cstr(text), 0, err, sizeof err);
+        CHECK(f != NULL);
+    }
+    return f;
+}
+
+static int sweatbox_name(void *ctx, const sbx_field *f, char name[SBX_LAYOUT_NAME_MAX + 1])
+{
+    (void)ctx;
+    snprintf(name, SBX_LAYOUT_NAME_MAX + 1u, "%s 0123456789abcdef", sbx_field_apt(f)->icao);
+    return 1;
+}
+
+static sbx_field *sweatbox_layout(void *ctx, const char *icao, const char *name) /* it is there, or gone */
+{
+    (void)ctx;
+    (void)name;
+    return rnd(2) && strcmp(icao, "EITU") == 0 ? sbx_field_keep(sweatbox_second()) : NULL;
+}
+
 static sbx_sim *sweatbox_new(void)
 {
     sbx_sim_config cfg;
@@ -1505,6 +1540,7 @@ static sbx_sim *sweatbox_new(void)
     s = sbx_sim_new(&cfg);
     /* As the server does it: with the file, which a saved session then has as it is. */
     CHECK(s != NULL && sbx_sim_set_airport_file(s, slice_cstr(SWEATBOX_APT), err, sizeof err) == 0);
+    CHECK(sbx_sim_add_field(s, sweatbox_second(), err, sizeof err) == 0); /* as long as nothing is there, it is not saved */
     sbx_sim_set_nav(s, sweatbox_nav(), "world");
     sbx_sim_wind_source(s, 1);
     return s;
@@ -1745,7 +1781,7 @@ static void fuzz_session(const char *data, size_t n)
     memset(&cfg, 0, sizeof cfg);
     s = sbx_sim_new(&cfg);
     CHECK(s != NULL);
-    if (sbx_sim_load(s, slice_make(data, n), err, sizeof err) != 0) {
+    if (sbx_sim_load_with(s, slice_make(data, n), sweatbox_layout, NULL, err, sizeof err) != 0) {
         CHECK(err[0] != '\0' && sbx_sim_count(s) == 0 && sbx_sim_airport(s) == NULL);
         sbx_sim_free(s);
         return;
@@ -1920,6 +1956,9 @@ static void scenario_same(const sbx_air *a, int air)
     buf_free(&out);
 }
 
+/* Every second airport is there. */
+static const sbx_apt *scenario_apt(void *ctx, const char *icao) { return icao[0] % 2 == 0 ? NULL : ctx; }
+
 static void fuzz_scenario(const char *data, size_t n, int air)
 {
     static sbx_apt apt;
@@ -1943,8 +1982,22 @@ static void fuzz_scenario(const char *data, size_t n, int air)
         sbx_scenario_name_places(&a, &apt);
         scenario_same(&a, 0);
     }
-    sbx_air_resolve(&a, a.own_airport != NULL ? a.own_airport : &apt, &is);
+    if (rnd(2)) {
+        sbx_air_resolve(&a, a.own_airport != NULL ? a.own_airport : &apt, &is);
+    } else {
+        char v[SBX_SIM_FIELDS][SBX_NAME_MAX + 1];
+        CHECK(sbx_air_airports(&a, v) <= SBX_SIM_FIELDS);
+        sbx_air_resolve_all(&a, scenario_apt, &apt, &is);
+    }
     scenario_same(&a, 1);
+    if (rnd(4) == 0) {
+        sbx_sim *s = sweatbox_new();
+        (void)sbx_sim_add_scenario(s, &a, &is);
+        for (n = 0; n < 5; n++)
+            sbx_sim_step(s);
+        sweatbox_sane(s);
+        sbx_sim_free(s);
+    }
     sbx_air_free(&a);
     sbx_issues_free(&is);
 }
@@ -2034,6 +2087,58 @@ static void fuzz_aptindex(const char *data, size_t n)
     g_accept[T_APTINDEX]++;
     index_sane(x, FZ_FILE_SIZE);
     aptdat_index_free(x);
+}
+
+/* All of a pack: its texts, its list, and some of its airports. 1: it has a list. */
+static int pack_read(const char *p, size_t n)
+{
+    aptpack a;
+    aptpack_about about;
+    aptdat_index *x;
+    int damaged = 0, tries;
+    slice list;
+    if (aptpack_open(slice_make(p, n), n, &a) != 0)
+        return 0;
+    CHECK(a.first < n && a.index.off + a.index.packed == a.first && a.licence.off + a.licence.packed == a.index.off &&
+          APTPACK_HEAD + aptpack_texts_len(&a) == a.licence.off);
+    if (aptpack_texts(&a, slice_make(p + APTPACK_HEAD, aptpack_texts_len(&a)), &about) != 0)
+        return 0;
+    CHECK(utf8_valid((const unsigned char *)about.title, strlen(about.title)) && within(about.head, p, n));
+    list = slice_make(p + a.index.off, a.index.packed);
+    x = aptpack_index(&a, list, &damaged);
+    if (x == NULL)
+        return 0;
+    CHECK(aptdat_index_count(x) == a.airports);
+    for (tries = 0; tries < 4; tries++) {
+        const aptdat_entry *e = aptdat_index_at(x, rnd(aptdat_index_count(x)));
+        aptpack_piece w;
+        size_t len = 0;
+        char *t;
+        CHECK(fabs(e->lat) <= 90 && fabs(e->lon) <= 180 && e->id[0] != '\0');
+        CHECK(aptpack_find(&a, list, e->id, &w, &damaged) == 1);
+        CHECK(w.off >= a.first && w.off <= n && w.packed <= n - w.off);
+        t = aptpack_unpack(&w, slice_make(p + w.off, w.packed), about.head, &len, &damaged);
+        CHECK(t == NULL || (len == about.head.n + w.len && t[len] == '\0'));
+        free(t);
+    }
+    aptdat_index_free(x);
+    return 1;
+}
+
+static void fuzz_aptpack(const char *data, size_t n)
+{
+    char *p = malloc(n ? n : 1u);
+    CHECK(p != NULL);
+    memcpy(p, data, n);
+    (void)pack_read(p, n);
+    if (n >= APTPACK_HEAD) {
+        /* its own length, as the length is the first thing that a change makes wrong */
+        apt_pack_u32(p + 16, (uint32_t)n);
+        apt_pack_u32(p + 20, 0);
+        apt_pack_seal(p, n);
+        g_accept[T_APTPACK] += (unsigned long)pack_read(p, n);
+    }
+    free(p);
 }
 
 /* ---- target: navigation data -------------------------------------------------- */
@@ -2578,6 +2683,9 @@ static void file_seeds(void)
     add_seed_cstr(T_APT, SWEATBOX_APT);
     add_seed_cstr(T_AIR, "; one\nEIN1:A320:J:I:EIDW:EGLL:24000:X:/V/:2000:S:53.4155:-6.28:100:0:90\n");
     add_seed_cstr(T_AIRPORT, "{\"format\": \"openfsd airport\", \"version\": 1, \"icao\": \"ZZZA\"}");
+    add_seed_cstr(T_SCENARIO, "{\"format\": \"openfsd scenario\", \"version\": 2, \"airport\": \"EITT\", \"airports\": [{\"icao\": \"EITU\", \"run\": \"by itself\", "
+                              "\"top_altitudes\": {\"LUMI\": 5000}}, \"EITV\"], \"aircraft\": [{\"callsign\": \"A1\", \"at\": {\"airport\": \"EITU\", \"stand\": \"1\"}}, "
+                              "{\"callsign\": \"A2\", \"at\": {\"airport\": \"EITU\", \"final\": \"27\", \"distance\": 5}, \"after\": 1}]}");
     add_seed_cstr(T_SCENARIO, "{\"format\": \"openfsd scenario\", \"version\": 1, \"aircraft\": [{\"callsign\": \"A1\", \"at\": {\"stand\": \"1\"}}]}");
     add_seed_cstr(T_APTDAT, dat);
     buf_init(&b, MAX_INPUT);
@@ -2587,6 +2695,9 @@ static void file_seeds(void)
         CHECK(x != NULL && aptdat_index_feed(x, g_seeds[T_APTDAT][i].p, g_seeds[T_APTDAT][i].n) == 0 && aptdat_index_done(x) == 0 &&
               aptdat_index_save(x, FZ_FILE_SIZE, FZ_FILE_TIME, &b) == 0);
         add_seed(T_APTINDEX, b.p, b.len);
+        buf_reset(&b);
+        if (apt_pack_make(slice_make(g_seeds[T_APTDAT][i].p, g_seeds[T_APTDAT][i].n), "Seed", &b) == 0)
+            add_seed(T_APTPACK, b.p, b.len);
         aptdat_index_free(x);
     }
     buf_free(&b);
@@ -3265,10 +3376,14 @@ static void sweatbox_seeds(void)
         "expect 27\napp 27 straight\nptac 250 3000 27\nloc 27\nvisual 27\ncircle 19\nsidestep 09\ncapp\nmissed\nwait 100\nga 120 3000\nrejoin",
         "add v s h @3\nadd i h j 09 10\nwait 5\nrename EINAB\norbit l\ndct @2\nctopp 90\nwait 60\nland @2\nwait 100",
         "wind 270/15g25\nadd i l j 27 6\nwind fl300 280/90 fl100 250/40\nwind xxdk 100/20\nwait 60\nwind\nwind fl100 off\nwind real\nwait 5",
+        "add i l j eitu/27 6\nadd v s p @eitu/1\nadd i l j @eitu/2\nel 27\nct\ntaxi 27\ntaxi eitu/27\ncto\nin 200 add i l j eitu/27 9\nwait 60\ncl 27\nelb 27\nwait 60",
+        "wind eitu 290/20\nadd i l j 27 9\ncl eitu/27\nadd v s p eitu/27 4\nreturn eitu/09\nfp a320 60 eitt dct eitu\nerb eitu/27\nin 30 taxi 09\nwait 90\nhold",
         "wind real\nwind eitt 030/10\nadd i l j 27 6\nwait 20\nwind eitt real\nwind none\nwind 5000 vrb/3",
     };
+    sbx_air air;
+    sbx_issues is;
     size_t i;
-    buf b;
+    buf b, named;
     buf_init(&b, 1u << 20);
     for (i = 0; i < sbx_cmd_count(); i++)
         add_seed_cstr(T_SWEATBOX, sbx_cmd_at(i)->example);
@@ -3283,6 +3398,20 @@ static void sweatbox_seeds(void)
         buf_reset(&b);
         CHECK(sbx_sim_save(s, &b) == 0 && b.len < MAX_INPUT);
         add_seed(T_SESSION, b.p, b.len);
+        CHECK(sbx_scenario_read(slice_cstr("{\"format\":\"openfsd scenario\",\"version\":2,\"aircraft\":[{\"callsign\":\"EIN99\",\"type\":\"A320\","
+                                           "\"after\":300,\"at\":{\"airport\":\"EITU\",\"stand\":\"3\"}}]}"), &air, NULL, NULL) == 0);
+        sbx_issues_init(&is);
+        CHECK(sbx_sim_add_scenario(s, &air, &is) == 1);
+        sbx_issues_free(&is);
+        sbx_air_free(&air);
+        buf_reset(&b);
+        CHECK(sbx_sim_save(s, &b) == 0 && b.len < MAX_INPUT);
+        CHECK(slice_has_prefix(buf_slice(&b), "openfsd sweatbox session 3\n"));
+        add_seed(T_SESSION, b.p, b.len);
+        buf_init(&named, b.len - 100u); /* so that the second layout is only named */
+        CHECK(sbx_sim_save_with(s, &named, sweatbox_name, NULL) == 0);
+        add_seed(T_SESSION, named.p, named.len);
+        buf_free(&named);
         sbx_sim_free(s);
     }
     buf_free(&b);
@@ -3494,6 +3623,7 @@ static void run_target(int target, const char *p, size_t n)
     case T_SCENARIO: fuzz_scenario(p, n, 0); break;
     case T_APTDAT: fuzz_aptdat(p, n); break;
     case T_APTINDEX: fuzz_aptindex(p, n); break;
+    case T_APTPACK: fuzz_aptpack(p, n); break;
     case T_NAV: fuzz_nav(p, n); break;
     case T_NAVXP: fuzz_navxp(p, n); break;
     case T_NAV424: fuzz_nav424(p, n); break;
@@ -3525,7 +3655,7 @@ static int replay(const char *target, const char *path)
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
                         "v2state|v2demand|raft|acconfig|opus|v2voice|ctlvoice|stun|router|sweatbox|session|"
-                        "apt|air|airport|scenario|aptdat|aptindex|nav|navxp|nav424|zip|inflate|grib|gribidx|metar <file>\n");
+                        "apt|air|airport|scenario|aptdat|aptindex|aptpack|nav|navxp|nav424|zip|inflate|grib|gribidx|metar <file>\n");
         if (fp)
             fclose(fp);
         return 2;

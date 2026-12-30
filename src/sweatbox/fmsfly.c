@@ -408,9 +408,9 @@ static int leg_over(sbx_sim *s, ac *c)
 static int its_runway(const sbx_sim *s, const ac *c, rwview *v)
 {
     const fplan *p = c->plan;
-    if (!s->have_apt || p->rwy_arr[0] == '\0' || !sbxt_ieq(slice_cstr(p->arr), s->apt.icao))
+    if (!sim_have(s) || p->rwy_arr[0] == '\0' || !sbxt_ieq(slice_cstr(p->arr), s->f->apt.icao))
         return -1;
-    return rw_find(&s->g, p->rwy_arr, v);
+    return rw_find(&s->f->g, p->rwy_arr, v);
 }
 
 /* To another runway than that of the approach, or from an approach that is for none: beside it straight in, else round by
@@ -423,19 +423,19 @@ static int land_elsewhere(sbx_sim *s, ac *c, double to)
     int left, right, leg, over = (size_t)f->leg == c->plan->map && way_left(f) < ac_fps(c) * 1.5;
     ac was;
     if (f->circle != 0) {
-        if (rw_view(&s->g, f->circle - 1, f->circle_end, &v) != 0)
+        if (rw_view(&s->f->g, f->circle - 1, f->circle_end, &v) != 0)
             return 0;
     } else {
         size_t i;
         int end;
         double best = 91.0;
-        if (!s->have_apt || !sbxt_ieq(slice_cstr(c->plan->arr), s->apt.icao))
+        if (!sim_have(s) || !sbxt_ieq(slice_cstr(c->plan->arr), s->f->apt.icao))
             return 0;
         memset(&v, 0, sizeof v);
-        for (i = 0; i < s->apt.ns; i++) /* the one that lies best */
-            for (end = 0; end < 2 && s->apt.s[i].kind == SBX_RUNWAY; end++) {
+        for (i = 0; i < s->f->apt.ns; i++) /* the one that lies best */
+            for (end = 0; end < 2 && s->f->apt.s[i].kind == SBX_RUNWAY; end++) {
                 rwview o;
-                if (rw_view(&s->g, (int)i, end, &o) == 0 && fabs(sbx_angle(air_way(c), o.course)) < best) {
+                if (rw_view(&s->f->g, (int)i, end, &o) == 0 && fabs(sbx_angle(air_way(c), o.course)) < best) {
                     best = fabs(sbx_angle(air_way(c), o.course));
                     v = o;
                 }
@@ -471,6 +471,13 @@ static int land_elsewhere(sbx_sim *s, ac *c, double to)
     return 1;
 }
 
+/* It belongs to the airport that it lands at: 0, or -1. */
+static int arrives(sbx_sim *s, ac *c)
+{
+    int k = fms_not_here(s, c->plan) ? sim_slot(s, c->plan->arr) : (int)c->slot;
+    return k >= 0 ? sim_rebind(s, c, (unsigned)k) : -1;
+}
+
 /* On the way in: the final of the runway takes over once it is on it. 1: it has. */
 static int try_land(sbx_sim *s, ac *c)
 {
@@ -480,7 +487,7 @@ static int try_land(sbx_sim *s, ac *c)
     double to = fms_to_runway(c), u, x, turn, r, dtg, path;
     int last, over;
     size_t i;
-    if (fms_elsewhere(s, p)) /* it leaves the session there */
+    if (fms_elsewhere(s, c, p)) /* it leaves the session there */
         return 0;
     if (f->cleared != 1 || f->around || p->map >= p->n || (size_t)f->leg < p->app_at || (size_t)f->leg > p->map || to < 0.0)
         return 0;
@@ -492,7 +499,7 @@ static int try_land(sbx_sim *s, ac *c)
         sim_report(s, c, TL(s->cfg.lang, sweatbox_fmsreport_established), name);
     }
     over = (size_t)f->leg == p->map && way_left(f) < ac_fps(c) * 1.5; /* the approach ends here: the rest by sight */
-    if ((to > 9.0 * NM_FT && !over) || to > 16.0 * NM_FT || f->seg < f->way.n - 1)
+    if ((to > 9.0 * NM_FT && !over) || to > 16.0 * NM_FT || f->seg < f->way.n - 1 || arrives(s, c) != 0)
         return 0;
     if (f->circle != 0 || p->rwy_arr[0] == '\0')
         return land_elsewhere(s, c, to);
@@ -602,7 +609,7 @@ void fms_step(sbx_sim *s, ac *c, want *w)
     }
     if (s->st.ms % 1000u == 0)
         fms_down_in_time(s, c);
-    if (!f->around && f->cleared == 0 && (size_t)f->leg >= c->plan->app_at && fms_elsewhere(s, c->plan)) {
+    if (!f->around && f->cleared == 0 && (size_t)f->leg >= c->plan->app_at && fms_elsewhere(s, c, c->plan)) {
         f->cleared = 1; /* there nobody else says so */
         if (f->vnav != VNAV_GLIDE) {
             f->vnav = VNAV_GLIDE;
@@ -821,7 +828,7 @@ int fms_airborne(sbx_sim *s, ac *c)
         c->dep_alt = c->pub.cruise_ft;
     if (c->fms.leg > 0 || c->dep_hdg >= 0.0 || c->pub.traffic != 0 || ground_rolling_view(s, c, &rv) != 0)
         return 0;
-    fms_rwy(rw, rw_name(&s->g, c->rw_surf, c->rw_end));
+    fms_rwy(rw, rw_name(&s->f->g, c->rw_surf, c->rw_end));
     if (s->nav != NULL && c->plan->v[0].sec == FSEC_SID && strcmp(rw, c->plan->rwy_dep) != 0) {
         /* it was planned for another runway */
         fdraft d;
@@ -965,7 +972,7 @@ int fms_put(sbx_sim *s, ac *c, const char *fix, double alt, fms_answer *a)
                 low = fmax(low, d->alt2);
         }
         if (up > 1e8)
-            up = fms_field(s, p) + 3000.0 + fmax(nm, 0.0) * 240.0;
+            up = fms_field(s, c, p) + 3000.0 + fmax(nm, 0.0) * 240.0;
         alt = floor(fmax(up, low) / 1000.0) * 1000.0;
         alt = fmax(fmax(alt, low), sim_field(s) + 1500.0);
         if (c->pub.cruise_ft > 0)

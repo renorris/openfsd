@@ -34,6 +34,7 @@
 #include "gui/filebox.h"
 #include "gui/model.h"
 #include "gui/widgets.h"
+#include "gui/xpdata.h"
 #include "sweatbox/apt.h"
 #include "text/gui.h"
 
@@ -47,7 +48,7 @@ typedef struct {
     sbw *w;
     struct nk_context *ctx;
     struct nk_rect area; /* the tab's part of the window */
-    struct nk_rect row;  /* and what is free in the row at the top, right of the tabs: it can draw there */
+    struct nk_rect row;  /* and the row at the top, which is the Control tab's; an editor has its own there (sbw_frame.row.w 0) */
     const gui_fonts *f;
     float scale;         /* pixels per unit */
     double now;          /* seconds, only goes forward */
@@ -58,7 +59,7 @@ typedef struct {
 } sbw_frame;
 
 typedef struct {
-    text_ref name;       /* "Scenario" */
+    text_ref name;       /* "Edit a scenario" */
     /* The tab's state, made with the window; NULL: no memory. */
     void *(*open)(sbw *w);
     void (*close)(void *t);
@@ -85,7 +86,7 @@ typedef struct {
      * sbw_say is fine. May be NULL. */
     void (*poll)(void *t);
     /* Something is waiting for the user in it: work that a crash left. A red
-     * mark on the tab, and a line at the start. May be NULL. */
+     * mark where it is opened, and a line at the start. May be NULL. */
     int (*waits)(void *t);
     /* What is shown in it, for the window's title: a session, a file. 1, or 0: nothing. */
     int (*named)(void *t, char *name, size_t cap);
@@ -145,6 +146,21 @@ void sbw_forget(sbw *w, const char *path);
 void sbw_open(sbw *w, const char *path);
 void sbw_open_text(sbw *w, int tab, const char *name, slice text); /* one that came from the server */
 void sbw_go(sbw *w, int tab);
+/* The same for an editor that is opened from the Control tab: that for airports begins with the airport that `at` was called with last,
+ * unless something else is open there. */
+void sbw_editor(sbw *w, int tab);
+void sbw_at(sbw *w, const char *icao); /* one of the session, "" none */
+/* The airport editor has just given the session this file of the server: once for the session, whose form for the first aircraft follows.
+ * "": none. */
+void sbw_gave(sbw *w, const char *name);
+void sbw_given(sbw *w, char *name, size_t cap);
+/* What is to be known of a tab that is not in front: 0, 1: something in it is not saved, 2: work that a crash left waits there. */
+int sbw_marked(const sbw *w, int tab);
+/* The state of the network, for the row at the top: a dot that ends at `right`, before it in words what is the matter while it is
+ * not up, at most so wide in all; its name comes when the mouse is on it. Returns where it begins. */
+float sbw_net_state(const sbw_frame *f, float right, float most);
+/* A key as this computer calls it: "Ctrl+K" is "Cmd+K" on a Mac. */
+void sbw_key(const char *key, char *out, size_t cap);
 
 /* After save() returned 1: it was saved (1) or not (0), so that closing the
  * window goes on or stops. */
@@ -162,12 +178,22 @@ const char *sbw_dir(const sbw *w);
 
 /* ---- airports the tabs share ----------------------------------------------------------- */
 
-/* The airport of the session joined, and the one open in the Airport tab: the
- * scenario tab shows its places on it, the control tab tries it out. NULL: none.
+/* The primary airport of the session joined, and the one open in the airport editor: the
+ * scenario editor shows its places on it. NULL: none.
  * *gen changes with it. The pointer is good for the frame. */
 enum { SBW_APT_SESSION = 0, SBW_APT_EDITOR, SBW_APTS };
 const sbx_apt *sbw_apt(const sbw *w, int which, uint32_t *gen);
 void sbw_apt_set(sbw *w, int which, const sbx_apt *a); /* the owner's: it stays the tab's */
+/* The layout of any airport of the session, "" the primary one, NULL: it is not here (yet). *gen: another number for every layout. */
+const sbx_apt *sbw_airport(const sbw *w, const char *icao, uint32_t *gen);
+
+/* X-Plane's airports on this computer (xpdata.h), for the airport editor. They are listed at the first call of sbw_xplane_need.
+ * use: another file, which is remembered. choose: a dialog asks for it. */
+xpd *sbw_xplane(const sbw *w);
+void sbw_xplane_need(sbw *w);
+void sbw_xplane_use(sbw *w, const char *path);
+void sbw_xplane_choose(sbw *w);
+int sbw_xplane_none(const sbw *w); /* it was looked for, and there is none */
 
 /* ---- the server ------------------------------------------------------------------------ */
 
@@ -177,6 +203,8 @@ int sbw_net(const sbw *w, const char **reason); /* reason: why it failed or was 
 const char *sbw_net_name(const sbw *w);
 int sbw_can_send(const sbw *w);                 /* online, and the sweatbox is ours to use */
 const sbxc *sbw_box(const sbw *w);              /* always there; its state says what can be done */
+enum { SBW_FIND_GO = 0 /* the list under the airport button */, SBW_FIND_ROUTE /* the form for new aircraft */, SBW_FIND_HERE /* the map */ };
+void sbw_find(sbw *w, int who, const char *text); /* the server looks for airports: sbxc_find, sbxc_found */
 /* Send a command line: its number for sbxc_pending and the lines that answer
  * it, or 0 after saying why not. */
 uint32_t sbw_send(sbw *w, uint64_t aircraft, const char *line);

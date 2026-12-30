@@ -39,14 +39,14 @@ static const char *surface(const sbx_sim *s, rnd *r, int kind)
 {
     size_t i, n = 0;
     uint32_t k;
-    for (i = 0; i < s->apt.ns; i++)
-        n += (int)s->apt.s[i].kind == kind;
+    for (i = 0; i < s->f->apt.ns; i++)
+        n += (int)s->f->apt.s[i].kind == kind;
     if (n == 0)
         return "";
     k = any(r, (uint32_t)n);
-    for (i = 0; i < s->apt.ns; i++)
-        if ((int)s->apt.s[i].kind == kind && k-- == 0)
-            return kind == SBX_RUNWAY && any(r, 2) ? s->apt.s[i].name2 : s->apt.s[i].name;
+    for (i = 0; i < s->f->apt.ns; i++)
+        if ((int)s->f->apt.s[i].kind == kind && k-- == 0)
+            return kind == SBX_RUNWAY && any(r, 2) ? s->f->apt.s[i].name2 : s->f->apt.s[i].name;
     return "";
 }
 
@@ -60,25 +60,25 @@ static void path(const sbx_sim *s, rnd *r, const ac *c, char *out, size_t cap)
     if (at < 0)
         return;
     if (c->surf < 0 || any(r, 2))
-        n += (size_t)snprintf(out + n, cap - n, "%s ", s->apt.s[at].name);
+        n += (size_t)snprintf(out + n, cap - n, "%s ", s->f->apt.s[at].name);
     for (i = 0; i < steps; i++) {
-        size_t a = s->g.first[at], b = s->g.first[at + 1];
+        size_t a = s->f->g.first[at], b = s->f->g.first[at + 1];
         for (tries = 0; tries < 30; tries++) {
-            size_t p = a + any(r, (uint32_t)(b - a)), k = s->g.lat[p + 1u] - s->g.lat[p];
+            size_t p = a + any(r, (uint32_t)(b - a)), k = s->f->g.lat[p + 1u] - s->f->g.lat[p];
             int to;
             if (k == 0)
                 continue;
-            to = s->g.surf[s->g.link[s->g.lat[p] + any(r, (uint32_t)k)].to];
-            if (s->g.head[to] == s->g.head[at] || (s->apt.s[to].kind != SBX_TAXIWAY && s->apt.s[to].kind != SBX_RUNWAY))
+            to = s->f->g.surf[s->f->g.link[s->f->g.lat[p] + any(r, (uint32_t)k)].to];
+            if (s->f->g.head[to] == s->f->g.head[at] || (s->f->apt.s[to].kind != SBX_TAXIWAY && s->f->apt.s[to].kind != SBX_RUNWAY))
                 continue;
             at = to;
-            n += (size_t)snprintf(out + n, cap - n, "%s ", s->apt.s[at].kind == SBX_RUNWAY && any(r, 2) ? s->apt.s[at].name2 : s->apt.s[at].name);
+            n += (size_t)snprintf(out + n, cap - n, "%s ", s->f->apt.s[at].kind == SBX_RUNWAY && any(r, 2) ? s->f->apt.s[at].name2 : s->f->apt.s[at].name);
             break;
         }
-        if (s->apt.s[at].kind == SBX_RUNWAY && any(r, 3) != 0)
+        if (s->f->apt.s[at].kind == SBX_RUNWAY && any(r, 3) != 0)
             break;
     }
-    if (any(r, 4) == 0 && s->apt.s[at].kind == SBX_TAXIWAY)
+    if (any(r, 4) == 0 && s->f->apt.s[at].kind == SBX_TAXIWAY)
         n += (size_t)snprintf(out + n, cap - n, "@%s ", surface(s, r, SBX_PARKING));
     if (any(r, 4) == 0)
         snprintf(out + n, cap - n, "hs %s", surface(s, r, any(r, 2) ? SBX_RUNWAY : SBX_TAXIWAY));
@@ -163,7 +163,7 @@ static void command(const sbx_sim *s, rnd *r, const ac *c, char *out, size_t cap
     else if (k < 33)
         snprintf(out, cap, "%s %u", any(r, 3) == 0 ? "fh" : any(r, 2) ? "tl" : "tr", any(r, 361));
     else if (k < 38)
-        snprintf(out, cap, "cm %.0f", s->apt.field_ft + 200.0 + any(r, 60) * 100.0);
+        snprintf(out, cap, "cm %.0f", s->f->apt.field_ft + 200.0 + any(r, 60) * 100.0);
     else if (k < 43)
         snprintf(out, cap, "spd %u", 40u + any(r, 260));
     else if (k < 45)
@@ -203,7 +203,7 @@ static void add_some(sbx_sim *s, sbx_sim *twin, rnd *r, unsigned n)
         case 0: snprintf(line, sizeof line, "add %c %s %s %u", any(r, 2) ? 'v' : 'i', k, surface(s, r, SBX_RUNWAY), 2u + any(r, 25)); break;
         case 1:
             snprintf(line, sizeof line, "add %c %s -%u %u %.0f", any(r, 2) ? 'v' : 'i', k, any(r, 361), 2u + any(r, 30),
-                     s->apt.field_ft + 700.0 + any(r, 80) * 100.0);
+                     s->f->apt.field_ft + 700.0 + any(r, 80) * 100.0);
             break;
         default: snprintf(line, sizeof line, "add %c %s @%s", any(r, 2) ? 'v' : 'i', k, surface(s, r, SBX_PARKING)); break;
         }

@@ -257,6 +257,8 @@ int fms_flying(sbx_sim *s, const ac *c, fms_answer *a);    /* 0, or -1: not in t
 int fms_has_plan(sbx_sim *s, const ac *c, fms_answer *a);
 int fms_has_data(sbx_sim *s, fms_answer *a);
 double fms_var(const sbx_sim *s);                         /* variation, east positive */
+double fms_var_at(const sbx_sim *s, const sbx_field *f);  /* at another airport than s->f */
+double fms_sec_var(const sbx_sim *s, const fplan *h, int sec); /* that the courses of these legs are in: of the airport whose procedure they are, or the plan's */
 
 #define FMS_HERE "PPOS"      /* the name of a place it holds at because it was there */
 
@@ -286,20 +288,26 @@ void fms_filed(sbx_sim *s, ac *c);                         /* its altitudes are 
 
 /* ---- fmshome.c -------------------------------------------------------------------------------- */
 
+/* The airport that it goes to is worked from now on: it waits for its approach before that begins. Or nobody works it any more: it
+ * gets an approach, and lands by itself. What somebody told it stays. */
+void fms_waits_there(sbx_sim *s, ac *c);
+void fms_by_itself(sbx_sim *s, ac *c);
 void fms_uncleared(ac *c);                                 /* not cleared for an approach any more: it keeps the altitude it has */
 void fdest_keep_approach(fdraft *d, const fplan *was);     /* behind a new way to the same airport: how it goes on from there is not known */
 
 /* ---- fmsdest.c -------------------------------------------------------------------------------- */
 
-int fms_elsewhere(const sbx_sim *s, const fplan *p);       /* it goes to another airport than the session's */
+int fms_elsewhere(const sbx_sim *s, const ac *c, const fplan *p); /* it goes to an airport where nobody controls it: not one that is worked,
+                                                            * nor one where somebody has cleared it. c: whose plan that is or will be, or NULL */
+int fms_not_here(const sbx_sim *s, const fplan *p);        /* it goes to another airport than s->f, whose runways these are */
 double fms_ground(const sbx_sim *s, const ac *c);          /* the altitude of the ground: of the airport it is at */
-double fms_field(const sbx_sim *s, const fplan *p);        /* the altitude of the airport it goes to */
+double fms_field(const sbx_sim *s, const ac *c, const fplan *p); /* the altitude of the airport it goes to */
 /* That airport is its destination now, without the arrival, the approach and the runway of the one before: only the names, its legs are
  * for the caller. NULL: the one it has. Where that is, is h.there then. */
 void fdest_goes_to(sbx_sim *s, fdraft *d, const char *airport);
 int fdest_is_airport(const fplan *h, const fleg *l);       /* the leg is for its destination itself, which is no part of a way to a runway */
-void fdest_complete(sbx_sim *s, fdraft *d, fms_answer *a); /* to another airport: the arrival and the approach that nobody will say */
-int fms_there(sbx_sim *s, ac *c, int ended);               /* it has landed at another airport and leaves the session: 1. ended: its plan has */
+void fdest_complete(sbx_sim *s, const ac *c, fdraft *d, fms_answer *a); /* to where nobody controls it: the arrival and the approach that nobody will say */
+int fms_there(sbx_sim *s, ac *c, int ended);               /* it has landed where nobody works and leaves the session: 1. ended: its plan has */
 void fms_adrift(sbx_sim *s, ac *c);                        /* nobody leads it, and it is far away: it leaves too */
 void fms_down_in_time(sbx_sim *s, ac *c);                  /* by itself, when that is its own business */
 void fms_no_vectors(sbx_sim *s, ac *c);                    /* every step on a leg that the instructor ends */

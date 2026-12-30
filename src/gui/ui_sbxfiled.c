@@ -230,7 +230,7 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
 {
     struct nk_context *ctx = t->f->ctx;
     ctl_filing *d = draft_of(t, a->session);
-    const char *here = t->s != NULL ? t->s->icao : "", *rules[2];
+    const char *here = t->icao, *rules[2];
     int id = sbw_focused(t->w), in = id >= EDIT_ROUTE && id <= EDIT_KIND, open, enter = 0, rc = SBF_OK, most, vfr;
     float y0 = y, wide = (w - 2.0f * CTL_GAP) / 3.0f, half = (w - CTL_GAP) / 2.0f;
     char line[SBX_LINE_MAX + 1u] = "";

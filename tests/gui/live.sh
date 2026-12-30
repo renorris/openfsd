@@ -30,4 +30,6 @@ link=$(sed -n 's/.*v2 join link: //p' "$t/log" | head -1)
 PW=$(sed -n 's/.*created administrator: CID 1, password \([^ ]*\).*/\1/p' "$t/log")
 export PW
 f=$here/tests/fixtures/sweatbox
+mkdir "$t/home" # the window looks for X-Plane there: not in that of whoever runs this
+export HOME="$t/home"
 "$build/sbxlive" "$link" 1 "$f/EIDW.airport.json" "$f/EIDW.scenario.json" "$@" || { rc=$?; tail -20 "$t/log" >&2; exit "$rc"; }

@@ -42,7 +42,7 @@ static int on_runway(sbx_sim *s, uint32_t id, const char *name)
     const ac *c = sim_get(s, id);
     rwview v;
     int k;
-    T_EQ_INT(rw_find(&s->g, name, &v), 0);
+    T_EQ_INT(rw_find(&s->f->g, name, &v), 0);
     for (k = -1; k <= 1; k++) {
         xy p = xy_go(c->p, c->pub.hdg, k * c->t->length_ft / 2.0);
         if (fabs(rw_w(&v, p)) <= v.half && rw_u(&v, p) >= 0.0 && rw_u(&v, p) <= v.len)

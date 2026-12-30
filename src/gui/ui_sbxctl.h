@@ -5,6 +5,8 @@
  *   ui_sbxctl.c   the tab: its parts, what was sent and answered, the command field and what hangs over it
  *   ui_sbxbar.c   the row at the top, and the small menus
  *   ui_sbxwind.c  the wind, under its button in that row
+ *   ui_sbxground.c the airports of the session: where the map is, and which one the rest is about
+ *   ui_sbxplace.c the airports that one can go to: the list under the airport button, and the field a session begins with
  *   ui_sbxmap.c   the map: aircraft, taxi routes and new aircraft by clicking
  *   ui_sbxlist.c  the list of aircraft
  *   ui_sbxpanel.c the aircraft selected; ui_sbxmenu.c every instruction for one (ui_sbxact.h)
@@ -22,13 +24,14 @@
 #include "gui/sbxadd.h"
 #include "gui/sbxcanvas.h"
 #include "gui/sbxctl.h"
+#include "gui/sbxplace.h"
 #include "gui/sbxpose.h"
 #include "gui/sbxroute.h"
 #include "gui/sbxwin.h"
 #include "sweatbox/sim.h"
 
 /* Text fields (sbw_edit): the keyboard stays where it is by these. */
-enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_ADD_ROUTE, EDIT_ADD_LEVEL, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD,
+enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_ADD_ROUTE, EDIT_ADD_LEVEL, EDIT_PLACE = 30, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD,
        EDIT_CLEARANCE = 60 /* and SCL_FIELDS - 1 more */,
        EDIT_WIND = 150 /* three for each row of the wind */ };
 
@@ -87,7 +90,7 @@ enum { ADD_STAND = 0, ADD_FINAL, ADD_RADIAL, ADD_ROUTE };
 #define PRESS_S 0.3        /* what was shown for less than this was not read yet when a button is pressed */
 #define DOUBLE_S 0.5       /* a second press in this time, with the mouse at rest, belongs to the first */
 enum { SIDE_AIRCRAFT = 0, SIDE_ADD };
-enum { MENU_SHUT = 0, MENU_BACK, MENU_SESSION, MENU_SORT, MENU_WIND };
+enum { MENU_SHUT = 0, MENU_BACK, MENU_SESSION, MENU_SORT, MENU_PLACES /* ui_sbxplace.c */, MENU_WIND };
 enum { FOLD_AUTO = 0, FOLD_SHUT, FOLD_OPEN }; /* the parked in the list: AUTO: shut when there are many */
 #define DESK_NAV_W 158.0f   /* the names of the pages, at the left of them */
 #define STRIP_H 62.0f      /* the messages as three lines */
@@ -111,6 +114,7 @@ typedef struct {
     int shown;               /* it was open in the last frame */
     int used;                /* it has been open before in this session, whose number is */
     uint32_t session;
+    char at_icao[8];         /* the airport that its names are of, "" none */
     int own_runway, own_alt; /* chosen by hand */
     int more;                /* the rest is folded out */
     int list;                /* which list hangs down, 0: none; the button it is of, and where it hangs */
@@ -139,13 +143,42 @@ typedef struct {
 } ctl_wind_row;
 typedef struct {
     uint32_t session;
+    char icao[8];            /* the airport that it is about */
     unsigned n;
     ctl_wind_row row[CTL_WIND_ROWS];
     int show;                /* this one is to be seen */
     nk_uint x, y;
 } ctl_wind;
+
+/* The session's airports under the window: ui_sbxground.c. */
+typedef struct {
+    uint32_t session;        /* of this one */
+    char at[8];              /* the airport that the map is at, "" none */
+    char first[8];           /* the primary one: when a scenario brings another, the map goes there */
+    char go[V2_SBX_FILENAME_MAX + 1]; /* the map goes to this one as soon as its layout is here: a code or a file's name, "" none */
+    double go_since;
+    int there;               /* it is there, and waits for the layout */
+    int more;                /* another layout is to be laid out in the next frame */
+    int fit;                 /* it is there: show all of it, in so many frames */
+    char form[8];            /* chosen in the form for new aircraft, "" the one that the map is at */
+    double cx, cy, ppf, rest_at; /* the view, and since when it is that */
+    int looked;              /* the server has heard what is in the middle of it, or there is nothing, */
+    char sent[8];            /* which was this */
+} ctl_ground;
+
+/* The airports that one can go to, while they are listed: ui_sbxplace.c. */
+#define PLACES_MAX 120
+typedef struct {
+    char find[V2_SBX_FILENAME_MAX + 1], searched[V2_SBX_FILENAME_MAX + 1];
+    char put[V2_SBX_FILENAME_MAX + 1]; /* the window has written that into the field, "" nothing */
+    spl_row row[PLACES_MAX];
+    int n, on;               /* the row that the keys are at */
+    uint32_t gen;            /* sbxc_view.gen when it was searched */
+    int fresh;               /* it was opened */
+    nk_uint x, y;
+} ctl_places;
 enum { LOG_ALL = 0, LOG_THIS, LOG_REPORTS, LOG_ERRORS, LOG_FILTERS };
-enum { DESK_SHUT = 0, DESK_SESSIONS, DESK_AIRPORTS, DESK_SCENARIOS, DESK_SAVED, DESK_SETTINGS, DESK_COMMANDS, DESK_NAVDATA };
+enum { DESK_SHUT = 0, DESK_SESSIONS, DESK_SCENARIOS, DESK_SAVED, DESK_SETTINGS, DESK_COMMANDS, DESK_NAVDATA };
 
 typedef struct {
     sbw *w;
@@ -155,7 +188,8 @@ typedef struct {
     double now;              /* its time */
     const sbxc_view *v;
     const v2_sbx_session *s;
-    const sbx_apt *apt;
+    const sbx_apt *apt;      /* the airport that everything is about: that of the aircraft selected, else the one the map is at. NULL: not here */
+    char icao[8];            /* its code, "" none */
     uint32_t apt_gen, seen_gen, marks_gen;
     int can;                 /* commands can be sent */
     /* aircraft */
@@ -196,9 +230,13 @@ typedef struct {
     ctl_draft kept[DRAFTS_MAX];
     int nkept;
     uint32_t kept_of;        /* of this session */
+    ctl_ground ground;
+    ctl_places places;
+    float col_list, col_side; /* how wide the list and the panel are in this frame, or would be: the row at the top has the same edges */
     /* the menus */
     int menu, menu_on;       /* MENU_*; the item chosen with the keys */
     struct nk_rect menu_at;  /* what it hangs on */
+    struct nk_rect airport_at; /* the airport button */
     ctl_wind wind;
     /* the command line */
     char line[V2_SBX_LINE_MAX + 1];
@@ -210,7 +248,7 @@ typedef struct {
     int put;                 /* the line was not typed, but put there (ctl_write) */
     char hint_line[V2_SBX_LINE_MAX + 1]; /* what the hint was worked out for */
     size_t hint_cursor;
-    char tip[200];           /* the command of the button under the mouse, said after a moment */
+    char tip[600];           /* the command of the button under the mouse, said after a moment */
     struct nk_rect tip_at, tip_at_next;
     struct nk_rect side_at;  /* the panel, while there is one */
     double tip_since;
@@ -219,10 +257,10 @@ typedef struct {
     struct nk_rect why_at, why_at_next;
     double why_since;
     int unsaid;              /* grey things of this frame that do not say why: a mistake */
-    char tip_next[200];
+    char tip_next[600];
     int tip_whole;           /* it is no command, but words that are cut there: said as they are */
     /* taxi by clicking and drawing */
-    sbr *ways;
+    sbr *ways;               /* of the airport where the aircraft selected is: the map's (sbc_ways) */
     sbr_route route;         /* what was clicked, for as long as the line is as it made it */
     uint64_t way_ac;         /* whose it is, and where that was */
     sbx_pt way_from;
@@ -287,6 +325,7 @@ typedef struct {
     /* the desk */
     int desk, desk_was;      /* DESK_*; and in the frame before */
     float desk_nav;          /* how wide the names of the pages are */
+    int start_shown;         /* the page that a session begins with was there in the last frame */
     int desk_auto;           /* open because no session was joined: it closes with one */
     nk_uint desk_x, desk_y;
     float desk_tall;         /* what the page needed last */
@@ -348,7 +387,7 @@ enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIE
  * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
 enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
        OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY, OFF_SENDING,
-       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_WIND, OFF_CLEARANCE, OFF_CLEARED, OFF_REASONS };
+       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_CODE, OFF_WIND, OFF_CLEARANCE, OFF_CLEARED, OFF_REASONS };
 #define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
 int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
 int ctl_off_net(const ctl *t); /* 0, or why the server takes none */
@@ -370,8 +409,39 @@ void ctl_num(char *out, size_t cap, long long v, int width); /* width: with zero
 void ctl_time(char *out, size_t cap, unsigned long s);       /* "0:30:34" */
 void ctl_date(char *out, size_t cap, uint64_t s);            /* "2026-12-03", of a time in seconds since 1970 */
 
+/* As ctl_send, for what the window asks for by itself: it is not in the conversation, and nobody hears when it is refused. */
+void ctl_quietly(ctl *t, const char *line);
+int ctl_quiet(const ctl *t, uint32_t cmd);
+
+/* ---- ui_sbxground.c ---- */
+void ctl_ground_frame(ctl *t);                 /* once in a frame, before its parts */
+/* This one was selected; seen: it is on the map. One at another airport brings the map there: 1, 0 nothing to do. */
+int ctl_ground_bring(ctl *t, const v2_sbx_aircraft *a, int seen);
+void ctl_ground_go(ctl *t, const char *name);  /* the map goes to this airport, a code or a file's name, as soon as its layout is here */
+void ctl_ground_told(ctl *t, const char *line); /* a line was sent: "airport KSFO" takes the map there, too */
+void ctl_ground_fit(ctl *t);                   /* all of the airport that the map is at */
+const char *ctl_airport_of(const ctl *t, const v2_sbx_aircraft *a); /* the code of the one that an aircraft belongs to */
+const char *ctl_airport_name(const ctl *t, const char *icao); /* "San Diego Intl", "" not known */
+int ctl_airport_here(const ctl *t, const char *name); /* the session has it, and its layout is here */
+int ctl_airports_known(const ctl *t);          /* 0: the server knows one airport in a session, as older ones do */
+
+/* ---- ui_sbxplace.c ---- */
+void ctl_places_open(ctl *t, struct nk_rect under); /* the list hangs from there */
+void ctl_places_draw(ctl *t);                  /* while t->menu is MENU_PLACES */
+void ctl_airport_facts(uint32_t aircraft, uint32_t waiting, int worked, char *out, size_t cap); /* "17, 1 waiting" */
+#define CTL_CONF_AIRPORT "control.airport" /* what was gone to the last time */
+/* The page that a session begins with: it is shown from now on; its field with "Start", which is returned, and what is below that; the
+ * airports found, over what is under the field, and whether they are there. */
+void ctl_start_shown(ctl *t);
+struct nk_rect ctl_start_field(ctl *t, float x, float *y, float w);
+int ctl_start_listed(const ctl *t);
+void ctl_start_list(ctl *t, struct nk_rect field);
+
 /* ---- ui_sbxbar.c ---- */
-void ctl_row(ctl *t, struct nk_rect r);        /* pause, clock, session, back, Add, Session: right of the tabs */
+/* Over the list, the map and the panel, with their edges: Pause and the clock; the airport, what comes next, the network; Back,
+ * Add, Session. Session is a part of its own: it can be used also while there is no connection. */
+void ctl_row(ctl *t, struct nk_rect r);
+void ctl_row_session(ctl *t, struct nk_rect r);
 void ctl_drop_open(ctl *t, int menu, struct nk_rect under);
 void ctl_drop_keys(ctl *t);                    /* the arrows and Enter are the menu's while one is open */
 void ctl_drop_draw(ctl *t);                    /* above everything else, with the mouse its own */
@@ -380,6 +450,8 @@ void ctl_arrow(struct nk_command_buffer *cv, float x, float y, int dir, struct n
 int ctl_key_taken(struct nk_context *ctx, enum nk_keys k); /* pressed: then nobody else gets it */
 
 /* ---- ui_sbxwind.c ---- */
+/* On the ground at an airport, "270/15G25". "": calm, or not known: an older server says it only of the session's first airport. */
+const char *ctl_wind_at(const ctl *t, const char *icao);
 void ctl_wind_open(ctl *t);                    /* its button was pressed */
 void ctl_wind_esc(ctl *t);                     /* Esc: it goes, and what was typed and not sent with it */
 int ctl_wind_keys(ctl *t);                     /* Tab and the arrows go from field to field. 0: something is typed, and not here */
@@ -391,7 +463,7 @@ const ctl_pose *ctl_pose_of(const ctl *t, uint64_t id);
 void ctl_map(ctl *t, struct nk_rect r);
 void ctl_ring(ctl *t, sbx_pt at, float size, struct nk_color col);
 void ctl_beside(ctl *t, const char *z, struct nk_color col); /* a note beside the mouse */
-void ctl_fit_all(ctl *t);
+void ctl_fit_all(ctl *t, int whole); /* all aircraft, and the airports where somebody works; whole: every one of the session */
 void ctl_look(ctl *t);                         /* the map goes to the aircraft selected */
 void ctl_middle(ctl *t);                       /* the same after a click on its row: it can be seen where the map goes, and how much it shows stays */
 enum { BRING_NOT = 0,
@@ -405,7 +477,8 @@ void ctl_pick(ctl *t, uint64_t ac);            /* a click on its row: it is sele
 void ctl_row_over(ctl *t, const v2_sbx_aircraft *a, struct nk_rect r); /* ... and what the row looks like then, drawn over it */
 struct nk_rect ctl_layers_at(const ctl *t, struct nk_rect map); /* the button for the layers */
 void ctl_plan(ctl *t);                         /* work out the way of the line in the command line */
-void ctl_way_free(ctl *t);                     /* the airport is another one, or the tab closes */
+void ctl_way_free(ctl *t);                     /* there are other airports, or the window closes */
+void ctl_way_leave(ctl *t, const char *icao);  /* the layout of this one goes, or is another one: so does what was worked out on it */
 void ctl_way_sent(ctl *t);                     /* the line that `plan` is of was just sent for the aircraft selected */
 int ctl_way_back(ctl *t);                      /* take back what was clicked or drawn last: 1, or 0: the line was written by hand */
 
@@ -435,7 +508,7 @@ void ctl_log(ctl *t, struct nk_rect r);
 void ctl_add_frame(ctl *t);
 void ctl_add_side(ctl *t, struct nk_rect r);
 /* The line that adds an aircraft at a place given by the map: "add i l j " and the form's type. */
-void ctl_add_line(const ctl *t, const char *where, char *out, size_t cap);
+void ctl_add_line(const ctl *t, const char *icao, const char *where, char *out, size_t cap); /* icao: at this airport of the session */
 
 /* ---- ui_sbxdesk.c ---- */
 /* 1: there is nothing to steer, and it has drawn what to do about it. */

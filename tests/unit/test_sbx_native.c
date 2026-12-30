@@ -307,6 +307,136 @@ static void test_every(void)
     buf_free(&out);
 }
 
+/* All the airports of it look the same, but nobody has ZZZD. */
+static const sbx_apt *layout_of(void *ctx, const char *icao)
+{
+    const sbx_air *s = ctx;
+    return strcmp(icao, "ZZZD") != 0 ? s->more[2].layout : NULL;
+}
+
+/* A scenario that spans airports is version 2, which an openfsd that knows one airport refuses; any other is version 1, as ever. */
+static void test_several(void)
+{
+    static const char *const names[] = {"ZZZA", "ZZZB", "ZZZC", "ZZZ9", "ZZZD"};
+    char v[SBX_SIM_FIELDS][SBX_NAME_MAX + 1];
+    sbx_air s, t;
+    sbx_issues is;
+    buf out;
+    size_t n, i;
+    char *text = slurp("several.scenario.json", &n);
+    T_CASE("a scenario with several airports");
+    buf_init(&out, SBX_FILE_MAX);
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_scenario_read(slice_make(text, n), &s, &is, NULL), 0);
+    T_ASSERT(is.n == 0 && s.extra == NULL && s.n == 8 && s.own_airport == NULL && s.nmore == 3 && s.ntop == 2);
+    T_ASSERT(!s.more[0].alone && s.more[1].alone && s.more[1].ntop == 2 && s.more[1].layout == NULL && s.more[2].alone && s.more[2].layout != NULL);
+    T_EQ_INT(sbx_air_airports(&s, v), 5);
+    for (i = 0; i < 5; i++)
+        T_EQ_STR(v[i], names[i]);
+    T_EQ_INT(sbx_scenario_write(&s, &out), 0);
+    is_file(&out, "several.scenario.json");
+    T_EQ_INT(sbx_air_copy(&t, &s), 0);
+    T_ASSERT(sbx_air_equal(&s, &t));
+    t.more[2].layout->field_ft += 1.0;
+    T_ASSERT(!sbx_air_equal(&s, &t));
+    /* what makes it version 2: another airport in the list, or an aircraft at one */
+    while (t.nmore > 0)
+        sbx_air_more_remove(&t, 0);
+    buf_reset(&out);
+    T_EQ_INT(sbx_scenario_write(&t, &out), 0);
+    buf_putc(&out, '\0');
+    T_ASSERT(strstr(out.p, "\"version\": 2") != NULL && strstr(out.p, "\"airports\"") == NULL);
+    for (i = 0; i < t.n; i++)
+        t.e[i].ac.at_airport[0] = '\0';
+    buf_reset(&out);
+    T_EQ_INT(sbx_scenario_write(&t, &out), 0);
+    buf_putc(&out, '\0');
+    T_ASSERT(strstr(out.p, "\"version\": 1") != NULL && strstr(out.p, "\"version\": 2") == NULL);
+    sbx_air_free(&t);
+    T_CASE("and as an aircraft file it has positions");
+    sbx_issues_free(&is);
+    T_EQ_INT(sbx_air_resolve(&s, s.more[2].layout, &is), 4); /* the others are not known: it is taken for the scenario's own */
+    T_ASSERT(s.e[1].ac.resolved && s.e[2].ac.resolved && !s.e[3].ac.resolved && !s.e[4].ac.resolved && s.e[5].ac.resolved);
+    sbx_issues_free(&is);
+    s.n -= 2; /* those on a route need navigation data */
+    T_EQ_INT(sbx_air_resolve_all(&s, layout_of, &s, &is), 0);
+    T_ASSERT(is.n == 0 && s.e[1].ac.resolved && s.e[2].ac.resolved && s.e[3].ac.resolved && s.e[4].ac.resolved && s.e[5].ac.resolved);
+    T_ASSERT(sbx_dist_nm(s.e[2].ac.pos, s.more[2].layout->s[1].pt[0]) < 0.001 && s.e[3].ac.alt_ft > 2000.0);
+    buf_reset(&out);
+    T_EQ_INT(sbx_air_write(&s, &out, &is), 0);
+    T_ASSERT(is.n > 0);
+    T_EQ_INT(sbx_scenario_read(buf_slice(&out), &t, NULL, NULL), 0);
+    T_ASSERT(t.nmore == 0);
+    for (i = 0; i < t.n; i++)
+        T_ASSERT(!t.e[i].is_ac || (t.e[i].ac.at == SBX_AT_POSITION && t.e[i].ac.at_airport[0] == '\0'));
+    sbx_air_free(&t);
+    s.n += 2;
+    sbx_air_free(&s);
+    free(text);
+    T_CASE("versions of a scenario");
+    sbx_issues_free(&is);
+    T_EQ_INT(sbx_scenario_read(slice_cstr("{\"format\": \"openfsd scenario\", \"version\": 3, \"aircraft\": []}"), &s, &is, NULL), -1);
+    T_ASSERT(is.errors == 1 && has_text(&is, T(sweatbox_file_format_newer), 3LL, SBX_SCENARIO_VERSION));
+    sbx_air_free(&s);
+    sbx_issues_free(&is);
+    T_EQ_INT(sbx_scenario_read(slice_cstr("{\"format\": \"openfsd scenario\", \"version\": 2, \"aircraft\": []}"), &s, &is, NULL), 0);
+    T_ASSERT(is.n == 0);
+    sbx_air_free(&s);
+    sbx_issues_free(&is);
+    buf_free(&out);
+}
+
+/* A file without its pavement: for sessions that would be too large. */
+static void test_lean(void)
+{
+    static const struct {
+        const char *was, *is;
+    } v[] = {
+        {"{ \"format\" : \"openfsd airport\",\r\n\t\"pavement\": {\"a, b\": [1, {\"x\": \"}\"}]}, \"icao\": \"ZZZA\" }\n", "{\"format\":\"openfsd airport\",\"icao\":\"ZZZA\"}"},
+        {"{\"pavement\": {}, \"format\": \"openfsd airport\", \"icao\": \"ZZZA\"}", "{\"format\":\"openfsd airport\",\"icao\":\"ZZZA\"}"},
+        {"{\"format\": \"openfsd airport\", \"name\": \"The \\\"pavement\\\": \\\\\", \"pavement\": [ ] }", "{\"format\":\"openfsd airport\",\"name\":\"The \\\"pavement\\\": \\\\\"}"},
+        {"{\"format\": \"openfsd airport\", \"name\": \"pavement\", \"x\": {\"pavement\": [1, 2]}}", NULL},
+        {"[AIRPORT]\nicao=ZZZA\n", NULL},
+    };
+    static const char *const files[] = {"EIDW.airport.json", "every.airport.json", "../../../docs/examples/sweatbox/EIDW.airport.json"};
+    buf out, x, y;
+    size_t i;
+    T_CASE("an airport without its pavement");
+    buf_init(&out, SBX_FILE_MAX);
+    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&y, SBX_FILE_MAX);
+    for (i = 0; i < sizeof v / sizeof v[0]; i++) {
+        buf_reset(&out);
+        T_EQ_INT(sbx_airport_lean(slice_cstr(v[i].was), &out), v[i].is != NULL);
+        T_ASSERT(slice_eq_cstr(buf_slice(&out), v[i].is != NULL ? v[i].is : ""));
+    }
+    for (i = 0; i < sizeof files / sizeof files[0]; i++) {
+        size_t n, rings;
+        char *text = slurp(files[i], &n);
+        sbx_apt a, b;
+        buf_reset(&out);
+        buf_reset(&x);
+        buf_reset(&y);
+        T_EQ_INT(sbx_airport_lean(slice_make(text, n), &out), 1);
+        T_EQ_INT(sbx_airport_read(slice_make(text, n), &a, NULL, NULL), 0);
+        T_EQ_INT(sbx_airport_read(buf_slice(&out), &b, NULL, NULL), 0);
+        T_ASSERT(a.nring > 0 && b.nring == 0);
+        rings = a.nring;
+        a.nring = 0;
+        T_ASSERT(sbx_airport_write(&a, &x) == 0 && sbx_airport_write(&b, &y) == 0 && slice_eq(buf_slice(&x), buf_slice(&y)));
+        a.nring = rings;
+        sbx_apt_free(&a);
+        sbx_apt_free(&b);
+        free(text);
+    }
+    buf_free(&out);
+    buf_init(&out, 20);
+    T_EQ_INT(sbx_airport_lean(slice_cstr(v[0].was), &out), -1);
+    buf_free(&out);
+    buf_free(&x);
+    buf_free(&y);
+}
+
 static void test_format_of(void)
 {
     static const struct {
@@ -577,6 +707,7 @@ static void test_details(void)
     a.lead = malloc(64);
     if (a.lead != NULL)
         snprintf(a.lead, 64, "one\n\n\ttwo \xE2\x82\xAC\n");
+    memcpy(a.credits.authors, "\xC3\x85sa", 5);
     a.magvar = -13.15;
     a.jets[0] = '\0';
     a.registration[0] = '\0';
@@ -587,6 +718,15 @@ static void test_details(void)
     T_EQ_STR(b.jets, "");
     T_EQ_STR(b.lead, "one\n\n\ttwo \xE2\x82\xAC\n");
     T_ASSERT(b.magvar == -13.15);
+    T_ASSERT(strcmp(b.credits.authors, "\xC3\x85sa") == 0 && b.credits.source[0] == '\0');
+    sbx_apt_free(&b);
+    buf_reset(&out);
+    T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"openfsd airport\", \"version\": 1, \"icao\": \"EIDW\", \"credits\": "
+        "{\"license\": \"GPL 2.0\", \"year\": 2026}}"), &b, NULL, NULL), 0);
+    T_EQ_STR(b.credits.license, "GPL 2.0");
+    T_EQ_INT(sbx_airport_write(&b, &out), 0);
+    buf_putc(&out, '\0');
+    T_ASSERT(strstr((const char *)out.p, "\"year\": 2026") != NULL); /* what this version does not know is kept */
     sbx_apt_free(&b);
     /* what cannot be seen is not part of a text, least of all at its ends */
     T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"openfsd airport\", \"version\": 1, \"icao\": \"EIDW\","
@@ -1058,6 +1198,8 @@ void suite_sbx_native(void)
     test_fixtures();
     test_example_plays();
     test_every();
+    test_several();
+    test_lean();
     test_format_of();
     test_wrong();
     test_refused();

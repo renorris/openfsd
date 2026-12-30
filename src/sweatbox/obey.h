@@ -22,6 +22,8 @@ typedef struct {
     int other_way;        /* it was told to climb (1) or to descend (-1), and does the other to get there: said then too */
     int took;             /* "120" was taken as FL120 (120), or as feet (-120): said when the command is done */
     int undo;             /* it is refused, but a part of it was done: the aircraft is as it was before */
+    int at;               /* the airport that it names in front of a place: sbx_sim.slot, -1 none */
+    char icao[8];         /* and its code */
 } call;
 
 /* ---- obey.c ------------------------------------------------------------------------ */
@@ -33,10 +35,22 @@ int obey_turn(call *k, double hdg, int dir);  /* to a true heading, dir as in ac
 int obey_altitude(call *k, double alt);       /* what `cm` does with a number */
 int obey_downwind(call *k, const rwview *rv, int side); /* into the pattern of that runway; side -1 left, 1 right */
 int obey_final(call *k, const rwview *rv);    /* `app` without navigation data: to the final by its own way */
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+int obey_refuse(call *k, const char *fmt, ...); /* the same as obey_no with something put in */
 void obey_break_off(call *k);                 /* leaves the pattern or a final, and does not sink any further */
 /* A command that will be asked later has to make sense now: `in 30 LINE`, `at DUB LINE`. *cmd: which one it is in the end.
  * 0, or -1 and it is refused. */
 int obey_for_later(call *k, const char *line, const sbx_cmd **cmd);
+
+/* ---- prefix.c ------------------------------------------------------------------------ */
+
+/* Cuts the airport off the places in args, "ksfo/28r" or "@ksfo/b12". own: the one that the command is about without. 1: there was one, icao */
+int prefix_cut(const sbx_sim *s, const sbx_field *own, const sbx_cmd *cmd, char *args, char icao[8]);
+int prefix_read(call *k, char *args);         /* the same for a command, into k->at and k->icao. 0, or -1 and it is refused: not loaded */
+int prefix_obey(call *k);                     /* the command is about that airport, and its aircraft belongs to it. 0, or -1: refused */
+
 
 /* ---- simclear.c --------------------------------------------------------------------- */
 
@@ -49,6 +63,7 @@ int wind_obey(call *k);                       /* the command `wind` */
 
 /* ---- obeynav.c ----------------------------------------------------------------------- */
 
+int nav_reads_place(const char *z);           /* "28l", "@b12", "-090", "ils28l", "ils": what can be behind an airport. In small letters */
 int nav_obey(call *k, int *rc);               /* 1: one of its commands, and *rc is the result */
 /* What older commands can do more. NAV_NOT: this is for the command as it always was; else the result, 0 or -1. */
 #define NAV_NOT 1

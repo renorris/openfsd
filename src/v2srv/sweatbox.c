@@ -133,7 +133,8 @@ sb_blob *sb_blob_take(char *p, size_t n)
         return NULL;
     }
     b->refs = 1;
-    b->p = p;
+    b->p = b->own = p;
+    b->of = NULL;
     b->n = n;
     return b;
 }
@@ -142,7 +143,8 @@ void sb_blob_drop(sb_blob *b)
 {
     if (b == NULL || --b->refs > 0)
         return;
-    free(b->p);
+    free(b->own);
+    sbx_field_drop(b->of);
     free(b);
 }
 
@@ -191,6 +193,7 @@ sb_client *sb_client_find(sbox *b, uint64_t id)
 static void client_free(sbox *b, sb_client *c)
 {
     sb_lines_free(c);
+    sb_job_free(c->held);
     sb_upload_drop(b, c);
     sb_view_free(c);
     free(c);
@@ -340,7 +343,7 @@ sb_client *sb_client_get(sbox *b, uint64_t id)
             }
         for (ss = b->ss; ss; ss = ss->next)
             for (i = 0; i < sizeof ss->was / sizeof ss->was[0]; i++)
-                if (ss->was[i] == c->cid && sb_may_steer(b, c, ss)) {
+                if (ss->was[i].cid == c->cid && sb_may_steer(b, c, ss)) {
                     sb_join(b, c, ss);
                     return c;
                 }
@@ -663,6 +666,7 @@ sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft, text_lang lang)
     sc.ud = ss;
     sc.callsign_free = callsign_free;
     sc.say = on_sim_say;
+    sc.where = sb_apt_where;
     sc.real_wind = 1;
     ss->sim = sbx_sim_new(&sc);
     if (ss->sim == NULL) {
@@ -678,7 +682,7 @@ void sb_sess_free(sb_sess *ss)
         return;
     sbx_sim_free(ss->sim);
     sb_navset_drop(ss->nav);
-    sb_blob_drop(ss->live);
+    sb_apt_forget(ss);
     free(ss->pl);
     free(ss);
 }
@@ -755,6 +759,7 @@ void sb_sess_changed(sb_sess *ss)
 sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, char *err, size_t cap)
 {
     sb_sess *ss = made, **at;
+    size_t i;
     text_lang lang = c != NULL ? c->lang : TEXT_ENGLISH; /* one that was kept: until its owner is back; err is for the log */
     if (b->nss >= b->v->cfg.sweatbox_sessions) {
         text_snprintf(err, cap, TNL(lang, server_sweatbox_session_too_many, b->nss), (unsigned)b->nss);
@@ -783,6 +788,11 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
         ss->khz = free_khz(b, ss);
     ss->due = b->v->now_ms + ss->id * 37u % SBX_STEP_MS; /* not all of them in the same tick */
     ss->used_ms = b->v->now_ms;
+    ss->apt_ms = ss->rec_ms = b->v->now_ms - 60000u; /* at once */
+    for (i = 0; i < SB_PLACES; i++) { /* those that it was made with */
+        ss->apt[i].used_ms = b->v->now_ms;
+        ss->apt[i].gen = ++b->apt_gen;
+    }
     ss->say_t = v2s_wall_ms(b->v);
     ss->say_tokens = 60.0;
     for (at = &b->ss; *at; at = &(*at)->next) {
@@ -823,8 +833,10 @@ void sb_sess_close(sbox *b, sb_sess *ss, const sb_notice *why)
     if (why != NULL)
         sb_tell(ss, V2_SBX_R_NOTICE, NULL, why);
     for (i = 0; i < b->ncl; i++)
-        if (b->cl[i]->cur == ss->id)
+        if (b->cl[i]->cur == ss->id) {
             b->cl[i]->cur = 0;
+            b->cl[i]->at_apt[0] = '\0';
+        }
     while (ss->npl > 0)
         plane_remove(ss, ss->npl - 1u, V2_UNBIND_LOGOFF);
     for (at = &b->ss; *at && *at != ss; at = &(*at)->next) {
@@ -835,6 +847,8 @@ void sb_sess_close(sbox *b, sb_sess *ss, const sb_notice *why)
     sb_gone(&b->gone, ++b->seq, V2_SBX_K_SESSION_GONE, ss->id, 0, "");
     log_info(TE(server_sweatbox_log_session_closed), (unsigned)ss->id, ss->name);
     sb_sess_free(ss);
+    if (b->ss == NULL)
+        sb_apt_empty(b);
 }
 
 /* A simulation speaks its owner's language while they are there. */
@@ -852,19 +866,33 @@ static void nav_looks(sb_sess *ss)
         ss->chg = ++ss->b->seq;
 }
 
+void sb_works_at(sb_client *c, sb_sess *ss, const char *icao)
+{
+    const sbx_apt *first = sbx_sim_airport(ss->sim);
+    size_t i;
+    v2s_strcpy(c->at_apt, sizeof c->at_apt, first != NULL && sb_same(first->icao, icao) ? "" : icao);
+    for (i = 0; i < sizeof ss->was / sizeof ss->was[0]; i++)
+        if (ss->was[i].cid == c->cid)
+            memcpy(ss->was[i].at, c->at_apt, sizeof ss->was[i].at);
+}
+
 void sb_join(sbox *b, sb_client *c, sb_sess *ss)
 {
     sb_sess *old = sb_sess_find(b, c->cur);
     size_t i, n = sizeof ss->was / sizeof ss->was[0];
+    char at[sizeof c->at_apt];
     if (old == ss)
         return;
     c->cur = ss != NULL ? ss->id : 0;
+    c->at_apt[0] = '\0';
     c->radio_khz = 0;
     if (ss != NULL) {
-        for (i = 0; i < n && ss->was[i] != c->cid; i++) {
+        for (i = 0; i < n && ss->was[i].cid != c->cid; i++) {
         }
+        memcpy(at, i < n ? ss->was[i].at : "\0\0\0\0\0\0\0", sizeof at);
         memmove(ss->was + 1, ss->was, (i < n ? i : n - 1u) * sizeof ss->was[0]);
-        ss->was[0] = c->cid;
+        ss->was[0].cid = c->cid;
+        sb_works_at(c, ss, sb_apt_at(ss, at) != NULL ? at : "");
         ss->used_ms = b->v->now_ms;
         sim_language(ss, c);
         sb_sess_changed(ss);
@@ -876,15 +904,9 @@ void sb_join(sbox *b, sb_client *c, sb_sess *ss)
     }
 }
 
-void sb_sess_airport(sb_sess *ss, const char *name, sb_blob *live)
+void sb_sess_airport(sb_sess *ss, const char *name)
 {
-    const sbx_apt *a = sbx_sim_airport(ss->sim);
     v2s_strcpy(ss->airport, sizeof ss->airport, name);
-    sb_blob_drop(ss->live);
-    ss->live = live;
-    ss->live_gen++;
-    if (a == NULL || sbx_apt_centre(a, &ss->centre) != 0)
-        ss->centre.lat = ss->centre.lon = 0.0;
     if (ss->b != NULL)
         sb_sess_changed(ss);
 }
@@ -1032,7 +1054,8 @@ static int jumped(const sb_plane *p, const sbx_ac *ac) { return p->jump || ac->j
 static void plane_motion(sb_plane *p, const sbx_ac *ac, uint32_t t0, int paused)
 {
     v2srv *v = p->ss->b->v;
-    const sbx_apt *apt = sbx_sim_airport(p->ss->sim);
+    const sb_place *at = sb_apt_at(p->ss, ac->at); /* the airport it belongs to */
+    const sbx_apt *apt = sb_apt_of(at);
     world_ent *e = p->s != NULL ? world_get(v->wd, p->s->slot) : NULL;
     v2_motion out;
     int low;
@@ -1048,7 +1071,7 @@ static void plane_motion(sb_plane *p, const sbx_ac *ac, uint32_t t0, int paused)
     p->last.have = 1;
     /* What is below it is known at the airport alone, which is flat. */
     low = apt != NULL && (ac->on_ground || (ac->alt_ft < apt->field_ft + 3000.0 &&
-                                            sbx_dist_nm(ac->pos, p->ss->centre) < 5.0));
+                                            sbx_dist_nm(ac->pos, at->centre) < 5.0));
     v2s_ground_set(v, p->s->slot, low, low ? clamp(apt->field_ft, V2_GROUND_MAX_FT) : 0);
     v2_filter_set_demand(&p->f, &e->demand);
     if (v2_filter_step(&p->f, &p->m, &out) != 0) {
@@ -1102,12 +1125,15 @@ static void plane_plan(sb_plane *p, const sbx_ac *ac)
     buf_free(&f);
 }
 
-static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt, v2_sbx_aircraft *r)
+static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *first, v2_sbx_aircraft *r)
 {
+    const sbx_apt *apt = sb_apt_of(sb_apt_at(p->ss, ac->at));
     double mag = sbx_norm360(ac->hdg + (apt != NULL ? apt->magvar : 0.0));
     memset(r, 0, sizeof *r); /* compared as bytes */
     r->session = p->s != NULL ? p->s->id : 0;
     v2s_strcpy(r->callsign, sizeof r->callsign, ac->callsign);
+    if (first != NULL && !sb_same(first->icao, ac->at))
+        v2s_strcpy(r->at, sizeof r->at, ac->at);
     v2s_strcpy(r->type, sizeof r->type, ac->type);
     r->engine = (uint8_t)ac->engine;
     r->weight = (uint8_t)ac->weight;
@@ -1958,6 +1984,7 @@ int v2s_sbx_start(v2srv *v)
     buf_init(&b->lines, 256u * 1024u);
     b->min_rating = v->cfg.sweatbox_min_rating > 0 ? v->cfg.sweatbox_min_rating : MIN_RATING;
     b->next_second = v->now_ms;
+    b->field_max = SB_LAYOUT_BYTES;
     b->seq = 1;
     v->sbx = b;
     sb_lib_index(b); /* then it is ready, and on if it is to be */
@@ -2011,6 +2038,7 @@ void v2s_sbx_free(v2srv *v)
         l->first = j->next;
         sb_job_free(j);
     }
+    sb_apt_stop(b);
     while (b->nacc > 0)
         free(b->acc[--b->nacc]);
     free(b->acc);
@@ -2328,6 +2356,7 @@ void v2s_sbx_step(v2srv *v)
     }
     b->desk_called = 0;
     until = loop_now_us() + SB_TICK_BUDGET_US;
+    sb_apt_step(b);
     sb_commands(b);
     if (b->ss != NULL) {
         t0 = loop_now_us();

@@ -425,17 +425,20 @@ void st_line(buf *out, const sbxc_line *l, int colour)
         buf_puts(out, PLAIN);
 }
 
-void st_prompt(char *out, size_t cap, const v2_sbx_session *s, const char *cs)
+/* The airport where they work: "" is the session's first one. */
+static const char *works_at(const v2_sbx_session *s, const char *at) { return at[0] != '\0' ? at : s->icao; }
+
+void st_prompt(char *out, size_t cap, const v2_sbx_session *s, const char *at, const char *cs)
 {
     char place[64];
     gm_str o;
     gm_str_init(&o, place, sizeof place);
     if (s == NULL)
         gm_str_puts(&o, T(gui_terminal_prompt_no_session));
-    else if (s->icao[0] == '\0')
+    else if (works_at(s, at)[0] == '\0')
         gm_str_puts(&o, T(gui_terminal_prompt_no_airport));
     else
-        gm_str_text(&o, s->icao, strlen(s->icao));
+        gm_str_text(&o, works_at(s, at), strlen(works_at(s, at)));
     gm_str_init(&o, out, cap);
     if (s != NULL && s->paused)
         gm_str_fmt(&o, T(gui_terminal_prompt_paused), place);
@@ -532,7 +535,7 @@ static const char *col_text(const v2_sbx_aircraft *a, int k, char z[16])
     }
 }
 
-void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, int width, int rows, int colour)
+void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, const char *at, int width, int rows, int colour)
 {
     int w = width > 40 ? width - 1 : 39, wide[C_COUNT], rest, y, k, goes;
     char z[400], v[16], t[16];
@@ -558,7 +561,7 @@ void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, int width, i
         gm_str_init(&o, t, sizeof t);
         clock_text(&o, s->elapsed_s);
         (void)text_snprintf(z, sizeof z, s->paused ? T(gui_terminal_list_head_paused) : T(gui_terminal_list_head),
-                            s->icao[0] != '\0' ? s->icao : s->name, t, (int)l->n, (int)waits);
+                            works_at(s, at)[0] != '\0' ? works_at(s, at) : s->name, t, (int)l->n, (int)waits);
     }
     buf_puts(out, colour ? BOLD : "");
     cell(out, z, w, 0);

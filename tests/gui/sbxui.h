@@ -11,6 +11,8 @@ void scenario_tab(const char *shots); /* sbxui_air.c */
 void nothing_lost(const char *shots); /* sbxui_lost.c */
 void xplane_page(const char *shots);   /* sbxui_xp.c */
 void navigation_data(void);           /* sbxui_nav.c */
+void several_airports(const char *shots); /* sbxui_places.c */
+void many_airports(const char *shots); /* sbxui_world.c */
 void manual_lesson(const char *shots); /* sbxui_manual.c */
 void draw_routes(const char *shots);   /* sbxui_draw.c */
 void navigation_pictures(const char *shots); /* the manual's */

@@ -1,14 +1,16 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Somebody who does anything at all in the two editors of the sweatbox window:
+/* Somebody who does anything at all in the two editors of the sweatbox window,
+ * and in a session that spans several airports, which come and go, too:
  * clicks and drags everywhere, on any word, keys, texts that fit nowhere,
  * another program's clipboard, a network that comes and goes. Nothing may fall
  * over (it runs with the sanitizers, too); a document that is written, read
  * and written is the same; undone to the beginning and redone it is the same;
  * and after a crash it is there again. The same every time: the seeds are
- * fixed. SBXUI_ONLY=any SBXUI_SEED=N SBXUI_STEPS=N runs one of them, for as
- * long as one wants, and SBXUI_SAY=1 prints what is done.
+ * fixed; those above 100 have several airports. SBXUI_ONLY=any SBXUI_SEED=N
+ * SBXUI_STEPS=N runs one of them, for as long as one wants, and SBXUI_SAY=1
+ * prints what is done.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,17 +24,19 @@
 #include "gui/input.h"
 #include "gui/platform.h"
 #include "gui/sbxeds.h"
+#include "gui/ui_sbxctl.h"
 #include "sbxui.h"
 #include "sweatbox/native.h"
 #include "text/gui.h"
 
 #define SEEDS 5
+#define SEEDS_MANY 4 /* 101 and on: with several airports */
 #define STEPS 220
 
 static char dir[400];
 static uint64_t state;
 static char did[160]; /* the last thing, for a failure */
-static int say_it, outside;
+static int say_it, outside, many;
 static int wide, high; /* of the window */
 static float scale;
 
@@ -208,6 +212,115 @@ static void note(const char *what, const char *z, int a, int b)
         printf("  %s\n", did);
 }
 
+/* What only a session with several airports has: the way from one to another, and a server that has its own mind. */
+static void step_airports(void)
+{
+    static const char *const NAME[] = {"eizz", "eiza", "eizb", "eizc", "eizd", "eize", "eizf", "zzma", "zzsm", "merr", "qqqq", "zz", "made", "", "no such place", "EIZA off"},
+                            *const LINE[] = {"airport eizc", "airport eiza off", "center eizb", "airport eizz", "add i l j eizb/28r 8", "add i l j @eiza/104", "@eizc/b", "airports", "airport"};
+    ctl *t = sbw_tab_state(bn_w, SBW_CONTROL);
+    const unsigned what = rnd(16);
+    const char *z;
+    int k;
+    switch (what) {
+    case 0:
+    case 1:
+    case 2:
+        z = NAME[rnd((unsigned)(sizeof NAME / sizeof NAME[0]))];
+        k = (int)rnd(4);
+        note("go to", z, k, 0);
+        bn_chord('1', GK_MOD_CMD);
+        bn_chord('K', GK_MOD_CMD);
+        bn_type(z);
+        if (k == 1)
+            bn_hold(NK_KEY_SHIFT, 1);
+        if (k == 2)
+            bn_key(NK_KEY_DOWN);
+        if (k != 3)
+            bn_key(NK_KEY_ENTER);
+        bn_hold(NK_KEY_SHIFT, 0);
+        break;
+    case 3:
+    case 4:
+        note("F2, F3", "", (int)what, 0);
+        bn_chord(GK_F1 + (int)what - 2, 0);
+        break;
+    case 5:
+        z = LINE[rnd((unsigned)(sizeof LINE / sizeof LINE[0]))];
+        note("say", z, 0, 0);
+        bn_chord('1', GK_MOD_CMD);
+        bn_chord(GK_ESC, 0);
+        bn_type(z);
+        bn_key(NK_KEY_ENTER);
+        break;
+    case 6:
+        k = 1 + (int)rnd(6);
+        note("the server adds", desk_apt_no(k)->icao, k, 0);
+        if (rnd(4))
+            (void)desk_add(desk_apt_no(k)->icao, desk_apt_no(k), (int)rnd(2));
+        else { /* its layout is still to come; where it is may be known */
+            v2_sbx_airport *r = desk_add(desk_apt_no(k)->icao, NULL, (int)rnd(2));
+            const sbx_pt p = desk_at_no(k, 0, 0);
+            if (r != NULL && rnd(3)) {
+                r->lat_e7 = (int32_t)(p.lat * 1e7);
+                r->lon_e7 = (int32_t)(p.lon * 1e7);
+            }
+        }
+        break;
+    case 7:
+        k = desk_nmore > 0 ? (int)rnd((unsigned)desk_nmore) : 0;
+        if (desk_nmore > 0 && desk_more[k].session == desk_current) {
+            char icao[8];
+            snprintf(icao, sizeof icao, "%s", desk_more[k].r.icao);
+            note("the server drops", icao, 0, 0);
+            desk_drop(icao);
+        }
+        break;
+    case 8:
+        k = (int)rnd(5);
+        note("the server's airports", "", k, 0);
+        desk_source.state = (uint8_t)k;
+        desk_source.percent = (uint8_t)rnd(101);
+        desk_tell();
+        break;
+    case 9:
+        if (desk_nac > 0) { /* it lands somewhere else */
+            v2_sbx_aircraft *a = &desk_ac[rnd((unsigned)desk_nac)];
+            k = (int)rnd(7);
+            note("is at", a->callsign, k, 0);
+            snprintf(a->at, sizeof a->at, "%.7s", k == 0 ? "" : desk_apt_no(k)->icao);
+            desk_tell();
+        }
+        break;
+    case 10:
+        note("the server refuses", "", 0, 0);
+        desk_refuse(rnd(2) ? "airport" : "center", "The session has too many airports.");
+        break;
+    case 11:
+        if (desk_nac > 0) {
+            k = (int)rnd((unsigned)desk_nac);
+            note("select", desk_ac[k].callsign, 0, 0);
+            bn_chord('1', GK_MOD_CMD);
+            ctl_select(t, desk_ac[k].session, 1);
+        }
+        break;
+    case 12:
+        note("look", "", 0, 0);
+        bn_chord('1', GK_MOD_CMD);
+        bn_chord(rnd(2) ? '0' : '9', GK_MOD_CMD);
+        break;
+    case 13:
+        note("a new aircraft", "", 0, 0);
+        bn_chord('1', GK_MOD_CMD);
+        bn_chord('N', GK_MOD_CMD);
+        break;
+    default:
+        note("rest", "", 0, 0);
+        bn_wait(1.0);
+        break;
+    }
+    bn_frames(1 + (int)rnd(4));
+}
+
 static void step(void)
 {
     static const char *const TEXT[] = {"EIN12", "A320", "101", "final 28R 8", "radial 200 6 1500", "53.42 -6.27", "FL240", "IFR", "1:30", "", "-1", "99999999999", "1e3", "1,5",
@@ -311,6 +424,8 @@ static void step(void)
         bn_close();
         begin();
     }
+    if (many && rnd(3) == 0)
+        step_airports();
     stay_here();
     { /* X-Plane's data is read by a thread: the same every time only if it is waited for */
         sxp *page = sbx_apt_xplane(sbw_tab_state(bn_w, SBW_AIRPORT));
@@ -345,6 +460,7 @@ static void session(unsigned seed, int steps)
     buf b;
     state = (uint64_t)seed * 2654435761u + 88172645463325252u;
     outside = 0;
+    many = seed > 100u;
     wide = seed % 3u == 1u ? 1360 : 1000;
     high = seed % 3u == 1u ? 860 : 700;
     scale = seed % 3u == 0u ? 2.0f : 1.0f;
@@ -362,7 +478,11 @@ static void session(unsigned seed, int steps)
     sbw_open(bn_w, at("e.air"));
     bn_wait(0.3);
     desk_reset();
-    if (rnd(2)) {
+    if (many) {
+        bn_net(SBW_ONLINE, "");
+        desk_scene_at(1 + (int)rnd(6), (int)rnd(40));
+        bn_control();
+    } else if (rnd(2)) {
         bn_net(SBW_ONLINE, "");
         desk_scene(12);
     }
@@ -390,6 +510,8 @@ void anything(void)
     else
         for (i = 1; i <= SEEDS; i++)
             session(i, (int)n);
+    for (i = 101; seed == NULL && i <= 100 + SEEDS_MANY; i++)
+        session(i, (int)n);
     if (getenv("SBXUI_KEEP") == NULL)
         (void)plat_remove_tree(dir);
 }

@@ -31,6 +31,7 @@ static void copy(char *dst, size_t cap, const char *src)
 
 struct sbn {
     const sbx_nav *n;
+    sbv_plane on;            /* what `to` of sbn_new did */
     sbn_pt *p;               /* those of the widest step first */
     size_t np, upto[STEPS + 1]; /* how many have step s or a wider one; [STEPS]: internal */
     const sbn_pt **seen;
@@ -181,6 +182,11 @@ sbn *sbn_new(const sbx_nav *n, const char *icao, sbv_xy (*to)(const void *ud, sb
         return NULL;
     }
     s->n = sbx_nav_keep(n);
+    {
+        sbx_pt some = {0.0, 0.0};
+        some = np > 0 ? sbx_nav_point(n, 0)->pos : some;
+        sbv_plane_of(&s->on, to, ud, some);
+    }
     s->p = malloc((np + 1u) * sizeof *s->p);
     s->seen = malloc((np + 1u) * sizeof *s->seen);
     for (i = 0; i < np; i++) {
@@ -236,6 +242,7 @@ void sbn_free(sbn *s)
 }
 
 const sbx_nav *sbn_data(const sbn *s) { return s->n; }
+const sbv_plane *sbn_plane(const sbn *s) { return &s->on; }
 
 /* What is in view, on the plane, and a little around it. */
 static sbv_box box_of(const sbv_view *v, double more)

@@ -600,11 +600,11 @@ goes on with the one before."""),
         S("aircraft", "u64", "The aircraft it is about, 0 for none."),
         S("text", T(0, 1024), "The line."),
     ]),
-    Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
+    Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or an airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
         S("id", "vu", "The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE."),
         S("op", "u8", "1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C)."),
         S("kind", "u8", "1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`)."),
-        S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library."),
+        S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library; to a client that sent `watch` with `airports`, the ICAO code of the airport."),
         S("total", "vu", "Bytes in the whole file, 0..1048576, navigation data 0..4194304; 0 in a GET. LIVE with 0: there is no airport, or no navigation data."),
         S("offset", "vu", "Where `data` goes: the pieces come in order, without gaps. 0 in a GET."),
         S("data", "bytes:0:7168", "The piece; `offset` and its length are at most `total` together."),
@@ -629,14 +629,26 @@ FLAG = "u8"
 
 
 class Record:
-    def __init__(self, num, name, purpose, fields):
-        self.num, self.name, self.purpose, self.fields = num, name, purpose, fields
+    """lone_end: the last field is left out of a record when it says nothing (0, empty)."""
+    def __init__(self, num, name, purpose, fields, lone_end=False):
+        self.num, self.name, self.purpose, self.fields, self.lone_end = num, name, purpose, fields, lone_end
 
 
 SBX_FILE_ID = [
     S("kind", "u8", "1 airport, 2 scenario, 3 saved session, 4 navigation data (only to a client that sent `watch navdata`)."),
     S("name", T(0, 48), "Name in the library."),
 ]
+
+
+def sbx_winds(note):
+    return S("winds", "list:0:24::sized", note, [
+        S("ft", "vu", "The altitude, feet."),
+        S("dir", "vu", "Where it blows from, magnetic, 1 to 360; 0: calm."),
+        S("kt", "vu", "Knots."),
+        S("hand", FLAG, "1: set by hand for this altitude."),
+    ])
+
+
 SBX_RECORDS = [
     Record(1, "SERVER", "What this operator may do here. The first record a client gets, and again when it changes.", [
         S("enabled", FLAG, "1: the sweatbox is on."),
@@ -647,11 +659,12 @@ SBX_RECORDS = [
         S("max_sessions", "vu", "Sessions at once."),
         S("max_aircraft", "vu", "Aircraft in one session."),
         S("max_navdata", "vu", "Bytes that a file with navigation data may have; 0: this server knows no such files."),
-    ]),
+        S("max_airports", "vu", "Airports that one session may have. Only to a client that sent `watch` with `airports`; to others it is left out. Left out or 0: `AIRPORT` records do not come, the session has one airport, and `SESSION` tells of it."),
+    ], lone_end=True),
     Record(2, "SESSION", "One of the training sessions running: new, or changed.", [
         S("id", "vu", "Its number, 1.."),
         S("name", T(0, 32), "Its name."),
-        S("icao", T(0, 7), "Airport, empty before one is loaded."),
+        S("icao", T(0, 7), "Its primary airport, empty before one is loaded."),
         S("airport", T(0, 48), "That airport's name in the library, empty if it is not from there."),
         S("owner", T(0, 10), "Callsign of the operator who opened it."),
         S("owner_cid", "vu", "Account."),
@@ -680,16 +693,13 @@ SBX_RECORDS = [
         S("wind_lack", "u8", "Why it is calm where the real wind should be: 1 this server gets no real weather, 2 the forecast is not there yet, 3 it cannot be had at the moment. 0: there is a forecast, or `wind_base` is 2."),
         S("forecast_min", "svu", "Minutes since the forecast was made; -1: there is none."),
         S("report_min", "svu", "Minutes since the airport's weather report was made; -1: there is none."),
-        S("winds", "list:0:24::sized", "The wind above its airport, from low to high: at the standard altitudes and at those set by hand. Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows.", [
-            S("ft", "vu", "The altitude, feet."),
-            S("dir", "vu", "Where it blows from, magnetic, 1 to 360; 0: calm."),
-            S("kt", "vu", "Knots."),
-            S("hand", FLAG, "1: set by hand for this altitude."),
-        ]),
-    ]),
+        sbx_winds("The wind above its airport, from low to high: at the standard altitudes and at those set by hand. Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows."),
+        S("airports", T(0, 127), "The ICAO codes of the airports that are worked, the primary one first, a blank between. Left out while that is `icao` alone."),
+    ], lone_end=True),
     Record(3, "CURRENT", "The session this operator is in now.", [
         S("id", "vu", "Its number, 0: none."),
-    ]),
+        S("at", T(0, 7), "The airport of the session where this operator works, by its ICAO code: commands that name none are about that one. Only to a client that sent `watch` with `airports`, and again when it changes. Left out or empty: the primary one."),
+    ], lone_end=True),
     Record(4, "SESSION_GONE", "A session was closed.", [
         S("id", "vu", "Its number."),
     ]),
@@ -773,7 +783,8 @@ SBX_RECORDS = [
         S("atc_squawk", "vu", "The squawk code that a controller entered for it last, digits as a decimal number; 0: none."),
         S("atc_temp_ft", "vu", "The temporary altitude that a controller entered for it last, feet; 0: none."),
         S("atc_cruise_ft", "vu", "The final altitude that a controller entered for it last, feet; 0: none."),
-    ]),
+        S("at", T(0, 7), "The ICAO code of the airport it belongs to. Left out while that is the primary one, the `icao` of `SESSION`."),
+    ], lone_end=True),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
     ]),
@@ -858,6 +869,45 @@ SBX_RECORDS = [
             S("lon_e5", "svu", "Longitude, the same."),
         ]),
     ]),
+    Record(13, "AIRPORT", "An airport of the session the operator is in: new, or changed. Only to a client that sent `watch` with `airports`.", [
+        S("icao", T(0, 7), "Its ICAO code, by which it is known here."),
+        S("name", T(0, 47), "Its name, empty if it is not known."),
+        S("lat_e7", "i32", "Latitude of about its middle, degrees × 10^7."),
+        S("lon_e7", "i32", "Longitude, degrees × 10^7. Both 0: not known."),
+        S("field_ft", "svu", "Elevation, feet."),
+        S("var10", "svu", "Magnetic variation, tenths of a degree, east positive."),
+        S("state", "u8", "Its layout: 1 on its way to the server, 2 there, 3 nobody has it."),
+        S("primary", FLAG, "1: the primary airport, the `icao` of `SESSION`. One of them is."),
+        S("worked", FLAG, "1: its arrivals wait for a clearance to land; 0: it runs by itself."),
+        S("source", "u8", "Where the layout is from: 1 the server's library, 2 the server's [airport data](#record-15-source), 3 a scenario or a saved session; 0 not known."),
+        S("file", T(0, 48), "Its name in the library, empty if it is not from there."),
+        S("gen", "vu", "The number of its layout: with another one, another layout follows (`SWEATBOX_FILE`, LIVE). 0: there is none yet."),
+        S("aircraft", "vu", "Aircraft that belong to it."),
+        S("inbound", "vu", "Aircraft filed to it that are near."),
+        S("waiting", "vu", "Of its aircraft, those that wait for an instruction."),
+        S("wind", T(0, 23), "The wind on the ground there, magnetic, as in `SESSION`. Empty: calm, or there is no layout yet."),
+        S("wind_from", "u8", "Where `wind` is from, as in `SESSION`."),
+        S("report_min", "svu", "Minutes since its weather report was made; -1: there is none."),
+        sbx_winds("The wind above it, as in `SESSION`. None while there is no layout. What is the same for the whole session is only there: `wind_base`, `wind_lack`, `forecast_min`."),
+    ]),
+    Record(14, "AIRPORT_GONE", "The session does not have that airport any more.", [
+        S("icao", T(0, 7), "Its ICAO code."),
+    ]),
+    Record(15, "SOURCE", "The airports that the server has beside those of its library: X-Plane's airport data, which an administrator adds. Only to a client that sent `watch` with `airports`: after `SERVER`, and when it changes.", [
+        S("state", "u8", "0 this server cannot have them, 1 an administrator has not added them, 2 on their way to the server, 3 there, 4 they could not be fetched, and the server tries again by itself."),
+        S("percent", "u8", "How much of them is there, 0 to 100, while `state` is 2."),
+    ]),
+    Record(16, "FOUND", "The airports that the command `find` found, those that fit best first. It comes before the `SWEATBOX_REPLY` that ends the command. Only to a client that sent `watch` with `airports`.", [
+        S("id", "vu", "The number of the command."),
+        S("coming", FLAG, "1: the list of the server's airport data is not there yet, and these are from the library. The same command finds more later."),
+        S("airports", "list:0:20::sized", "Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows.", [
+            S("icao", T(0, 7), "Its ICAO code, or the one that it is known by where it has none: what `center` and `airport` take."),
+            S("name", T(0, 47), "Its name, empty if it is not known."),
+            S("lat_e7", "i32", "Latitude of about its middle, degrees × 10^7."),
+            S("lon_e7", "i32", "Longitude, degrees × 10^7. Both 0: not known."),
+            S("library", FLAG, "1: it is in the server's library."),
+        ]),
+    ]),
 ]
 SBX_BY_NAME = {r.name: r for r in SBX_RECORDS}
 SBX_FIXTURES = []
@@ -869,6 +919,8 @@ def sbx_record(record, values, last=None):
     fields = r.fields
     if last is not None:
         fields = fields[:[f.name for f in fields].index(last) + 1]
+    elif r.lone_end and not values.get(fields[-1].name):
+        fields = fields[:-1]
     body = encode_fields(fields, values)
     return bytes([r.num]) + varint(len(body)) + body
 
@@ -1297,6 +1349,8 @@ def build_sweatbox_fixtures():
        dict(id=7, aircraft="AAL123", line="taxi a b 28l"))
     fx("SWEATBOX_COMMAND", "sweatbox-watch", "The first command of an operator's client: tell me everything from now on.",
        dict(id=1, aircraft=0, line="watch"))
+    fx("SWEATBOX_COMMAND", "sweatbox-watch-airports", "The same from a client that shows several airports of a session.",
+       dict(id=1, aircraft=0, line="watch navdata live airports"))
     fx("SWEATBOX_REPLY", "sweatbox-done", "The command was obeyed.",
        dict(id=7, kind=2, aircraft="AAL123", text="Taxi to 28L via A B."))
     fx("SWEATBOX_REPLY", "sweatbox-refused", "Another was not.",
@@ -1317,6 +1371,9 @@ def build_sweatbox_fixtures():
        dict(id=0, op=4, kind=4, name="EIDW 2601", total=312456, offset=0, data=bytes.fromhex("8f4f464e560d0a1a01000000")))
     fx("SWEATBOX_FILE", "sweatbox-live-none", "The session has no airport yet.",
        dict(id=0, op=4, kind=1, name="", total=0, offset=0, data=b""))
+    second = own.replace(b"EIDW", b"XXDB")
+    fx("SWEATBOX_FILE", "sweatbox-live-second", "Another airport of the session, to a client that sent `watch` with `airports`.",
+       dict(id=0, op=4, kind=1, name="XXDB", total=len(second), offset=0, data=second))
 
     sbx_fx("server-on", "An instructor on a network where the sweatbox is on.", "SERVER", dict(
            enabled=1, forced=0, may_operate=1, may_admin=0, min_rating=8, max_sessions=16, max_aircraft=200,
@@ -1324,14 +1381,19 @@ def build_sweatbox_fixtures():
     sbx_fx("server-off", "An administrator; the server's options keep it off.", "SERVER", dict(
            enabled=0, forced=1, may_operate=0, may_admin=1, min_rating=12, max_sessions=0, max_aircraft=0,
            max_navdata=4194304))
-    sbx_fx("session-dublin", "A session at Dublin with two operators.", "SESSION", dict(
+    sbx_fx("server-airports", "The first of these, to a client that sent `watch` with `airports`.", "SERVER", dict(
+           enabled=1, forced=0, may_operate=1, may_admin=0, min_rating=8, max_sessions=16, max_aircraft=200,
+           max_navdata=4194304, max_airports=16))
+    dublin = dict(
            id=1, name="Evening class", icao="EIDW", airport="EIDW", owner="EIDW_I_TWR", owner_cid=1000001, paused=0,
            mine=1, delete_parked=1, spacing=1, reports=0, elapsed_s=754, arrivals=3, departures=5, aircraft=12,
            waiting=4, next_s=46, freq_khz=136975, rewind_s=750, operators="EIDW_I_TWR ABC_SUP",
            taxi_kt=15, navdata="EIDW 2601", nav_cycle="2601", nav_to="2026-02-18", nav_private=1, wind="270/15G25",
            wind_base=1, wind_from=2, wind_lack=0, forecast_min=430, report_min=17, winds=[
                dict(ft=3000, dir=280, kt=24, hand=0), dict(ft=30000, dir=290, kt=90, hand=1),
-               dict(ft=39000, dir=0, kt=0, hand=0)]))
+               dict(ft=39000, dir=0, kt=0, hand=0)])
+    sbx_fx("session-dublin", "A session at Dublin with two operators.", "SESSION", dublin)
+    sbx_fx("session-two", "The same when a second airport is worked.", "SESSION", dict(dublin, airports="EIDW XXDB"))
     sbx_fx("session-new", "Just opened, paused, no airport.", "SESSION", dict(
            id=300, name="x", icao="", airport="", owner="ABC_SUP", owner_cid=2147483647, paused=1, mine=0,
            delete_parked=1, spacing=1, reports=1, elapsed_s=0, arrivals=0, departures=0, aircraft=0, waiting=0,
@@ -1339,6 +1401,7 @@ def build_sweatbox_fixtures():
            taxi_kt=0, navdata="", nav_cycle="", nav_to="", nav_private=0, wind="",
            wind_base=1, wind_from=0, wind_lack=1, forecast_min=-1, report_min=-1, winds=[]))
     sbx_fx("current", "The operator is in session 1.", "CURRENT", dict(id=1))
+    sbx_fx("current-elsewhere", "They work at another airport of it than the primary one.", "CURRENT", dict(id=1, at="XXDB"))
     sbx_fx("current-none", "In none.", "CURRENT", dict(id=0))
     sbx_fx("session-gone", "Session 300 was closed.", "SESSION_GONE", dict(id=300))
     no_fms = dict(fms=0, fms_leg=-1, lnav=0, vnav=0, next="", next_nm10=-1, next_s=-1, approach="", app_cleared=0, missed=0)
@@ -1366,14 +1429,16 @@ def build_sweatbox_fixtures():
            **no_fms, motion=1, mflags=0, t0=4294967295, alt_cm=-335, hdg16=65535, pitch16=-364, bank16=-3641, vn=465, ve=-3311,
            vu=-356, yaw_rate=-7646, roll_rate=-10923, pitch_rate=1456, acc_along=-51, acc_vert=20,
            **no_exit, **no_wait, cleared_land=1, contact="", **no_rest))
-    sbx_fx("aircraft-arrival", "On an arrival with made-up names, cleared for the approach.", "AIRCRAFT", dict(
+    arrival = dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
            dep="EGLL", arr="XXDB", cruise_ft=24000, route="DCT ALPHO ALPHO1X", remarks="", squawk=2141, xpdr=1,
            lat_e7=530000000, lon_e7=-55000000, alt_ft=9040, vs_fpm=-1500, gs_kt=290, hdg=305, track=302, on_ground=0, st=9,
            status="Arrival ALPHO1X", todo="", runway="28L", hold_short="", on="", want_hdg=-1, want_alt=-1,
            want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=0, way_ft=0, way_held=0,
            fms=12, fms_leg=1, lnav=1, vnav=1, next="BRAVI", next_nm10=74, next_s=92, approach="I28L", app_cleared=1, missed=0,
-           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1, sid_top=0, sid_top_by=0, ias_kt=253, **no_clr))
+           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1, sid_top=0, sid_top_by=0, ias_kt=253, **no_clr)
+    sbx_fx("aircraft-arrival", "On an arrival with made-up names, cleared for the approach.", "AIRCRAFT", arrival)
+    sbx_fx("aircraft-elsewhere", "The same when that airport is not the primary one of the session.", "AIRCRAFT", dict(arrival, at="XXDB"))
     sbx_fx("aircraft-departure", "It climbs on a departure with a made-up name, to the top altitude that was set for that.", "AIRCRAFT", dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
            dep="XXDB", arr="EGLL", cruise_ft=24000, route="ALPHO1X ALPHO", remarks="", squawk=2141, xpdr=1,
@@ -1438,11 +1503,35 @@ def build_sweatbox_fixtures():
            session="AAL365", fms=12, points=[
                dict(lat_e5=5300000, lon_e5=-550000), dict(lat_e5=5304100, lon_e5=-562300),
                dict(lat_e5=5305600, lon_e5=-565800), dict(lat_e5=5342000, lon_e5=-624000)]))
+    sbx_fx("airport-primary", "The primary airport of a session, from the library.", "AIRPORT", dict(
+           icao="EIDW", name="Dublin", lat_e7=534213000, lon_e7=-62701000, field_ft=242, var10=-15, state=2, primary=1, worked=1,
+           source=1, file="EIDW", gen=1, aircraft=9, inbound=2, waiting=1, wind="270/15G25", wind_from=2, report_min=17,
+           winds=[dict(ft=3000, dir=280, kt=25, hand=0), dict(ft=30000, dir=290, kt=90, hand=1)]))
+    sbx_fx("airport-second", "A made-up one below sea level that runs by itself, from the server's airport data.", "AIRPORT", dict(
+           icao="XXDB", name="Bravo Field", lat_e7=530000000, lon_e7=-55000000, field_ft=-11, var10=125, state=2, primary=0, worked=0,
+           source=2, file="", gen=300, aircraft=3, inbound=0, waiting=0, wind="", wind_from=0, report_min=-1,
+           winds=[dict(ft=3000, dir=0, kt=0, hand=0)]))
+    sbx_fx("airport-coming", "Its layout is on its way.", "AIRPORT", dict(
+           icao="XXDC", name="", lat_e7=0, lon_e7=0, field_ft=0, var10=0, state=1, primary=0, worked=1, source=0, file="", gen=0,
+           aircraft=0, inbound=1, waiting=0, wind="", wind_from=0, report_min=-1, winds=[]))
+    sbx_fx("airport-nobody", "Nobody has it.", "AIRPORT", dict(
+           icao="XXDC", name="", lat_e7=0, lon_e7=0, field_ft=0, var10=0, state=3, primary=0, worked=0, source=0, file="", gen=0,
+           aircraft=0, inbound=1, waiting=0, wind="", wind_from=0, report_min=-1, winds=[]))
+    sbx_fx("airport-gone", "Nobody has needed it for a while.", "AIRPORT_GONE", dict(icao="XXDB"))
+    sbx_fx("source-off", "A server that has only the airports of its library.", "SOURCE", dict(state=1, percent=0))
+    sbx_fx("source-coming", "The others are on their way.", "SOURCE", dict(state=2, percent=42))
+    sbx_fx("source-ready", "And there.", "SOURCE", dict(state=3, percent=0))
+    sbx_fx("found", "Command 12 was `find bravo`: two made-up airports.", "FOUND", dict(id=12, coming=0, airports=[
+           dict(icao="XXDB", name="Bravo Field", lat_e7=530000000, lon_e7=-55000000, library=1),
+           dict(icao="XB12", name="Bravo Sand Strip", lat_e7=-1, lon_e7=1799999999, library=0)]))
+    sbx_fx("found-none", "None so far.", "FOUND", dict(id=300, coming=1, airports=[]))
     by = {n: b for n, b, _ in SBX_FIXTURES}
     fx("SWEATBOX_STATE", "sweatbox-state-off", "One record: the sweatbox is off, and the server's options say so.",
        dict(body=by["server-off"]))
     fx("SWEATBOX_STATE", "sweatbox-state-joined", "Joined session 1: which one, forget the others, its aircraft.",
        dict(body=by["session-dublin"] + by["current"] + by["reset"] + by["aircraft-holding"] + by["aircraft-pattern"]))
+    fx("SWEATBOX_STATE", "sweatbox-state-airports", "A session with two airports, to a client that sent `watch` with `airports`.",
+       dict(body=by["session-two"] + by["current"] + by["airport-primary"] + by["airport-second"] + by["aircraft-elsewhere"]))
 
 
 def sweatbox_text():

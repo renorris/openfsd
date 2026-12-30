@@ -1,15 +1,17 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The sweatbox window's frame: tab bar, status line, dialogs, files, settings
- * and the operator's session (sbxwin.h). No window or OpenGL code. */
+/* The sweatbox window's frame: the row over an editor, status line, dialogs, files,
+ * settings and the operator's session (sbxwin.h). No window or OpenGL code. */
 #include "gui/edkit.h"
 #include "gui/sbxeds.h"
 #include "gui/sbxctl.h"
+#include "gui/sbxground.h"
 #include "gui/sbxwin.h"
 
 #include <limits.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,11 +23,13 @@
 #define STATUS_H 25.0f
 #define SAY_S 8.0       /* a note stays this long */
 #define SAY_ERROR_S 20.0
+#define TWICE_S 0.5     /* a second press at the same place in this time belongs to the first */
 #define FRESH_S 0.25    /* a question that just appeared does not take a click meant for something else */
 #define CONF_MAX 96
 #define CONF_BYTES (256u * 1024u)
 #define CONF_VALUE 2000u
 #define CONF_TRIES 5
+#define CONF_XPLANE "xplane.apt"   /* the file of X-Plane's airports that was used the last time */
 
 typedef struct {
     char key[32];
@@ -49,7 +53,8 @@ struct sbw {
     void *q_ud;
     double modal_at;      /* when the question or dialog came up; < 0: in this frame */
     int help;
-    double dot_at;        /* since when the mouse is on the network's dot, < 0: it is not */
+    double dot_at;        /* since when the mouse is on the network's dot, < 0: it is not; and where that is */
+    struct nk_rect dot;
     /* the status line */
     int say_level;
     char say[600];
@@ -72,8 +77,13 @@ struct sbw {
     /* airports */
     const sbx_apt *apt[SBW_APTS];
     uint32_t apt_gen[SBW_APTS];
-    sbx_apt session_apt;
-    int have_session_apt;
+    sbg *ground;          /* the session's, and X-Plane's */
+    double went, press_at; /* when another tab came to the front, and the last press of the mouse */
+    float press_x, press_y;
+    char at[8];           /* sbw_at; and the airport that its editor began with because of that */
+    char begun[V2_SBX_FILENAME_MAX + 1];
+    char gave[V2_SBX_FILENAME_MAX + 1]; /* sbw_gave */
+    uint32_t begin;       /* the file of it on its way from the server, 0 none */
     uint32_t seen_airport;
     unsigned long long changes;
     uint32_t seen_gen;
@@ -594,9 +604,10 @@ void sbw_go(sbw *w, int tab)
         return;
     if (w->tab != tab && w->focus < 0)
         w->focus = 0; /* the other tab's fields are not these */
+    w->went = w->tab != tab ? w->now : w->went;
     w->tab = tab;
     w->changes++;
-    sbw_conf_set(w, "tab", names[tab]);
+    sbw_conf_set(w, "tab", names[tab]); /* without a network the window begins with the editor of the last time */
 }
 
 /* ---- text fields ---------------------------------------------------------------------- */
@@ -746,6 +757,7 @@ int sbw_net(const sbw *w, const char **reason)
 
 const char *sbw_net_name(const sbw *w) { return w->l.name != NULL ? w->l.name : ""; }
 const sbxc *sbw_box(const sbw *w) { return w->x; }
+void sbw_find(sbw *w, int who, const char *text) { sbxc_find(w->x, who, text); }
 int sbw_can_send(const sbw *w) { return w->l.net == SBW_ONLINE && w->l.c != NULL && sbxc_get(w->x)->state == SBXC_READY; }
 
 static int online(sbw *w)
@@ -803,23 +815,49 @@ void sbw_apt_set(sbw *w, int which, const sbx_apt *a)
     w->apt_gen[which]++;
 }
 
-/* The airport of the session, as the server has it. */
+const sbx_apt *sbw_airport(const sbw *w, const char *icao, uint32_t *gen) { return sbg_apt(w->ground, w->x, icao, gen); }
+
+/* The primary airport of the session, as the server has it. */
 static void session_airport(sbw *w)
 {
     const sbxc_view *v = sbxc_get(w->x);
+    uint32_t gen;
     if (v->airport_gen == w->seen_airport)
         return;
     w->seen_airport = v->airport_gen;
-    if (w->have_session_apt) {
-        sbx_apt_free(&w->session_apt);
-        w->have_session_apt = 0;
-    }
-    if (v->airport != NULL) {
-        w->have_session_apt = sbx_airport_read(slice_make(v->airport, v->airport_len), &w->session_apt, NULL, NULL) == 0;
-        if (!w->have_session_apt)
-            sbw_say(w, SBW_ERROR, T(gui_sweatbox_airport_unreadable));
-    }
-    sbw_apt_set(w, SBW_APT_SESSION, w->have_session_apt ? &w->session_apt : NULL);
+    sbw_apt_set(w, SBW_APT_SESSION, sbw_airport(w, "", &gen));
+    if (v->airport != NULL && gen == 0)
+        sbw_say(w, SBW_ERROR, T(gui_sweatbox_airport_unreadable));
+}
+
+xpd *sbw_xplane(const sbw *w) { return sbg_xplane(w->ground); }
+void sbw_xplane_need(sbw *w) { sbg_xplane_start(w->ground, sbw_conf(w, CONF_XPLANE)); }
+int sbw_xplane_none(const sbw *w) { return sbg_none(w->ground); }
+
+void sbw_xplane_use(sbw *w, const char *path)
+{
+    sbw_xplane_need(w);
+    sbw_conf_set(w, CONF_XPLANE, path);
+    xpd_open(sbw_xplane(w), path);
+    w->changes++;
+}
+
+static void xplane_chosen(void *ud, const char *path)
+{
+    if (path != NULL)
+        sbw_xplane_use(ud, path);
+}
+
+void sbw_xplane_choose(sbw *w)
+{
+    filebox_ask a;
+    memset(&a, 0, sizeof a);
+    a.title = T(gui_xplane_file_dialog_title);
+    a.what = T(gui_xplane_file_dialog_files);
+    a.exts = ".dat";
+    a.done = xplane_chosen;
+    a.ud = w;
+    sbw_file(w, &a);
 }
 
 void sbw_link_set(sbw *w, const sbw_link *l)
@@ -843,12 +881,17 @@ void sbw_event(sbw *w, v2c *c, const v2c_event *ev)
     session_airport(w);
 }
 
+static void begun(sbw *w);
+
 void sbw_poll(sbw *w)
 {
     int i;
+    long long now = w->h.clock_ms(w->h.ud);
     if (w->l.c != NULL)
-        sbxc_poll(w->x, w->l.c, w->h.clock_ms(w->h.ud));
+        sbxc_poll(w->x, w->l.c, now);
+    w->changes += (unsigned)sbg_poll(w->ground, w->x);
     session_airport(w);
+    begun(w);
     for (i = 0; i < SBW_TABS; i++)
         if (tabs[i]->poll != NULL)
             tabs[i]->poll(w->t[i]);
@@ -888,10 +931,12 @@ sbw *sbw_new(const sbw_host *h, const char *conf_path)
     w->focus = -1;
     w->fb = filebox_new();
     w->x = sbxc_new();
-    ok = w->fb != NULL && w->x != NULL;
+    w->ground = sbg_new(w->dir);
+    ok = w->fb != NULL && w->x != NULL && w->ground != NULL;
     if (ok) {
         conf_load(w);
-        sbxc_want(w->x, NULL, SBXC_NAV_ALL, 0); /* the map shows it */
+        sbxc_want(w->x, NULL, SBXC_NAV_ALL, 0); /* the map shows it, */
+        sbxc_say_airports(w->x, NULL, 0);       /* and all airports of a session */
     }
     for (i = 0; i < SBW_TABS && ok; i++) {
         w->t[i] = tabs[i]->open(w);
@@ -920,8 +965,7 @@ void sbw_free(sbw *w)
     }
     conf_free(w->c, w->nc, w->used);
     conf_free(NULL, 0, w->gone);
-    if (w->have_session_apt)
-        sbx_apt_free(&w->session_apt);
+    sbg_free(w->ground);
     filebox_free(w->fb);
     sbxc_free(w->x);
     free(w);
@@ -963,57 +1007,172 @@ static const char *net_state(const sbw *w, struct nk_color *dot)
     }
 }
 
-/* The row at the top: the tabs, and the network as a dot. What is between is the tab's (sbw_frame.row). */
-static struct nk_rect bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
+int sbw_marked(const sbw *w, int tab)
+{
+    char z[160];
+    if (tabs[tab]->waits != NULL && tabs[tab]->waits(w->t[tab]))
+        return 2;
+    return tabs[tab]->unsaved != NULL && tabs[tab]->unsaved(w->t[tab], z, sizeof z) ? 1 : 0;
+}
+
+static float net_state_at(sbw *w, struct nk_context *ctx, const gui_fonts *f, float right, float most)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
-    float x = GW_EDGE, right;
-    int i;
     struct nk_color dot;
     const char *state = net_state(w, &dot), *name = w->l.net == SBW_NO_NET ? "" : sbw_net_name(w);
-    struct nk_rect spot;
-    char z[160], u[8];
-    nk_fill_rect(cv, nk_rect(0, 0, width, BAR_H), 0.0f, GW_PANEL);
-    nk_stroke_line(cv, 0, BAR_H - 0.5f, width, BAR_H - 0.5f, 1.0f, GW_LINE);
-    for (i = 0; i < SBW_TABS; i++) {
-        const char *called = text_get(text_lang_now, tabs[i]->name);
-        float tw = gw_text_w(f->ui, called) + (width < 1000.0f ? 26.0f : 34.0f);
-        gw_at(ctx, nk_rect(x, 3.0f, tw, BAR_H - 4.0f));
-        if (gw_tab(ctx, called, w->tab == i, 0, f->small) && w->tab != i)
-            sbw_go(w, i);
-        if (tabs[i]->unsaved != NULL && tabs[i]->unsaved(w->t[i], u, sizeof u))
-            gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 3.0f, GW_WARN); /* not saved */
-        if (tabs[i]->waits != NULL && tabs[i]->waits(w->t[i]))
-            gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 4.0f, GW_ERR);
-        x += tw + 4.0f;
-    }
-    right = width - GW_EDGE;
-    if (state[0]) { /* in full while it is not up; else its name comes when the mouse is on the dot */
-        right -= gw_text_w(f->small, state);
-        gw_text(cv, right, (BAR_H - f->small->height) / 2.0f, state, f->small, GW_DIM);
+    const float least = right - most;
+    char z[160];
+    if (state[0] != '\0') { /* in full while it is not up */
+        gw_fit(f->small, state, most - 20.0f, z, sizeof z);
+        right -= gw_text_w(f->small, z);
+        gw_text(cv, right, (BAR_H - f->small->height) / 2.0f, z, f->small, GW_DIM);
         right -= 10.0f;
-        if (name[0]) {
-            gw_fit(f->ui, name, width / 6.0f, z, sizeof z);
+        if (name[0] != '\0' && right - least > 90.0f) {
+            gw_fit(f->ui, name, right - least - 20.0f, z, sizeof z);
             right -= gw_text_w(f->ui, z);
             gw_text(cv, right, (BAR_H - f->ui->height) / 2.0f, z, f->ui, GW_TEXT);
             right -= 10.0f;
         }
     }
     gw_dot(cv, right - 4.0f, BAR_H / 2.0f, 4.0f, dot);
-    spot = nk_rect(right - 18.0f, 6.0f, 28.0f, BAR_H - 12.0f);
-    if (state[0] != '\0' || name[0] == '\0' || !nk_input_is_mouse_hovering_rect(&ctx->input, spot))
+    w->dot = nk_rect(right - 18.0f, 6.0f, 28.0f, BAR_H - 12.0f);
+    if (state[0] != '\0' || name[0] == '\0' || !nk_input_is_mouse_hovering_rect(&ctx->input, w->dot))
         w->dot_at = -1.0;
     else if (w->dot_at < 0.0)
         w->dot_at = w->now;
-    return nk_rect(x + 6.0f, 0.0f, spot.x - x - 12.0f, BAR_H);
+    return right - 8.0f;
+}
+
+float sbw_net_state(const sbw_frame *f, float right, float most) { return net_state_at(f->w, f->ctx, f->f, right, most); }
+
+/* A dot for what sbw_marked says. */
+static void mark(struct nk_command_buffer *cv, float x, int is)
+{
+    if (is)
+        gw_dot(cv, x, BAR_H / 2.0f, is == 2 ? 4.0f : 3.0f, is == 2 ? GW_ERR : GW_WARN);
+}
+
+/* The row at the top. That of the Control tab is its own; over an editor: the way back, what it is, and the other editor. */
+static struct nk_rect bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
+    const int other = w->tab == SBW_SCENARIO ? SBW_AIRPORT : SBW_SCENARIO;
+    const float y = (BAR_H - 28.0f) / 2.0f;
+    float each = 134.0f, x, right = width - GW_EDGE;
+    int i;
+    nk_fill_rect(cv, nk_rect(0, 0, width, BAR_H), 0.0f, GW_PANEL);
+    nk_stroke_line(cv, 0, BAR_H - 0.5f, width, BAR_H - 0.5f, 1.0f, GW_LINE);
+    if (w->tab == SBW_CONTROL)
+        return nk_rect(0.0f, 0.0f, width, BAR_H);
+    for (i = 0; i < SBW_TABS; i++) /* the two buttons are as wide as each other */
+        each = NK_MAX(each, gw_text_w(f->ui, text_get(text_lang_now, tabs[i]->name)) + 44.0f);
+    gw_at(ctx, nk_rect(GW_EDGE, y, each, 28.0f));
+    if (gw_button(ctx, text_get(text_lang_now, tabs[SBW_CONTROL]->name), 1))
+        sbw_go(w, SBW_CONTROL);
+    nk_stroke_line(cv, GW_EDGE + 18.0f, BAR_H / 2.0f - 4.5f, GW_EDGE + 13.5f, BAR_H / 2.0f, 1.5f, GW_DIM);
+    nk_stroke_line(cv, GW_EDGE + 13.5f, BAR_H / 2.0f, GW_EDGE + 18.0f, BAR_H / 2.0f + 4.5f, 1.5f, GW_DIM);
+    x = GW_EDGE + each + 16.0f;
+    gw_text(cv, x, (BAR_H - f->title->height) / 2.0f, text_get(text_lang_now, tabs[w->tab]->name), f->title, GW_TEXT);
+    mark(cv, x + gw_text_w(f->title, text_get(text_lang_now, tabs[w->tab]->name)) + 12.0f, sbw_marked(w, w->tab));
+    right -= each;
+    gw_at(ctx, nk_rect(right, y, each, 28.0f));
+    i = sbw_marked(w, other);
+    if (gw_button(ctx, text_get(text_lang_now, tabs[other]->name), 1))
+        sbw_go(w, other);
+    mark(cv, right + each - 11.0f, i);
+    (void)net_state_at(w, ctx, f, right - 14.0f, width / 3.0f);
+    return nk_rect(0, 0, 0, BAR_H);
 }
 
 /* The network's name, below its dot. */
 static void dot_tip(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height)
 {
     if (w->dot_at >= 0.0 && w->now - w->dot_at >= EDK_TIP_S)
-        edk_card(nk_window_get_canvas(ctx), f->small, nk_rect(0, 0, width, height), nk_rect(width - 32.0f, 0.0f, 28.0f, BAR_H),
+        edk_card(nk_window_get_canvas(ctx), f->small, nk_rect(0, 0, width, height), nk_rect(w->dot.x, 0.0f, w->dot.w, BAR_H),
                  sbw_net_name(w), GW_LINE, 0);
+}
+
+void sbw_at(sbw *w, const char *icao) { gw_copy(w->at, sizeof w->at, icao); }
+void sbw_gave(sbw *w, const char *name) { gw_copy(w->gave, sizeof w->gave, name); }
+void sbw_given(sbw *w, char *name, size_t cap)
+{
+    gw_copy(name, cap, w->gave);
+    w->gave[0] = '\0';
+}
+
+/* The airport that is looked at opens in its editor: the server's file of it, else what the session has. */
+static void begin_with(sbw *w)
+{
+    const sbxc_view *v = sbxc_get(w->x);
+    const sbxc_airport *a = sbxc_airport_of(w->x, w->at);
+    char open[FL_PATH];
+    const char *name = NULL;
+    size_t i;
+    if (w->at[0] == '\0' || a == NULL || sbw_marked(w, SBW_AIRPORT) ||
+        (tabs[SBW_AIRPORT]->named(w->t[SBW_AIRPORT], open, sizeof open) && (w->begun[0] == '\0' || strcmp(open, w->begun) != 0)))
+        return;
+    for (i = 0; i < v->nfiles; i++) {
+        const v2_sbx_file *f = &v->files[i];
+        if (f->kind == V2_SBX_F_AIRPORT && (a->r.file[0] != '\0' ? strcmp(f->name, a->r.file) == 0 : strcmp(f->icao, a->r.icao) == 0) && (name == NULL || f->mine))
+            name = f->name;
+    }
+    if (name == NULL && a->file == NULL)
+        return;
+    if (w->begun[0] != '\0' && strcmp(w->begun, name != NULL ? name : a->r.icao) == 0)
+        return; /* it is open */
+    gw_copy(w->begun, sizeof w->begun, name != NULL ? name : a->r.icao);
+    if (name != NULL)
+        w->begin = sbw_download(w, V2_SBX_F_AIRPORT, name);
+    else
+        sbw_open_text(w, SBW_AIRPORT, a->r.icao, slice_make(a->file, a->len));
+}
+
+static void begun(sbw *w)
+{
+    char *data;
+    size_t n;
+    if (w->begin == 0)
+        return;
+    if (!sbw_take(w, w->begin, &data, &n)) {
+        const sbxc_airport *a = sbxc_airport_of(w->x, w->at);
+        if (sbxc_pending(w->x, w->begin))
+            return;
+        w->begin = 0;
+        if (a != NULL && a->file != NULL && w->tab == SBW_AIRPORT && !sbw_marked(w, SBW_AIRPORT)) { /* refused: what the session has, then */
+            gw_copy(w->begun, sizeof w->begun, a->r.icao);
+            sbw_open_text(w, SBW_AIRPORT, a->r.icao, slice_make(a->file, a->len));
+        } else
+            w->begun[0] = '\0';
+        return;
+    }
+    w->begin = 0;
+    if (w->tab == SBW_AIRPORT && !sbw_marked(w, SBW_AIRPORT))
+        sbw_open_text(w, SBW_AIRPORT, w->begun, slice_make(data, n));
+    else
+        w->begun[0] = '\0';
+    free(data);
+}
+
+void sbw_editor(sbw *w, int tab)
+{
+    if (tab == SBW_AIRPORT && w->tab == SBW_CONTROL)
+        begin_with(w);
+    sbw_go(w, tab);
+}
+
+/* The way back lies where the other tab has a button, too: the second press of a double click that brought it is not for that. */
+static void press(sbw *w, struct nk_context *ctx)
+{
+    struct nk_input *in = &ctx->input;
+    if (!nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT))
+        return;
+    if (w->press_at > 0.0 && w->went >= w->press_at && w->now - w->press_at < TWICE_S && fabsf(in->mouse.pos.x - w->press_x) + fabsf(in->mouse.pos.y - w->press_y) < 6.0f) {
+        in->mouse.buttons[NK_BUTTON_LEFT].clicked = 0;
+        return;
+    }
+    w->press_at = w->now;
+    w->press_x = in->mouse.pos.x;
+    w->press_y = in->mouse.pos.y;
 }
 
 static void status(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height)
@@ -1110,26 +1269,30 @@ static void draw_question(sbw *w, struct nk_context *ctx, const gui_fonts *f, fl
         answer(w, hit);
 }
 
+void sbw_key(const char *key, char *out, size_t cap)
+{
+#ifdef __APPLE__
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    while (*key != '\0') {
+        int ctrl = strncmp(key, "Ctrl+", 5) == 0;
+        if (ctrl)
+            gm_str_puts(&s, "Cmd+");
+        else
+            gm_str_putc(&s, *key);
+        key += ctrl ? 5 : 1;
+    }
+#else
+    gw_copy(out, cap, key);
+#endif
+}
+
 static void help_line(struct nk_command_buffer *cv, const gui_fonts *f, float x, float y, float w, const text_ref h[2])
 {
-    const char *key = text_get(text_lang_now, h[0]), *what = text_get(text_lang_now, h[1]);
+    const char *what = text_get(text_lang_now, h[1]);
     char z[320];
     float kw = 118.0f;
-    gw_copy(z, sizeof z, key);
-#ifdef __APPLE__
-    {
-        gm_str s;
-        gm_str_init(&s, z, sizeof z);
-        while (*key != '\0') {
-            int ctrl = strncmp(key, "Ctrl+", 5) == 0;
-            if (ctrl)
-                gm_str_puts(&s, "Cmd+");
-            else
-                gm_str_putc(&s, *key);
-            key += ctrl ? 5 : 1;
-        }
-    }
-#endif
+    sbw_key(text_get(text_lang_now, h[0]), z, sizeof z);
     gw_text(cv, x, y, z, f->mono, GW_TEXT);
     if (gw_text_w(f->mono, z) + 10.0f > kw)
         kw = gw_text_w(f->mono, z) + 10.0f;
@@ -1185,7 +1348,7 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
 {
     static const nk_flags flags = (nk_flags)NK_WINDOW_NO_SCROLLBAR | (nk_flags)NK_WINDOW_BACKGROUND;
     struct nk_rect all = nk_rect(0, 0, width, height);
-    int was = sbw_modal(w), tab_chord = 0;
+    int was = sbw_modal(w), tab_chord = 0, tab;
     gw_mute m;
     m.used = 0;
     w->now = now;
@@ -1197,7 +1360,7 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
         if (chord == GK_F1)
             sbw_help(w);
         else if ((mods & GK_MOD_CMD) && chord >= '1' && chord < '1' + SBW_TABS)
-            sbw_go(w, chord - '1');
+            sbw_editor(w, chord - '1');
         else if ((mods & GK_MOD_CMD) && chord == 'O')
             open_any(w);
         else
@@ -1213,7 +1376,13 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
         nk_style_pop_vec2(ctx); /* what is inside has the usual spacing */
         if (was)
             gw_mute_begin(ctx, &m, 1);
+        press(w, ctx);
+        tab = w->tab;
         fr.row = bar(w, ctx, f, width);
+        if (w->tab != tab) { /* that one's row, and the click is done */
+            ctx->input.mouse.buttons[NK_BUTTON_LEFT].clicked = 0;
+            fr.row = bar(w, ctx, f, width);
+        }
         if (!tabs[w->tab]->bare)
             status(w, ctx, f, width, height);
         fr.w = w;

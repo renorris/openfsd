@@ -78,7 +78,7 @@ typedef struct {
     size_t there_size, up_size;
     char (*lib)[V2_SBX_FILENAME_MAX + 1]; /* the names in the menu of the library */
     size_t nlib;
-    uint32_t up, down, use;  /* commands on their way */
+    uint32_t up, down, use, rm; /* commands on their way */
     int use_after;           /* the session gets it once it is there */
     char up_name[V2_SBX_FILENAME_MAX + 1], down_name[V2_SBX_FILENAME_MAX + 1];
     char *old_text;          /* an export waiting for its place */

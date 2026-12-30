@@ -9,6 +9,8 @@
  *                     in the world (virtual sessions, internal.h)
  *   sweatbox_cmd.c    command lines from every way in, and the server's own
  *                     commands (SBX_C_DESK of sweatbox/cmd.h)
+ *   sweatbox_apt.c    the airports of sessions: where a layout comes from, when
+ *                     one is loaded and goes again, and what waits for one
  *   sweatbox_view.c   what operators' clients are told (v2/sweatbox.h), files
  *                     to and from them, text to people
  *   sweatbox_lib.c    airports, scenarios and saved sessions in the store
@@ -22,6 +24,7 @@
 
 #include "core/atomic.h"
 #include "core/text.h"
+#include "sweatbox/aptdat.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
 #include "sweatbox/navdata.h"
@@ -71,6 +74,8 @@
 #define SB_PIECES_PER_S 40.0      /* SWEATBOX_FILE of an upload (docs/protocol-v2.md) */
 #define SB_STREAM_FILL 49152u     /* reliable bytes under way to a client up to which the view and files go on */
 #define SB_KIND_RUN 0             /* sb_lib_*: a running session put away at a stop, no file of the library */
+#define SB_PLACES 32u             /* airports of a session: those it has (SBX_SIM_FIELDS), those on their way, those nobody has */
+#define SB_LAYOUT_BYTES (128u * 1024u * 1024u) /* of memory for the layouts of all sessions */
 
 typedef struct v2s_sweatbox sbox;
 typedef struct sb_sess sb_sess;
@@ -80,7 +85,9 @@ typedef struct sb_client sb_client;
 typedef struct {
     unsigned refs;
     size_t n;
-    char *p;
+    const char *p;
+    char *own;               /* NULL: they are an airport's file, */
+    sbx_field *of;           /* of this one, which stays as long */
 } sb_blob;
 sb_blob *sb_blob_take(char *p, size_t n); /* p is the blob's (freed also on failure) */
 void sb_blob_drop(sb_blob *b);
@@ -95,6 +102,21 @@ typedef struct {
     sbx_nav_about about;
 } sb_navset;
 void sb_navset_drop(sb_navset *n); /* NULL is fine */
+
+/* An airport's layout in memory: one for all sessions that have it. Counted on the loop thread only, and so is the simulation's
+ * field: a worker makes one, but never has one that a session has. */
+typedef struct sb_field sb_field;
+struct sb_field {
+    sbox *b;
+    unsigned refs;
+    char digest[17];         /* of its file */
+    char entry[8];           /* aptdat_entry.id, when it was made from the server's airport data; "" */
+    sbx_field *f;
+    sb_blob *file;           /* the file, for the clients */
+    size_t bytes;            /* of memory */
+    sb_field *next;
+};
+void sb_field_drop(sb_field *f); /* NULL is fine */
 
 /* An aircraft at the step before: the rates of the next state come from what changed. */
 typedef struct {
@@ -165,6 +187,35 @@ typedef struct {
     uint32_t since_ms, last_ms;
 } sb_kind;
 
+/* An airport of a session: one that it has, that is on its way, or that nobody has. */
+typedef struct {
+    uint8_t used;            /* 0: free */
+    char icao[8];            /* "": the first one, whose file says no code */
+    uint8_t state;           /* V2_SBX_APT_* */
+    uint8_t from;            /* V2_SBX_FROM_* */
+    uint8_t why;             /* NOBODY: SB_NOT_* */
+    uint8_t told;            /* everybody in the session heard that nobody has it */
+    char file[V2_SBX_FILENAME_MAX + 1]; /* its name in the library, "" */
+    char err[200];           /* with SB_NOT_BECAUSE */
+    sb_field *f;             /* HERE */
+    sbx_pt centre;
+    uint8_t have_centre;
+    uint32_t gen;            /* of its layout: no other layout of this server has the same number */
+    uint32_t used_ms;        /* something had to do with it last */
+    v2_sbx_airport rec;      /* as told last */
+    uint64_t chg;            /* sb_sess.apt_seq when that changed */
+} sb_place;
+/* Why a layout cannot be had. */
+enum { SB_NOT_NOBODY = 1,    /* neither the library nor the server's airport data has it */
+       SB_NOT_OFF,           /* the library does not, and no administrator has added that data */
+       SB_NOT_COMING,        /* the data is being fetched */
+       SB_NOT_FAILED,        /* and could not be */
+       SB_NOT_NOW,           /* the data cannot be read at the moment, or took too long */
+       SB_NOT_DAMAGED,       /* what the data has of it cannot be used */
+       SB_NOT_RUNWAY,        /* it has neither a runway nor a taxiway */
+       SB_NOT_FULL,          /* no memory for more layouts (SB_LAYOUT_BYTES) */
+       SB_NOT_BECAUSE };     /* another reason, in words */
+
 struct sb_sess {             /* a training session */
     sbox *b;                 /* NULL while a worker reads it */
     uint32_t id;
@@ -175,9 +226,13 @@ struct sb_sess {             /* a training session */
     unsigned nallowed;
     uint32_t khz;
     sbx_sim *sim;
-    char airport[V2_SBX_FILENAME_MAX + 1]; /* its name in the library, "" */
-    sb_blob *live;           /* the airport's file, NULL: none */
-    uint32_t live_gen;
+    char airport[V2_SBX_FILENAME_MAX + 1]; /* the first airport's name in the library, or its code */
+    sb_place apt[SB_PLACES]; /* its airports (sweatbox_apt.c) */
+    uint64_t apt_seq;        /* +1 with each record of them that changed */
+    uint8_t apt_dirty;       /* their records may be other ones now */
+    uint32_t rec_ms;         /* when that was looked at */
+    uint32_t apt_ms;         /* when it was looked last which ones it should have */
+    char apt_unknown[8];     /* an airport of a flight plan that only the library has: a worker finds out where it is */
     sb_navset *nav;          /* its navigation data, NULL: none */
     char navdata[V2_SBX_FILENAME_MAX + 1]; /* the name of that in the library, "" */
     int nav_cid;             /* and whose file it is: they get it, */
@@ -187,7 +242,6 @@ struct sb_sess {             /* a training session */
     uint8_t nav_gone;        /* what it had is not there any more, or not for who resumed it: sb_nav_called says what */
     int plans_cid;           /* whose private navigation data it flew by before: its aircraft may have plans from that. 0: */
                              /* nobody's, SB_SEVERAL (sb_sess_plans says it with what it flies by now) */
-    sbx_pt centre;           /* of the airport */
     sb_plane **pl;
     size_t npl, cappl;
     uint8_t mark;
@@ -206,7 +260,10 @@ struct sb_sess {             /* a training session */
     sb_tombs gone;
     v2_sbx_session rec;      /* as told last, for the first operator */
     uint64_t chg;            /* sbox.seq when rec changed */
-    int was[16];             /* accounts that were in it, newest last */
+    struct {
+        int cid;
+        char at[8];          /* sb_client.at_apt: they go on there when they come back */
+    } was[16];               /* accounts that were in it, the newest first */
     uint8_t saving;          /* nobody is here any more: it is on its way to the library, then it closes */
     uint8_t save_tries;      /* so often it did not get there: not before save_at again */
     uint8_t save_tell;       /* the first who is back hears that */
@@ -238,6 +295,8 @@ struct sb_line {             /* a command line waiting, or half done */
     sb_ask ask;
     char *text;
     const char *at;          /* what is left of it */
+    const char *redo;        /* the command it is at, which is done again when the airport is there that it waits for, */
+    uint8_t redone;          /* so many times */
     uint32_t ac, ss;         /* the aircraft named last: the simulation's number, in session ss */
     uint8_t begun;
     /* for the answer in a chat, about the aircraft (or session) told last */
@@ -262,6 +321,7 @@ struct sb_out {              /* a file on its way to a client */
     char digest[17];
     size_t off;
     uint8_t begun;
+    uint32_t gen;            /* LIVE of an airport: which layout (sb_place.gen) */
     sb_out *next;
 };
 #define SB_MAX_OUT 4u
@@ -288,12 +348,28 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     sb_line *q, *qlast;
     unsigned nq;
     uint8_t job;             /* the first one waits for a worker, or for: */
-    uint32_t wait_skip;      /* the session that goes forward in time, 0 */
+    uint32_t wait_skip;      /* the session that goes forward in time, 0, */
+    char wait_apt[8];        /* or this airport of session wait_ss, "", */
+    struct sb_job *held;     /* or the layouts that this needs, before sb_load_done goes on with it */
+    uint32_t wait_ss, wait_ms, wait_told; /* since then; and when it was said last that it is on its way */
+    char at_apt[8];          /* the airport of the session where they work and look, "": the first */
     /* the view (v2 clients that sent `watch`) */
     uint8_t watch, full, was_may;
     uint64_t seen, ac_seen;
     uint32_t cur_told;
-    uint32_t live_told;      /* live_gen of the airport sent, 0 */
+    char at_told[8];         /* at_apt, as they know it */
+    uint32_t live_told;      /* the layout sent (sb_place.gen), 0: a client that knows one airport */
+    uint8_t airports;        /* it knows several: AIRPORT, SOURCE, FOUND, and a layout for each */
+    struct sb_told {
+        char icao[8];
+        uint64_t chg;        /* sb_place.chg of the record it has, 0: it never had one */
+        uint32_t gen;        /* and of the layout, 0 */
+    } apt[SB_PLACES];
+    size_t napt;
+    uint32_t source_told;    /* sbox.source_n */
+    uint8_t finding;         /* searches under way */
+    double find_tokens;
+    long long find_t;
     uint8_t nav_files;       /* it knows navigation data: it hears of those files */
     uint8_t nav_live;        /* and gets that of its session */
     uint32_t nav_told;       /* nav_gen of what was sent, 0 */
@@ -335,8 +411,25 @@ typedef struct {             /* a file of the library */
     uint64_t chg;
 } sb_file;
 
+struct sb_fetch;
+
 struct v2s_sweatbox {
     v2srv *v;
+    /* sweatbox_apt.c */
+    sb_field *fields;        /* the layouts in memory */
+    size_t field_bytes, field_max; /* of memory; SB_LAYOUT_BYTES */
+    struct sb_fetch *fetches; /* layouts that are looked for */
+    uint32_t fetch_n, apt_gen;
+    v2_sbx_source source;    /* the server's airport data, as told last, */
+    uint32_t source_n;       /* and +1 when that changed */
+    uint32_t source_ms;      /* when it was asked last */
+    struct sb_index *index;  /* its airports with name and place, while a session is open */
+    uint32_t index_ms;       /* used last */
+    struct sb_where {
+        char digest[17];     /* of an airport's file in the library: */
+        sbx_pt at;           /* where that is */
+    } where[64];
+    size_t nwhere;           /* ever written */
     uint8_t ready;           /* the store was read */
     uint8_t on, stored_on;
     uint32_t on_n;           /* how often it was switched on: what is read for the time before is dropped */
@@ -405,7 +498,8 @@ enum { SB_N_SAID = 0,        /* text as it is: the simulation's, in the language
        SB_N_OFF,             /* the sweatbox was switched off */
        SB_N_AMENDED,         /* who ("": not known) amended the plan of callsign */
        SB_N_SQUAWK,          /* who assigned callsign the code text */
-       SB_N_MESSAGE };       /* who wrote text to callsign */
+       SB_N_MESSAGE,         /* who wrote text to callsign */
+       SB_N_NO_LAYOUT };     /* nobody has the airport text, which somebody flies to */
 typedef struct {
     int what;                /* SB_N_* */
     const char *who, *callsign, *text;
@@ -436,8 +530,9 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
 sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft, text_lang lang); /* not linked yet; a worker may do it */
 void sb_sess_free(sb_sess *ss);
 void sb_sess_close(sbox *b, sb_sess *ss, const sb_notice *why); /* NULL: nobody needs to hear of it */
-void sb_join(sbox *b, sb_client *c, sb_sess *ss);          /* NULL: leaves */
-void sb_sess_airport(sb_sess *ss, const char *name, sb_blob *live);
+void sb_join(sbox *b, sb_client *c, sb_sess *ss);
+void sb_works_at(sb_client *c, sb_sess *ss, const char *icao); /* they are in it, and work at this airport of it from now on */          /* NULL: leaves */
+void sb_sess_airport(sb_sess *ss, const char *name);       /* the first airport is another one, or has another layout */
 /* Its navigation data from now on (a reference that becomes the session's), of the file f; both NULL: none. */
 void sb_sess_nav(sb_sess *ss, sb_navset *nav, const sb_file *f);
 void sb_sync(sb_sess *ss);                                 /* the network has what the simulation has */
@@ -477,6 +572,9 @@ void sb_view(sbox *b, sb_client *c);                       /* each tick */
 void sb_view_free(sb_client *c);
 sb_tomb *sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name);
 void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r);
+/* The wind at this airport of the session, "" its first, in the fields that SESSION and AIRPORT both have. Returns how many of aloft. */
+int sb_wind_at(const sbx_sim *sim, const char *icao, int64_t now, sbx_wind_view *v, char wind[24], uint8_t *from, int32_t *report_min,
+               v2_sbx_wind aloft[V2_SBX_WINDS]);
 void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f);
 int sb_piece_take(sbox *b, sb_client *c); /* 0: more pieces than an upload may have in this time */
 void sb_send_file(sbox *b, sb_client *c, uint32_t id, const sb_file *f, sb_blob *blob);
@@ -501,8 +599,8 @@ int sb_lib_name(slice given, char out[V2_SBX_FILENAME_MAX + 1]);
 /* Read a file. why: SB_FOR_*. 0, or -1 with the reason in err. */
 enum { SB_FOR_GET = 1, SB_FOR_AIRPORT, SB_FOR_SCENARIO, SB_FOR_RESUME, SB_FOR_NAVDATA, SB_FOR_BACK /* of a session brought back */ };
 int sb_lib_read(sbox *b, sb_client *c, int why, uint32_t id, int kind, const char *name, char *err, size_t cap);
-/* The airport for the scenario of j, which is read already; takes j over. */
-int sb_lib_read_airport(sbox *b, struct sb_job *j, const char *name, char *err, size_t cap);
+/* The session of j again, whose text is there already, with the layouts in j->got; takes j over. */
+void sb_lib_read_again(sbox *b, struct sb_job *j);
 /* The navigation data for the session that j is about to change: f, from a session that has it already (then it is in j now: 0)
  * or by a worker, and sb_load_done comes again (1; j is taken over). */
 int sb_lib_read_nav(sbox *b, struct sb_job *j, const sb_file *f);
@@ -540,6 +638,26 @@ void sb_autosaved(sbox *b, uint32_t id, int ok, const char *err);
 void sb_lib_forget(sbox *b, sb_sess *ss); /* somebody closed it: its row goes too */
 size_t sb_lib_count(const sbox *b, size_t *bytes);
 
+/* A layout that a job needs, or brings along. */
+typedef struct {
+    char icao[8];            /* the code asked for; "": whatever its file says */
+    uint8_t from;            /* V2_SBX_FROM_* */
+    uint8_t why;             /* it cannot be had: SB_NOT_*, and err */
+    uint8_t wanted;          /* it is still to be looked for */
+    uint8_t asked;           /* and somebody does */
+    sb_file file;            /* FROM_LIBRARY: this one */
+    char digest[17], entry[8];
+    sbx_field *made;         /* by a worker: nobody else has it yet */
+    sb_field *f;             /* a reference, on the loop */
+    sbx_pt at;               /* FROM_SERVER: where it has to be, */
+    uint8_t have_at;         /* when that is known */
+    char err[200];
+} sb_got;
+/* How a saved session names a layout that the server can find again: "library DIGEST", "source DIGEST ID" (sbx_layout_name_fn).
+ * ctx: the sb_sess. The second one is for what a worker reads: that has the library, but not the server's airport data. */
+int sb_apt_name(void *ctx, const sbx_field *f, char name[SBX_LAYOUT_NAME_MAX + 1]);
+int sb_apt_name_library(void *ctx, const sbx_field *f, char name[SBX_LAYOUT_NAME_MAX + 1]);
+
 typedef struct sb_job sb_job;
 struct sb_job {              /* on a worker: it touches nothing else */
     v2s_job j;
@@ -559,9 +677,17 @@ struct sb_job {              /* on a worker: it touches nothing else */
     sbx_apt apt;
     sbx_air air;
     uint8_t have_apt, have_air;
-    char apt_name[V2_SBX_FILENAME_MAX + 1]; /* of the airport, "" the scenario's own */
-    char *apt_text;          /* its file */
-    size_t apt_n;
+    sb_got *got;             /* the airports it needs or has: ngot of them, at most SBX_SIM_FIELDS */
+    size_t ngot;
+    uint8_t got_all;         /* all were looked for */
+    uint8_t again;           /* a saved session names layouts that only the loop can get: they are in got, to be looked for */
+    sb_got *has;             /* the airports of the session it made: nhas, at most SBX_SIM_FIELDS */
+    size_t nhas;
+    char find[80];           /* an airport by its name: to be searched, "" */
+    uint8_t find_step;       /* 1: a worker searches, 2: it did */
+    struct sb_index *index;  /* a reference to sbox.index */
+    v2_sbx_hit hit[V2_SBX_FOUND_MAX];
+    size_t nhit;
     uint32_t wrote;          /* sbox.wrote when it began */
     uint8_t nav_step;        /* 1: it is to read nav_f, 2: that is done, or there is none */
     sb_file nav_f;
@@ -585,8 +711,8 @@ struct sb_job {              /* on a worker: it touches nothing else */
         char *head, *text;
         size_t n;
         sb_sess *made;
-        char *apt;
-        size_t apt_n;
+        sb_got *has;         /* its airports */
+        size_t nhas;
         int slot;            /* its row, -1: none yet */
         int rc;
         char name[33];
@@ -601,6 +727,53 @@ struct sb_job {              /* on a worker: it touches nothing else */
     char err[SB_WHY_MAX];
 };
 void sb_job_free(sb_job *j);
+/* For the jobs of sweatbox_apt.c. what: J_LAYOUT, J_FIND; lane NULL: a worker takes it at once. */
+enum { J_LAYOUT = 100, J_FIND };
+sb_job *sb_lib_job(const sbox *b, int what, const sb_client *c);
+void sb_lib_submit(sbox *b, sb_lane *lane, sb_job *j);
+void sb_lib_digest(const char *p, size_t n, char out[17]);
+int sb_lib_file_read(store *db, const sb_file *f, char **p, size_t *n, text_lang lang, char *err, size_t cap);
+
+/* ---- sweatbox_apt.c ---- */
+/* The library's file for an airport: that of account cid, else the newest. With a code, only an airport of that code; `named` takes
+ * a file's name, too. NULL: there is none. */
+const sb_file *sb_apt_file(const sbox *b, const char *icao, int cid);
+const sb_file *sb_apt_file_named(const sbox *b, const char *what, int cid);
+sb_place *sb_apt_at(sb_sess *ss, const char *icao);        /* "": the first. NULL: the session has nothing to do with it */
+const sbx_apt *sb_apt_of(const sb_place *p);               /* its layout, NULL: not here, or p is NULL */
+/* The session is to have it: V2_SBX_APT_*. asked: by somebody, who will hear why not. *p may be NULL. */
+int sb_apt_need(sb_sess *ss, const char *icao, int asked, text_lang lang, sb_place **p);
+void sb_apt_why(const sbox *b, const char *icao, int why, const char *err, text_lang lang, sb_text *t);
+/* The layout into the session (a count more of it). first: it is the only airport then, which goes while there are no aircraft. */
+int sb_apt_put(sb_sess *ss, const sb_got *g, int first, char *err, size_t cap);
+void sb_apt_adopt(sb_sess *ss, sb_got *got, size_t n);     /* a session that was loaded with these: one layout in memory for all */
+void sb_apt_got_free(sb_got *got, size_t n);
+void sb_index_drop(struct sb_index *x);                    /* NULL is fine */
+int sb_apt_got_from(sbox *b, sb_got *g, const char *digest); /* a worker made g->made: g->f */
+void sb_apt_records(sb_sess *ss);                          /* what its operators are told of them, if it is something else */
+void sb_apt_forget(sb_sess *ss);                           /* it ends */
+void sb_apt_wait(sbox *b, sb_client *c, const char *icao); /* the command waits for that airport, and is done again then */
+void sb_apt_hold(sbox *b, sb_client *c, sb_job *j);        /* j waits for its layouts, then comes to sb_load_done; takes it over */
+/* The airport of the server's data with this code, id or FAA code. 1 and *e; 0: ask again; -1: there is none; -2: not now. */
+int sb_apt_entry(sbox *b, const char *code, const aptdat_entry **e);
+const char *sb_apt_code(const aptdat_entry *e);            /* its code in the sweatbox */
+/* What somebody typed, as the code of an airport: of the session, of a file with that code or name, of the server's data. 1, or 0: it is
+ * none of these, and does not look like a code. */
+int sb_apt_code_for(sbox *b, sb_sess *ss, int cid, const char *word, char code[8]);
+int sb_apt_named(sbox *b, sb_client *c, sb_job *j, const char *text); /* a worker looks for the airport of that name, then j comes to sb_load_done */
+int sb_apt_find(sbox *b, sb_client *c, uint32_t id, const char *text); /* the command `find`: 0, or -1: too many */
+size_t sb_apt_find_files(const sbox *b, const char *text, v2_sbx_hit *hit, size_t cap); /* the library's part of an answer */
+int sb_apt_where(void *ss, const char *icao, sbx_pt *pos); /* sbx_sim_config.where */
+void sb_apt_work(sb_job *j, store *db);                    /* on a worker: J_LAYOUT, J_FIND */
+void sb_apt_work_done(sbox *b, sb_job *j);                 /* on the loop; takes it over */
+void sb_apt_step(sbox *b);                                 /* each tick */
+void sb_apt_library_changed(sbox *b);                      /* an airport came: who has none may have one now */
+void sb_apt_empty(sbox *b);                                /* the last session is over */
+void sb_apt_stop(sbox *b);                                 /* everything goes */
+/* Milliseconds until there is something to do for airports: a layout that is looked for, a command that waits for one, the next look at
+ * which ones a session needs. 0: now; -1: nothing will be, until somebody comes or a worker is done. */
+int32_t sb_apt_due_in(const sbox *b, uint32_t now);
+void sb_find_reply(sbox *b, sb_client *c, uint32_t id, sb_job *j); /* sweatbox_view.c: FOUND, and the reply that ends it */
 
 /* ---- sweatbox_hint.c ---- */
 typedef struct {

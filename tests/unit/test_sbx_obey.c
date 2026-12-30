@@ -237,7 +237,7 @@ static void test_ground(void)
     NO(id, "ctoc", TE(sweatbox_refused_ctoc_too_fast));
     UNTIL(id, SBX_ST_DEPARTING, 30);
     play_run(s, 60);
-    T_ASSERT(off(mag(s, id), to_mag(s, xy_bearing(s->g.rw[1].b, s->g.rw[1].a))) < 1.0);
+    T_ASSERT(off(mag(s, id), to_mag(s, xy_bearing(s->f->g.rw[1].b, s->f->g.rw[1].a))) < 1.0);
     NO(id, "taxi b", TE(sweatbox_refused_taxi_when));
     NO(id, "res", TE(sweatbox_refused_not_on_ground));
     NO(id, "cto", TE(sweatbox_refused_not_on_ground));
@@ -305,7 +305,7 @@ static void test_late(void)
                 const ac *c;
                 play_step(s);
                 c = (const ac *)play_at(s, id);
-                from = sbx_to_xy(&s->g.pl, corner).x - c->p.x;
+                from = sbx_to_xy(&s->f->g.pl, corner).x - c->p.x;
                 if (from < ft)
                     break;
             }
@@ -319,8 +319,8 @@ static void test_late(void)
                 turned += fabs(a->turn_dps) * 0.2;
             }
             {
-                xy p = ((const ac *)play_at(s, id))->p, a = sbx_to_xy(&s->g.pl, corner);
-                xy b = sbx_to_xy(&s->g.pl, further);
+                xy p = ((const ac *)play_at(s, id))->p, a = sbx_to_xy(&s->f->g.pl, corner);
+                xy b = sbx_to_xy(&s->f->g.pl, further);
                 beside = fabs(p.x - a.x - (b.x - a.x) * (p.y - a.y) / (b.y - a.y));
             }
             t_checks++;
@@ -417,7 +417,7 @@ static void test_air(void)
         sbx_pt q;
         unsigned k;
         to = xy_go(c->p, (i % 16) * 22.5, away);
-        q = sbx_from_xy(&s->g.pl, to);
+        q = sbx_from_xy(&s->f->g.pl, to);
         play_heard[0] = '\0';
         snprintf(line, sizeof line, "dct %.6f %.6f", q.lat, q.lon);
         OK(id, line);
@@ -437,7 +437,7 @@ static void test_air(void)
     NO(id, "dct 53 x", TE(sweatbox_refused_coordinates));
     NO(id, "dct 10 100", TE(sweatbox_refused_too_far));
     OK(id, "dct 28L");
-    to = s->g.rw[1].b;
+    to = s->f->g.rw[1].b;
     for (i = 0; i < 9000 && sbx_xy_dist(sim_get(s, id)->p, to) > 600.0; i++)
         play_step(s);
     T_ASSERT(i < 9000);
@@ -477,7 +477,7 @@ static void test_air(void)
         rwview rv;
         double lowest = 1e9, hdg = i == 0 ? 250.0 : 330.0;
         j = play_add(s, "i l j -80 18 5000 A320");
-        T_EQ_INT(rw_find(&s->g, "28R", &rv), 0);
+        T_EQ_INT(rw_find(&s->f->g, "28R", &rv), 0);
         OK(j, i == 0 ? "fh 250" : "fh 330");
         OK(j, "cm 3000");
         play_run(s, 45);
@@ -490,10 +490,10 @@ static void test_air(void)
             SAYS(j, "app 28r", TE(sweatbox_answer_app_turns));
         }
         for (last = 0.0; last < 900.0 && sim_get(s, j) != NULL && play_at(s, j)->st != SBX_ST_LANDING; last += 0.2) {
-            double out = rv.thr - rw_u(&rv, sim_get(s, j)->p), above = play_at(s, j)->alt_ft - s->apt.field_ft;
+            double out = rv.thr - rw_u(&rv, sim_get(s, j)->p), above = play_at(s, j)->alt_ft - s->f->apt.field_ft;
             play_step(s);
             /* 3 degrees are 318 feet a mile */
-            lowest = fmin(lowest, above - fmin(3000.0 - s->apt.field_ft, out / NM_FT * 318.0));
+            lowest = fmin(lowest, above - fmin(3000.0 - s->f->apt.field_ft, out / NM_FT * 318.0));
         }
         T_ASSERT(sim_get(s, j) != NULL && play_at(s, j)->st == SBX_ST_LANDING);
         if (lowest < -250.0)
@@ -526,7 +526,7 @@ static void test_air(void)
     OK(h, "land @GA3");
     for (i = 0; i < 4000 && sbx_sim_get(s, h) != NULL; i++) {
         play_step(s);
-        if (sbx_sim_get(s, h) != NULL && play_at(s, h)->alt_ft > s->apt.field_ft + 150.0 && play_at(s, h)->gs_kt < 20.0)
+        if (sbx_sim_get(s, h) != NULL && play_at(s, h)->alt_ft > s->f->apt.field_ft + 150.0 && play_at(s, h)->gs_kt < 20.0)
             break;
     }
     T_ASSERT(sbx_sim_get(s, h) == NULL);
@@ -649,7 +649,7 @@ static void test_pattern(void)
 
     T_CASE("legs longer and shorter");
     id = in_traffic(s, "C172");
-    T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
+    T_EQ_INT(rw_find(&s->f->g, "28L", &rv), 0);
     T_EQ_INT(play_at(s, id)->traffic, -1);
     NO(id, "td", TE(sweatbox_refused_not_on_crosswind));
     NO(id, "tb", TE(sweatbox_refused_not_on_downwind));
@@ -895,13 +895,13 @@ static void test_lahso(void)
         T_EQ_INT(sbx_apt_read(slice_cstr(crossing), &a, NULL), 0);
         s = play_start_on(&a, 3);
         id = play_add(s, "v s p 9 5 C172");
-        T_EQ_INT(rw_find(&s->g, "9", &rv), 0);
+        T_EQ_INT(rw_find(&s->f->g, "9", &rv), 0);
         OK(id, "lahso 36");
         T_EQ_STR(play_at(s, id)->todo, play_text(TE(sweatbox_status_with), TE(sweatbox_todo_full_stop),
                                                  play_text(TE(sweatbox_remark_hold_short), "18")));
         UNTIL(id, SBX_ST_STOPPED, 600);
         T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_holding_short), "18")));
-        left = sbx_xy_dist(rw_at(&rv, 0.0, 0.0), sbx_to_xy(&s->g.pl, (sbx_pt){53.0, -5.978})) - rw_u(&rv, sim_get(s, id)->p);
+        left = sbx_xy_dist(rw_at(&rv, 0.0, 0.0), sbx_to_xy(&s->f->g.pl, (sbx_pt){53.0, -5.978})) - rw_u(&rv, sim_get(s, id)->p);
         T_ASSERT(left > 150.0 && left < 400.0);
         play_run(s, 60);
         T_EQ_INT(play_at(s, id)->st, SBX_ST_STOPPED); /* until told */
@@ -1066,7 +1066,7 @@ static void test_landing(void)
     uint32_t id = play_add(s, "v s p 10R 6 C172");
     rwview rv;
     T_CASE("land and hold short");
-    T_EQ_INT(rw_find(&s->g, "10R", &rv), 0);
+    T_EQ_INT(rw_find(&s->f->g, "10R", &rv), 0);
     NO(id, "lahso", TE(sweatbox_refused_lahso_what));
     NO(id, "lahso 99", TE(sweatbox_refused_no_runway));
     NO(id, "lahso 28R", play_text(TE(sweatbox_refused_lahso_no_crossing), "10R", "28R"));
@@ -1087,7 +1087,7 @@ static void test_landing(void)
     NO(id, "la", TE(sweatbox_refused_landing_late));
     NO(id, "fh 200", TE(sweatbox_refused_not_flying));
     UNTIL(id, SBX_ST_CLEAR, 200);
-    T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
+    T_EQ_INT(rw_find(&s->f->g, "28L", &rv), 0);
     T_ASSERT(rw_w(&rv, sim_get(s, id)->p) > 200.0);
     NO(id, "nostop", TE(sweatbox_refused_not_landing));
     sbx_sim_delete_all(s);
@@ -1140,7 +1140,7 @@ static void test_exit(void)
         if (!play_was_heard(play_text(TE(sweatbox_report_clear_on), told[i].rw, told[i].on)))
             t_fail(__FILE__, __LINE__, "%s: %s", told[i].cmd, play_heard);
         T_EQ_INT(sim_get(s, id)->exit_to, -1); /* not for the next landing */
-        T_EQ_INT(rw_find(&s->g, told[i].rw, &rv), 0);
+        T_EQ_INT(rw_find(&s->f->g, told[i].rw, &rv), 0);
         if (side == 'l' || side == 'r')
             T_ASSERT((rw_w(&rv, sim_get(s, id)->p) > 0.0) == (side == 'r'));
     }
@@ -1212,7 +1212,7 @@ static void test_exit(void)
 
     T_CASE("exit: it cannot make it after all");
     id = another(s, "i l j 10R 4 B738");
-    sim_get(s, id)->exit_to = s->g.head[sbx_apt_find(&s->apt, SBX_TAXIWAY, "B2", NULL)];
+    sim_get(s, id)->exit_to = s->f->g.head[sbx_apt_find(&s->f->apt, SBX_TAXIWAY, "B2", NULL)];
     UNTIL(id, SBX_ST_LANDING, 600);
     play_heard[0] = '\0';
     UNTIL(id, SBX_ST_CLEAR, 300);
@@ -1319,8 +1319,8 @@ static void test_exit_is_made(void)
                 uint32_t to;
                 snprintf(add, sizeof add, "%s %s 2 %s", TYPES[i % 3u][0], RWS[i / 3u], TYPES[i % 3u][1]);
                 to = play_add(q, add);
-                T_EQ_INT(rw_find(&q->g, RWS[i / 3u], &rv), 0);
-                n = net_exits(&q->g, &rv, &e);
+                T_EQ_INT(rw_find(&q->f->g, RWS[i / 3u], &rv), 0);
+                n = net_exits(&q->f->g, &rv, &e);
                 if (AFTER[m] >= 0.0)
                     T_ASSERT(play_until(q, to, SBX_ST_LANDING, 300));
                 play_run(q, fabs(AFTER[m]));

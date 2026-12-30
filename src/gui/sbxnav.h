@@ -41,6 +41,9 @@ typedef struct sbn sbn;
 /* Everything is put on the map's plane once: `to` does that. icao: the session's airport. Keeps a reference to n. NULL: no memory. */
 sbn *sbn_new(const sbx_nav *n, const char *icao, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud);
 void sbn_free(sbn *s);
+/* That plane, by its reference. When the map has another one by now, ask with a view of this one, and put what comes of it on the map
+ * by where it is (sbx_nav_point). */
+const sbv_plane *sbn_plane(const sbn *s);
 const sbx_nav *sbn_data(const sbn *s);
 
 /* The points to draw in a view: never closer to each other than SBN_APART units, the ones that matter more first, and always

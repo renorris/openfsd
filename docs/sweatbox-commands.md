@@ -61,6 +61,26 @@ You can type what a controller says instead of a command. Capital letters, comma
 - `direct lumix, then direct banor` flies to one after the other. For something else after a fix, say it with `at`:
   `direct lumix; at lumix turn left heading 090`.
 
+## At another airport
+
+*New.* When a session has more than one airport, put the code of the airport in front of a place there, with a slash:
+`egll/27r` is a runway, `@egll/a12` a stand, `egll/ils27r` an approach. If the session does not have that airport yet, the command waits until its
+layout is there, a minute at most.
+
+`add i l j egll/27r 12`, `add i l j @egll/a12`, `taxi egll/27l`, `cl egll/27r`, `app egll/ils27r`, `arrivals egll/27r 5`
+
+- **Without a code** a place is at the airport that the aircraft belongs to. With `add`, `arrivals` and other commands for no aircraft it
+  is at the airport that you are at: the one that you named last with `airport` or `center`.
+- **Every aircraft belongs to one airport.** On the ground that is where it stands. In the air it is where the aircraft flies to, from
+  40 miles on. All others belong to the airport nearest to them.
+- **A code moves an aircraft in the air to that airport at once**: after `app egll/ils27r`, `cl` is a landing at EGLL. An aircraft on the
+  ground stays where it is, so a place at another airport is refused.
+- **Back to where it came from**: `return` alone is to the airport where the aircraft took off. `return egll` and `return egll/27r` are to EGLL.
+- **Where no instructor works**, aircraft land by themselves and are deleted. You work at an airport from the moment you add an aircraft
+  there. An aircraft that you clear at any other airport, for an approach or to taxi for example, waits for you there too.
+- `ops egll`, `procs egll` and `topalt egll` are about that airport. A space instead of the slash is understood too: `cl egll 27r`.
+- The code goes in front of runways, stands, taxiways, approaches and departures. A fix, a route and another aircraft have none.
+
 ## Adding aircraft
 
 - **`add v|i s|m|l|h p|t|j|h RUNWAY MILES|@STAND|-BEARING MILES ALTITUDE|STAR|FIX [ALTITUDE] [TYPE] [rte ROUTE]`**: adds one aircraft. First come its
@@ -290,7 +310,7 @@ fetches: you import it from files of your own. Without it these commands say so,
 
 An aircraft with a filed route follows it by itself: after a plain `cto`, when it is added with a route or by a scenario, and
 when you give it a new one with `fp`. The answer to `fp` says that the new route is taken. It flies the whole plan, also to
-another airport: there it lands by itself, is deleted, and a notice says so. At the airport of the session it waits for you to clear
+another airport: there it lands by itself, is deleted, and a notice says so. At an airport where you work it waits for you to clear
 it for an approach.
 
 A heading, the traffic circuit and a hold interrupt the plan, and it keeps it. The status says where it would go back:
@@ -380,8 +400,8 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
 - **`asfiled`** (*new*): everything to the pilot: the route it has filed, not one that you gave it since, with its altitudes
   and speeds. What you said about heading, altitude and speed is over. On the ground: its departure, and then the level it has
   filed. With this the climb does not end at the top altitude of the departure. Also `as filed`, `cleared as filed`. Example: `asfiled`.
-- **`return [RUNWAY|APPROACH] [FIX] [at ALTITUDE]`**, also `rtb` (*new*): give up its route and come back to the airport of the session, wherever
-  it was to go. It flies to where the approach begins, at an altitude that suits that place, and holds there until `app`. The
+- **`return [RUNWAY|APPROACH] [FIX] [at ALTITUDE]`**, also `rtb` (*new*): give up its route and come back to the airport where it took off,
+  wherever it was to go. One that was added in the air comes to the airport it belongs to. It flies to where the approach begins, at an altitude that suits that place, and holds there until `app`. The
   answer says which approach, where it waits and how high. Without `RUNWAY` it is the runway in use: the one that it has taken off
   from, or that others are landing on. Also in words: `return to the field`, `return to the airport`, `clear flight plan`.
   Example: `return 28l`.
@@ -634,7 +654,8 @@ helps. Its status says *Right downwind 28L, follows EIN123*.
   Example: `autodel on`.
 - **`reports [on|off]`** (*new*): on at first: pilots report to the operators: holding short, midfield downwind, clear of
   the runway and so on. They never report to students. Example: `reports off`.
-- **`ops`**, also `stats`: arrivals and departures so far, and per minute. Pauses do not count. Example: `ops`.
+- **`ops`**, also `stats`: arrivals and departures so far, and per minute, at all airports of the session. Pauses do not count.
+  `ops egll` is about one of them. Example: `ops`.
 - **`seed NUMBER`** (*new*): makes what comes at random the same every time: types, callsigns, stands.
   Example: `seed 7`.
 
@@ -646,8 +667,11 @@ More about sessions is in [the guide](sweatbox.md#sessions).
 - **`list [WORD]`** (*new*): the aircraft and what they do, all of them or those with this word.
   Example: `list holding`.
 - **`info`** (*new*): all about one aircraft. Example: `info`.
-- **`stands [free]`** (*new*): the stands of the airport and who is on them. With `free` only the free ones.
+- **`stands [AIRPORT] [free]`** (*new*): the stands of the airport and who is on them. With `free` only the free ones.
   Example: `stands free`.
+- **`center AIRPORT`**, also `centre` (*new*): look at another airport. Commands that name no airport are then about that one, for you alone. An
+  airport that the session does not have is loaded, and runs by itself until somebody works there. Example: `center EIDW`.
+- **`airports`** (*new*): the airports of this session, how many aircraft each has, and which run by themselves. Example: `airports`.
 - **`sessions`** (*new*): the sessions running on this server. Example: `sessions`.
 - **`open [NAME]`** (*new*): open a session of your own. Example: `open tower exam`.
 - **`join NUMBER|NAME`** (*new*): join a session. Example: `join 2`.
@@ -666,7 +690,10 @@ More about files is in [the guide](sweatbox.md#files).
 
 - **`files [airports|scenarios|saved|navdata]`** (*new*): the files on the server. Of navigation data it shows yours, and what
   others share. Example: `files airports`.
-- **`airport [NAME]`** (*new*): load an airport, or say which one is loaded and its runways. Example: `airport EIDW`.
+- **`airport [NAME [off]]`** (*new*): work at an airport: it is loaded into the session if it is not there, and its aircraft wait for your
+  clearances. `NAME` is its code, the name of a file on the server, or the airport's own name. `airport EICK off` lets it run by itself. The same
+  airport again takes the layout that the server has now, if that is another one and no aircraft is there. Without `NAME`: its runways.
+  More in [the guide](sweatbox.md#airports). Example: `airport EIDW`.
 - **`scenario NAME`** (*new*): add the aircraft of a scenario, and pause. Example: `scenario morning departures`.
 - **`navdata [NAME|off]`** (*new*): show which navigation data the session flies by, change it, or go on without. An airport
   brings the newest there is for it, of yours and of what others share. Instead of a file's name, `navdata EIDW` takes the

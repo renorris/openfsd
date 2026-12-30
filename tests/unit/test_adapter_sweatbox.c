@@ -583,8 +583,8 @@ static void test_complete(void)
         T_EQ_INT(oa_sweatbox_help(0, &c, sizeof c), 0);
         T_ASSERT(c.name[0] != '\0' && c.help[0] != '\0' && c.group_name[0] != '\0');
         for (n = 0; oa_sweatbox_help(n, &c, sizeof c) == 0; n++)
-            T_ASSERT(c.name[0] != '\0' && strcmp(c.name, "watch") != 0 && (c.flags & ~15) == 0);
-        T_EQ_INT(n, sbx_cmd_count() - 1u);
+            T_ASSERT(c.name[0] != '\0' && strcmp(c.name, "watch") != 0 && strcmp(c.name, "find") != 0 && (c.flags & ~15) == 0);
+        T_EQ_INT(n, sbx_cmd_count() - 2u); /* without those that only programs send */
         T_EQ_INT(oa_sweatbox_help(0, NULL, sizeof c), -1);
     }
 }

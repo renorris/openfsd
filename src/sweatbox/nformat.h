@@ -12,6 +12,8 @@
 
 #define NF_AIRPORT "openfsd airport"
 #define NF_SCENARIO "openfsd scenario"
+#define NF_PAVEMENT "pavement"
+#define NF_BY_ITSELF "by itself" /* "run" of an airport where nobody works */
 #define NF_MODEL_YEAR 2025.0  /* of the magnetic model: a file without a variation reads the same every day */
 
 /* The words of the files, in the order of SBX_USE_*, SBX_HOLD_* and the letters. */
@@ -26,8 +28,8 @@ extern const char nf_engine_letters[];
 /* The object at `root` in d, a freshly read document. 0, or -1 (no memory), with *a empty. */
 int nf_read_airport(nj_doc *d, int root, sbx_apt *a);
 int nf_read_scenario(nj_doc *d, sbx_air *a);
-/* Can this version read the object at tok? Else 0 and an issue. */
-int nf_version_ok(nj_doc *d, int tok);
+/* Can this openfsd read the object at tok, of a format that it knows up to that version? Else 0 and an issue. */
+int nf_version_ok(nj_doc *d, int tok, int most);
 
 /* Is there more in its plan than the rules? */
 int nf_filed(const sbx_acdef *d);

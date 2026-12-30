@@ -24,7 +24,9 @@
 #include "sweatbox/air.h"
 #include "sweatbox/apt.h"
 
-#define SBX_NATIVE_VERSION 1
+#define SBX_NATIVE_VERSION 1   /* of an airport, and of a scenario at one airport */
+#define SBX_SCENARIO_VERSION 2 /* of a scenario that spans airports. Written only then: an older openfsd refuses it, and
+                                * would else put aircraft at the wrong airport */
 #define SBX_AIRPORT_EXT ".airport.json"
 #define SBX_SCENARIO_EXT ".scenario.json"
 /* What the functions here read of openfsd's formats. More than a file can have
@@ -52,6 +54,10 @@ int sbx_airport_read(slice text, sbx_apt *a, sbx_issues *issues, sbx_format *fmt
  * A runway or taxiway with fewer than two points, or a stand without a place, is
  * not written: it is not there yet. */
 int sbx_airport_write(const sbx_apt *a, buf *out);
+/* An airport's file in openfsd's format without its pavement, which is only drawn, and without blanks between the values. All else is
+ * as it was, also the order of runways, taxiways and stands. 1; 0: it has no pavement (nothing is written), or -1: out has no room. The
+ * file must be one that can be read. */
+int sbx_airport_lean(slice file, buf *out);
 
 /* A scenario from either format, not resolved yet (sbx_air_resolve) as far as
  * places are given by name. */
@@ -60,7 +66,7 @@ int sbx_scenario_write(const sbx_air *a, buf *out);
 /* A scenario read from an .air has coordinates: name the places that are a
  * parking space, or on a final, of this airport. Nothing moves by more than a
  * few feet. The scenario's airport is set too when it has none. Returns how many
- * were named. */
+ * were named. Aircraft at another airport of the scenario stay as they are. */
 int sbx_scenario_name_places(sbx_air *a, const sbx_apt *apt);
 
 #endif

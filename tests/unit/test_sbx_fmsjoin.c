@@ -101,11 +101,11 @@ static sbx_sim *far_world(void)
 /* On the runway, ready to take off. */
 static ac *lined_up(sbx_sim *s, const char *type, const char *rw)
 {
-    ac *c = fly_ac(s, type, sbx_offset(s->g.pl.o, 0, 1), 5000, 0, 0);
+    ac *c = fly_ac(s, type, sbx_offset(s->f->g.pl.o, 0, 1), 5000, 0, 0);
     rwview v;
-    T_EQ_INT(rw_find(&s->g, rw, &v), 0);
+    T_EQ_INT(rw_find(&s->f->g, rw, &v), 0);
     c->pub.on_ground = 1;
-    ac_place(s, c, sbx_from_xy(&s->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
+    ac_place(s, c, sbx_from_xy(&s->f->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
     c->surf = c->rw_surf = v.surf;
     c->rw_end = v.end;
     c->pub.st = SBX_ST_POSITION;
@@ -922,7 +922,7 @@ static void never_low(void)
         }
         while (end == E_TIME && s->st.ms < 5400000u) {
             c = sim_get(s, id);
-            if (sbx_dist_nm(c->pub.pos, s->g.pl.o) > 13.0)
+            if (sbx_dist_nm(c->pub.pos, s->f->g.pl.o) > 13.0)
                 low = fmin(low, c->pub.alt_ft);
             if (c->fms.cleared == 0 && (size_t)c->fms.leg + 1u >= c->plan->app_at && c->nav == NAV_FMS) /* it expected it until now */
                 DOES(fms_clear_approach(s, c, &said));
@@ -981,8 +981,8 @@ static void vectors_from(void)
         uint32_t id;
         gpose p;
         double t = 0.0, var, off = 0.0;
-        T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
-        th = sbx_from_xy(&s->g.pl, rw_at(&rv, rv.thr, 0.0));
+        T_EQ_INT(rw_find(&s->f->g, "28L", &rv), 0);
+        th = sbx_from_xy(&s->f->g.pl, rw_at(&rv, rv.thr, 0.0));
         var = fms_var(s);
         at = sbx_offset(th, sbx_norm360(T[i].brg + var), T[i].nm);
         c = in_the_air(s, "A320", "XDB", 290, 25, 3000, 110);

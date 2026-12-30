@@ -522,10 +522,10 @@ static uint32_t lined_up(sbx_sim *s, const char *rw)
     uint32_t id = play_add(s, "i l j -90 18 8000 B738");
     ac *c = sim_get(s, id);
     rwview v;
-    T_ASSERT(c != NULL && rw_find(&s->g, rw, &v) == 0);
+    T_ASSERT(c != NULL && rw_find(&s->f->g, rw, &v) == 0);
     c->nav = NAV_HEADING;
     c->pub.on_ground = 1;
-    ac_place(s, c, sbx_from_xy(&s->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
+    ac_place(s, c, sbx_from_xy(&s->f->g.pl, rw_at(&v, v.thr + 50.0, 0.0)), sim_field(s), v.course, 0);
     c->surf = c->rw_surf = v.surf;
     c->rw_end = v.end;
     c->pub.st = SBX_ST_POSITION;

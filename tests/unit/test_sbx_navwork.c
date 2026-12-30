@@ -262,9 +262,9 @@ static uint32_t at_stand(sbx_sim *s)
 {
     char z[80];
     size_t i;
-    for (i = 0; i < s->apt.ns; i++)
-        if (s->apt.s[i].kind == SBX_PARKING) {
-            snprintf(z, sizeof z, "add i l j @%s", s->apt.s[i].name);
+    for (i = 0; i < s->f->apt.ns; i++)
+        if (s->f->apt.s[i].kind == SBX_PARKING) {
+            snprintf(z, sizeof z, "add i l j @%s", s->f->apt.s[i].name);
             if (play_cmd(s, 0, z) == 0)
                 return sbx_sim_at(s, sbx_sim_count(s) - 1u)->id;
         }

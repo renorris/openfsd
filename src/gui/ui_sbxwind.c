@@ -29,6 +29,40 @@ static int mine(int id) { return id >= EDIT_WIND && id < EDIT_WIND + (int)CTL_WI
 
 /* ---- what the server says ---------------------------------------------------------------------- */
 
+/* The wind at an airport: its AIRPORT has it, and the session that of its first one, which is all that an older server says. */
+typedef struct {
+    const char *wind;
+    int from, report_min;
+    uint32_t n;
+    const v2_sbx_wind *aloft;
+} air;
+
+static air air_at(const ctl *t, const char *icao)
+{
+    const sbxc_airport *p = ctl_airports_known(t) ? sbxc_airport_of(sbw_box(t->w), icao) : NULL;
+    const v2_sbx_session *s = t->s;
+    air a = {"", 0, -1, 0, NULL};
+    if (p != NULL) {
+        a.wind = p->r.wind;
+        a.from = p->r.wind_from;
+        a.report_min = p->r.report_min;
+        a.n = p->r.nwind;
+        a.aloft = p->r.aloft;
+    } else if (s != NULL && (icao[0] == '\0' || strcmp(icao, s->icao) == 0)) {
+        a.wind = s->wind;
+        a.from = s->wind_from;
+        a.report_min = s->report_min;
+        a.n = s->nwind;
+        a.aloft = s->aloft;
+    }
+    return a;
+}
+
+const char *ctl_wind_at(const ctl *t, const char *icao) { return air_at(t, icao).wind; }
+
+/* The one on the button: the map is there. */
+static const char *here(const ctl *t) { return t->ground.at[0] != '\0' ? t->ground.at : t->s->icao; }
+
 /* "270/15G25" into the three fields; calm: only the speed. */
 static void split(const char *z, char out[COLS][CTL_WIND_CAP])
 {
@@ -45,24 +79,25 @@ static void split(const char *z, char out[COLS][CTL_WIND_CAP])
             out[c][n++] = *z;
 }
 
-/* The rows are those of the session now. What somebody types stays, what was sent until the server says it. */
+/* The rows are those of the airport now. What somebody types stays, what was sent until the server says it. */
 static void take(ctl *t)
 {
     ctl_wind *w = &t->wind;
-    const v2_sbx_session *s = t->s;
+    const air a_here = air_at(t, here(t));
     static ctl_wind_row old[CTL_WIND_ROWS];
-    unsigned i, k, n = w->session == s->id ? w->n : 0;
+    unsigned i, k, n = w->session == t->s->id && strcmp(w->icao, here(t)) == 0 ? w->n : 0;
     int c;
     memcpy(old, w->row, sizeof old);
-    w->session = s->id;
-    w->n = 1u + NK_MIN(s->nwind, (uint32_t)(CTL_WIND_ROWS - 1u));
+    w->session = t->s->id;
+    gw_copy(w->icao, sizeof w->icao, here(t));
+    w->n = 1u + NK_MIN(a_here.n, (uint32_t)(CTL_WIND_ROWS - 1u));
     for (i = 0; i < w->n; i++) {
         ctl_wind_row *r = &w->row[i], is;
-        const v2_sbx_wind *a = i > 0 ? &s->aloft[i - 1u] : NULL;
+        const v2_sbx_wind *a = i > 0 ? &a_here.aloft[i - 1u] : NULL;
         memset(&is, 0, sizeof is);
         if (a == NULL) {
-            is.hand = s->wind_from == V2_SBX_WIND_BY_HAND;
-            split(s->wind, is.now);
+            is.hand = a_here.from == V2_SBX_WIND_BY_HAND;
+            split(a_here.wind, is.now);
         } else {
             is.ft = a->ft;
             is.hand = a->hand != 0;
@@ -180,7 +215,7 @@ static void command(const ctl *t, const ctl_wind_row *r, const char *what, char 
     char at[16];
     gm_str o;
     if (r->ft == 0)
-        gw_copy(at, sizeof at, t->s->icao);
+        gw_copy(at, sizeof at, t->wind.icao);
     else
         level(r->ft, 1, at, sizeof at);
     gm_str_init(&o, out, cap);
@@ -359,7 +394,7 @@ static int row(ctl *t, unsigned i, float x, float y)
 }
 
 /* How old the weather is, or why there is none. */
-static void about(const v2_sbx_session *s, char *out, size_t cap)
+static void about(const v2_sbx_session *s, int report_min, char *out, size_t cap)
 {
     if (s->wind_base == V2_SBX_WIND_NONE)
         gw_copy(out, cap, T(gui_sweatbox_wind_off));
@@ -369,10 +404,10 @@ static void about(const v2_sbx_session *s, char *out, size_t cap)
         gw_copy(out, cap, T(gui_sweatbox_wind_lost));
     else if (s->wind_lack != 0 || s->forecast_min < 0)
         gw_copy(out, cap, T(gui_sweatbox_wind_coming));
-    else if (s->report_min < 0)
+    else if (report_min < 0)
         (void)text_snprintf(out, cap, T(gui_sweatbox_wind_only_forecast), (int)(s->forecast_min + 30) / 60);
     else
-        (void)text_snprintf(out, cap, T(gui_sweatbox_wind_ages), (int)(s->forecast_min + 30) / 60, (int)s->report_min);
+        (void)text_snprintf(out, cap, T(gui_sweatbox_wind_ages), (int)(s->forecast_min + 30) / 60, report_min);
 }
 
 void ctl_wind_draw(ctl *t)
@@ -394,7 +429,7 @@ void ctl_wind_draw(ctl *t)
     take(t);
     for (i = 0; i < w->n; i++)
         hand += w->row[i].hand != 0;
-    about(s, z, sizeof z);
+    about(s, air_at(t, w->icao).report_min, z, sizeof z);
     said = gw_lines(cv, f->small, z, 0, 0, CARD_W - 2.0f * PAD, GW_DIM, 0);
     list = (float)(w->n - 1u) * ROW_H;
     rest = PAD + HEAD_H + ROW_H + PART_H + FOOT_H + said + PAD;
@@ -404,7 +439,7 @@ void ctl_wind_draw(ctl *t)
     r = nk_rect(u->x + CARD_W > a->x + a->w - 6.0f ? a->x + a->w - 6.0f - CARD_W : u->x, u->y + u->h + 4.0f, CARD_W, rest + room);
     ctl_card(cv, r);
     y = r.y + PAD;
-    ctl_text(t, r.x + PAD, y, NAME_W, s->icao, f->small, GW_FAINT);
+    ctl_text(t, r.x + PAD, y, NAME_W, w->icao, f->small, GW_FAINT);
     for (i = 0; i < COLS; i++)
         ctl_text(t, r.x + PAD + NAME_W + (float)i * (FIELD_W + CTL_GAP) + 1.0f, y, FIELD_W, text_get(text_lang_now, HEAD[i]), f->small, GW_FAINT);
     y += HEAD_H;

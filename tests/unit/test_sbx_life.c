@@ -107,7 +107,7 @@ static int say_to(tower *w, life *l, const char *line)
 /* Distances from the aircraft to all points, over what is paved. */
 static void spread(tower *w, const ac *c)
 {
-    const net *g = &w->s->g;
+    const net *g = &w->s->f->g;
     size_t i, k;
     double near = 1e18;
     size_t at = 0;
@@ -166,7 +166,7 @@ static void spread(tower *w, const ac *c)
 /* "taxi A B C": what is passed on the way to that point. */
 static void say_way(tower *w, const ac *c, size_t to, char *out, size_t cap)
 {
-    const net *g = &w->s->g;
+    const net *g = &w->s->f->g;
     int steps[64], last = -1;
     size_t n = 0, k;
     int64_t p;
@@ -186,7 +186,7 @@ static void say_way(tower *w, const ac *c, size_t to, char *out, size_t cap)
 /* To the runway in use that is nearest and long enough. 0, or -1. */
 static int to_runway(tower *w, life *l, const ac *c)
 {
-    const net *g = &w->s->g;
+    const net *g = &w->s->f->g;
     int pass, e, end = 0;
     size_t i, k, at = 0;
     char line[400];
@@ -222,7 +222,7 @@ static int to_runway(tower *w, life *l, const ac *c)
 
 static int to_stand(tower *w, life *l, const ac *c)
 {
-    const net *g = &w->s->g;
+    const net *g = &w->s->f->g;
     const sbx_sim *s = w->s;
     size_t i, k, at = 0;
     int stand = -1;
@@ -273,7 +273,7 @@ static int runway_free(const tower *w, int surf, const ac *but, double final_nm)
     const sbx_sim *s = w->s;
     size_t i;
     rwview rv, on;
-    if (rw_view(&s->g, surf, 0, &rv) != 0)
+    if (rw_view(&s->f->g, surf, 0, &rv) != 0)
         return 1;
     for (i = 0; i < s->st.n; i++) {
         const ac *o = &s->st.a[i];
@@ -314,7 +314,7 @@ static void look_after(tower *w, life *l, ac *c)
     case SBX_ST_FLYING:
     case SBX_ST_DEPARTING: {
         /* the longest runway in use */
-        const net *g = &w->s->g;
+        const net *g = &w->s->f->g;
         size_t i;
         double best = 0.0;
         int e;
@@ -368,7 +368,7 @@ static void look_after(tower *w, life *l, ac *c)
         if (c->way->hold[h].flags & H_DEPARTURE) {
             if (runway_free(w, c->way->dep_surf, c, 2.0) && say_to(w, l, "ctomlt") == 0)
                 say_to(w, l, "fs");
-        } else if (w->s->g.apt->s[c->way->hold[h].surf].kind != SBX_RUNWAY || runway_free(w, c->way->hold[h].surf, c, 1.0)) {
+        } else if (w->s->f->g.apt->s[c->way->hold[h].surf].kind != SBX_RUNWAY || runway_free(w, c->way->hold[h].surf, c, 1.0)) {
             snprintf(line, sizeof line, "cross %s", c->way->hold[h].name);
             say_to(w, l, line);
         }
@@ -408,9 +408,9 @@ static void fly(const char *name, const sbx_apt *a, const sbx_air *air, int tabl
     added = sbx_sim_add_scenario(w.s, air, &is);
     for (i = 0; i < air->n; i++)
         entries += air->e[i].is_ac;
-    w.d = calloc(w.s->g.np + 1u, sizeof *w.d);
-    w.from = calloc(w.s->g.np + 1u, sizeof *w.from);
-    w.done = calloc(w.s->g.np + 1u, 1);
+    w.d = calloc(w.s->f->g.np + 1u, sizeof *w.d);
+    w.from = calloc(w.s->f->g.np + 1u, sizeof *w.from);
+    w.done = calloc(w.s->f->g.np + 1u, 1);
     if (w.d == NULL || w.from == NULL || w.done == NULL)
         return;
     T_ASSERT(added >= 0 && added <= entries);
@@ -418,11 +418,11 @@ static void fly(const char *name, const sbx_apt *a, const sbx_air *air, int tabl
     sbx_sim_set_paused(w.s, 0);
     sbx_check_init(&k);
     /* The direction in use: where most of those in the air are going. */
-    for (i = 0; i < w.s->g.nrw * 2u; i++) {
+    for (i = 0; i < w.s->f->g.nrw * 2u; i++) {
         rwview rv;
         size_t j;
-        double sum = w.s->g.rw[i / 2u].len / 1e6;
-        rw_view(&w.s->g, w.s->g.rw[i / 2u].surf, (int)(i % 2u), &rv);
+        double sum = w.s->f->g.rw[i / 2u].len / 1e6;
+        rw_view(&w.s->f->g, w.s->f->g.rw[i / 2u].surf, (int)(i % 2u), &rv);
         for (j = 0; j < w.s->st.n; j++)
             sum += !w.s->st.a[j].pub.on_ground && fabs(sbx_angle(w.s->st.a[j].pub.hdg, rv.course)) < 30.0;
         if (sum > best) {

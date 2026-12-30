@@ -11,8 +11,10 @@
 
 #include "bench.h"
 #include "client/internal.h"
+#include "gui/sbxctl.h"
 #include "gui/sbxtry.h"
 #include "gui/sbxview.h"
+#include "sweatbox/aptdat.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
 #include "sweatbox/navdata.h"
@@ -75,6 +77,28 @@ static sbx_sim *sim;           /* desk_fly: the real one flies */
 static double sim_at, sim_told, sim_speed;
 static uint32_t say_id;
 static int said_lines;
+/* Several airports: see desk.h. */
+desk_place desk_more[DESK_PLACES];
+int desk_nmore, desk_one;
+v2_sbx_source desk_source;
+static buf more_file[DESK_PLACES];   /* their layouts, by the same number */
+static int more_told[DESK_PLACES];   /* the window has it */
+static v2_sbx_airport own;           /* the primary one, as far as its layout says it */
+static char place_gone[DESK_PLACES][8];
+static int nplace_gone;
+static char first_told[8];           /* the primary one that the window has */
+static char watched[80];             /* the newest `watch` */
+static int says_airports;
+static uint32_t places_of;           /* the session whose airports the window has */
+static uint32_t layouts;
+typedef struct {
+    uint32_t id;                     /* the command that waits for the airport */
+    char icao[8];
+    int worked;
+    double since;                    /* asked then */
+} asked_for;
+static asked_for quest[24];
+static int nquest;
 
 /* ---- what client/sweatbox.c wants of the client core ---- */
 
@@ -201,7 +225,7 @@ static void shelve_piece(const v2_sweatbox_file *f)
 int v2c_send(v2c *c, v2_msg *m)
 {
     (void)c;
-    if (desk_full && m->type == V2_MSG_SWEATBOX_FILE && m->u.sbx_file.op == V2_SBX_OP_PUT)
+    if (desk_full && m->type == V2_MSG_SWEATBOX_FILE && m->u.sbx_file.op != V2_SBX_OP_GET)
         return -1;
     if (m->type == V2_MSG_SWEATBOX_COMMAND && ninbox < 64) {
         asked *a = &inbox[ninbox++];
@@ -211,7 +235,7 @@ int v2c_send(v2c *c, v2_msg *m)
         n = n < V2_SBX_LINE_MAX ? n : V2_SBX_LINE_MAX;
         memcpy(a->line, m->u.sbx_command.line.p, n);
         a->line[n] = '\0';
-        if (strncmp(a->line, "watch", 5) != 0)
+        if (strncmp(a->line, "watch", 5) != 0 && strncmp(a->line, "find ", 5) != 0)
             note(a->aircraft, a->line);
     } else if (m->type == V2_MSG_SWEATBOX_FILE && ninbox < 64) {
         const v2_sweatbox_file *f = &m->u.sbx_file;
@@ -305,13 +329,372 @@ static int begins(const char *z, const char *word)
     return strncmp(z, word, n) == 0 && (z[n] == '\0' || z[n] == ' ');
 }
 
+/* What a layout says of its airport. */
+static void place_about(v2_sbx_airport *r, const sbx_apt *a)
+{
+    sbx_pt mid = {0, 0};
+    (void)sbx_apt_centre(a, &mid);
+    gw_copy(r->name, sizeof r->name, a->name);
+    r->lat_e7 = (int32_t)(mid.lat * 1e7);
+    r->lon_e7 = (int32_t)(mid.lon * 1e7);
+    r->field_ft = (int32_t)a->field_ft;
+    r->var10 = (int32_t)floor(-10.0 * a->magvar + 0.5);
+    r->state = V2_SBX_APT_HERE;
+    r->gen = ++layouts;
+}
+
 void desk_airport(const sbx_apt *a)
 {
     buf_free(&live);
     buf_init(&live, SBX_FILE_MAX);
-    if (a != NULL)
+    memset(&own, 0, sizeof own);
+    if (a != NULL) {
         CHECK(sbx_airport_write(a, &live) == 0);
+        place_about(&own, a);
+        own.source = V2_SBX_FROM_LIBRARY;
+    }
     tell_live = 1;
+}
+
+/* ---- several airports ---- */
+
+static int place_of(const char *icao)
+{
+    int i;
+    for (i = 0; i < desk_nmore && (desk_more[i].session != desk_current || strcmp(desk_more[i].r.icao, icao) != 0); i++) {}
+    return i < desk_nmore ? i : -1;
+}
+
+v2_sbx_airport *desk_add(const char *icao, const sbx_apt *a, int worked)
+{
+    int i = place_of(icao);
+    v2_sbx_airport *r;
+    if (i < 0) {
+        CHECK(desk_nmore < DESK_PLACES - 1);
+        i = desk_nmore < DESK_PLACES - 1 ? desk_nmore++ : 0;
+        memset(&desk_more[i], 0, sizeof desk_more[i]);
+        buf_init(&more_file[i], SBX_FILE_MAX);
+        desk_more[i].session = desk_current;
+        gw_copy(desk_more[i].r.icao, sizeof desk_more[i].r.icao, icao);
+        desk_more[i].r.state = V2_SBX_APT_COMING;
+        more_told[i] = 1;
+    }
+    r = &desk_more[i].r;
+    r->worked = worked != 0;
+    if (a != NULL) {
+        more_file[i].len = 0;
+        CHECK(sbx_airport_write(a, &more_file[i]) == 0);
+        place_about(r, a);
+        r->source = V2_SBX_FROM_LIBRARY;
+        more_told[i] = 0;
+        if (sim != NULL) {
+            char err[200];
+            sbx_field *f = sbx_field_make(buf_slice(&more_file[i]), text_lang_now, err, sizeof err);
+            CHECK(f != NULL && sbx_sim_add_field(sim, f, err, sizeof err) == 0);
+            sbx_field_drop(f);
+        }
+    }
+    tell = 1;
+    return r;
+}
+
+static void place_out(int i)
+{
+    buf_free(&more_file[i]);
+    desk_nmore--;
+    memmove(&desk_more[i], &desk_more[i + 1], (size_t)(desk_nmore - i) * sizeof desk_more[0]);
+    memmove(&more_file[i], &more_file[i + 1], (size_t)(desk_nmore - i) * sizeof more_file[0]);
+    memmove(&more_told[i], &more_told[i + 1], (size_t)(desk_nmore - i) * sizeof more_told[0]);
+}
+
+void desk_drop(const char *icao)
+{
+    int i = place_of(icao);
+    CHECK(i >= 0);
+    if (i < 0)
+        return;
+    place_out(i);
+    if (nplace_gone < DESK_PLACES)
+        gw_copy(place_gone[nplace_gone++], sizeof place_gone[0], icao);
+    tell = 1;
+}
+
+/* One of the made-up ones, or the library's by its name or its code. *mine: free it. */
+static const sbx_apt *known(const char *name, sbx_apt *mine, int *is_mine)
+{
+    int i, by_name;
+    *is_mine = 0;
+    for (i = 0; i < DESK_PLACES; i++)
+        if (strcmp(desk_apt_no(i)->icao, name) == 0)
+            return desk_apt_no(i);
+    for (by_name = 1; by_name >= 0; by_name--)
+        for (i = 0; i < nshelf; i++)
+            if (shelf[i].kind == V2_SBX_F_AIRPORT && (!by_name || strcmp(shelf[i].name, name) == 0) &&
+                sbx_airport_read(slice_make(shelf[i].p, shelf[i].n), mine, NULL, NULL) == 0) {
+                if (by_name || strcmp(mine->icao, name) == 0) {
+                    *is_mine = 1;
+                    return mine;
+                }
+                sbx_apt_free(mine);
+            }
+    return NULL;
+}
+
+static int count_at(const char *icao, int what);
+
+/* It is the primary one now: a session without aircraft gets another. */
+static void primary(v2_sbx_session *s, const char *name, const sbx_apt *a)
+{
+    int i;
+    gw_copy(s->airport, sizeof s->airport, name);
+    gw_copy(s->icao, sizeof s->icao, a->icao);
+    if ((i = place_of(a->icao)) >= 0)
+        place_out(i);
+    desk_airport(a);
+}
+
+static const aptdat_index *world_of(void);
+
+/* `airport NAME [off]`, `center NAME`, from a window that says `airports`. 1: the answer is there, or will come. */
+static int obey_place(const asked *a, v2_sbx_session *s)
+{
+    char name[V2_SBX_FILENAME_MAX + 1], up[8];
+    const int look = begins(a->line, "center");
+    const char *at = strchr(a->line, ' ');
+    size_t n = at != NULL ? strlen(at + 1) : 0, i;
+    int off = 0, mine, k;
+    sbx_apt read;
+    const sbx_apt *got;
+    if (n > 4 && strcmp(at + 1 + n - 4, " off") == 0)
+        off = 1, n -= 4;
+    if (n == 0 || n > V2_SBX_FILENAME_MAX)
+        return 0;
+    memcpy(name, at + 1, n);
+    name[n] = '\0';
+    for (i = 0; i <= n && i < sizeof up; i++)
+        up[i] = name[i] >= 'a' && name[i] <= 'z' ? (char)(name[i] - 'a' + 'A') : name[i];
+    if (n < sizeof up)
+        memcpy(name, up, n + 1u);
+    k = place_of(name);
+    if (strcmp(name, s->icao) == 0 || k >= 0) { /* it is here */
+        const int was = k < 0 || desk_more[k].r.worked;
+        if (k >= 0 && !look)
+            desk_more[k].r.worked = !off;
+        if (!look && !off && was && count_at(name, 0) == 0 && (i = (size_t)on_shelf(V2_SBX_F_AIRPORT, slice_cstr(name))) < (size_t)nshelf &&
+            sbx_airport_read(slice_make(shelf[i].p, shelf[i].n), &read, NULL, NULL) == 0) { /* again: its layout can be another one */
+            if (k < 0)
+                primary(s, name, &read);
+            else
+                (void)desk_add(name, &read, 1);
+            sbx_apt_free(&read);
+        }
+        say(a->id, k < 0 && off ? V2_SBX_R_ERROR : V2_SBX_R_OK, 0, "");
+        return 1;
+    }
+    got = known(name, &read, &mine);
+    if (got != NULL && !look && desk_nac == 0)
+        primary(s, name, got);
+    else if (got != NULL)
+        (void)desk_add(got->icao, got, !look);
+    else if (world_of() != NULL && n < sizeof up && aptdat_index_find(world_of(), name) != NULL && nquest < (int)(sizeof quest / sizeof quest[0])) {
+        asked_for *q = &quest[nquest++];
+        if (s->icao[0] != '\0')
+            (void)desk_add(name, NULL, !look);
+        q->id = a->id;
+        q->since = bn_now;
+        q->worked = !look;
+        gw_copy(q->icao, sizeof q->icao, name);
+        return 1;
+    } else {
+        say(a->id, V2_SBX_R_ERROR, 0, "Nobody here has this airport.");
+        return 1;
+    }
+    if (mine)
+        sbx_apt_free(&read);
+    say(a->id, V2_SBX_R_OK, 0, "");
+    return 1;
+}
+
+static void obey_places(const asked *a, const v2_sbx_session *s)
+{
+    char z[200];
+    int i;
+    snprintf(z, sizeof z, "%s %s", s->icao, own.name);
+    for (i = 0; i < desk_nmore; i++)
+        if (desk_more[i].session == desk_current) {
+            say(a->id, V2_SBX_R_LINE, 0, z);
+            snprintf(z, sizeof z, "%.7s %.47s%s", desk_more[i].r.icao, desk_more[i].r.name, desk_more[i].r.worked ? "" : " (by itself)");
+        }
+    say(a->id, V2_SBX_R_OK, 0, z);
+}
+
+const char *desk_watched(void) { return watched; }
+
+/* ---- the airports that it has beside its library ---- */
+
+static char *world;                  /* made-up.apt.dat */
+static aptdat_index *world_index;
+
+static const aptdat_index *world_of(void)
+{
+    FILE *f;
+    size_t n = 0;
+    if (desk_source.state != V2_SBX_SOURCE_READY)
+        return NULL;
+    if (world_index != NULL)
+        return world_index;
+    f = fopen("tests/fixtures/sweatbox/made-up.apt.dat", "rb");
+    world = calloc(1, 1u << 20);
+    CHECK(f != NULL && world != NULL);
+    if (f != NULL) {
+        n = fread(world, 1, (1u << 20) - 1u, f);
+        fclose(f);
+    }
+    world_index = aptdat_index_new();
+    CHECK(aptdat_index_feed(world_index, world, n) == 0 && aptdat_index_done(world_index) == 0);
+    return world_index;
+}
+
+static const char *code_of(const aptdat_entry *e) { return e->icao[0] != '\0' ? e->icao : e->id; }
+
+static void hit(v2_sbx_found *f, const char *icao, const char *name, double lat, double lon, int library)
+{
+    v2_sbx_hit *h;
+    if (f->nhit == V2_SBX_FOUND_MAX)
+        return;
+    h = &f->hit[f->nhit++];
+    memset(h, 0, sizeof *h);
+    gw_copy(h->icao, sizeof h->icao, icao);
+    gw_copy(h->name, sizeof h->name, name);
+    h->lat_e7 = (int32_t)(lat * 1e7);
+    h->lon_e7 = (int32_t)(lon * 1e7);
+    h->library = library != 0;
+}
+
+/* `find TEXT` and `find @LAT,LON`. The answer goes with the replies. */
+static v2_sbx_found found[8];
+static int nfound, nfind;
+static char find_text[80];
+
+/* The library lists such an airport. */
+static int in_library(const char *name)
+{
+    int i;
+    for (i = 0; i < desk_files && !(desk_file[i].kind == V2_SBX_F_AIRPORT && (strcmp(desk_file[i].name, name) == 0 || strcmp(desk_file[i].icao, name) == 0)); i++) {}
+    return i < desk_files;
+}
+
+/* The made-up ones (desk_apt_no) are found like all others when it has those, else only as files. */
+static int has(const sbx_apt *a) { return world_of() != NULL || in_library(a->icao); }
+
+static void obey_find(const asked *a)
+{
+    const aptdat_entry *e[V2_SBX_FOUND_MAX];
+    const char *text = a->line + strspn(a->line + 4, " ") + 4;
+    v2_sbx_found *f = &found[nfound < 8 ? nfound++ : 7];
+    size_t i, n = 0;
+    sbx_pt at;
+    memset(f, 0, sizeof *f);
+    f->id = a->id;
+    f->coming = desk_source.state == V2_SBX_SOURCE_COMING;
+    nfind++;
+    gw_copy(find_text, sizeof find_text, text);
+    if (sscanf(text, "@%lf,%lf", &at.lat, &at.lon) == 2) {
+        for (i = 0; i < DESK_PLACES; i++) {
+            const sbx_pt mid = desk_at_no((int)i, 0, 0);
+            if (has(desk_apt_no((int)i)) && gm_dist_nm(at.lat, at.lon, mid.lat, mid.lon) < 3.0)
+                hit(f, desk_apt_no((int)i)->icao, desk_apt_no((int)i)->name, mid.lat, mid.lon, 0);
+        }
+        n = aptdat_index_around(world_of(), at, 3.0, e, V2_SBX_FOUND_MAX);
+    } else {
+        char up[8];
+        for (i = 0; text[i] != '\0' && i + 1u < sizeof up; i++)
+            up[i] = text[i] >= 'a' && text[i] <= 'z' ? (char)(text[i] - 'a' + 'A') : text[i];
+        up[i] = '\0';
+        for (i = 0; i < DESK_PLACES; i++) {
+            const sbx_pt mid = desk_at_no((int)i, 0, 0);
+            const sbx_apt *p = desk_apt_no((int)i);
+            if (has(p) && (strncmp(p->icao, up, strlen(up)) == 0 || (i > 0 && strncmp(p->name, text, strlen(text)) == 0)))
+                hit(f, p->icao, p->name, mid.lat, mid.lon, 0);
+        }
+        n = world_of() != NULL ? aptdat_index_search(world_of(), text, e, V2_SBX_FOUND_MAX) : 0;
+    }
+    for (i = 0; i < n; i++)
+        hit(f, code_of(e[i]), e[i]->name, (double)e[i]->lat, (double)e[i]->lon, 0);
+    say(a->id, V2_SBX_R_OK, 0, "");
+}
+
+int desk_finds(void) { return nfind; }
+const char *desk_found(void) { return find_text; }
+
+/* Commands that wait for one of these airports: it is there. */
+static void quests(void)
+{
+    int i;
+    for (i = 0; i < nquest; i++) {
+        asked_for q = quest[i];
+        const aptdat_entry *e = world_of() != NULL ? aptdat_index_find(world_of(), q.icao) : NULL;
+        v2_sbx_session *s = current();
+        aptdat_airport raw;
+        aptdat_options how;
+        sbx_apt a;
+        if (bn_now - q.since < 0.3)
+            continue;
+        memmove(&quest[i], &quest[i + 1], (size_t)(--nquest - i) * sizeof quest[0]);
+        i--;
+        aptdat_options_init(&how);
+        CHECK(e != NULL && aptdat_parse(slice_make(world + e->off, (size_t)e->len), &raw) == 0 && aptdat_convert(&raw, &how, &a, NULL) == 0);
+        if (s != NULL && s->icao[0] == '\0') { /* its first one */
+            primary(s, "", &a);
+            own.source = V2_SBX_FROM_SERVER;
+        } else
+            desk_add(q.icao, &a, q.worked)->source = V2_SBX_FROM_SERVER;
+        sbx_apt_free(&a);
+        aptdat_free(&raw);
+        say(q.id, V2_SBX_R_OK, 0, "");
+        tell = 1;
+    }
+}
+
+static int count_at(const char *icao, int what) /* 0 that belong to it, 1 filed to it, 2 of its own that wait */
+{
+    const v2_sbx_session *s = current();
+    const char *first = s != NULL ? s->icao : "";
+    int i, n = 0;
+    for (i = 0; i < desk_nac; i++) {
+        const int here = strcmp(desk_ac[i].at[0] != '\0' ? desk_ac[i].at : first, icao) == 0;
+        n += what == 0 ? here : what == 1 ? !here && strcmp(desk_ac[i].arr, icao) == 0 : here && sct_waits(&desk_ac[i]) == V2_SBX_WAITS_YOU;
+    }
+    return n;
+}
+
+static void counted(v2_sbx_airport *r)
+{
+    r->aircraft = (uint32_t)count_at(r->icao, 0);
+    r->inbound = (uint32_t)count_at(r->icao, 1);
+    r->waiting = (uint32_t)count_at(r->icao, 2);
+}
+
+/* The airports that are worked, when there is more than the first. */
+static void worked_ones(const v2_sbx_session *s, char *out, size_t cap)
+{
+    int i;
+    size_t n = strlen(s->icao);
+    out[0] = '\0';
+    for (i = 0; i < desk_nmore; i++)
+        if (desk_more[i].session == s->id && desk_more[i].r.worked) {
+            if (out[0] == '\0')
+                gw_copy(out, cap, s->icao);
+            snprintf(out + n, cap - n, " %s", desk_more[i].r.icao);
+            n = strlen(out);
+        }
+}
+
+/* What the window wants to hear. */
+static void watch_as(const char *line)
+{
+    gw_copy(watched, sizeof watched, line);
+    says_airports = !desk_one && strstr(line, " airports") != NULL;
 }
 
 /* The session's navigation data from now on: that file of the library, "" none. 0, or -1: there is no such file. */
@@ -468,25 +851,46 @@ void desk_weather(int lack)
 
 static int32_t desk_since(int64_t at) { return at == 0 ? -1 : (int32_t)((desk_unix - at) / 60); }
 
-/* As src/v2srv/sweatbox_view.c does. */
+/* As src/v2srv/sweatbox_view.c does: the wind at an airport of the session, in the fields that SESSION and AIRPORT both have. */
+#define PUT_WIND(R, ICAO, V)                                                                                                             \
+    do {                                                                                                                                 \
+        size_t i_;                                                                                                                       \
+        sbx_sim_wind_text(sim, ICAO, (R)->wind, sizeof(R)->wind);                                                                        \
+        sbx_sim_wind_view(sim, ICAO, V);                                                                                                 \
+        (R)->wind_from = (V)->ground == SBX_BLOW_HAND ? V2_SBX_WIND_BY_HAND : (V)->ground == SBX_BLOW_REPORT ? V2_SBX_WIND_REPORT        \
+                         : (V)->ground ? V2_SBX_WIND_ESTIMATE : 0;                                                                       \
+        (R)->report_min = desk_since((V)->report);                                                                                       \
+        (R)->nwind = (uint32_t)(V)->nrow;                                                                                                \
+        for (i_ = 0; i_ < (V)->nrow; i_++) {                                                                                             \
+            (R)->aloft[i_].ft = (uint32_t)(V)->row[i_].ft;                                                                               \
+            (R)->aloft[i_].dir = (uint32_t)(V)->row[i_].dir;                                                                             \
+            (R)->aloft[i_].kt = (uint32_t)(V)->row[i_].kt;                                                                               \
+            (R)->aloft[i_].hand = (V)->row[i_].hand != 0;                                                                                \
+        }                                                                                                                                \
+    } while (0)
+
 static void from_wind(v2_sbx_session *s)
 {
     sbx_wind_view v;
-    size_t i;
-    sbx_sim_wind_text(sim, s->wind, sizeof s->wind);
-    sbx_sim_wind_view(sim, &v);
+    PUT_WIND(s, "", &v);
     s->wind_base = v.real ? V2_SBX_WIND_REAL : V2_SBX_WIND_NONE;
-    s->wind_from = v.ground == SBX_BLOW_HAND ? V2_SBX_WIND_BY_HAND : v.ground == SBX_BLOW_REPORT ? V2_SBX_WIND_REPORT : v.ground ? V2_SBX_WIND_ESTIMATE : 0;
     s->wind_lack = (uint8_t)v.lack;
     s->forecast_min = desk_since(v.made);
-    s->report_min = desk_since(v.report);
-    s->nwind = (uint32_t)v.nrow;
-    for (i = 0; i < v.nrow; i++) {
-        s->aloft[i].ft = (uint32_t)v.row[i].ft;
-        s->aloft[i].dir = (uint32_t)v.row[i].dir;
-        s->aloft[i].kt = (uint32_t)v.row[i].kt;
-        s->aloft[i].hand = v.row[i].hand != 0;
-    }
+}
+
+/* The first one's is in SESSION too; the others have what the simulation says, if there is one. */
+static void wind_of(v2_sbx_airport *r)
+{
+    const v2_sbx_session *s = current();
+    sbx_wind_view v;
+    if (r->primary) {
+        gw_copy(r->wind, sizeof r->wind, s->wind);
+        r->wind_from = s->wind_from;
+        r->report_min = s->report_min;
+        r->nwind = s->nwind;
+        memcpy(r->aloft, s->aloft, sizeof r->aloft);
+    } else if (sim != NULL)
+        PUT_WIND(r, r->icao, &v);
 }
 
 static void from_sim(void)
@@ -717,9 +1121,23 @@ static void obey(const asked *a)
     if (obey_sim(a))
         return;
     tell = 1;
-    if (begins(a->line, "watch"))
+    if (says_airports && begins(a->line, "find")) {
+        obey_find(a);
+        return;
+    }
+    if (world_of() != NULL && s == NULL && begins(a->line, "airport") && a->line[7] != '\0' && !in_library(a->line + 8))
+        s = begin_session(a->line + 8); /* one that is not in the library */
+    if (says_airports && s != NULL && (begins(a->line, "airport") || begins(a->line, "center")) && obey_place(a, s))
+        return;
+    if (says_airports && s != NULL && strcmp(a->line, "airports") == 0) {
+        obey_places(a, s);
+        return;
+    }
+    if (begins(a->line, "watch")) {
+        watch_as(a->line);
         reset_ac = tell_live = tell_nav = 1;
-    else if (strcmp(a->line, "p") == 0 && s != NULL)
+        memset(more_told, 0, sizeof more_told);
+    } else if (strcmp(a->line, "p") == 0 && s != NULL)
         s->paused = 1;
     else if (strcmp(a->line, "un") == 0 && s != NULL)
         s->paused = 0;
@@ -743,9 +1161,16 @@ static void obey(const asked *a)
                (s != NULL || (s = begin_session(strchr(a->line, ' ') + 1)) != NULL)) { /* each opens one if there is none */
         const char *name = strchr(a->line, ' ') + 1;
         if (a->line[0] == 'a' || s->icao[0] == '\0') {
-            gw_copy(s->airport, sizeof s->airport, a->line[0] == 'a' ? name : "EIZZ");
-            gw_copy(s->icao, sizeof s->icao, "EIZZ");
-            desk_airport(desk_apt(1));
+            const int i = a->line[0] == 'a' ? on_shelf(V2_SBX_F_AIRPORT, slice_cstr(name)) : nshelf;
+            sbx_apt mine;
+            if (i >= 0 && i < nshelf && sbx_airport_read(slice_make(shelf[i].p, shelf[i].n), &mine, NULL, NULL) == 0) {
+                primary(s, name, &mine);
+                sbx_apt_free(&mine);
+            } else {
+                gw_copy(s->airport, sizeof s->airport, a->line[0] == 'a' ? name : "EIZZ");
+                gw_copy(s->icao, sizeof s->icao, "EIZZ");
+                desk_airport(desk_apt(1));
+            }
         }
         if (a->line[0] != 'a') {
             s->paused = 1;
@@ -833,6 +1258,50 @@ static void put(sbw *w, const v2_sbx_record *r)
     }
 }
 
+/* The airports of the session: which there are, then (desk_step) the layouts that the window does not have. */
+static void put_places(sbw *w)
+{
+    const v2_sbx_session *s = current();
+    v2_sbx_record r;
+    int i;
+    memset(&r, 0, sizeof r);
+    if (places_of != desk_current) { /* it has forgotten those of the session before */
+        places_of = desk_current;
+        memset(more_told, 0, sizeof more_told);
+        tell_live = 1;
+        nplace_gone = 0;
+        first_told[0] = '\0';
+    }
+    if (first_told[0] != '\0' && s != NULL && strcmp(first_told, s->icao) != 0 && place_of(first_told) < 0 && nplace_gone < DESK_PLACES)
+        gw_copy(place_gone[nplace_gone++], sizeof place_gone[0], first_told); /* another one took its place */
+    gw_copy(first_told, sizeof first_told, s != NULL ? s->icao : "");
+    r.kind = V2_SBX_K_AIRPORT_GONE;
+    for (i = 0; i < nplace_gone; i++) {
+        gw_copy(r.u.airport.icao, sizeof r.u.airport.icao, place_gone[i]);
+        put(w, &r);
+    }
+    nplace_gone = 0;
+    r.kind = V2_SBX_K_AIRPORT;
+    if (s != NULL && s->icao[0] != '\0') {
+        r.u.airport = own;
+        gw_copy(r.u.airport.icao, sizeof r.u.airport.icao, s->icao);
+        gw_copy(r.u.airport.file, sizeof r.u.airport.file, s->airport);
+        r.u.airport.primary = r.u.airport.worked = 1;
+        if (own.state == 0)
+            r.u.airport.state = V2_SBX_APT_COMING;
+        counted(&r.u.airport);
+        wind_of(&r.u.airport);
+        put(w, &r);
+    }
+    for (i = 0; i < desk_nmore; i++)
+        if (desk_more[i].session == desk_current) {
+            r.u.airport = desk_more[i].r;
+            counted(&r.u.airport);
+            wind_of(&r.u.airport);
+            put(w, &r);
+        }
+}
+
 void desk_step(sbw *w, int first)
 {
     v2_sbx_record r;
@@ -855,6 +1324,7 @@ void desk_step(sbw *w, int first)
     for (i = 0; i < ninbox; i++)
         obey(&inbox[i]);
     ninbox = 0;
+    quests();
     if (sim != NULL) {
         for (; sim_at + SBX_STEP_MS / 1000.0 / sim_speed <= bn_now; sim_at += SBX_STEP_MS / 1000.0 / sim_speed)
             sbx_sim_step(sim);
@@ -873,6 +1343,16 @@ void desk_step(sbw *w, int first)
     nwanted = 0;
     if (aircraft_in > 0 && --aircraft_in == 0)
         tell = 1;
+    if (body.p == NULL)
+        buf_init(&body, V2_SBX_BODY_MAX);
+    for (i = 0; i < nfound; i++) {
+        memset(&r, 0, sizeof r);
+        r.kind = V2_SBX_K_FOUND;
+        r.u.found = found[i];
+        put(w, &r);
+        flush(w);
+    }
+    nfound = 0;
     /* as the server does it: the answers at once, and what they changed a moment later */
     for (i = 0; i < noutbox; i++) {
         v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
@@ -894,22 +1374,30 @@ void desk_step(sbw *w, int first)
     }
     noutbox = 0;
     if (due && desk_supported) {
-        if (body.p == NULL)
-            buf_init(&body, V2_SBX_BODY_MAX);
         memset(&r, 0, sizeof r);
         r.kind = V2_SBX_K_SERVER;
         r.u.server = desk_server;
+        r.u.server.max_airports = says_airports ? DESK_PLACES : 0;
         put(w, &r);
+        if (says_airports) {
+            r.kind = V2_SBX_K_SOURCE;
+            r.u.source = desk_source;
+            put(w, &r);
+        }
         if (desk_server.enabled && desk_server.may_operate) {
             for (i = 0; i < desk_sessions; i++) {
                 r.kind = V2_SBX_K_SESSION;
                 r.u.session = desk_session[i];
                 r.u.session.aircraft = desk_session[i].id == desk_current ? (uint32_t)desk_nac : 3u;
+                worked_ones(&desk_session[i], r.u.session.airports, sizeof r.u.session.airports);
                 put(w, &r);
             }
             r.kind = V2_SBX_K_CURRENT;
-            r.u.id = desk_current;
+            memset(&r.u.current, 0, sizeof r.u.current);
+            r.u.current.id = desk_current;
             put(w, &r);
+            if (says_airports)
+                put_places(w);
             if (reset_ac) {
                 r.kind = V2_SBX_K_RESET;
                 put(w, &r);
@@ -953,8 +1441,13 @@ void desk_step(sbw *w, int first)
         reset_ac = 0;
         flush(w);
         if (tell_live && desk_server.enabled && desk_server.may_operate)
-            file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, "", live.p, desk_current ? live.len : 0);
+            file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, says_airports && current() != NULL ? current()->icao : "", live.p, desk_current ? live.len : 0);
         tell_live = 0;
+        for (i = 0; i < desk_nmore && says_airports && desk_server.enabled && desk_server.may_operate; i++)
+            if (!more_told[i] && desk_more[i].session == desk_current) {
+                more_told[i] = 1;
+                file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, desk_more[i].r.icao, more_file[i].p, more_file[i].len);
+            }
         if (tell_nav && desk_server.enabled && desk_server.may_operate)
             file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_NAVDATA, "", live_nav.p, desk_current ? live_nav.len : 0);
         tell_nav = 0;
@@ -988,6 +1481,13 @@ void desk_reset(void)
     desk_airport(NULL);
     buf_free(&live_nav);
     tell_nav = 1;
+    while (desk_nmore > 0)
+        place_out(desk_nmore - 1);
+    nquest = nfound = nfind = 0;
+    memset(&desk_source, 0, sizeof desk_source);
+    desk_one = says_airports = nplace_gone = 0;
+    watched[0] = '\0';
+    places_of = 0;
 }
 
 /* ---- the airport ---- */
@@ -1159,6 +1659,58 @@ const sbx_apt *desk_apt(int rich)
     return a;
 }
 
+/* ---- the same airport in other places ---- */
+
+/* The plane of the i-th: 40 miles from EIZZ and more, around it. */
+static const sbv_plane *plane_no(int i)
+{
+    static sbv_plane p[DESK_PLACES];
+    static int made_it;
+    int k;
+    (void)desk_at(0, 0);
+    for (k = 0; !made_it && k < DESK_PLACES; k++) {
+        double ft = k == 0 ? 0.0 : (40.0 + 12.0 * (k - 1)) * SBV_FT_PER_NM;
+        sbv_plane_at(&p[k], desk_at(ft * sin(2.4 * k), ft * cos(2.4 * k)));
+    }
+    made_it = 1;
+    return &p[i];
+}
+
+sbx_pt desk_at_no(int i, double e, double n)
+{
+    sbv_xy p;
+    p.x = e;
+    p.y = n;
+    return sbv_from(plane_no(i), p);
+}
+
+/* A place at EIZZ as the same place at the i-th. */
+static sbx_pt moved(int i, sbx_pt at) { return sbv_from(plane_no(i), sbv_to(&plane, at)); }
+
+const sbx_apt *desk_apt_no(int i)
+{
+    static sbx_apt apt[DESK_PLACES];
+    static int made[DESK_PLACES];
+    sbx_apt *a = &apt[i];
+    size_t k, m;
+    if (i <= 0)
+        return desk_apt(1);
+    if (made[i])
+        return a;
+    made[i] = 1;
+    CHECK(sbx_apt_copy(a, desk_apt(1)) == 0);
+    for (k = 0; k < a->ns; k++)
+        for (m = 0; m < a->s[k].npt; m++)
+            a->s[k].pt[m] = moved(i, a->s[k].pt[m]);
+    for (k = 0; k < a->nring; k++)
+        for (m = 0; m < a->ring[k].npt; m++)
+            a->ring[k].pt[m] = moved(i, a->ring[k].pt[m]);
+    snprintf(a->icao, sizeof a->icao, "EIZ%c", 'A' + i - 1);
+    snprintf(a->name, sizeof a->name, "Made-up Field %d", i);
+    a->magvar += 0.5 * (i % 5);
+    return a;
+}
+
 /* ---- aircraft in every state ---- */
 
 v2_sbx_aircraft *desk_find(const char *cs)
@@ -1300,4 +1852,30 @@ void desk_scene(int n)
     }
     desk_airport(desk_apt(1));
     reset_ac = tell = 1;
+}
+
+void desk_scene_at(int places, int n)
+{
+    int i;
+    desk_scene(n);
+    places = places > DESK_PLACES ? DESK_PLACES : places;
+    for (i = 1; i < places; i++)
+        (void)desk_add(desk_apt_no(i)->icao, desk_apt_no(i), i % 2);
+    for (i = 0; i < desk_nac && places > 1; i++) {
+        const int k = i % places;
+        v2_sbx_aircraft *a = &desk_ac[i];
+        sbx_pt p;
+        if (k == 0)
+            continue;
+        p.lat = a->lat_e7 / 1e7;
+        p.lon = a->lon_e7 / 1e7;
+        p = moved(k, p);
+        a->lat_e7 = (int32_t)(p.lat * 1e7);
+        a->lon_e7 = (int32_t)(p.lon * 1e7);
+        gw_copy(a->at, sizeof a->at, desk_apt_no(k)->icao);
+        if (strcmp(a->dep, "EIZZ") == 0)
+            gw_copy(a->dep, sizeof a->dep, a->at);
+        if (strcmp(a->arr, "EIZZ") == 0)
+            gw_copy(a->arr, sizeof a->arr, a->at);
+    }
 }

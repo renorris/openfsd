@@ -27,6 +27,7 @@ enum { SBA_AIRLINER = 0, SBA_HEAVY, SBA_REGIONAL, SBA_BUSINESS, SBA_LIGHT, SBA_H
 #define SBA_PLACE 20         /* for a place on it, "LUMIX-20" */
 
 typedef struct {
+    char airport[8];         /* the commands name this one, "KSFO": the session has several. "": none has to be named */
     int how;                 /* SBA_STAND.. */
     int kind;                /* SBA_* */
     char type[SBX_TYPE_MAX + 1]; /* "C172": this one; "": any of the kind */

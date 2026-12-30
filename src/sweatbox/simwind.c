@@ -126,12 +126,24 @@ static void wants(sbx_sim *s, sbx_wind_need *n, const char *icao, sbx_pt pos, do
 
 #define ARRIVES_NM 60.0 /* so near to where it goes the wind on the ground there begins to matter */
 
-static int airport_at(const sbx_sim *s, char icao[8], sbx_pt *pos)
+static int airport_at(const sbx_sim *s, const sbx_field *f, char icao[8], sbx_pt *pos)
 {
-    if (!s->have_apt || sbx_apt_centre(&s->apt, pos) != 0)
+    if (!sim_have(s) || sbx_apt_centre(&f->apt, pos) != 0)
         return 0;
-    copy_upper(icao, 8, s->apt.icao);
+    copy_upper(icao, 8, f->apt.icao);
     return 1;
+}
+
+/* All of them, the first one before the others: number k, or NULL behind the last. */
+static const sbx_field *field_no(const sbx_sim *s, unsigned k)
+{
+    unsigned i, slot;
+    for (i = 0; i < SBX_SIM_FIELDS; i++) {
+        slot = (s->primary + i) % SBX_SIM_FIELDS;
+        if (s->slot[slot].f != NULL && k-- == 0)
+            return s->slot[slot].f;
+    }
+    return NULL;
 }
 
 /* Is there a forecast before (after: behind) t, not farther away than the one for `at`, which comes else? That of a saved session has only
@@ -162,8 +174,10 @@ int sbx_sim_wind_need(sbx_sim *s, int64_t now, sbx_wind_need *out)
     const windbox *b = s->st.wind;
     int64_t t;
     char icao[8];
+    const sbx_field *f;
     sbx_pt pos;
     size_t i, n = 0;
+    unsigned j;
     int k;
     memset(out, 0, sizeof *out);
     if (b == NULL || !b->w.real || now <= 0)
@@ -185,11 +199,12 @@ int sbx_sim_wind_need(sbx_sim *s, int64_t now, sbx_wind_need *out)
         if (!(s->late != 0 ? has_next(s, k, at) : has_forecast(&b->w, at, t, k)) && at - now <= SBX_WIND_AHEAD_S)
             out->at[n++] = at;
     }
-    if (airport_at(s, icao, &pos))
-        wants(s, out, icao, pos, sim_field(s));
+    for (j = 0; (f = field_no(s, j)) != NULL; j++)
+        if (airport_at(s, f, icao, &pos))
+            wants(s, out, icao, pos, f->apt.field_ft);
     for (i = 0; i < s->st.n; i++) {
         const ac *c = &s->st.a[i];
-        if (!c->dead && !c->pub.on_ground && fms_elsewhere(s, c->plan) && c->plan->there.kind != 0 &&
+        if (!c->dead && !c->pub.on_ground && fms_elsewhere(s, c, c->plan) && sim_slot(s, c->plan->arr) < 0 && c->plan->there.kind != 0 &&
             sbx_dist_nm(c->pub.pos, c->plan->there.pos) < ARRIVES_NM)
             wants(s, out, c->plan->arr, c->plan->there.pos, (double)c->plan->there.elev_ft);
     }
@@ -279,12 +294,14 @@ static unsigned tiles_near(unsigned *tile, unsigned n, sbx_pt p)
 
 unsigned wind_tiles(const sbx_sim *s, unsigned tile[WIND_TILES_MAX])
 {
-    unsigned n = 0;
+    unsigned n = 0, j;
     size_t i;
+    const sbx_field *f;
     sbx_pt p;
     char icao[8];
-    if (airport_at(s, icao, &p))
-        n = tiles_near(tile, n, p);
+    for (j = 0; (f = field_no(s, j)) != NULL; j++)
+        if (airport_at(s, f, icao, &p))
+            n = tiles_near(tile, n, p);
     for (i = 0; i < s->st.n; i++) /* where they are is more important than what is around */
         if (!s->st.a[i].dead)
             n = tile_add(tile, n, s->st.a[i].pub.pos);
@@ -316,14 +333,20 @@ static void tell(call *k, const char *fmt, ...)
     obey_say(k, text);
 }
 
-/* West positive, as sbx_apt.magvar: the airport's own near it, elsewhere the model's. */
+/* West positive, as sbx_apt.magvar: near an airport its own, elsewhere the model's. */
 static double variation(const sbx_sim *s, sbx_pt p)
 {
+    const sbx_field *f, *near = NULL;
+    double nm = ARRIVES_NM;
     sbx_pt here;
     char icao[8];
-    if (airport_at(s, icao, &here) && sbx_dist_nm(here, p) < ARRIVES_NM)
-        return s->apt.magvar;
-    return sbx_magvar_west(p.lat, p.lon, 0.0, NF_MODEL_YEAR);
+    unsigned j;
+    for (j = 0; (f = field_no(s, j)) != NULL; j++)
+        if (airport_at(s, f, icao, &here) && sbx_dist_nm(here, p) < nm) {
+            nm = sbx_dist_nm(here, p);
+            near = f;
+        }
+    return near != NULL ? near->apt.magvar : sbx_magvar_west(p.lat, p.lon, 0.0, NF_MODEL_YEAR);
 }
 
 /* "270/15G25", "VRB/5", "0 kt", magnetic. step: directions are said to so many degrees. */
@@ -375,13 +398,21 @@ static int ground_text(const sbx_sim *s, const char *icao, sbx_pt pos, double ft
     return have;
 }
 
-void sbx_sim_wind_text(const sbx_sim *s, char *out, size_t cap)
+/* That airport, else the first one. */
+static const sbx_field *field_named(const sbx_sim *s, const char *icao)
 {
+    int k = sim_slot(s, icao);
+    return sim_field_of(s, k >= 0 ? (unsigned)k : s->primary);
+}
+
+void sbx_sim_wind_text(const sbx_sim *s, const char *at, char *out, size_t cap)
+{
+    const sbx_field *f = field_named(s, at);
     char icao[8];
     sbx_pt pos;
     sbx_blow g;
     out[0] = '\0';
-    if (s->st.wind == NULL || !s->st.wind->blows || !airport_at(s, icao, &pos) || ground_text(s, icao, pos, sim_field(s), &g, out, cap) == 0 ||
+    if (s->st.wind == NULL || !s->st.wind->blows || !airport_at(s, f, icao, &pos) || ground_text(s, icao, pos, f->apt.field_ft, &g, out, cap) == 0 ||
         (!g.vrb && hypot(g.w.u, g.w.v) < 0.5))
         out[0] = '\0';
 }
@@ -422,9 +453,10 @@ static int lacks(const sbx_sim *s)
     return !s->has_weather ? SBX_WIND_NO_SOURCE : s->no_forecast ? SBX_WIND_LOST : SBX_WIND_COMING;
 }
 
-void sbx_sim_wind_view(const sbx_sim *s, sbx_wind_view *out)
+void sbx_sim_wind_view(const sbx_sim *s, const char *at, sbx_wind_view *out)
 {
     const windbox *b = s->st.wind;
+    const sbx_field *f = field_named(s, at);
     char icao[8], text[24];
     sbx_pt pos;
     sbx_blow g;
@@ -438,13 +470,13 @@ void sbx_sim_wind_view(const sbx_sim *s, sbx_wind_view *out)
     for (k = 0; k < 2 && b->w.real; k++)
         if (b->w.g[k] != NULL && sbx_windgrid_made(b->w.g[k]) > out->made)
             out->made = sbx_windgrid_made(b->w.g[k]);
-    if (!airport_at(s, icao, &pos))
+    if (!airport_at(s, f, icao, &pos))
         return;
-    out->ground = ground_text(s, icao, pos, sim_field(s), &g, text, sizeof text);
+    out->ground = ground_text(s, icao, pos, f->apt.field_ft, &g, text, sizeof text);
     for (i = 0; i < b->w.nst && b->w.real; i++)
         if (strcmp(b->w.st[i].icao, icao) == 0 && (b->w.st[i].have & SBX_BLOW_REPORT))
             out->report = b->w.st[i].at;
-    out->nrow = rows(s, pos, sim_field(s), out->row);
+    out->nrow = rows(s, pos, f->apt.field_ft, out->row);
 }
 
 /* Of an airport: what blows on the ground there, and why. */
@@ -507,7 +539,7 @@ static int tell_all(call *k)
 {
     char icao[8];
     sbx_pt pos;
-    if (!airport_at(k->s, icao, &pos))
+    if (!airport_at(k->s, k->s->f, icao, &pos))
         return NO(k, sweatbox_refused_no_airport);
     tell_ground(k, icao, pos, sim_field(k->s));
     tell_aloft(k, icao, pos, sim_field(k->s));
@@ -641,17 +673,18 @@ static int read_level(const char *p, double *ft, const char **rest)
     return *ft >= 100.0 && *ft <= ALOFT_FT;
 }
 
-/* An airport of this session: the one it has, one whose weather it has, or one of its navigation data. */
+/* An airport of this session: one that it has, one whose weather it has, or one of its navigation data. */
 static int read_airport(const sbx_sim *s, const char *word, char icao[8], sbx_pt *pos, double *ft)
 {
     char have[8];
     uint32_t i;
     unsigned j;
+    int k = sim_slot(s, word);
     if (strlen(word) >= 8u)
         return 0;
     copy_upper(icao, 8, word);
-    if (airport_at(s, have, pos) && strcmp(have, icao) == 0) {
-        *ft = sim_field(s);
+    if (k >= 0 && airport_at(s, sim_field_of(s, (unsigned)k), have, pos)) {
+        *ft = sim_field_of(s, (unsigned)k)->apt.field_ft;
         return 1;
     }
     for (j = 0; s->st.wind != NULL && j < s->st.wind->w.nst; j++)
@@ -675,10 +708,10 @@ static int wrong_number(call *k, int most)
     return -1;
 }
 
-/* Of the session's airport: the runway that is best in this wind, and what it is there. */
-static void tell_runway(call *k, const char *icao)
+/* Of an airport of the session, which s->f is: the runway that is best in this wind, and what it is there. */
+static void tell_runway(call *k)
 {
-    const net *g = &k->s->g;
+    const net *g = &k->s->f->g;
     char here[8], best[16] = "";
     air_rwy a, was;
     double least = 1e9;
@@ -687,10 +720,10 @@ static void tell_runway(call *k, const char *icao)
     size_t i;
     int end, head, across;
     memset(&was, 0, sizeof was);
-    if (!airport_at(k->s, here, &pos) || strcmp(here, icao) != 0)
+    if (!airport_at(k->s, k->s->f, here, &pos))
         return;
-    for (i = 0; i < k->s->apt.ns; i++)
-        for (end = 0; k->s->apt.s[i].kind == SBX_RUNWAY && end < 2; end++) {
+    for (i = 0; i < k->s->f->apt.ns; i++)
+        for (end = 0; k->s->f->apt.s[i].kind == SBX_RUNWAY && end < 2; end++) {
             if (rw_view(g, (int)i, end, &rv) != 0)
                 continue;
             air_runway(k->s, &rv, &a);
@@ -729,10 +762,15 @@ static int at_airport(call *k, const char *icao, sbx_pt pos, double ft, const ch
     sbx_wind *x;
     sbx_wind_station *t;
     const char *rest = next_word(p, w, sizeof w);
-    int rc = 1, back;
+    int rc = 1, back, at = sim_slot(k->s, icao);
     if (w[0] == '\0') {
         tell_ground(k, icao, pos, ft);
-        tell_runway(k, icao);
+        if (at >= 0) {
+            unsigned was = k->s->at;
+            sim_about_slot(k->s, (unsigned)at);
+            tell_runway(k);
+            sim_about_slot(k->s, was);
+        }
         tell_aloft(k, icao, pos, ft);
         return 0;
     }
@@ -835,7 +873,7 @@ int wind_obey(call *k)
         tell(k, "%s", TL(LANG(k), sweatbox_answer_wind_none));
         return 0;
     }
-    if (!airport_at(k->s, have, &pos)) /* whose north would it be? */
+    if (!airport_at(k->s, k->s->f, have, &pos)) /* whose north would it be? */
         return NO(k, sweatbox_refused_no_airport);
     var = variation(k->s, pos);
     if ((rc = read_wind(p, var, SURFACE_KT, &b, &rest)) < 0)

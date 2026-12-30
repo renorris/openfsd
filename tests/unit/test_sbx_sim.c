@@ -78,7 +78,7 @@ static void test_flight(void)
     T_EQ_STR(play_at(s, id)->hold_short, "28L");
     T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_holding_short), "28L")));
     c = sim_get(s, id);
-    T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
+    T_EQ_INT(rw_find(&s->f->g, "28L", &rv), 0);
     dist = fabs(rw_w(&rv, c->p)) - c->t->length_ft / 2.0;
     T_ASSERT(dist > 60.0 && dist < 400.0); /* the nose, from the middle of the runway */
     NO(id, "res", TE(sweatbox_refused_at_departure_runway));
@@ -314,8 +314,8 @@ static void test_save_renumbers(void)
     saved(s, &x);
     T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), 0);
     T_ASSERT(t->st.n == 2u);
-    g = &s->g;
-    h = &t->g;
+    g = &s->f->g;
+    h = &t->f->g;
     c = sim_get(s, up);
     d = sim_get(t, up);
     T_ASSERT(d != NULL && c->from_rw > 0 && d->from_rw > 0 && c->from_rw != d->from_rw);
@@ -400,7 +400,7 @@ static void test_save(void)
     saved(t, &y);
     T_EQ_INT(sbx_sim_load(t, slice_make("", 0), err, sizeof err), -1);
     T_EQ_STR(err, TE(sweatbox_load_not_session));
-    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 3\n"), err, sizeof err), -1);
+    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 4\n"), err, sizeof err), -1);
     T_EQ_STR(err, TE(sweatbox_load_too_new));
     T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 1\n"), err, sizeof err), -1);
     T_EQ_STR(err, TE(sweatbox_load_too_old));
@@ -559,10 +559,10 @@ static void test_drawn(void)
     OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_HOLD_SHORT, 700);
     c = sim_get(s, id);
-    T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
+    T_EQ_INT(rw_find(&s->f->g, "28L", &rv), 0);
     nose = xy_go(c->p, c->pub.hdg, c->t->length_ft / 2.0);
     i = sbx_apt_find(&a, SBX_HOLD, "HB7", NULL);
-    line = s->g.p[s->g.first[i]];
+    line = s->f->g.p[s->f->g.first[i]];
     T_ASSERT(fabs(rw_w(&rv, line)) > 250.0); /* further away than without a line */
     if (!(fabs(rw_w(&rv, nose)) > fabs(rw_w(&rv, line)) - 1.0 && fabs(rw_w(&rv, nose)) < fabs(rw_w(&rv, line)) + 40.0))
         t_fail(__FILE__, __LINE__, "the nose is %.0f ft from the runway's middle, the line %.0f", rw_w(&rv, nose), rw_w(&rv, line));
@@ -590,7 +590,7 @@ static void test_drawn(void)
         c = sim_get(s, id);
         k = sbx_apt_find(&a, SBX_PARKING, to[i].stand, NULL);
         T_EQ_INT(c->at_park, k);
-        T_ASSERT(sbx_xy_dist(c->p, s->g.p[s->g.first[k]]) < 5.0);
+        T_ASSERT(sbx_xy_dist(c->p, s->f->g.p[s->f->g.first[k]]) < 5.0);
         if (!(fabs(sbx_angle(c->pub.hdg, to[i].hdg)) < 1.0))
             t_fail(__FILE__, __LINE__, "%s: heading %.1f, want %.0f", to[i].stand, c->pub.hdg, to[i].hdg);
     }
@@ -633,13 +633,13 @@ static void test_same(void)
 #endif
 
 /* The server steps every session in its loop: that has to stay cheap. */
+#define GROUPS 15u
 static void test_cost(void)
 {
     sbx_sim *s = play_start(8);
     char line[64];
     unsigned i;
-    clock_t t;
-    double ms;
+    double ms[GROUPS];
     T_CASE("a step of 200 aircraft takes less than a millisecond");
     OK(0, "arrivals 28R 40 3 jt");
     OK(0, "arrivals 28L 40 3 jt");
@@ -653,12 +653,20 @@ static void test_cost(void)
     for (i = 0; i < sbx_sim_count(s); i++)
         if (sbx_sim_at(s, i)->on_ground)
             sbx_sim_command(s, sbx_sim_at(s, i)->id, "taxi f b b7 28l", NULL, NULL);
-    t = clock();
-    for (i = 0; i < 1500; i++)
-        sbx_sim_step(s);
-    ms = (double)(clock() - t) * 1000.0 / CLOCKS_PER_SEC / 1500.0;
-    if (ms > SLOW)
-        t_fail(__FILE__, __LINE__, "%.3f ms", ms);
+    /* the middle one of several measurements: on Windows clock() goes on while other programs have the processor */
+    for (i = 0; i < GROUPS; i++) {
+        const clock_t t = clock();
+        double one;
+        unsigned k;
+        for (k = 0; k < 100; k++)
+            sbx_sim_step(s);
+        one = (double)(clock() - t) * 1000.0 / CLOCKS_PER_SEC / 100.0;
+        for (k = i; k > 0 && ms[k - 1u] > one; k--)
+            ms[k] = ms[k - 1u];
+        ms[k] = one;
+    }
+    if (ms[GROUPS / 2u] > SLOW)
+        t_fail(__FILE__, __LINE__, "%.3f ms, from %.3f to %.3f", ms[GROUPS / 2u], ms[0], ms[GROUPS - 1u]);
     T_ASSERT(sbx_sim_count(s) > 150);
     sbx_sim_free(s);
 }

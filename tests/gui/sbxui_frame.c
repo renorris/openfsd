@@ -79,10 +79,10 @@ static void one_row(void)
         const float w = (float)size[i][0], h = (float)size[i][1];
         scene(size[i][0], size[i][1], 16);
         /* what one needs at any time is there, whole, at every size; nothing is in the row below the tabs any more */
-        CHECK(in_part(T(gui_sweatbox_control_pause), 200.0f, 0.0f, w, 40.0f, &x) && in_part("0:30:34", 200.0f, 0.0f, w, 40.0f, &x));
-        CHECK(in_part(bn_fill(T(gui_sweatbox_control_back), 30), 200.0f, 0.0f, w, 40.0f, &x));
-        CHECK(in_part(T(gui_sweatbox_control_add), 200.0f, 0.0f, w, 40.0f, &x) && in_part(T(gui_sweatbox_control_session), 200.0f, 0.0f, w, 40.0f, &x));
-        CHECK(in_part("EIZZ", 200.0f, 0.0f, w, 40.0f, &x));
+        CHECK(in_part(T(gui_sweatbox_control_pause), 0.0f, 0.0f, w, 40.0f, &x) && in_part("0:30:34", 0.0f, 0.0f, w, 40.0f, &x));
+        CHECK(in_part(bn_fill(T(gui_sweatbox_control_back), 30), 0.0f, 0.0f, w, 40.0f, &x));
+        CHECK(in_part(T(gui_sweatbox_control_add), 0.0f, 0.0f, w, 40.0f, &x) && in_part(T(gui_sweatbox_control_session), 0.0f, 0.0f, w, 40.0f, &x));
+        CHECK(in_part("EIZZ", 0.0f, 0.0f, w, 40.0f, &x));
         CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
         v = sbc_view(tab()->c);
         CHECK(v->y == 40.0f && v->x + v->w == w);
@@ -99,8 +99,8 @@ static void one_row(void)
     gw_copy(desk_session[0].name, sizeof desk_session[0].name, "Ground and tower with a very long name");
     desk_tell();
     bn_wait(0.3);
-    CHECK(!in_part(desk_session[0].name, 200.0f, 0.0f, 900.0f, 40.0f, &x) && in_part("EIZZ", 200.0f, 0.0f, 900.0f, 40.0f, &x));
-    CHECK(in_part(T(gui_sweatbox_control_add), 200.0f, 0.0f, 900.0f, 40.0f, &x) && bn_cut_text() == 0 && bn_crossed() == 0);
+    CHECK(!in_part(desk_session[0].name, 0.0f, 0.0f, 900.0f, 40.0f, &x) && in_part("EIZZ", 0.0f, 0.0f, 900.0f, 40.0f, &x));
+    CHECK(in_part(T(gui_sweatbox_control_add), 0.0f, 0.0f, 900.0f, 40.0f, &x) && bn_cut_text() == 0 && bn_crossed() == 0);
     bn_close();
 
     /* back, with the button and by the menu beside it */
@@ -160,21 +160,21 @@ static void one_row(void)
     bn_wait(0.6);
     /* the network is a dot: its name when the mouse rests there */
     CHECK(sbw_net_name(bn_w)[0] != '\0' && !bn_sees(sbw_net_name(bn_w)));
-    bn_move(1342.0f, 20.0f);
+    bn_move(1044.0f, 20.0f);
     bn_wait(0.8);
     CHECK(bn_find(sbw_net_name(bn_w), 1, 0, &dot) && dot.r.y < 100.0f);
     CHECK(bn_cut_text() == 0);
     bn_move(700.0f, 400.0f);
-    /* what the window has to say is over the command field here; the other tabs have their line below */
+    /* what the window has to say is over the command field here; the editors have their line below */
     sbw_say(bn_w, SBW_NOTE, "Something was kept.");
     bn_wait(0.2);
     CHECK(in_part("Something was kept.", 300.0f, 800.0f - 40.0f - 34.0f, 1360.0f, 760.0f, &x));
-    bn_click_on(T(gui_sweatbox_tab_airport));
+    bn_chord('3', GK_MOD_CMD);
     sbw_say(bn_w, SBW_NOTE, "Something was kept.");
     bn_wait(0.2);
     CHECK(in_part("Something was kept.", 0.0f, 800.0f - 30.0f, 1360.0f, 800.0f, &x));
     CHECK(!bn_sees(T(gui_sweatbox_control_send)) && bn_cut_text() == 0 && bn_crossed() == 0);
-    bn_click_on(T(gui_sweatbox_tab_control));
+    bn_control();
     bn_wait(0.2);
     CHECK(bn_sees(T(gui_sweatbox_control_send)));
     /* F1 and its entry in the menu are the same */

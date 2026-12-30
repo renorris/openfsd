@@ -1092,7 +1092,7 @@ static void grey(void)
         int n = desk_sent();
         CHECK(bn_click_on(T(gui_scenario_load)));
         bn_wait(0.3);
-        CHECK(bn_sees("Join a session first, in the tab Control."));
+        CHECK(bn_sees(T(gui_edit_server_why_not_no_session)));
         CHECK(desk_sent() == n);
     }
     bn_close();
@@ -1525,11 +1525,7 @@ static void library(void)
     CHECK(bn_click_on(T(gui_scenario_load)));
     bn_wait(0.2);
     shot("library-loading");
-    { /* the tab: a button on the map is called the same */
-        bn_text t;
-        CHECK(bn_find(T(gui_sweatbox_tab_airport), 1, 0, &t));
-        bn_click(t.r.x + t.r.w / 2.0f, t.r.y + t.r.h / 2.0f);
-    }
+    CHECK(bn_click_on(T(gui_sweatbox_tab_airport)));
     CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT);
     desk_hold = 0;
     bn_wait(0.5);

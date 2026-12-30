@@ -102,17 +102,17 @@ double fms_to_runway(const ac *c)
 static double base_of(const sbx_sim *s, const ac *c)
 {
     const fplan *p = c->plan;
-    if (p->rwy.kind == 0 && p->map < p->n && p->v[p->map].d.alt != SBX_ALT_NONE && p->v[p->map].d.alt1 > fms_field(s, p))
+    if (p->rwy.kind == 0 && p->map < p->n && p->v[p->map].d.alt != SBX_ALT_NONE && p->v[p->map].d.alt1 > fms_field(s, c, p))
         return p->v[p->map].d.alt == SBX_ALT_BETWEEN ? p->v[p->map].d.alt2 : p->v[p->map].d.alt1;
-    return fms_field(s, p);
+    return fms_field(s, c, p);
 }
 
 static double aim_of(const sbx_sim *s, const ac *c)
 {
     rwview v;
     if (c->plan->rwy.kind == 0)
-        return base_of(s, c) > fms_field(s, c->plan) ? 0.0 : 1000.0;
-    if (s->have_apt && !fms_elsewhere(s, c->plan) && c->plan->rwy_arr[0] != '\0' && rw_find(&s->g, c->plan->rwy_arr, &v) == 0)
+        return base_of(s, c) > fms_field(s, c, c->plan) ? 0.0 : 1000.0;
+    if (sim_have(s) && !fms_not_here(s, c->plan) && c->plan->rwy_arr[0] != '\0' && rw_find(&s->f->g, c->plan->rwy_arr, &v) == 0)
         return aim_ft(&v, c->t);
     return 1000.0;
 }
@@ -193,7 +193,7 @@ static void cannot(sbx_sim *s, ac *c, size_t i, double alt)
     if (c->fms.unable > (int)i)
         return;
     c->fms.unable = (int)i + 1;
-    if (c->plan->v[i].sec >= FSEC_STAR && fms_elsewhere(s, c->plan)) /* nobody controls it there */
+    if (c->plan->v[i].sec >= FSEC_STAR && fms_elsewhere(s, c, c->plan)) /* nobody controls it there */
         return;
     fleg_name(&c->plan->v[i], z, sizeof z);
     sim_report(s, c, TL(s->cfg.lang, sweatbox_fmsreport_cannot_cross), z, (int)alt);
@@ -286,7 +286,7 @@ void fms_vertical(sbx_sim *s, ac *c, want *w)
         if (f->tan_gp <= 0.0)
             f->tan_gp = slope_of(s, c);
         run = fms_to_runway(c);
-        end = fms_field(s, p);
+        end = fms_field(s, c, p);
     }
     if (f->over_ft > 0.0 && f->leg > 0 && (f->vnav != VNAV_CROSS || p->v[f->leg - 1].told_alt) &&
         (p->v[f->leg - 1].sec != FSEC_APPROACH || glide) && !(glide && (size_t)f->leg > p->map)) {
@@ -407,7 +407,7 @@ void fms_vertical(sbx_sim *s, ac *c, want *w)
     a = fmin(f->level, ceiling);
     if (alt > end - 50.0)
         a = fmax(a, end);
-    f->goal = cap >= a && (f->filed != FFILED_NO || fms_elsewhere(s, p)) ? a : end; /* it goes down later */
+    f->goal = cap >= a && (f->filed != FFILED_NO || fms_elsewhere(s, c, p)) ? a : end; /* it goes down later */
     vs = vs_for_alt(c, a);
     if (cap < a) {
         double follow = -60.0 * now * cap_slope + 9.0 * (cap - alt); /* 0.15 of the difference each second */

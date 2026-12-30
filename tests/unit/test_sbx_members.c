@@ -321,7 +321,7 @@ static void try_member(run *r, const char *name, int s, int v, int required)
     const doc *d = &r->schema;
     edit e = {DROP, 0, NULL, 0};
     char text[1100], what[120];
-    const int missed = strcmp(name, "icao") == 0 || strcmp(name, "elevation") == 0 || strcmp(name, "type") == 0 ||
+    const int missed = (strcmp(name, "icao") == 0 && strstr(r->path, "/airports") == NULL) || strcmp(name, "elevation") == 0 || strcmp(name, "type") == 0 ||
                        strcmp(name, "engine") == 0; /* there is a warning about it, each time */
     int at, i, k;
     double lo, hi;
@@ -379,7 +379,7 @@ static void try_member(run *r, const char *name, int s, int v, int required)
         with_value(r, what, name, v, text, k ? name : "");
     }
     i = (int)number(d, word(d, s, "maxItems"), 0);
-    if (r->file.t[v].kind == JSON_ARRAY && i > 2 && i <= 200) {
+    if (r->file.t[v].kind == JSON_ARRAY && i > 2 && i <= 200 && strcmp(name, "airports") != 0) { /* each of those is there once */
         for (k = 0; k < 2; k++) {
             e.what = TIMES;
             e.n = i + k;
@@ -393,7 +393,7 @@ static void try_value(run *r, int s, int v)
 {
     const doc *f = &r->file;
     size_t was = strlen(r->path);
-    int i, n = 0, props, items, required;
+    int i, n = 0, props, items, required, all = word(&r->schema, s, "properties"); /* all: with any of several */
     s = about(r, s, v);
     if (f->t[v].kind == JSON_ARRAY) {
         items = word(&r->schema, s, "items");
@@ -406,7 +406,7 @@ static void try_value(run *r, int s, int v)
     }
     if (f->t[v].kind != JSON_OBJECT)
         return;
-    if (strstr(r->path, "/airport") != NULL) /* every.airport.json is that one */
+    if (strcmp(r->path, "/airport") == 0 || strstr(r->path, "/layout") != NULL) /* every.airport.json is that one */
         return;
     props = word(&r->schema, s, "properties");
     required = word(&r->schema, s, "required");
@@ -422,7 +422,8 @@ static void try_value(run *r, int s, int v)
             k += (size_t)snprintf(bare + k, sizeof bare - k, "%.*s ", (int)r->schema.t[i].raw.n, r->schema.t[i].raw.p);
         e.what = BARE;
         e.text = bare;
-        if (required >= 0)
+        /* an airport about which nothing is said is only its code, and a scenario without another airport is version 1 */
+        if (required >= 0 && strstr(r->path, "/airports") == NULL && (r->path[0] != '\0' || json_get(f->t, v, "airports") < 0))
             round_trip(r, "with only what it needs", &e, NULL, NULL);
     }
     for (i = v + 1; i < f->t[v].end; i = f->t[i + 1].end) {
@@ -430,12 +431,15 @@ static void try_value(run *r, int s, int v)
         int p;
         snprintf(name, sizeof name, "%.*s", (int)f->t[i].raw.n, f->t[i].raw.p);
         p = props >= 0 ? json_get(r->schema.t, props, name) : word(&r->schema, s, "additionalProperties"); /* any name */
+        if (p < 0 && all >= 0)
+            p = json_get(r->schema.t, all, name);
         snprintf(r->path + was, sizeof r->path - was, "/%s", name);
         if (p < 0) {
             t_fail(__FILE__, __LINE__, "%s is not in the schema", r->path);
         } else {
             r->schema.seen[p] = 1;
-            if (strcmp(name, "format") != 0 && strcmp(name, "version") != 0) {
+            if (strcmp(name, "format") != 0 && strcmp(name, "version") != 0 &&
+                (strcmp(name, "icao") != 0 || json_get(f->t, v, "layout") < 0)) { /* the layout has it too */
                 r->path[was] = '\0';
                 try_member(r, name, p, i + 1, listed(&r->schema, required, f->t[i].raw));
                 snprintf(r->path + was, sizeof r->path - was, "/%s", name);
@@ -461,16 +465,18 @@ static void all_seen(const doc *s)
 
 void suite_sbx_members(void)
 {
-    static const char *const files[2][2] = {
+    static const char *const files[3][2] = {
         {"tests/fixtures/sweatbox/every.airport.json", "docs/schemas/airport.schema.json"},
         {"tests/fixtures/sweatbox/every.scenario.json", "docs/schemas/scenario.schema.json"},
+        {"tests/fixtures/sweatbox/several.scenario.json", "docs/schemas/scenario.schema.json"},
     };
+    static char seen[8192]; /* what the first scenario had: the two together have every member */
     run r;
     int i;
-    for (i = 0; i < 2; i++) {
-        T_CASE(i ? "each member of a scenario" : "each member of an airport");
+    for (i = 0; i < 3; i++) {
+        T_CASE(i == 2 ? "each member of a scenario with several airports" : i ? "each member of a scenario" : "each member of an airport");
         memset(&r, 0, sizeof r);
-        r.scenario = i;
+        r.scenario = i > 0;
         doc_load(&r.file, files[i][0]);
         doc_load(&r.schema, files[i][1]);
         if (r.file.n > 0 && r.schema.n > 0) {
@@ -480,9 +486,14 @@ void suite_sbx_members(void)
                 T_EQ_INT(sbx_airport_read(slice_cstr(a.text), &r.field, NULL, NULL), 0);
                 doc_free(&a);
             }
+            if (i == 2)
+                memcpy(r.schema.seen, seen, sizeof seen);
             try_value(&r, 0, 0);
-            all_seen(&r.schema);
-            T_ASSERT(r.cases > 150);
+            if (i == 1)
+                memcpy(seen, r.schema.seen, sizeof seen);
+            else
+                all_seen(&r.schema);
+            T_ASSERT(r.cases > (i == 2 ? 100 : 150));
             if (i)
                 sbx_apt_free(&r.field);
         }

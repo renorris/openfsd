@@ -27,6 +27,7 @@ src/ctl/plane\.c	dump edge %u	plane_dump: the state of an edge for a failed test
 src/ctl/plane\.c	pong %lld ms ago	plane_dump, as above
 src/(ctl/core|v2srv/server)\.c	token key	a label that goes into a key (HMAC)
 src/ctl/core\.c	edge list key	a label that goes into a key (HMAC)
+src/v2srv/sweatbox_apt\.c	X-Plane Scenery Gateway	the name of the project that has the data, as it goes into the airport's file
 src/v2srv/p2p\.c	ticket key v1	a label that goes into a key (HMAC)
 src/v2srv/demo\.c	Demo Pilot	the real name of a demo aircraft's pilot: a name, the same for everybody
 src/v2srv/(demo|server)\.c	openfsd 	the name of a client program, as "openfsd-client" is one
@@ -34,7 +35,6 @@ src/sweatbox/cmd\.c	*	names, parameters and examples of commands, as they are ty
 src/sweatbox/phrase\.c	*	what controllers say in English (FAA), as people type it, and the commands it is; what is asked about it is in the locale
 src/sweatbox/gen\.c	Auto generated	remarks of a made-up flight plan: data, the same in every language
 src/sweatbox/save\.c	openfsd sweatbox session	the head of a saved session
-src/sweatbox/save\.c	airport bytes=	a record of a saved session
 src/gui/xpdata\.c	Earth nav data	where an X-Plane has its file
 src/gui/xpdata\.c	X-Plane 12	folders where an X-Plane may be installed
 src/gui/navimport\.c	Custom Data	where an X-Plane has navigation data
@@ -99,7 +99,6 @@ src/gui/ui_sbxnavdata\.c	navdata off	a command that goes to the server
 src/gui/ui_sbxnavdata\.c	rm navdata 	a command that goes to the server
 src/gui/ui_sbxnavdata\.c	share navdata 	a command that goes to the server, and unshare
 src/gui/sbxterm\.c	upload send	names of a command
-src/client/sweatbox\.c	watch navdata	a command that goes to the server
 src/v2srv/sweatbox_cmd\.c	navdata off	a command, as the other instructors of the session see it
 src/sweatbox/clearance\.c	*	words that people type in a clearance, with blanks between them; how it is read back and what is wrong is in the locale
 src/sweatbox/simclear\.c	rte filed	a clearance as the command `clr` writes it
@@ -110,6 +109,7 @@ src/sweatbox/nwrite\.c	pattern climb callsigns	members of a JSON object, with bl
 src/sweatbox/nwrite\.c	at plan	members of a JSON object, with blanks between them
 src/sweatbox/nread\.c	general aviation	a value in our airport files (docs/sweatbox-files.md)
 src/sweatbox/nformat\.h	openfsd 	the name of a format, in its files
+src/sweatbox/nformat\.h	by itself	a word in scenario files, the same in every language
 src/sweatbox/(aptfile|native)\.c	magnetic variation	a key of an .apt file
 src/sweatbox/(aptfile|native)\.c	elevation	a key of an .apt file
 src/sweatbox/(aptfile|native)\.c	pattern size	a key of an .apt file

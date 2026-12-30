@@ -33,11 +33,37 @@ void sbc_free(sbc *c);
 
 /* ---- what it shows -------------------------------------------------------------------- */
 
-/* The airport to draw (copied; NULL: none). Call it when the document has
+/* The one airport to draw (copied; NULL: none). Call it when the document has
  * changed, as often as an editor likes: outlines of pavement are cut into
  * triangles again only if they changed. The view stays where it is, unless it is another
  * airport than before: then all of it is shown. 0, or -1 (no memory). */
 int sbc_airport(sbc *c, const sbx_apt *a);
+
+/* Or as many as a session has. The first one that was put is the one that "" means everywhere below. As soon as there are two, the map is
+ * about all of them: its plane goes along with the view, so that north is up at each; from far away each is a ring with its code; and
+ * what is said of one with sbc_mark, sbc_runway and sbc_fit_airport is about the airport of sbc_about. */
+/* The layout of this one (copied); NULL: only a ring, at the place of sbc_ring. gen: a number of the caller's, not 0, which
+ * sbc_airport_gen gives back: to put it only when it is another one. The view stays where it is, but for the first. 0 or -1 (no memory). */
+int sbc_airport_put(sbc *c, const char *icao, const sbx_apt *a, uint32_t gen);
+void sbc_airport_drop(sbc *c, const char *icao);
+uint32_t sbc_airport_gen(const sbc *c, const char *icao); /* 0: it is not there, or from sbc_airport */
+/* How it is seen from far away: where it is, for one without a layout; what stands below its code (copied, short; NULL: there is
+ * nothing to say, and a small airport is left out of a wide map; ""); how many wait there; and whether its layout is still to come.
+ * Not for the only airport of a session. */
+void sbc_ring(sbc *c, const char *icao, sbx_pt at, const char *below, int waiting, int hollow);
+/* sbc_mark, sbc_runway, sbc_fit_airport and the names of stands, taxiways and runways are about this one. "": about the one that the map is at. */
+void sbc_about(sbc *c, const char *icao);
+/* The airport that the map is at, "" none. It is another one once the one before is out of the view and that one is about the middle, or the
+ * middle is on an approach to it; never while a button of the mouse is down. */
+const char *sbc_at(const sbc *c);
+size_t sbc_airports(const sbc *c);
+const char *sbc_airport_no(const sbc *c, size_t i);       /* 0 the first */
+/* The copy of its layout, good until another one is put, and the ways on that: worked out when they are asked for the first time (make), which
+ * takes a moment for a large airport. NULL: it has none (make 0: not yet), or it is from sbc_airport. */
+const sbx_apt *sbc_apt(const sbc *c, const char *icao);
+struct sbr *sbc_ways(sbc *c, const char *icao, int make);
+int sbc_is_ring(const sbc *c, const char *icao);          /* it is one of several, and drawn as a ring now */
+const char *sbc_ring_at(const sbc *c, float x, float y);  /* whose ring, or code, is there in the window, NULL: none */
 
 /* What of the airport is drawn (all of it at first). */
 enum {
@@ -50,7 +76,7 @@ enum {
     SBC_SHOW_DETAIL = 512 /* and on that all the same: a way there, or a place on it, is being chosen */
 };
 void sbc_show(sbc *c, unsigned what);
-/* The number at this runway's end is in this colour: somebody was told it. NULL: none is. */
+/* The number at this runway's end is in this colour: somebody was told it. NULL: none is. One on the whole map. */
 void sbc_runway(sbc *c, const char *name, struct nk_color col);
 
 /* A stand or hold drawn in another colour, by its surface: taken, selected.
@@ -61,7 +87,10 @@ void sbc_mark_none(sbc *c);
 
 /* ---- the view ------------------------------------------------------------------------- */
 
-sbv_xy sbc_xy(const sbc *c, sbx_pt at);    /* a place on the plane that is drawn */
+/* A place on the plane that is drawn. It is good for this frame; keep it only for as long as sbc_plane says the same number: with several
+ * airports the plane moves (in sbc_begin, sbc_look, sbc_fit_airport and so on). */
+sbv_xy sbc_xy(const sbc *c, sbx_pt at);
+uint32_t sbc_plane(const sbc *c);
 sbx_pt sbc_pt(const sbc *c, sbv_xy at);
 double sbc_dir(const sbc *c, sbx_pt at, double true_deg); /* a true heading as one on the plane */
 const sbv_view *sbc_view(const sbc *c);
@@ -120,13 +149,15 @@ typedef struct {
     double t;         /* how far along that */
     sbv_xy at;        /* the nearest place on it */
     double units;     /* how far that is on the screen; 0 on a runway's pavement */
+    char icao[8];     /* whose surface it is */
 } sbc_hit;
-/* The best thing of the airport within so many units of (x, y): what the mouse
+/* The best thing of an airport within so many units of (x, y): what the mouse
  * is on as it is drawn, a stand's symbol, a line; else what is nearest. So a
  * line under the mouse comes before a stand that is only near, and a runway,
  * which is the ground below, after both. A runway's number counts as that end
  * of the runway, before all else. 1, or 0. */
 int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_hit *out);
+int sbc_pick_of(const sbc *c, const char *icao, float x, float y, double within, unsigned what, sbc_hit *out); /* of this airport alone */
 
 /* ---- drawing on it -------------------------------------------------------------------- */
 

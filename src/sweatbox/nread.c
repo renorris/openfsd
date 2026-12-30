@@ -26,7 +26,7 @@ const char *const nf_engines[] = {"piston", "turboprop", "jet", "helicopter"};
 const char nf_engine_letters[] = "PTJH";
 
 /* What is being read, for the issues. */
-enum { AT_AIRPORT, AT_SCENARIO, AT_PAVEMENT, AT_FREQUENCIES, AT_RUNWAY, AT_TAXIWAY, AT_HOLD, AT_STAND, AT_AIRCRAFT };
+enum { AT_AIRPORT, AT_SCENARIO, AT_PAVEMENT, AT_FREQUENCIES, AT_RUNWAY, AT_TAXIWAY, AT_HOLD, AT_STAND, AT_AIRCRAFT }; /* AIRPORT: also named */
 
 static void where(nj_doc *d, int kind, const char *name)
 {
@@ -40,6 +40,7 @@ static void where(nj_doc *d, int kind, const char *name)
     }
     sbxt_copy(q, sizeof q, slice_cstr(name));
     text_snprintf(d->where, sizeof d->where,
+                  kind == AT_AIRPORT ? TL(d->lang, sweatbox_file_place_airport_named) :
                   kind == AT_RUNWAY ? TL(d->lang, sweatbox_file_place_runway_named) :
                   kind == AT_TAXIWAY ? TL(d->lang, sweatbox_file_place_taxiway_named) :
                   kind == AT_HOLD ? TL(d->lang, sweatbox_file_place_hold_named) :
@@ -621,13 +622,28 @@ out:
 
 /* ---- scenario ----------------------------------------------------------------- */
 
-/* Where it is. 0, or -1: not said, or wrong. */
-static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
+/* The code of an airport, in capitals. 0, or -1 without an issue. */
+static int read_code(nj_doc *d, int tok, char out[8], char *said, size_t cap)
 {
-    static const char *const names[] = {"stand", "final", "radial", "position", "fix", "route", "distance", "altitude", "speed", "heading", "beyond"};
-    enum { WAYS = 6, DIST = WAYS, ALT, SPEED, HDG, BEYOND, WITH = 5 };
+    char code[32] = "";
+    if (nj_text(d, tok, NULL, code, sizeof code) < 0)
+        text_snprintf(code, sizeof code, "%.*s", d->t[tok].raw.n < sizeof code ? (int)d->t[tok].raw.n : 0, d->t[tok].raw.p);
+    (void)sbxt_quote(slice_cstr(code), said, cap);
+    if (d->t[tok].kind != JSON_STRING || !sbx_icao_ok(code))
+        return -1;
+    (void)sbxt_copy_up(out, 8, slice_cstr(code));
+    return 0;
+}
+
+/* Where it is, in a scenario for the airport `own`. 0, or -1: not said, or wrong. */
+static int read_place(nj_doc *d, int tok, int obj, const char *own, sbx_acdef *a, buf *extra)
+{
+    static const char *const names[] = {"stand", "final", "radial", "position", "fix", "route", "distance", "altitude", "speed", "heading", "beyond",
+        "airport"};
+    enum { WAYS = 6, DIST = WAYS, ALT, SPEED, HDG, BEYOND, AIRPORT, WITH = 5 };
     static const char goes_with[WAYS][WITH + 1] = {"---h-", "das--", "das--", "-ash-", "das-b", "-as--"}; /* the last five, by the first */
-    int at[WAYS + WITH], k, ways = 0, way = -1, bad = 0;
+    int at[WAYS + WITH + 1], k, ways = 0, way = -1, bad = 0;
+    char q[48];
     double v;
     buf x;
     if (tok < 0) {
@@ -649,6 +665,12 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_at_one));
         return -1;
     }
+    if (at[AIRPORT] >= 0 && read_code(d, at[AIRPORT], a->at_airport, q, sizeof q) != 0) { /* at any other one it would be wrong */
+        nj_say(d, SBX_ERROR, at[AIRPORT], TL(d->lang, sweatbox_file_scenario_at_airport), q);
+        return -1;
+    }
+    if (sbxt_icmp(a->at_airport, own) == 0)
+        a->at_airport[0] = '\0';
     for (k = 0; k < WITH; k++)
         if (at[WAYS + k] >= 0 && goes_with[way][k] == '-')
             nj_say(d, SBX_WARN, at[WAYS + k], TL(d->lang, sweatbox_file_scenario_at_goes_with), names[WAYS + k], names[way]);
@@ -848,7 +870,7 @@ static void read_aircraft(nj_doc *d, int tok, sbx_air *s, int *full)
             nj_say(d, SBX_WARN, at[TYPE] < 0 ? tok : at[TYPE], TL(d->lang, sweatbox_file_scenario_no_engine));
         a.unsaid |= SBX_AC_UNSAID_ENGINE;
     }
-    if (read_place(d, at[AT], tok, &a, &x) != 0)
+    if (read_place(d, at[AT], tok, s->airport, &a, &x) != 0)
         goto done;
     read_plan(d, at[PLAN], &a, &x);
     if (at[SQUAWK] >= 0) {
@@ -873,9 +895,10 @@ done:
     buf_free(&x);
 }
 
-/* {"LUMI": 14000, ...} */
-static void read_tops(nj_doc *d, int tok, sbx_air *a)
+/* {"LUMI": 14000, ...}: those of the airport m, NULL: of the scenario's own. */
+static void read_tops(nj_doc *d, int tok, sbx_air *a, sbx_air_airport *m)
 {
+    const size_t *n = m != NULL ? &m->ntop : &a->ntop;
     int i, none;
     if (tok < 0)
         return;
@@ -887,20 +910,85 @@ static void read_tops(nj_doc *d, int tok, sbx_air *a)
         slice name = d->t[i].raw;
         char sid[SBX_SID_STEM + 3], q[48];
         double ft;
-        if (a->ntop == SBX_TOPS_MAX) {
+        if (*n == SBX_TOPS_MAX) {
             nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_scenario_tops_many), SBX_TOPS_MAX);
             return;
         }
         text_snprintf(sid, sizeof sid, "%.*s", name.n < sizeof sid ? (int)name.n : 0, name.p);
-        if (nj_number(d, i + 1, sid, SBX_TOP_MIN, SBX_TOP_MAX, 0, &ft) == 0 && sbx_air_set_top(a, sid, (int)ft) != 0)
+        if (nj_number(d, i + 1, sid, SBX_TOP_MIN, SBX_TOP_MAX, 0, &ft) == 0 &&
+            (m != NULL ? sbx_air_more_top(m, sid, (int)ft) : sbx_air_set_top(a, sid, (int)ft)) != 0)
             nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_scenario_top_name), sbxt_quote(name, q, sizeof q));
     }
 }
 
+/* An airport that travels in the scenario. NULL: that was said. */
+static sbx_apt *read_layout(nj_doc *d, int tok)
+{
+    sbx_apt *a;
+    if (!nf_version_ok(d, tok, SBX_NATIVE_VERSION) || (a = malloc(sizeof *a)) == NULL)
+        return NULL;
+    if (nf_read_airport(d, tok, a) == 0)
+        return a;
+    free(a);
+    return NULL;
+}
+
+/* One of the other airports: "KSFO", or {"icao": "KSFO", ...}. */
+static void read_airport_of(nj_doc *d, int tok, sbx_air *a)
+{
+    enum { ICAO, RUN, TOPS, LAYOUT, COUNT_ };
+    static const char *const names[] = {"icao", "run", "top_altitudes", "layout"};
+    const size_t had = a->nmore;
+    int at[COUNT_] = {-1, -1, -1, -1}, name = tok;
+    char icao[8] = "", q[48] = "";
+    sbx_air_airport *m;
+    buf x;
+    where(d, AT_AIRPORT, "");
+    buf_init(&x, NJ_TEXT_MAX);
+    if (d->t[tok].kind == JSON_OBJECT) {
+        nj_members(d, tok, NULL, names, COUNT_, at, &x);
+        name = at[ICAO];
+    }
+    if (name < 0 || read_code(d, name, icao, q, sizeof q) != 0) {
+        if (name < 0)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_airport_no_code));
+        else
+            nj_say(d, SBX_ERROR, name, TL(d->lang, sweatbox_file_scenario_airport_code), q);
+        goto done;
+    }
+    where(d, AT_AIRPORT, icao);
+    m = sbx_air_more(a, icao);
+    if (m == NULL || a->nmore == had) {
+        if (m == NULL && sbxt_icmp(icao, a->airport) != 0)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_airports_many), SBX_SIM_FIELDS);
+        else
+            nj_say(d, SBX_WARN, tok, TL(d->lang, sweatbox_file_scenario_airport_twice));
+        goto done;
+    }
+    if (at[RUN] >= 0) {
+        m->alone = d->t[at[RUN]].kind == JSON_STRING && sbxt_ieq(d->t[at[RUN]].raw, NF_BY_ITSELF);
+        if (!m->alone)
+            nj_say(d, SBX_ERROR, at[RUN], TL(d->lang, sweatbox_file_scenario_airport_run), NF_BY_ITSELF);
+    }
+    read_tops(d, at[TOPS], a, m);
+    m->extra = nj_extra(&x);
+    if (at[LAYOUT] >= 0 && d->t[at[LAYOUT]].kind != JSON_OBJECT) {
+        nj_members(d, at[LAYOUT], names[LAYOUT], NULL, 0, &name, NULL); /* it says that */
+    } else if (at[LAYOUT] >= 0 && (m->layout = read_layout(d, at[LAYOUT])) != NULL && sbxt_icmp(m->layout->icao, icao) != 0) {
+        where(d, AT_AIRPORT, icao);
+        nj_say(d, SBX_ERROR, at[LAYOUT], TL(d->lang, sweatbox_file_scenario_airport_layout), sbxt_quote(slice_cstr(m->layout->icao), q, sizeof q));
+        sbx_apt_free(m->layout);
+        free(m->layout);
+        m->layout = NULL;
+    }
+done:
+    buf_free(&x);
+}
+
 int nf_read_scenario(nj_doc *d, sbx_air *a)
 {
-    enum { FORMAT, VERSION, TITLE, AIRPORT, BRIEFING, TOPS, AIRCRAFT, COUNT_ };
-    static const char *const names[] = {"format", "version", "title", "airport", "briefing", "top_altitudes", "aircraft"};
+    enum { FORMAT, VERSION, TITLE, AIRPORT, AIRPORTS, BRIEFING, TOPS, AIRCRAFT, COUNT_ };
+    static const char *const names[] = {"format", "version", "title", "airport", "airports", "briefing", "top_altitudes", "aircraft"};
     int at[COUNT_], i, full = 0;
     buf x;
     sbx_air_init(a);
@@ -909,11 +997,11 @@ int nf_read_scenario(nj_doc *d, sbx_air *a)
     nj_members(d, 0, NULL, names, COUNT_, at, &x); /* it is an object: nj_open looked */
     nj_text(d, at[TITLE], "title", a->title, sizeof a->title);
     a->briefing = nj_lines(d, at[BRIEFING], "briefing");
-    read_tops(d, at[TOPS], a);
+    read_tops(d, at[TOPS], a, NULL);
     a->extra = nj_extra(&x);
     buf_free(&x);
     if (at[AIRPORT] >= 0 && d->t[at[AIRPORT]].kind == JSON_OBJECT) {
-        if (nf_version_ok(d, at[AIRPORT])) {
+        if (nf_version_ok(d, at[AIRPORT], SBX_NATIVE_VERSION)) {
             a->own_airport = malloc(sizeof *a->own_airport);
             if (a->own_airport != NULL && nf_read_airport(d, at[AIRPORT], a->own_airport) != 0) {
                 free(a->own_airport);
@@ -929,6 +1017,10 @@ int nf_read_scenario(nj_doc *d, sbx_air *a)
         for (i = 0; a->airport[i] != '\0'; i++)
             a->airport[i] = sbxt_up(a->airport[i]);
     }
+    d->where[0] = '\0';
+    if (at[AIRPORTS] >= 0 && nj_array(d, at[AIRPORTS], "airports") == 0)
+        for (i = at[AIRPORTS] + 1; i < d->t[at[AIRPORTS]].end; i = d->t[i].end)
+            read_airport_of(d, i, a);
     d->where[0] = '\0';
     if (at[AIRCRAFT] >= 0 && nj_array(d, at[AIRCRAFT], "aircraft") == 0)
         for (i = at[AIRCRAFT] + 1; i < d->t[at[AIRCRAFT]].end && !full; i = d->t[i].end)

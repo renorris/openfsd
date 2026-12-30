@@ -21,17 +21,17 @@
             t_fail(__FILE__, __LINE__, "%s is %g, want %g within %g", #got, g_, w_, (double)(within)); \
     } while (0)
 
-static double mag(const sbx_sim *s, uint32_t id) { return sbx_norm360(play_at(s, id)->hdg + s->g.apt->magvar); }
+static double mag(const sbx_sim *s, uint32_t id) { return sbx_norm360(play_at(s, id)->hdg + s->f->g.apt->magvar); }
 
 /* Straight back or onto the taxiway, and then it stands on one, along it. */
 static int along_a_taxiway(const sbx_sim *s, uint32_t id)
 {
     const ac *c = (const ac *)(const void *)play_at(s, id);
     size_t i, k;
-    for (i = 0; i < s->g.apt->ns; i++) {
-        const sbx_surface *t = &s->g.apt->s[i];
+    for (i = 0; i < s->f->g.apt->ns; i++) {
+        const sbx_surface *t = &s->f->g.apt->s[i];
         for (k = 0; t->kind == SBX_TAXIWAY && k + 1u < t->npt; k++) {
-            xy a = sbx_to_xy(&s->g.pl, t->pt[k]), b = sbx_to_xy(&s->g.pl, t->pt[k + 1u]);
+            xy a = sbx_to_xy(&s->f->g.pl, t->pt[k]), b = sbx_to_xy(&s->f->g.pl, t->pt[k + 1u]);
             double len = hypot(b.x - a.x, b.y - a.y), dir = xy_bearing(a, b), u, w;
             u = ((c->p.x - a.x) * (b.x - a.x) + (c->p.y - a.y) * (b.y - a.y)) / len;
             w = ((c->p.x - a.x) * (b.y - a.y) - (c->p.y - a.y) * (b.x - a.x)) / len;
@@ -50,8 +50,8 @@ static void test_push_everywhere(void)
     T_CASE("pushed back from every stand, then to the runway");
     for (k = 0; k < sizeof TYPES / sizeof TYPES[0]; k++) {
         sbx_sim *s = play_start(5);
-        for (i = 0; i < s->g.apt->ns; i++) {
-            const sbx_surface *st = &s->g.apt->s[i];
+        for (i = 0; i < s->f->g.apt->ns; i++) {
+            const sbx_surface *st = &s->f->g.apt->s[i];
             char add[80];
             sbx_pt from;
             uint32_t id;
@@ -496,7 +496,7 @@ static void test_manual(void)
             UNTIL(id, SBX_ST_HOLD_SHORT, 900);
             T_EQ_STR(play_at(s, id)->hold_short, "28L");
             c = sim_get(s, id);
-            T_ASSERT(rw_find(&s->g, "28L", &rv) == 0 && rw_find(&s->g, "16", &on) == 0);
+            T_ASSERT(rw_find(&s->f->g, "28L", &rv) == 0 && rw_find(&s->f->g, "16", &on) == 0);
             nose = xy_go(c->p, c->pub.hdg, c->t->length_ft / 2.0);
             T_ASSERT(fabs(rw_w(&on, c->p)) < 5.0 && fabs(sbx_angle(c->pub.hdg, on.course)) < 2.0); /* in the middle of 16, along it */
             T_ASSERT(fabs(rw_w(&rv, nose)) > 150.0 && fabs(rw_w(&rv, nose)) < 260.0);
@@ -943,7 +943,7 @@ static void test_exit_and_taxi(void)
     {
         const ac *c = (const ac *)(const void *)play_at(s, id);
         rwview rv;
-        T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
+        T_EQ_INT(rw_find(&s->f->g, "28L", &rv), 0);
         T_ASSERT(fabs(rw_w(&rv, c->p)) > 200.0);
     }
     OK(id, "del");
@@ -1113,7 +1113,7 @@ static void test_told_is_shown(void)
             none += !(now && sbx_dist_ft(w.pt[w.npt - 1u], a.s[stand].pt[0]) < 100.0) &&
                     !(next && sbx_dist_ft(then.pt[then.npt - 1u], a.s[stand].pt[0]) < 100.0);
             if (now && !next && c->way_ft < w.length_ft && c->gs_kt > 0.5 && c->st != SBX_ST_LANDING)
-                worst = fmax(worst, fmin(from_line(&s->g, &off, c->pos), behind ? from_line(&s->g, &drawn, c->pos) : 1e9));
+                worst = fmax(worst, fmin(from_line(&s->f->g, &off, c->pos), behind ? from_line(&s->f->g, &drawn, c->pos) : 1e9));
             if (q == 20) { /* the same from a file, before anything has moved there */
                 sbx_sim *b = play_start_on(&a, 7);
                 buf_init(&saved, 16u << 20);
@@ -1148,7 +1148,7 @@ static void test_on_the_pavement(void)
     play_manual_airport(&a);
     s = play_start_on(&a, 3);
     for (i = 0; i < WAYS; i++) {
-        const net *g = &s->g;
+        const net *g = &s->f->g;
         const sbx_type *t = sbx_type_find(TYPES[i % 4u]);
         double worst = 0.0, need, d;
         long work = WAY_WORK_MAX;
@@ -1203,9 +1203,9 @@ static void test_on_the_pavement(void)
         UNTIL(id, SBX_ST_HOLD_SHORT, 900);
         OK(id, "taxi n fo");
         c = (const ac *)(const void *)play_at(s, id);
-        T_ASSERT(c->way != NULL && from_middle(&s->g, c->p, 1) < 500.0);
+        T_ASSERT(c->way != NULL && from_middle(&s->f->g, c->p, 1) < 500.0);
         for (u = 0.0; u < c->way->len; u += 10.0)
-            T_ASSERT(from_middle(&s->g, way_xy(c->way, u, &wi), 1) > rw->width_ft / 2.0 + 20.0);
+            T_ASSERT(from_middle(&s->f->g, way_xy(c->way, u, &wi), 1) > rw->width_ft / 2.0 + 20.0);
     }
 
     T_CASE("a small aircraft goes round its tightest turns as fast as people can stand it");

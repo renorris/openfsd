@@ -544,11 +544,16 @@ static int on_ground(const sbx_acdef *d)
     return d->at == SBX_AT_POSITION && ((!d->have_alt && !d->resolved) || sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT));
 }
 
-static void put_place(const sbx_acdef *d, buf *b)
+/* Is it at another airport than the scenario's own? */
+static int elsewhere(const sbx_acdef *d, const char *own) { return d->at_airport[0] != '\0' && sbxt_icmp(d->at_airport, own) != 0; }
+
+static void put_place(const sbx_acdef *d, const char *own, buf *b)
 {
     int alt = d->have_alt, speed = d->have_speed;
     nj_key(b, "at");
     buf_putc(b, '{');
+    if (elsewhere(d, own))
+        nj_put_text(b, "airport", d->at_airport);
     switch (d->at) {
     case SBX_AT_PARKING:
         nj_put_text(b, "stand", d->at_name);
@@ -587,7 +592,7 @@ static void put_place(const sbx_acdef *d, buf *b)
     buf_putc(b, '}');
 }
 
-static void put_aircraft(const sbx_acdef *d, buf *b)
+static void put_aircraft(const sbx_acdef *d, const char *own, buf *b)
 {
     const sbx_type *type = sbx_type_find(d->type);
     const int unsaid = sbx_acdef_unsaid(d, SBX_AC_UNSAID);
@@ -600,7 +605,7 @@ static void put_aircraft(const sbx_acdef *d, buf *b)
         nj_put_text(b, "type", d->type);
     if (!(unsaid & SBX_AC_UNSAID_ENGINE) && (type == NULL || type->engine != d->engine))
         nj_put_text(b, "engine", word_for(d->engine, nf_engine_letters, nf_engines));
-    put_place(d, b);
+    put_place(d, own, b);
     if (d->rules != 'V' || nf_filed(d)) {
         nj_key(b, "plan");
         buf_putc(b, '{');
@@ -650,13 +655,68 @@ static void put_aircraft(const sbx_acdef *d, buf *b)
 /* An aircraft, or a heading with something in it. */
 static int is_said(const sbx_air_entry *e) { return e->is_ac || !sbxt_blank(e->text) || e->extra != NULL; }
 
+static void put_tops(const sbx_air_top *top, size_t n, buf *b)
+{
+    size_t i;
+    if (n == 0)
+        return;
+    nj_key(b, "top_altitudes");
+    buf_putc(b, '{');
+    for (i = 0; i < n; i++)
+        nj_put_number(b, top[i].sid, top[i].ft, 0);
+    buf_putc(b, '}');
+}
+
+/* The other airports, as far as something is said about them. 0, or as nf_put_airport. */
+static int put_airports(const sbx_air *a, buf *b)
+{
+    size_t i;
+    int rc = 0;
+    if (a->nmore == 0)
+        return 0;
+    nj_key(b, "airports");
+    buf_putc(b, '[');
+    for (i = 0; i < a->nmore && rc == 0; i++) {
+        const sbx_air_airport *m = &a->more[i];
+        if (!m->alone && m->layout == NULL && m->ntop == 0 && m->extra == NULL) {
+            if (i > 0)
+                buf_putc(b, ',');
+            json_put_string(b, m->icao);
+            continue;
+        }
+        nj_open_in(b, '{');
+        nj_put_text(b, "icao", m->icao);
+        if (m->alone)
+            nj_put_text(b, "run", NF_BY_ITSELF);
+        put_tops(m->top, m->ntop, b);
+        if (m->layout != NULL) {
+            nj_key(b, "layout");
+            rc = nf_put_airport(m->layout, b);
+        }
+        nj_put_extra(b, m->extra, NULL, NULL);
+        buf_putc(b, '}');
+    }
+    buf_putc(b, ']');
+    return rc;
+}
+
+/* An older openfsd would put aircraft at the wrong airport: it has to refuse the file. */
+static int version_of(const sbx_air *a)
+{
+    size_t i;
+    int more = a->nmore > 0;
+    for (i = 0; i < a->n && !more; i++)
+        more = a->e[i].is_ac && elsewhere(&a->e[i].ac, a->airport);
+    return more ? SBX_SCENARIO_VERSION : SBX_NATIVE_VERSION;
+}
+
 int nf_put_scenario(const sbx_air *a, buf *b)
 {
     size_t i, first = 0;
     int rc;
     nj_open_in(b, '{');
     nj_put_text(b, "format", NF_SCENARIO);
-    nj_put_number(b, "version", SBX_NATIVE_VERSION, 0);
+    nj_put_number(b, "version", version_of(a), 0);
     if (a->title[0] != '\0')
         nj_put_text(b, "title", a->title);
     if (a->own_airport != NULL) {
@@ -666,15 +726,11 @@ int nf_put_scenario(const sbx_air *a, buf *b)
     } else if (a->airport[0] != '\0') {
         nj_put_text(b, "airport", a->airport);
     }
+    if ((rc = put_airports(a, b)) != 0)
+        return rc;
     if (a->briefing != NULL && a->briefing[0] != '\0')
         nj_put_lines(b, "briefing", a->briefing);
-    if (a->ntop > 0) {
-        nj_key(b, "top_altitudes");
-        buf_putc(b, '{');
-        for (i = 0; i < a->ntop; i++)
-            nj_put_number(b, a->top[i].sid, a->top[i].ft, 0);
-        buf_putc(b, '}');
-    }
+    put_tops(a->top, a->ntop, b);
     while (first < a->n && !is_said(&a->e[first]))
         first++;
     if (first < a->n) {
@@ -683,7 +739,7 @@ int nf_put_scenario(const sbx_air *a, buf *b)
     }
     for (i = first; i < a->n && !b->err; i++) {
         if (a->e[i].is_ac) {
-            put_aircraft(&a->e[i].ac, b);
+            put_aircraft(&a->e[i].ac, a->airport, b);
         } else if (is_said(&a->e[i])) {
             nj_open_in(b, '{');
             nj_put_lines(b, "notes", a->e[i].text != NULL ? a->e[i].text : "");

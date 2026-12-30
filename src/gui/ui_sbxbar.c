@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The Control tab: the row at the top of the window, right of the tabs, and the small menus. See ui_sbxctl.h. */
+/* The Control tab: the row at the top of the window, and the small menus. See ui_sbxctl.h. */
 #include "gui/ui_sbxctl.h"
 #include "gui/ui_sbxnav.h"
 
@@ -9,6 +9,7 @@
 
 #define ITEM_H 27.0f
 #define HEAD_H 22.0f
+#define BAR_GAP 8.0f
 #define BACK_S 30          /* what the button goes back; the menu beside it has the others */
 
 static const struct nk_color C_NONE = {0, 0, 0, 0};
@@ -44,96 +45,216 @@ static float fact(ctl *t, float x, float right, float mid, const char *z, const 
     return x + w + 14.0f;
 }
 
-/* From the left what is so, from the right what one can do. In a narrow window first the numbers go, then the session's name. */
+/* The parts of the row have the edges of what is under them: the list, the map, the panel. */
+typedef struct {
+    float list, map, panel;  /* where their insides begin, */
+    float list_w, map_w, panel_w; /* and how wide those are */
+    float y, h, mid;
+} cut;
+
+static cut cut_of(const ctl *t, struct nk_rect r)
+{
+    cut c;
+    c.list = r.x + GW_EDGE;
+    c.list_w = t->col_list - 2.0f * GW_EDGE;
+    c.panel = r.x + r.w - t->col_side + GW_EDGE;
+    c.panel_w = t->col_side - 2.0f * GW_EDGE;
+    c.map = r.x + t->col_list + GW_EDGE;
+    c.map_w = r.w - t->col_list - t->col_side - 2.0f * GW_EDGE;
+    c.y = r.y + 6.0f;
+    c.h = r.h - 12.0f;
+    c.mid = r.y + r.h / 2.0f;
+    return c;
+}
+
+/* The i-th third of the panel's part, on whole pixels: the two outer ones are as wide as each other. */
+static struct nk_rect third(const cut *c, int i)
+{
+    const float each = (float)(int)((c->panel_w - 2.0f * BAR_GAP) / 3.0f + 0.5f);
+    return i == 1 ? nk_rect(c->panel + each + BAR_GAP, c->y, c->panel_w - 2.0f * (each + BAR_GAP), c->h)
+                  : nk_rect(i == 0 ? c->panel : c->panel + c->panel_w - each, c->y, each, c->h);
+}
+
+/* On a line of its own: who made the airport, and what its licence is. The licence of X-Plane's airports wants that said. */
+static void made_by(const ctl *t, const char *code, char *z, size_t cap)
+{
+    uint32_t gen;
+    const sbx_apt *a = code[0] != '\0' ? sbw_airport(t->w, code, &gen) : NULL;
+    size_t n = strlen(z);
+    if (a == NULL || (a->credits.source[0] == '\0' && a->credits.authors[0] == '\0') || n + 2u >= cap)
+        return;
+    z[n] = '\n';
+    sbx_credits_text(&a->credits, text_lang_now, z + n + 1u, cap - n - 1u);
+}
+
+/* Which airport the map is at, and the way to another one. */
+static void airport(ctl *t, struct nk_rect r)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
+    const gui_fonts *f = t->f->f;
+    const char *code = t->ground.at, *name = code[0] != '\0' ? ctl_airport_name(t, code) : T(gui_sweatbox_place_choose);
+    float x = r.x + CTL_IN + 2.0f, y = r.y + r.h / 2.0f, room, wide = gw_text_w(f->ui, name);
+    char z[sizeof t->tip_next];
+    t->airport_at = r;
+    if (ctl_button(t, r, "", "", (t->menu == MENU_PLACES ? SCT_ON : code[0] != '\0' ? SCT_PLAIN : SCT_FIRST) | LOOK_STAYS)) {
+        if (t->menu == MENU_PLACES)
+            t->menu = MENU_SHUT;
+        else
+            ctl_places_open(t, r);
+    }
+    ctl_text(t, x, y - f->bold->height / 2.0f, r.x + r.w - 24.0f - x, code, f->bold, GW_TEXT);
+    x += code[0] != '\0' ? gw_text_w(f->bold, code) + 9.0f : 0.0f;
+    room = r.x + r.w - 24.0f - x;
+    if (wide <= room || room >= 60.0f || code[0] == '\0') /* less of it says nothing */
+        ctl_text(t, x, y - f->ui->height / 2.0f, room, name, f->ui, code[0] != '\0' ? GW_DIM : GW_TEXT);
+    ctl_arrow(cv, r.x + r.w - 13.0f, y, 0, GW_DIM);
+    if (gw_in_rect(r, t->f->ctx->input.mouse.pos.x, t->f->ctx->input.mouse.pos.y) && !t->menu) { /* the session has no other place here */
+        if (wide > room && code[0] != '\0')
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_place_tip_name), name, t->s->name);
+        else
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_place_tip), t->s->name);
+        made_by(t, code, z, sizeof z);
+        ctl_tip_words(t, r, z);
+    }
+}
+
+/* Back, and the times beside it: two that are one. In a small window with a long language only the menu, which has these seconds, too. */
+static void back(ctl *t, struct nk_rect r)
+{
+    const float arrow = 20.0f;
+    float wide;
+    char z[80], line[16];
+    gm_str o;
+    int off = ctl_off(t);
+    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_control_back), BACK_S);
+    if (gw_text_w(t->f->f->small, z) + 8.0f > r.w - arrow) {
+        if (ctl_button(t, r, T(gui_sweatbox_menu_back), "", SCT_PLAIN | LOOK_STAYS | LOOK_DROP | LOOK_QUIET | off))
+            ctl_drop_open(t, MENU_BACK, r);
+        return;
+    }
+    if (ctl_button(t, nk_rect(r.x + r.w - arrow, r.y, arrow, r.h), "", "", SCT_PLAIN | LOOK_STAYS | off))
+        ctl_drop_open(t, MENU_BACK, r);
+    ctl_arrow(nk_window_get_canvas(t->f->ctx), r.x + r.w - arrow / 2.0f, r.y + r.h / 2.0f, 0, off ? nk_rgb(74, 84, 98) : GW_DIM);
+    gm_str_init(&o, line, sizeof line);
+    gm_str_puts(&o, "back ");
+    gm_str_zpad(&o, BACK_S, 1);
+    off = off ? off : t->s->rewind_s >= 10u ? 0 : LOOK_WHY(OFF_BACK);
+    r.w -= arrow - 1.0f;
+    wide = gw_text_w(t->f->f->small, z);
+    if (ctl_button(t, r, wide + 2.0f * CTL_IN <= r.w ? z : "", line, LOOK_STAYS | LOOK_QUIET | off))
+        ctl_say(t, 0, line);
+    if (wide + 2.0f * CTL_IN > r.w) /* in a small window from edge to edge */
+        ctl_text(t, r.x + (r.w - wide) / 2.0f, r.y + (r.h - t->f->f->small->height) / 2.0f, wide + 2.0f, z, t->f->f->small, off ? nk_rgb(74, 84, 98) : GW_TEXT);
+}
+
+/* What the wind's button takes: as much as the longest one, so that nothing moves when it turns. */
+static float wind_w(const ctl *t)
+{
+    static const char LONGEST[] = "360/88G88";
+    return NK_MAX(wide_as(t, LONGEST), wide_as(t, T(gui_sweatbox_wind_calm))) + CTL_DROP_W;
+}
+
+/* The same in a window all the time. In a small one the airport's name makes room for the wind and for what comes, its code never does. */
+static float airport_w(const ctl *t, const cut *c)
+{
+    const float most = NK_MIN(300.0f, (float)(int)(c->map_w * 0.55f));
+    char z[160];
+    if (t->s->icao[0] == '\0' || t->s->wind_base == 0)
+        return most;
+    (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_control_to_come, 10), 10, "0:00");
+    return NK_MAX(76.0f, NK_MIN(most, (float)(int)(c->map_w - 2.0f * BAR_GAP - wind_w(t) - 6.0f - gw_text_w(t->f->f->small, z) - 26.0f)));
+}
+
+/* The wind, beside the airport that it blows at. Returns where the next thing begins. */
+static float wind(ctl *t, float x, float right, const cut *c)
+{
+    const v2_sbx_session *s = t->s;
+    const char *blows = ctl_wind_at(t, t->ground.at);
+    const float w = wind_w(t);
+    if (s->icao[0] == '\0')
+        return x;
+    if (s->wind_base == 0) /* an older server */
+        return fact(t, x + 6.0f, right, c->mid, s->wind, t->f->f->mono, GW_DIM) - 6.0f;
+    if (x + w > right)
+        return x;
+    if (ctl_button(t, nk_rect(x, c->y, w, c->h), blows[0] != '\0' ? blows : T(gui_sweatbox_wind_calm), "", (t->menu == MENU_WIND ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP)) {
+        ctl_drop_open(t, MENU_WIND, nk_rect(x, c->y, w, c->h));
+        ctl_wind_open(t);
+    }
+    return x + w + BAR_GAP;
+}
+
 void ctl_row(ctl *t, struct nk_rect r)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const gui_fonts *f = t->f->f;
     const v2_sbx_session *s = t->s;
+    const cut c = cut_of(t, r);
+    const float half = (c.list_w - BAR_GAP) / 2.0f;
     const char *pause = T(gui_sweatbox_control_pause), *go_on = T(gui_sweatbox_control_go_on);
-    float x = r.x + GW_EDGE, right = r.x + r.w, y = r.y + 6.0f, h = r.h - 12.0f, mid = r.y + r.h / 2.0f, w;
-    char z[160], q[24], line[16];
-    const char *wind;
-    float wind_w;
-    gm_str o;
-    int off = ctl_off(t), lost = ctl_off_net(t);
-    nk_stroke_line(cv, r.x + 0.5f, r.y + 11.0f, r.x + 0.5f, r.y + r.h - 11.0f, 1.0f, GW_LINE);
-    w = NK_MAX(wide_as(t, pause), wide_as(t, go_on)); /* nothing moves when it is the other one */
-    if (ctl_button(t, nk_rect(x, y, w, h), s->paused ? go_on : pause, s->paused ? "un" : "p",
-                   (s->paused ? SCT_FIRST : SCT_PLAIN) | LOOK_STAYS | LOOK_QUIET | off))
-        ctl_say(t, 0, s->paused ? "un" : "p");
-    x += w + 12.0f;
-    ctl_time(z, sizeof z, s->elapsed_s);
-    gw_text(cv, x, mid - f->title->height / 2.0f, z, f->title, s->paused ? GW_WARN : GW_TEXT);
-    x += gw_text_w(f->title, s->elapsed_s < 36000u ? "0:00:00" : "00:00:00") + 14.0f;
-
-    w = wide_as(t, T(gui_sweatbox_control_session)) + CTL_DROP_W;
-    right -= w;
-    if (ctl_button(t, nk_rect(right, y, w, h), T(gui_sweatbox_control_session), "", (t->desk ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP))
-        ctl_drop_open(t, MENU_SESSION, nk_rect(right, y, w, h));
-    w = wide_as(t, T(gui_sweatbox_control_add));
-    if (lost && right - w - 8.0f < x - 10.0f) /* the network's state is written out, and nothing can be sent */
+    const sbxc_airport *at;
+    float x, right, wide;
+    char z[160], q[24];
+    if (s == NULL || t->col_list <= 0.0f) {
+        (void)sbw_net_state(t->f, third(&c, 2).x - 14.0f, r.w / 2.0f);
         return;
-    right -= w + 8.0f;
-    if (ctl_button(t, nk_rect(right, y, w, h), T(gui_sweatbox_control_add), "add",
-                   (t->side == SIDE_ADD && !t->desk ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_QUIET | lost)) {
+    }
+    nk_stroke_line(cv, r.x + t->col_list - 0.5f, r.y, r.x + t->col_list - 0.5f, r.y + r.h, 1.0f, GW_LINE);
+    nk_stroke_line(cv, c.panel - GW_EDGE + 0.5f, r.y, c.panel - GW_EDGE + 0.5f, r.y + r.h, 1.0f, GW_LINE);
+    if (ctl_button(t, nk_rect(c.list, c.y, half, c.h), s->paused ? go_on : pause, s->paused ? "un" : "p",
+                   (s->paused ? SCT_FIRST : SCT_PLAIN) | LOOK_STAYS | LOOK_QUIET | ctl_off(t)))
+        ctl_say(t, 0, s->paused ? "un" : "p");
+    ctl_time(z, sizeof z, s->elapsed_s);
+    gw_text(cv, c.list + half + BAR_GAP + 6.0f, c.mid - f->title->height / 2.0f, z, f->title, s->paused ? GW_WARN : GW_TEXT);
+
+    wide = airport_w(t, &c);
+    airport(t, nk_rect(c.map, c.y, wide, c.h));
+    right = sbw_net_state(t->f, c.map + c.map_w, c.map_w - wide - 12.0f) - 12.0f;
+    x = wind(t, c.map + wide + BAR_GAP, right, &c);
+    at = sbxc_airport_of(sbw_box(t->w), t->ground.at);
+    if (at != NULL && !at->r.worked && !at->r.primary && ctl_airports_known(t)) {
+        const float w = wide_as(t, T(gui_sweatbox_place_work_here));
+        gm_str o;
+        gm_str_init(&o, q, sizeof q);
+        gm_str_puts(&o, "airport ");
+        gm_str_puts(&o, at->r.icao);
+        if (x + w < right) {
+            if (ctl_button(t, nk_rect(x, c.y, w, c.h), T(gui_sweatbox_place_work_here), q, SCT_PLAIN | LOOK_QUIET | ctl_off(t)))
+                ctl_say(t, 0, q);
+            x += w + BAR_GAP;
+        }
+    }
+    if (s->waiting > 0) {
+        ctl_time(q, sizeof q, s->next_s);
+        (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_control_to_come, s->waiting), (int)s->waiting, s->next_s < 600u ? q + 3 : q + 2);
+        (void)fact(t, x + 6.0f, right, c.mid, z, f->small, GW_DIM);
+    }
+
+    back(t, third(&c, 0));
+    if (ctl_button(t, third(&c, 1), T(gui_sweatbox_control_add), "add",
+                   (t->side == SIDE_ADD && !t->desk ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_QUIET | ctl_off_net(t))) {
         t->side = t->side == SIDE_ADD && !t->desk ? SIDE_AIRCRAFT : SIDE_ADD;
         t->desk = DESK_SHUT;
         t->side_y = 0;
     }
-    off = off ? off : s->rewind_s >= 10u ? 0 : LOOK_WHY(OFF_BACK);
-    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_control_back), BACK_S);
-    w = wide_as(t, z);
-    if (right - 32.0f - w < x - 10.0f) { /* a long language in a small window: only the menu, which has these seconds, too */
-        w = wide_as(t, T(gui_sweatbox_menu_back)) + CTL_DROP_W;
-        if (lost && right - w - 8.0f < x - 10.0f)
-            return;
-        right -= w + 8.0f;
-        if (ctl_button(t, nk_rect(right, y, w, h), T(gui_sweatbox_menu_back), "", SCT_PLAIN | LOOK_STAYS | LOOK_DROP | ctl_off(t)))
-            ctl_drop_open(t, MENU_BACK, nk_rect(right, y, w, h));
-    } else {
-        right -= 24.0f + 8.0f;
-        if (ctl_button(t, nk_rect(right, y, 24.0f, h), "", "", SCT_PLAIN | LOOK_STAYS | ctl_off(t)))
-            ctl_drop_open(t, MENU_BACK, nk_rect(right, y, 24.0f, h));
-        ctl_arrow(cv, right + 12.0f, mid, 0, ctl_off(t) ? nk_rgb(74, 84, 98) : GW_DIM);
-        gm_str_init(&o, line, sizeof line);
-        gm_str_puts(&o, "back ");
-        gm_str_zpad(&o, BACK_S, 1);
-        right -= w - 1.0f; /* the two are one */
-        if (ctl_button(t, nk_rect(right, y, w, h), z, line, LOOK_STAYS | LOOK_QUIET | off))
-            ctl_say(t, 0, line);
-    }
-    right -= 14.0f;
+}
 
-    /* the session, then what comes, then what there was: as much as there is room for */
-    w = x;
-    wind = s->wind[0] != '\0' ? s->wind : T(gui_sweatbox_wind_calm);
-    wind_w = s->icao[0] != '\0' && s->wind_base != 0 ? wide_as(t, wind) + CTL_DROP_W : 0.0f; /* it is a button: the session's name goes first */
-    x = fact(t, x, right - gw_text_w(f->ui, s->icao) - 10.0f - wind_w, mid, s->name, f->bold, GW_TEXT);
-    x = x > w ? x - 6.0f : x;
-    if (strcmp(s->name, s->icao) != 0 || x <= w)
-        x = fact(t, x, right, mid, s->icao[0] ? s->icao : T(gui_sweatbox_control_no_airport), f->ui, GW_DIM);
-    if (wind_w > 0.0f && x - 4.0f + wind_w <= right) {
-        x -= 4.0f;
-        if (ctl_button(t, nk_rect(x, y, wind_w, h), wind, "", (t->menu == MENU_WIND ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP)) {
-            ctl_drop_open(t, MENU_WIND, nk_rect(x, y, wind_w, h));
-            ctl_wind_open(t);
-        }
-        x += wind_w + 14.0f;
-    } else if (s->icao[0] != '\0' && s->wind_base == 0)
-        x = fact(t, x, right, mid, s->wind, f->mono, GW_DIM);
-    if (s->waiting > 0) {
-        ctl_time(q, sizeof q, s->next_s);
-        (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_control_to_come, s->waiting), (int)s->waiting, s->next_s < 600u ? q + 3 : q + 2);
-        x = fact(t, x + 4.0f, right, mid, z, f->small, GW_DIM);
-    }
-    if (s->arrivals > 0 || s->departures > 0) {
-        gm_str_init(&o, z, sizeof z);
-        gm_str_fmt(&o, TN(gui_sweatbox_control_arrivals, s->arrivals), (int)s->arrivals);
-        gm_str_puts(&o, "   ");
-        gm_str_fmt(&o, TN(gui_sweatbox_control_departures, s->departures), (int)s->departures);
-        (void)fact(t, x + 4.0f, right, mid, z, f->small, GW_DIM);
-    }
+/* Is something in an editor not saved, or left there by a crash: sbw_marked. */
+static int marked(const ctl *t) { return NK_MAX(sbw_marked(t->w, SBW_SCENARIO), sbw_marked(t->w, SBW_AIRPORT)); }
+
+static void dot(struct nk_command_buffer *cv, float x, float y, int is)
+{
+    if (is)
+        gw_dot(cv, x, y, 3.0f, is == 2 ? GW_ERR : GW_WARN);
+}
+
+void ctl_row_session(ctl *t, struct nk_rect r)
+{
+    const cut c = cut_of(t, r);
+    const struct nk_rect b = third(&c, 2);
+    if (ctl_button(t, b, T(gui_sweatbox_control_session), "", (t->desk && t->s != NULL ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP | LOOK_QUIET))
+        ctl_drop_open(t, MENU_SESSION, b);
+    dot(nk_window_get_canvas(t->f->ctx), b.x + 7.0f, b.y + 7.0f, marked(t));
 }
 
 /* ---- the menus ----------------------------------------------------------------------------- */
@@ -141,12 +262,14 @@ void ctl_row(ctl *t, struct nk_rect r)
 typedef struct {
     char label[80];
     char line[16];           /* what it sends, "" nothing */
-    const char *key;         /* beside it: the key that does the same, NULL none */
+    const char *key;         /* beside it: the key that does the same, "Ctrl+2", NULL none */
     int head;                /* 1: a heading, 2: a line above it */
+    int mark;                /* sbw_marked */
+    int off;                 /* it needs the server, and that is not there: LOOK_WHY */
     int on;                  /* it is so now */
     int what;                /* for who made it */
 } item;
-#define ITEMS 16
+#define ITEMS 20
 
 static item *add(item *v, int *n, int head, const char *label, int what)
 {
@@ -176,8 +299,7 @@ static void times(item *v, int *n, const char *cmd, const int *s, int count)
     }
 }
 
-#define HELP (-1)
-#define BRIEFING (-2)
+enum { HELP = -1, BRIEFING = -2, SAVE = -3, SCENARIO = -4, AIRPORT = -5 }; /* what is no page */
 
 static int items(const ctl *t, item *v)
 {
@@ -187,14 +309,13 @@ static int items(const ctl *t, item *v)
         text_ref name;
     } SORT[] = {{SCT_BY_SITUATION, TR(gui_sweatbox_menu_by_situation)}, {SCT_BY_CALLSIGN, TR(gui_sweatbox_menu_by_callsign)},
                 {SCT_BY_ALT, TR(gui_sweatbox_menu_by_altitude)}, {SCT_BY_SPEED, TR(gui_sweatbox_menu_by_speed)},
-                {SCT_BY_TYPE, TR(gui_sweatbox_menu_by_type)}};
+                {SCT_BY_TYPE, TR(gui_sweatbox_menu_by_type)},       {SCT_BY_AIRPORT, TR(gui_sweatbox_menu_by_airport)}};
     static const struct {
         int desk;
         text_ref name;
-    } PAGE[] = {{DESK_SESSIONS, TR(gui_sweatbox_desk_nav_sessions)},   {DESK_AIRPORTS, TR(gui_sweatbox_desk_nav_airports)},
-                {DESK_NAVDATA, TR(gui_sweatbox_desk_nav_navdata)},     {DESK_SCENARIOS, TR(gui_sweatbox_desk_nav_scenarios)},
-                {DESK_SAVED, TR(gui_sweatbox_desk_nav_saved)},         {DESK_SETTINGS, TR(gui_sweatbox_desk_nav_settings)},
-                {DESK_COMMANDS, TR(gui_sweatbox_desk_nav_commands)}};
+    } PAGE[] = {{DESK_SESSIONS, TR(gui_sweatbox_desk_nav_sessions)}, {DESK_SCENARIOS, TR(gui_sweatbox_desk_nav_scenarios)},
+                {DESK_SAVED, TR(gui_sweatbox_desk_nav_saved)},       {SAVE, TR(gui_sweatbox_menu_save)},
+                {DESK_NAVDATA, TR(gui_sweatbox_desk_nav_navdata)},   {DESK_SETTINGS, TR(gui_sweatbox_desk_nav_settings)}};
     int n = 0;
     size_t i;
     switch (t->menu) {
@@ -206,14 +327,28 @@ static int items(const ctl *t, item *v)
         break;
     case MENU_SORT:
         for (i = 0; i < sizeof SORT / sizeof SORT[0]; i++)
-            add(v, &n, 0, text_get(text_lang_now, SORT[i].name), SORT[i].by)->on = t->list.by == SORT[i].by;
+            if (SORT[i].by != SCT_BY_AIRPORT || spl_several(t->v))
+                add(v, &n, 0, text_get(text_lang_now, SORT[i].name), SORT[i].by)->on = t->list.by == SORT[i].by;
         break;
     case MENU_SESSION:
+        if (t->s != NULL)
+            (void)add(v, &n, 1, t->s->name, 0);
         for (i = 0; i < sizeof PAGE / sizeof PAGE[0]; i++)
-            add(v, &n, 0, text_get(text_lang_now, PAGE[i].name), PAGE[i].desk)->on = t->desk == PAGE[i].desk;
-        if (t->brief != NULL)
-            add(v, &n, 2, T(gui_sweatbox_menu_briefing), BRIEFING)->on = t->brief_open && !t->desk;
-        add(v, &n, t->brief != NULL ? 0 : 2, T(gui_sweatbox_menu_help), HELP)->key = "F1";
+            if (PAGE[i].desk != SAVE || t->s != NULL) {
+                item *q = add(v, &n, 0, text_get(text_lang_now, PAGE[i].name), PAGE[i].desk);
+                q->on = t->desk == PAGE[i].desk && t->s != NULL;
+                q->off = PAGE[i].desk == SAVE ? ctl_off(t) : ctl_off_net(t);
+                q->key = PAGE[i].desk == DESK_SESSIONS && t->s != NULL ? "Ctrl+D" : NULL;
+            }
+        if (t->brief != NULL && t->s != NULL)
+            add(v, &n, 0, T(gui_sweatbox_menu_briefing), BRIEFING)->on = t->brief_open && !t->desk;
+        for (i = 0; i < 2u; i++) {
+            item *q = add(v, &n, i == 0 ? 2 : 0, i == 0 ? T(gui_sweatbox_tab_scenario) : T(gui_sweatbox_tab_airport), i == 0 ? SCENARIO : AIRPORT);
+            q->key = i == 0 ? "Ctrl+2" : "Ctrl+3";
+            q->mark = sbw_marked(t->w, i == 0 ? SBW_SCENARIO : SBW_AIRPORT);
+        }
+        add(v, &n, 2, T(gui_sweatbox_desk_nav_commands), DESK_COMMANDS)->on = t->desk == DESK_COMMANDS;
+        add(v, &n, 0, T(gui_sweatbox_menu_help), HELP)->key = "F1";
         break;
     default: break;
     }
@@ -230,7 +365,7 @@ void ctl_drop_open(ctl *t, int menu, struct nk_rect under)
 /* Why it cannot be had now: 0, or LOOK_WHY. */
 static int off_of(const ctl *t, const item *q)
 {
-    return q->line[0] == '\0' ? 0 : ctl_off(t) ? ctl_off(t) : q->line[0] == 'b' && t->s != NULL && t->s->rewind_s < 10u ? LOOK_WHY(OFF_BACK) : 0;
+    return q->line[0] == '\0' ? q->off : ctl_off(t) ? ctl_off(t) : q->line[0] == 'b' && t->s != NULL && t->s->rewind_s < 10u ? LOOK_WHY(OFF_BACK) : 0;
 }
 
 static void chosen(ctl *t, const item *q)
@@ -249,7 +384,12 @@ static void chosen(ctl *t, const item *q)
         sbw_conf_set(t->w, "control.sort", z);
     } else if (q->what == HELP)
         sbw_help(t->w);
-    else if (q->what == BRIEFING) {
+    else if (q->what == SCENARIO || q->what == AIRPORT)
+        sbw_editor(t->w, q->what == SCENARIO ? SBW_SCENARIO : SBW_AIRPORT);
+    else if (q->what == SAVE) {
+        ctl_desk_go(t, DESK_SAVED);
+        sbw_focus(t->w, EDIT_SAVE_NAME, 1);
+    } else if (q->what == BRIEFING) {
         t->brief_open = t->desk ? 1 : !t->brief_open;
         t->desk = DESK_SHUT;
     } else {
@@ -272,7 +412,7 @@ void ctl_drop_keys(ctl *t)
     struct nk_context *ctx = t->f->ctx;
     item v[ITEMS];
     int n, by;
-    if (!t->menu || !t->f->live)
+    if (!t->menu || t->menu == MENU_PLACES || !t->f->live) /* that one has a field, and its own keys */
         return;
     if (t->menu == MENU_WIND) {
         t->menu = ctl_wind_keys(t) ? t->menu : MENU_SHUT;
@@ -308,15 +448,26 @@ void ctl_drop_draw(ctl *t)
     int n = items(t, v), i, marks = 0;
     float w = 0.0f, h = 10.0f, y;
     struct nk_rect r;
-    if (t->menu == MENU_WIND)
+    char key[16];
+    if (t->menu == MENU_PLACES) {
+        ctl_places_draw(t);
+        return;
+    }
+    if (t->menu == MENU_WIND) {
         ctl_wind_draw(t);
+        return;
+    }
     if (n == 0)
         return;
     for (i = 0; i < n; i++) {
-        float is = gw_text_w(v[i].head == 1 ? f->small : f->ui, v[i].label) + (v[i].key != NULL ? gw_text_w(f->small, v[i].key) + 30.0f : 0.0f);
+        float is = gw_text_w(v[i].head == 1 ? f->small : f->ui, v[i].label);
+        if (v[i].key != NULL) {
+            sbw_key(v[i].key, key, sizeof key);
+            is += gw_text_w(f->small, key) + 30.0f;
+        }
         w = is > w ? is : w;
         h += v[i].head == 1 ? HEAD_H : v[i].head == 2 ? ITEM_H + 9.0f : ITEM_H;
-        marks |= v[i].on;
+        marks |= v[i].on || v[i].mark;
     }
     w += marks ? 50.0f : 32.0f;
     w = w < 120.0f ? 120.0f : w;
@@ -355,8 +506,11 @@ void ctl_drop_draw(ctl *t)
         if (v[i].on)
             gw_dot(cv, r.x + 17.0f, y + ITEM_H / 2.0f, 3.0f, GW_ACCENT);
         gw_text(cv, x, y + (ITEM_H - f->ui->height) / 2.0f, v[i].label, f->ui, off ? nk_rgb(74, 84, 98) : GW_TEXT);
-        if (v[i].key != NULL)
-            ctl_text_right(t, r.x + r.w - 14.0f, y + (ITEM_H - f->small->height) / 2.0f, v[i].key, f->small, GW_FAINT);
+        dot(cv, r.x + 17.0f, y + ITEM_H / 2.0f, v[i].mark);
+        if (v[i].key != NULL) {
+            sbw_key(v[i].key, key, sizeof key);
+            ctl_text_right(t, r.x + r.w - 14.0f, y + (ITEM_H - f->small->height) / 2.0f, key, f->small, GW_FAINT);
+        }
         y += ITEM_H;
     }
     if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && !gw_in_rect(r, in->mouse.pos.x, in->mouse.pos.y))

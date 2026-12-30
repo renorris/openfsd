@@ -58,10 +58,10 @@ void st_error(buf *out, const char *z);
 /* One line of the conversation, without its end. Nothing for an answer that
  * says nothing. */
 void st_line(buf *out, const sbxc_line *l, int colour);
-/* "EIDW paused EIN123> ". cs: the aircraft chosen, "" none. */
-void st_prompt(char *out, size_t cap, const v2_sbx_session *s, const char *cs);
+/* "EIDW paused EIN123> ". at: the airport of the session where they work (sbxc_view.at). cs: the aircraft chosen, "" none. */
+void st_prompt(char *out, size_t cap, const v2_sbx_session *s, const char *at, const char *cs);
 /* The live list: exactly `rows` lines, with "\r\n" between them. */
-void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, int width, int rows, int colour);
+void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, const char *at, int width, int rows, int colour);
 /* "holding short of 28L, taxi F B4 28L": an aircraft's line in a list of changes. */
 void st_change(buf *out, const v2_sbx_aircraft *a);
 

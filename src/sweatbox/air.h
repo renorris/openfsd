@@ -41,11 +41,13 @@
 #define SBX_LINE_MAX 511u     /* a command line */
 #define SBX_NOTE_MAX 511u     /* the note of an aircraft */
 #define SBX_TITLE_MAX 255u
+#define SBX_SIM_FIELDS 16     /* airports that a session, and so a scenario, has at the same time */
 
 /* How the place of an aircraft is given. An .air has coordinates only.
  * openfsd's format can name the place, so a scenario still fits after the
  * airport was corrected: sbx_air_resolve works out pos, altitude, heading and
- * speed from it and the airport. */
+ * speed from it and the airport. A scenario can span several airports: then an
+ * aircraft also says which one its place is at. */
 enum { SBX_AT_POSITION = 0, SBX_AT_PARKING = 1, SBX_AT_FINAL = 2, SBX_AT_RADIAL = 3,
        SBX_AT_FIX = 4 /* of the navigation data; only a session that has some knows where: until then pos is the airport's */,
        SBX_AT_ROUTE = 5 /* at a share of the way that the route in its plan leads: the same goes for that */ };
@@ -63,6 +65,7 @@ enum {
 };
 
 typedef struct {
+    char at_airport[8];              /* the airport that its place is at, in capitals; "": the scenario's own */
     char callsign[SBX_CALLSIGN_MAX + 1];
     char type[SBX_TYPE_MAX + 1];     /* as in the file, with prefix and equipment suffix */
     char engine;                     /* 'P' 'T' 'J' 'H' */
@@ -108,6 +111,15 @@ typedef struct {
     int ft;
 } sbx_air_top;
 
+typedef struct {                     /* another airport of a scenario, that the scenario says something about */
+    char icao[8];                    /* in capitals */
+    uint8_t alone;                   /* 1: nobody works there, it runs by itself */
+    sbx_apt *layout;                 /* the airport travels in the same file, or NULL */
+    sbx_air_top *top;                /* top altitudes of its departures, or NULL (sbx_air_more_top) */
+    size_t ntop;
+    char *extra;                     /* as in sbx_acdef */
+} sbx_air_airport;
+
 typedef struct {
     sbx_air_entry *e;
     size_t n, cap;
@@ -118,6 +130,8 @@ typedef struct {
     sbx_air_top top[SBX_TOPS_MAX];   /* top altitudes of the airport's departures (`topalt`) */
     size_t ntop;
     sbx_apt *own_airport;            /* the airport travels in the same file, or NULL */
+    sbx_air_airport more[SBX_SIM_FIELDS - 1]; /* "airports": need not have all that aircraft are at (sbx_air_airports) */
+    size_t nmore;
     char *extra;
 } sbx_air;
 
@@ -128,6 +142,15 @@ int sbx_air_equal(const sbx_air *a, const sbx_air *b);
 /* The name of a departure without its number, in capitals: "LUMI1A": "LUMI". "": that is no name of one. */
 void sbx_sid_stem(const char *id, char out[SBX_SID_STEM + 1]);
 int sbx_air_set_top(sbx_air *a, const char *sid, int ft); /* -1: no name of a departure, or there are too many */
+/* The entry of `more` for that airport: a new one, worked and without a layout, when there was none. NULL: it is the scenario's own, that is
+ * no code of an airport (sbx_icao_ok), or there are too many. */
+sbx_air_airport *sbx_air_more(sbx_air *a, const char *icao);
+void sbx_air_more_remove(sbx_air *a, size_t i);
+int sbx_air_more_top(sbx_air_airport *m, const char *sid, int ft); /* as sbx_air_set_top; -1 also: no memory */
+int sbx_icao_ok(const char *icao);   /* 1 to 7 letters and digits: a further airport of a session or scenario needs a code like that */
+/* Every airport that a scenario needs, each of them once: its own first when it names one, then those of `more`, then those that only
+ * aircraft name. Its own is as the file has it, the others are codes. More than there is room for are not in it. How many. */
+size_t sbx_air_airports(const sbx_air *a, char out[SBX_SIM_FIELDS][SBX_NAME_MAX + 1]);
 void sbx_acdef_init(sbx_acdef *d);   /* a parked C172 with nothing filed */
 void sbx_acdef_free(sbx_acdef *d);   /* its commands */
 int sbx_acdef_copy(sbx_acdef *dst, const sbx_acdef *src);
@@ -143,6 +166,11 @@ int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues);
  * nobody gave (again, if the airport is another one). Entries that do not fit the
  * airport stay unresolved, with an issue. Returns how many those are. */
 int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues);
+/* The same for a scenario that spans airports: `apt` is asked for the airport of each aircraft, for its own with what sbx_air.airport says ("":
+ * it names none). NULL: that one is not there. What is at such a one stays unresolved, with an issue, unless its position is given in full.
+ * sbx_air_resolve is this with one airport, taken for the scenario's own. */
+typedef const sbx_apt *(*sbx_air_apt_fn)(void *ctx, const char *icao);
+int sbx_air_resolve_all(sbx_air *a, sbx_air_apt_fn apt, void *ctx, sbx_issues *issues);
 /* CRLF. Everything must be resolved (-1). What the format has no field for goes
  * into comments or is left out, and `lost` (may be NULL) says so. A scenario
  * that was read from an .air loses nothing. */
@@ -151,7 +179,8 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost);
 int sbx_acdef_write(const sbx_acdef *d, buf *out);
 /* Against each other and an airport (may be NULL): callsigns twice, two on
  * one spot, below the field, on the ground but nowhere near a surface,
- * impossible speeds, wrong airport, unknown commands. */
+ * impossible speeds, wrong airport, unknown commands. Of aircraft at another
+ * airport of the scenario only what needs no airport is looked at. */
 void sbx_air_check(const sbx_air *a, const sbx_apt *apt, sbx_issues *issues);
 
 /* Editing. Entries move as they are; insert copies the definition. */
@@ -166,7 +195,8 @@ void sbx_acdef_remove_cmd(sbx_acdef *d, size_t i);
 /* Put a definition on a parking space, on final, or on a radial (magnetic
  * bearing from the field): the place by name (at...) and position, altitude,
  * heading, speed. What `add`
- * does and what the editor's "place" does. 0, or -1 with a reason in err. */
+ * does and what the editor's "place" does. at_airport is "" afterwards unless it
+ * is this airport. 0, or -1 with a reason in err. */
 int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, text_lang lang, char *err, size_t cap);
 int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, text_lang lang, char *err, size_t cap);
 int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, double alt_ft, text_lang lang, char *err,

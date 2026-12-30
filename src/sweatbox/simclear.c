@@ -62,7 +62,7 @@ static void keep(ac *c, sbx_clearance *all)
 /* It is going to leave the session's airport by instruments. */
 static int waits_for_one(const sbx_sim *s, const ac *c)
 {
-    const char *home = s->apt.icao;
+    const char *home = s->f->apt.icao;
     switch (c->pub.st) {
     case SBX_ST_PARKED: case SBX_ST_TAXI: case SBX_ST_HOLD: case SBX_ST_HOLD_SHORT: case SBX_ST_FOLLOW: case SBX_ST_POSITION: break;
     default: return 0; /* flies, or has landed */
@@ -476,7 +476,7 @@ static int other_ways(giving *g, const char *id, const char *runway, char rw[4])
 {
     const sbx_nav_route *r;
     const ac *c = g->k->c;
-    const char *apt = c->plan != NULL && c->plan->dep[0] != '\0' ? c->plan->dep : g->k->s->apt.icao;
+    const char *apt = c->plan != NULL && c->plan->dep[0] != '\0' ? c->plan->dep : g->k->s->f->apt.icao;
     size_t i, n = sbx_nav_procedure(g->k->s->nav, apt, SBX_NP_SID, id, &r);
     int some = 0;
     fms_rwy(rw, runway);
@@ -504,7 +504,7 @@ static int not_from(giving *g, const char *id, const char *runway)
  * points most nearly the same way. "" when the plan's is right, or the airport has none for this SID. */
 static void runway_of_sid(giving *g, const char *id, char out[4])
 {
-    const net *n = &g->k->s->g;
+    const net *n = &g->k->s->f->g;
     const ac *c = g->k->c;
     rwview was, v;
     double off, least = 999.0;
@@ -515,7 +515,7 @@ static void runway_of_sid(giving *g, const char *id, char out[4])
         return;
     if (rw_find(n, rw, &was) != 0)
         was.course = -1.0;
-    for (i = 0; i < 2u * g->k->s->apt.ns; i++) {
+    for (i = 0; i < 2u * g->k->s->f->apt.ns; i++) {
         if (rw_view(n, (int)(i / 2u), (int)(i % 2u), &v) != 0 || other_ways(g, id, rw_name(n, v.surf, v.end), rw))
             continue;
         off = was.course < 0.0 ? 0.0 : fabs(sbx_angle(v.course, was.course));
@@ -538,11 +538,11 @@ static int runway(giving *g)
     rwview rv;
     if (rw[0] == '\0')
         return 0;
-    if (rw_find(&g->k->s->g, rw, &rv) != 0) {
+    if (rw_find(&g->k->s->f->g, rw, &rv) != 0) {
         text_snprintf(why, sizeof why, TL(lang(g->k), sweatbox_refused_runway), rw);
         return no_part(g->k, SBX_CLR_RUNWAY, why);
     }
-    if (c->pub.runway[0] != '\0' && !is(c->pub.runway, rw_name(&g->k->s->g, rv.surf, rv.end))) {
+    if (c->pub.runway[0] != '\0' && !is(c->pub.runway, rw_name(&g->k->s->f->g, rv.surf, rv.end))) {
         text_snprintf(why, sizeof why, TL(lang(g->k), sweatbox_clearance_other_runway), c->pub.runway, rw);
         heard(g, why);
     }
@@ -573,7 +573,7 @@ static int sid(giving *g)
     }
     own_plan(g);
     c = g->k->c;
-    dep = c->plan != NULL && c->plan->dep[0] != '\0' ? c->plan->dep : s->apt.icao;
+    dep = c->plan != NULL && c->plan->dep[0] != '\0' ? c->plan->dep : s->f->apt.icao;
     text_snprintf(name, sizeof name, "%.*s", (int)n, x->sid);
     id = froute_find(s, dep, SBX_NP_SID, name);
     if (id != NULL && not_from(g, id, rw) != 0)
@@ -638,7 +638,7 @@ static int altitude(giving *g)
     double ft = x->alt.ft, field = sim_field(g->k->s);
     if (x->up == SBX_CLR_CLIMB) {
         int has_sid = c->plan != NULL ? c->plan->sid[0] != '\0' : g->all.by == SBX_CLR_BY_SID;
-        x->up = g->all.up = has_sid && !sbx_clr_climb_cancels(c->plan != NULL && c->plan->dep[0] != '\0' ? c->plan->dep : g->k->s->apt.icao) ? SBX_CLR_VIA : SBX_CLR_MAINTAIN;
+        x->up = g->all.up = has_sid && !sbx_clr_climb_cancels(c->plan != NULL && c->plan->dep[0] != '\0' ? c->plan->dep : g->k->s->f->apt.icao) ? SBX_CLR_VIA : SBX_CLR_MAINTAIN;
     }
     if (restrictions(g) != 0)
         return -1;
@@ -849,7 +849,7 @@ int clr_obey(call *k)
     giving g;
     ac was, *c = k->c;
     char text[SAY_MAX];
-    const char *icao = k->s->apt.icao;
+    const char *icao = k->s->f->apt.icao;
     int i, rc, first = c->pub.clr[0] == '\0', trans = sbx_clr_trans_ft(icao);
     if (c->pub.rules != 'I')
         return obey_no(k, TR(sweatbox_clearance_not_ifr));

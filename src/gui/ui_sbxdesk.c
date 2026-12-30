@@ -20,9 +20,8 @@
 #define BUTTON_W 88.0f
 #define PAGE_W 760.0f      /* the widest a page gets, in the middle of its place */
 #define PAGE_SIDE 24.0f    /* at least so much is free at both sides of it: a scroll bar is there, too */
-#define FEW_AIRPORTS 5     /* on the first page; the others have a page of their own */
-#define FEW_FILES 3
-#define CONF_AIRPORT "control.airport" /* what was used the last time */
+#define FEW 4               /* on the first page; the others have a page of their own */
+#define TILE_H 46.0f       /* a session or a file there, in two lines */
 
 static const struct nk_color C_NONE = {0, 0, 0, 0};
 static const struct nk_color C_GREY = {74, 84, 98, 255};
@@ -31,15 +30,13 @@ static const struct {
     int desk, kind;
     const char *name, *command; /* words of the commands */
     text_ref title, text, start, none;
-} FILES[3] = {
-    {DESK_AIRPORTS, V2_SBX_F_AIRPORT, "airport", "airport ", TR(gui_sweatbox_desk_nav_airports), TR(gui_sweatbox_desk_airports_text),
-     TR(gui_sweatbox_desk_airports_text_start), TR(gui_sweatbox_desk_airports_none)},
+} FILES[2] = {
     {DESK_SCENARIOS, V2_SBX_F_SCENARIO, "scenario", "scenario ", TR(gui_sweatbox_desk_nav_scenarios), TR(gui_sweatbox_desk_scenarios_text),
      TR(gui_sweatbox_desk_scenarios_text_start), TR(gui_sweatbox_desk_scenarios_none)},
     {DESK_SAVED, V2_SBX_F_SAVED, "saved", "resume ", TR(gui_sweatbox_desk_nav_saved), TR(gui_sweatbox_desk_saved_text), TR(gui_sweatbox_desk_saved_text),
      TR(gui_sweatbox_desk_saved_none)},
 };
-enum { K_AIRPORT = 0, K_SCENARIO, K_SAVED };
+enum { K_SCENARIO = 0, K_SAVED };
 
 static ctl_sent *expect(ctl *t, uint32_t cmd, int why, int file, const char *name)
 {
@@ -97,17 +94,13 @@ nk_flags ctl_find(ctl *t, struct nk_rect r, int id, char *text, int cap, const c
 
 /* ---- files ----------------------------------------------------------------------------------- */
 
-/* The session gets a file of the server, or begins with it; what follows is on the map. */
+/* The session gets a file of the server, or begins with it; what follows is on the map. It brings its aircraft: what to know about them is
+ * beside the map, not the form for more. */
 static void use_file(ctl *t, int k, const char *name)
 {
-    if (k == K_AIRPORT) {
-        sbw_conf_set(t->w, CONF_AIRPORT, name);
-        gw_copy(t->first_at, sizeof t->first_at, name);
-    } else { /* it brings its aircraft: what to know about them is beside the map, not the form for more */
-        t->first_at[0] = '\0';
-        t->side = SIDE_AIRCRAFT;
-        ctl_select(t, 0, 0);
-    }
+    t->first_at[0] = '\0';
+    t->side = SIDE_AIRCRAFT;
+    ctl_select(t, 0, 0);
     t->starting = t->s == NULL;
     say2(t, FILES[k].command, name);
     ctl_desk_go(t, DESK_SHUT);
@@ -177,8 +170,8 @@ static void picked(void *ud, const char *path)
         return;
     }
     f = sbx_format_of(slice_make(b.p, b.len));
-    if (t->up_kind == V2_SBX_F_AIRPORT ? f != SBX_FMT_AIRPORT && f != SBX_FMT_APT : f != SBX_FMT_SCENARIO && f != SBX_FMT_AIR) {
-        sbw_say(t->w, SBW_ERROR, t->up_kind == V2_SBX_F_AIRPORT ? T(gui_sweatbox_desk_not_airport) : T(gui_sweatbox_desk_not_scenario));
+    if (f != SBX_FMT_SCENARIO && f != SBX_FMT_AIR) {
+        sbw_say(t->w, SBW_ERROR, T(gui_sweatbox_desk_not_scenario));
         buf_free(&b);
         return;
     }
@@ -257,7 +250,7 @@ void ctl_fetched(ctl *t, const ctl_sent *s)
         if (s->file == V2_SBX_F_NAVDATA)
             say2(t, "navdata ", s->line);
         else
-            use_file(t, s->file == V2_SBX_F_AIRPORT ? K_AIRPORT : K_SCENARIO, s->line);
+            use_file(t, K_SCENARIO, s->line);
         return;
     }
     if (!sbw_take(t->w, s->cmd, &data, &n))
@@ -379,7 +372,7 @@ float ctl_row_button_w(const ctl *t)
 {
     static const text_ref label[] = {TR(gui_sweatbox_desk_start), TR(gui_sweatbox_desk_use), TR(gui_sweatbox_desk_saved_go_on),
                                      TR(gui_sweatbox_desk_sessions_join), TR(gui_sweatbox_desk_sessions_new), TR(gui_sweatbox_desk_saved_save),
-                                     TR(gui_sweatbox_navdata_off), TR(gui_sweatbox_navdata_stop), TR(gui_sweatbox_desk_nav_airports), TR(gui_sweatbox_desk_nav_sessions)};
+                                     TR(gui_sweatbox_navdata_off), TR(gui_sweatbox_navdata_stop), TR(gui_sweatbox_navdata_go_to), TR(gui_sweatbox_desk_nav_sessions)};
     float w = ctl_fit(t, T(gui_sweatbox_desk_from_file), 1, ctl_fit(t, T(gui_sweatbox_navdata_choose), 1, BUTTON_W));
     size_t i;
     for (i = 0; i < sizeof label / sizeof label[0]; i++)
@@ -412,8 +405,8 @@ int ctl_entry(ctl *t, float x, float *y, float w, const ctl_item *r)
     ctl_text(t, x + GW_EDGE, *y + 8.0f, fminf(nw - 20.0f, right - x - GW_EDGE), r->name, f->ui, GW_TEXT);
     ctl_text(t, x + GW_EDGE + nw, *y + 9.0f, right - x - GW_EDGE - nw, r->facts, f->small, r->tint != NULL ? *r->tint : GW_DIM);
     if (r->used) {
-        float tw = gw_text_w(f->small, T(gui_sweatbox_desk_airports_in_use));
-        ctl_text(t, x + w - bw + (tw < bw ? (bw - tw) / 2.0f : 0.0f), *y + 9.0f, bw, T(gui_sweatbox_desk_airports_in_use), f->small, GW_OK);
+        float tw = gw_text_w(f->small, T(gui_sweatbox_desk_in_use));
+        ctl_text(t, x + w - bw + (tw < bw ? (bw - tw) / 2.0f : 0.0f), *y + 9.0f, bw, T(gui_sweatbox_desk_in_use), f->small, GW_OK);
     }
     hit = r->button != NULL && ctl_button(t, nk_rect(x + w - bw, *y, bw, ROW_H), r->button, "", r->look);
     *y += ROW_H + CTL_GAP;
@@ -435,9 +428,9 @@ static void ask_file(ctl *t, int k)
     filebox_ask a;
     memset(&a, 0, sizeof a);
     t->up_kind = FILES[k].kind;
-    a.title = k == K_AIRPORT ? T(gui_sweatbox_desk_airports_open) : T(gui_sweatbox_desk_scenarios_open);
-    a.what = k == K_AIRPORT ? T(gui_sweatbox_desk_airports_files) : T(gui_sweatbox_desk_scenarios_files);
-    a.exts = k == K_AIRPORT ? SBW_EXT_AIRPORT : SBW_EXT_SCENARIO;
+    a.title = T(gui_sweatbox_desk_scenarios_open);
+    a.what = T(gui_sweatbox_desk_scenarios_files);
+    a.exts = SBW_EXT_SCENARIO;
     a.done = picked;
     a.ud = t;
     sbw_file(t->w, &a);
@@ -466,65 +459,62 @@ static int count_of(const ctl *t, int k)
     return n;
 }
 
-/* The files of a kind, at most so many, the airport used last first. full: with who stored them, and what else can be done with
- * them while the mouse is there. first: the button of the first one is what is likely. */
-static void files(ctl *t, float x, float *y, float w, int k, int most, int full, int first)
+/* What there is to know about a file, in a line. */
+static void facts_of_file(const v2_sbx_file *e, int k, int full, char *out, size_t cap)
 {
-    const char *last = k == K_AIRPORT ? sbw_conf(t->w, CONF_AIRPORT) : "";
-    int off = ctl_off_net(t), use_off = off ? off : k == K_SAVED || t->s == NULL || t->s->mine ? 0 : LOOK_WHY(OFF_WATCH), n = 0, pass;
-    const char *use = k == K_SAVED ? T(gui_sweatbox_desk_saved_go_on) : t->s == NULL ? T(gui_sweatbox_desk_start) : T(gui_sweatbox_desk_use);
+    char q[80];
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    out[0] = '\0';
+    if (strcmp(e->icao, e->name) != 0)
+        fact(&s, e->icao);
+    (void)text_snprintf(q, sizeof q, TN(gui_sweatbox_desk_aircraft, e->aircraft), (int)e->aircraft);
+    fact(&s, q);
+    if (full || k == K_SAVED) {
+        ctl_date(q, sizeof q, e->changed);
+        fact(&s, q);
+    }
+    if (full && e->owner[0]) {
+        (void)text_snprintf(q, sizeof q, T(gui_sweatbox_desk_by), e->owner);
+        fact(&s, q);
+    }
+}
+
+/* The files of a kind, with who stored them, and what else can be done with them while the mouse is there. */
+static void files(ctl *t, float x, float *y, float w, int k)
+{
+    int off = ctl_off_net(t), use_off = off ? off : k == K_SAVED || t->s == NULL || t->s->mine ? 0 : LOOK_WHY(OFF_WATCH), n = 0;
     size_t i;
-    if (last[0] && file_of(t, FILES[k].kind, last) == NULL)
-        last = "";
-    for (pass = last[0] ? 0 : 1; pass < 2; pass++)
-        for (i = 0; i < t->v->nfiles && n < most; i++) {
-            const v2_sbx_file *e = &t->v->files[i];
-            int here = t->s != NULL && k == K_AIRPORT && strcmp(t->s->airport, e->name) == 0;
-            float top = *y, dw = ctl_fit(t, T(gui_sweatbox_desk_delete), 0, ctl_fit(t, T(gui_sweatbox_desk_edit), 0, 64.0f)),
-                  dx = x + w - ctl_row_button_w(t) - CTL_GAP - dw; /* they lie over the end of its row */
-            ctl_item r;
-            char z[300], q[80];
-            gm_str s;
-            if (e->kind != FILES[k].kind || (strcmp(e->name, last) == 0) != (pass == 0))
-                continue;
-            gm_str_init(&s, z, sizeof z);
-            z[0] = '\0';
-            if (strcmp(e->icao, e->name) != 0)
-                fact(&s, e->icao);
-            if (k != K_AIRPORT) {
-                (void)text_snprintf(q, sizeof q, TN(gui_sweatbox_desk_aircraft, e->aircraft), (int)e->aircraft);
-                fact(&s, q);
-            }
-            if (full || k == K_SAVED) {
-                ctl_date(q, sizeof q, e->changed);
-                fact(&s, q);
-            }
-            if (full && e->owner[0]) {
-                (void)text_snprintf(q, sizeof q, T(gui_sweatbox_desk_by), e->owner);
-                fact(&s, q);
-            }
-            memset(&r, 0, sizeof r);
-            r.name = e->name;
-            r.facts = z;
-            r.used = here;
-            r.button = here ? NULL : use;
-            r.look = use_off ? use_off : first && n == 0 ? SCT_FIRST : SCT_PLAIN;
-            r.more = full ? 2.0f * (dw + CTL_GAP) : 0.0f;
-            if (ctl_entry(t, x, y, w, &r)) {
-                char name[V2_SBX_FILENAME_MAX + 1];
-                gw_copy(name, sizeof name, e->name);
-                use_file(t, k, name);
-                return;
-            }
-            n++;
-            if (!full || !ctl_over_row(t, x, top, w))
-                continue;
-            if (k != K_SAVED && ctl_button(t, nk_rect(dx - CTL_GAP - dw, top, dw, ROW_H), T(gui_sweatbox_desk_edit), "", SCT_PLAIN | off))
-                (void)ctl_send(t, 0, "", FOR_EDIT, e->kind, e->name);
-            if (ctl_button(t, nk_rect(dx, top, dw, ROW_H), T(gui_sweatbox_desk_delete), "",
-                           LOOK_DANGER | (off ? off : e->mine ? 0 : LOOK_WHY(OFF_OWNER))))
-                ask_remove(t, FILES[k].name, e->name);
+    for (i = 0; i < t->v->nfiles; i++) {
+        const v2_sbx_file *e = &t->v->files[i];
+        float top = *y, dw = ctl_fit(t, T(gui_sweatbox_desk_delete), 0, ctl_fit(t, T(gui_sweatbox_desk_edit), 0, 64.0f)),
+              dx = x + w - ctl_row_button_w(t) - CTL_GAP - dw; /* they lie over the end of its row */
+        ctl_item r;
+        char z[300];
+        if (e->kind != FILES[k].kind)
+            continue;
+        facts_of_file(e, k, 1, z, sizeof z);
+        memset(&r, 0, sizeof r);
+        r.name = e->name;
+        r.facts = z;
+        r.button = k == K_SAVED ? T(gui_sweatbox_desk_saved_go_on) : t->s == NULL ? T(gui_sweatbox_desk_start) : T(gui_sweatbox_desk_use);
+        r.look = use_off ? use_off : t->s == NULL && n == 0 ? SCT_FIRST : SCT_PLAIN;
+        r.more = 2.0f * (dw + CTL_GAP);
+        if (ctl_entry(t, x, y, w, &r)) {
+            char name[V2_SBX_FILENAME_MAX + 1];
+            gw_copy(name, sizeof name, e->name);
+            use_file(t, k, name);
+            return;
         }
+        n++;
+        if (!ctl_over_row(t, x, top, w))
+            continue;
+        if (k != K_SAVED && ctl_button(t, nk_rect(dx - CTL_GAP - dw, top, dw, ROW_H), T(gui_sweatbox_desk_edit), "", SCT_PLAIN | off))
+            (void)ctl_send(t, 0, "", FOR_EDIT, e->kind, e->name);
+        if (ctl_button(t, nk_rect(dx, top, dw, ROW_H), T(gui_sweatbox_desk_delete), "",
+                       LOOK_DANGER | (off ? off : e->mine ? 0 : LOOK_WHY(OFF_OWNER))))
+            ask_remove(t, FILES[k].name, e->name);
+    }
 }
 
 static float page_files(ctl *t, float x, float y, float w, int k)
@@ -550,7 +540,7 @@ static float page_files(ctl *t, float x, float y, float w, int k)
         }
         y += 44.0f;
     }
-    files(t, x, &y, w, k, INT_MAX, 1, t->s == NULL || (k == K_AIRPORT && t->s->icao[0] == '\0'));
+    files(t, x, &y, w, k);
     return y - y0;
 }
 
@@ -562,7 +552,9 @@ static void facts_of(const v2_sbx_session *e, char *out, size_t cap)
     gm_str s;
     gm_str_init(&s, out, cap);
     out[0] = '\0';
-    if (strcmp(e->icao, e->name) != 0) /* a session is called after its airport until somebody names it */
+    if (strchr(e->airports, ' ') != NULL)
+        fact(&s, e->airports);
+    else if (strcmp(e->icao, e->name) != 0) /* a session is called after its airport until somebody names it */
         fact(&s, e->icao[0] ? e->icao : T(gui_sweatbox_control_no_airport));
     (void)text_snprintf(q, sizeof q, TN(gui_sweatbox_desk_aircraft, e->aircraft), (int)e->aircraft);
     fact(&s, q);
@@ -573,15 +565,27 @@ static void facts_of(const v2_sbx_session *e, char *out, size_t cap)
     fact(&s, e->operators[0] ? e->operators : e->owner);
 }
 
-static void others(ctl *t, float x, float *y, float w, int first)
+static void join(ctl *t, const v2_sbx_session *e)
+{
+    char line[24];
+    gm_str s;
+    gm_str_init(&s, line, sizeof line);
+    gm_str_puts(&s, "join ");
+    gm_str_u64(&s, e->id);
+    t->starting = 0;
+    t->first_at[0] = '\0';
+    ctl_say(t, 0, line);
+    ctl_desk_go(t, DESK_SHUT);
+}
+
+static void others(ctl *t, float x, float *y, float w)
 {
     size_t i;
     int off = ctl_off_net(t);
-    char z[400], line[24];
+    char z[400];
     for (i = 0; i < t->v->nsessions; i++) {
         const v2_sbx_session *e = &t->v->sessions[i];
         ctl_item r;
-        gm_str s;
         if (e->id == t->v->current)
             continue;
         facts_of(e, z, sizeof z);
@@ -589,17 +593,11 @@ static void others(ctl *t, float x, float *y, float w, int first)
         r.name = e->name;
         r.facts = z;
         r.button = T(gui_sweatbox_desk_sessions_join);
-        r.look = off ? off : first ? SCT_FIRST : SCT_PLAIN;
+        r.look = off;
         if (ctl_entry(t, x, y, w, &r)) {
-            gm_str_init(&s, line, sizeof line);
-            gm_str_puts(&s, "join ");
-            gm_str_u64(&s, e->id);
-            t->starting = 0;
-            ctl_say(t, 0, line);
-            ctl_desk_go(t, DESK_SHUT);
+            join(t, e);
             return;
         }
-        first = 0;
     }
 }
 
@@ -618,30 +616,78 @@ static void new_session(ctl *t, float x, float *y, float w)
     *y += 44.0f;
 }
 
-/* Nothing runs here yet: a person who sees this for the first time needs an airport, and then an aircraft. */
+/* A session or a file on the first page, half as wide as that: its name, the facts below it, and the button. 1: it was pressed. */
+static int tile(ctl *t, float x, float *y, float w, const char *name, const char *facts, const char *button, int look)
+{
+    const gui_fonts *f = t->f->f;
+    const float bw = ctl_fit(t, T(gui_sweatbox_desk_saved_go_on), 0, ctl_fit(t, T(gui_sweatbox_desk_start), 0, ctl_fit(t, T(gui_sweatbox_desk_sessions_join), 0, 72.0f)));
+    const struct nk_rect r = nk_rect(x, *y, w, TILE_H);
+    row_back(t, r, 0);
+    ctl_text(t, x + GW_EDGE, *y + 6.0f, w - bw - 3.0f * GW_EDGE, name, f->ui, GW_TEXT);
+    ctl_text(t, x + GW_EDGE, *y + 25.0f, w - bw - 3.0f * GW_EDGE, facts, f->small, GW_DIM);
+    *y += TILE_H + CTL_GAP;
+    return ctl_button(t, nk_rect(x + w - bw - 9.0f, r.y + 9.0f, bw, TILE_H - 18.0f), button, "", look);
+}
+
+/* One of the parts below the field: what runs, the scenarios, what was saved. Nothing is drawn of one without entries. */
+static void start_part(ctl *t, int k, float x, float *y, float w)
+{
+    const int off = ctl_off_net(t), all = k < 0 ? (int)t->v->nsessions : count_of(t, k), most = k < 0 ? all : FEW;
+    int n = 0;
+    size_t i;
+    char z[400];
+    if (all == 0)
+        return;
+    ctl_section(t, x, y, w, k < 0 ? T(gui_sweatbox_desk_sessions_running) : text_get(text_lang_now, FILES[k].title), all > most ? all : 0, k < 0 ? 0 : FILES[k].desk);
+    for (i = 0; k < 0 && i < t->v->nsessions; i++) {
+        facts_of(&t->v->sessions[i], z, sizeof z);
+        if (tile(t, x, y, w, t->v->sessions[i].name, z, T(gui_sweatbox_desk_sessions_join), SCT_PLAIN | off)) {
+            join(t, &t->v->sessions[i]);
+            return;
+        }
+    }
+    for (i = 0; k >= 0 && i < t->v->nfiles && n < most; i++) {
+        const v2_sbx_file *e = &t->v->files[i];
+        char name[V2_SBX_FILENAME_MAX + 1];
+        if (e->kind != FILES[k].kind)
+            continue;
+        n++;
+        facts_of_file(e, k, 0, z, sizeof z);
+        gw_copy(name, sizeof name, e->name);
+        if (tile(t, x, y, w, name, z, k == K_SAVED ? T(gui_sweatbox_desk_saved_go_on) : T(gui_sweatbox_desk_start), SCT_PLAIN | off)) {
+            use_file(t, k, name);
+            return;
+        }
+    }
+    *y += 14.0f;
+}
+
+/* The first page: an airport and Enter. Below that, in two halves, what runs already and what was prepared. */
 static float page_start(ctl *t, float x, float y, float w)
 {
-    static const int FEW[3] = {FEW_AIRPORTS, FEW_FILES, FEW_FILES};
-    float y0 = y;
-    int k, running = t->v->nsessions > 0, off = ctl_off_net(t);
-    if (count_of(t, K_AIRPORT) == 0)
-        from_file(t, x, y, w, K_AIRPORT, off ? off : running ? SCT_PLAIN : SCT_FIRST);
-    ctl_heading(t, x, &y, w, T(gui_sweatbox_desk_sessions_start_title), count_of(t, K_AIRPORT) > 0 ? T(gui_sweatbox_desk_sessions_start_text) : T(gui_sweatbox_desk_sessions_no_airport));
-    if (running) {
-        ctl_section(t, x, &y, w, T(gui_sweatbox_desk_sessions_running), 0, 0);
-        others(t, x, &y, w, 1);
-        y += 12.0f;
-    }
-    for (k = 0; k < 3 && t->desk == DESK_SESSIONS; k++) {
-        int n = count_of(t, k);
-        if (n == 0)
-            continue;
-        ctl_section(t, x, &y, w, text_get(text_lang_now, FILES[k].title), n > FEW[k] ? n : 0, FILES[k].desk);
-        files(t, x, &y, w, k, FEW[k], 0, k == K_AIRPORT && !running);
-        y += 12.0f;
-    }
-    ctl_section(t, x, &y, w, T(gui_sweatbox_desk_sessions_empty), 0, 0);
-    new_session(t, x, &y, w);
+    const float y0 = y, half = (w - 2.0f * GW_EDGE) / 2.0f;
+    const int left = t->v->nsessions > 0 ? -1 : count_of(t, K_SCENARIO) > 0 ? K_SCENARIO : K_SAVED;
+    const struct nk_input *in = &t->f->ctx->input;
+    struct nk_rect at;
+    float l, r;
+    int k;
+    gw_mute m;
+    m.used = 0;
+    gw_text(nk_window_get_canvas(t->f->ctx), x, y, T(gui_sweatbox_place_start_title), t->f->f->title, GW_TEXT);
+    y += 38.0f;
+    at = ctl_start_field(t, x, &y, w);
+    l = r = y = y + 26.0f;
+    if (ctl_start_listed(t) && gw_in_rect(nk_rect(at.x, at.y, at.w, 260.0f), in->mouse.pos.x, in->mouse.pos.y))
+        gw_mute_begin(t->f->ctx, &m, 0); /* the airports found hang over that */
+    if (t->desk == DESK_SESSIONS)
+        start_part(t, left, x, &l, half);
+    for (k = K_SCENARIO; k <= K_SAVED && t->desk == DESK_SESSIONS; k++)
+        if (k > left)
+            start_part(t, k, x + w - half, &r, half);
+    gw_mute_end(t->f->ctx, &m);
+    if (t->desk == DESK_SESSIONS)
+        ctl_start_list(t, at);
+    y = NK_MAX(NK_MAX(l, r), at.y + 280.0f);
     return y - y0;
 }
 
@@ -683,6 +729,17 @@ static float page_sessions(ctl *t, float x, float y, float w)
     ctl_heading(t, x, &y, w, T(gui_sweatbox_desk_nav_sessions), NULL);
     ctl_section(t, x, &y, w, T(gui_sweatbox_desk_sessions_this), 0, 0);
     facts_of(t->s, z, sizeof z);
+    if (t->s->arrivals > 0 || t->s->departures > 0) {
+        char q[80], all[sizeof z];
+        gm_str s;
+        gw_copy(all, sizeof all, z);
+        gm_str_init(&s, z, sizeof z);
+        gm_str_puts(&s, all);
+        (void)text_snprintf(q, sizeof q, TN(gui_sweatbox_control_arrivals, t->s->arrivals), (int)t->s->arrivals);
+        fact(&s, q);
+        (void)text_snprintf(q, sizeof q, TN(gui_sweatbox_control_departures, t->s->departures), (int)t->s->departures);
+        fact(&s, q);
+    }
     memset(&r, 0, sizeof r);
     r.name = t->s->name;
     r.facts = z;
@@ -713,7 +770,7 @@ static float page_sessions(ctl *t, float x, float y, float w)
             T(gui_sweatbox_desk_sessions_close_no), ctl_close_session);
     y += 50.0f;
     ctl_section(t, x, &y, w, T(gui_sweatbox_desk_sessions_others), 0, 0);
-    others(t, x, &y, w, 0);
+    others(t, x, &y, w);
     new_session(t, x, &y, w);
     return y - y0;
 }
@@ -732,20 +789,13 @@ static float told(ctl *t, float x, float y, float w, const char *name, const cha
     return 29.0f + gw_lines(cv, t->f->f->small, about, x, y + 23.0f, w, off ? C_GREY : GW_DIM, draw);
 }
 
-/* Something that is so or not: a click changes it. */
-static void check(ctl *t, float x, float *y, float w, const char *name, const char *about, const char *word, int on, int off)
+/* Something that is so or not: 1 when a click is to change it. */
+static int tick(ctl *t, float x, float *y, float w, const char *name, const char *about, int on, int off)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     float h = told(t, x, *y, w - SET_W - 16.0f, name, about, off, 0);
     struct nk_rect r = nk_rect(x - 8.0f, *y, w + 16.0f, h), box = nk_rect(x + w - 18.0f, *y + (h - 18.0f) / 2.0f, 18.0f, 18.0f);
-    char line[32];
-    gm_str s;
-    if (!off && flat(t, r, C_NONE, GW_HOVER)) {
-        gm_str_init(&s, line, sizeof line);
-        gm_str_puts(&s, word);
-        gm_str_puts(&s, on ? " off" : " on");
-        ctl_say(t, 0, line);
-    }
+    const int hit = !off && flat(t, r, C_NONE, GW_HOVER);
     if (on)
         nk_fill_rect(cv, box, 4.0f, off ? C_GREY : GW_ACCENT);
     else
@@ -758,6 +808,14 @@ static void check(ctl *t, float x, float *y, float w, const char *name, const ch
     if (off)
         ctl_grey(t, r, off);
     *y += h + 4.0f;
+    return hit;
+}
+
+/* The same for a command that is `word` and "on" or "off". */
+static void check(ctl *t, float x, float *y, float w, const char *name, const char *about, const char *word, int on, int off)
+{
+    if (tick(t, x, y, w, name, about, on, off))
+        say2(t, word, on ? " off" : " on");
 }
 
 /* A field with what is set, and a button that takes a part of its place once something else is in it. now: what the server has, NULL:
@@ -1024,10 +1082,10 @@ void ctl_desk(ctl *t, struct nk_rect r)
     static const struct {
         int desk;
         text_ref name;
-    } NAV[] = {{DESK_SESSIONS, TR(gui_sweatbox_desk_nav_sessions)},   {DESK_AIRPORTS, TR(gui_sweatbox_desk_nav_airports)},
-               {DESK_SCENARIOS, TR(gui_sweatbox_desk_nav_scenarios)}, {DESK_NAVDATA, TR(gui_sweatbox_desk_nav_navdata)},
-               {DESK_SAVED, TR(gui_sweatbox_desk_nav_saved)},         {DESK_SETTINGS, TR(gui_sweatbox_desk_nav_settings)},
-               {DESK_COMMANDS, TR(gui_sweatbox_desk_nav_commands)}};
+    } NAV[] = {{DESK_SESSIONS, TR(gui_sweatbox_desk_nav_sessions)}, {DESK_SCENARIOS, TR(gui_sweatbox_desk_nav_scenarios)},
+               {DESK_SAVED, TR(gui_sweatbox_desk_nav_saved)},       {DESK_NAVDATA, TR(gui_sweatbox_desk_nav_navdata)},
+               {DESK_SETTINGS, TR(gui_sweatbox_desk_nav_settings)}, {DESK_COMMANDS, TR(gui_sweatbox_desk_nav_commands)}};
+    const int alone = t->desk == DESK_SESSIONS && t->s == NULL; /* the first page has nothing beside it */
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     struct nk_rect body = r;
@@ -1036,13 +1094,16 @@ void ctl_desk(ctl *t, struct nk_rect r)
     int i, page = t->desk;
     for (i = 0; i < (int)(sizeof NAV / sizeof NAV[0]); i++)
         nav = ctl_fit(t, text_get(text_lang_now, NAV[i].name), 0, nav - 2.0f * GW_EDGE) + 2.0f * GW_EDGE;
+    nav = alone ? 0.0f : t->s != NULL ? NK_MAX(nav, t->col_list) : nav; /* the edge that the row above has */
     t->desk_nav = nav;
     body.x += nav;
     body.w -= nav;
     nk_fill_rect(cv, r, 0.0f, GW_BG);
-    nk_fill_rect(cv, nk_rect(r.x, r.y, nav, r.h), 0.0f, GW_PANEL);
-    nk_stroke_line(cv, r.x + nav - 0.5f, r.y, r.x + nav - 0.5f, r.y + r.h, 1.0f, GW_LINE);
-    for (i = 0; i < (int)(sizeof NAV / sizeof NAV[0]); i++) {
+    if (!alone) {
+        nk_fill_rect(cv, nk_rect(r.x, r.y, nav, r.h), 0.0f, GW_PANEL);
+        nk_stroke_line(cv, r.x + nav - 0.5f, r.y, r.x + nav - 0.5f, r.y + r.h, 1.0f, GW_LINE);
+    }
+    for (i = 0; i < (int)(sizeof NAV / sizeof NAV[0]) && !alone; i++) {
         struct nk_rect k = nk_rect(r.x + GW_EDGE, r.y + GW_EDGE + 34.0f * (float)i, nav - 2.0f * GW_EDGE, 30.0f);
         int on = page == NAV[i].desk;
         if (flat(t, k, on ? GW_ACCENT_DIM : C_NONE, on ? GW_ACCENT_DIM : GW_HOVER) && !on)
@@ -1056,19 +1117,22 @@ void ctl_desk(ctl *t, struct nk_rect r)
         t->cmd_find[0] = '\0';
         sbw_focus(t->w, EDIT_FIND_CMD, 0);
     }
+    if (alone && (t->desk != t->desk_was || !t->start_shown))
+        ctl_start_shown(t);
+    t->start_shown = alone;
     t->desk_was = t->desk;
     body.h -= refusal(t, body);
     if (t->desk == DESK_SHUT || !ctl_scroll_begin(t, "sbx-desk", body, &t->desk_x, &t->desk_y, t->desk_tall, GW_BG, &o, &w))
         return;
     w = body.w - 2.0f * PAGE_SIDE > PAGE_W ? PAGE_W : body.w - 2.0f * PAGE_SIDE;
     x = (float)(int)(o.x + (body.w - w) / 2.0f);
-    o.y += 18.0f;
+    o.y += alone ? fmaxf(18.0f, (float)(int)((body.h - 420.0f) * 0.3f)) : 18.0f;
     switch (t->desk) {
     case DESK_SESSIONS: t->desk_tall = page_sessions(t, x, o.y, w); break;
     case DESK_SETTINGS: t->desk_tall = page_settings(t, x, o.y, w); break;
     case DESK_COMMANDS: t->desk_tall = page_commands(t, x, o.y, w); break;
     case DESK_NAVDATA: t->desk_tall = ctl_nav_page(t, x, o.y, w); break;
-    default: t->desk_tall = page_files(t, x, o.y, w, t->desk - DESK_AIRPORTS); break;
+    default: t->desk_tall = page_files(t, x, o.y, w, t->desk - DESK_SCENARIOS); break;
     }
     t->desk_tall += 36.0f;
     ctl_scroll_end(t);

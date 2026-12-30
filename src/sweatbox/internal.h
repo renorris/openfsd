@@ -13,10 +13,11 @@
  *   pattern.c  legs, entries, final, landing, going around
  *   law.c      keeps everybody in the air to the legal speeds: speedlaw.h
  *   fms*.c     flying by a flight plan and navigation data: fms.h
- *   obey.c     the commands; obeynav.c those of navigation and approaches: obey.h
+ *   obey.c     the commands; obeynav.c those of navigation and approaches; prefix.c the airport in front of a place: obey.h
  *   simclear.c the IFR clearance: the command `clr`, and what it means for the climb
  *   gen.c      new aircraft: add, arrivals, departures, scenarios
  *   save.c     a session as text
+ *   field.c    an airport, made ready; those that a simulation has, and which one an aircraft belongs to: `s->f`
  *   sim.c      the step, the rewind ring, what others read
  *
  * State is plain data: struct ac and struct state are copied whole for the
@@ -366,6 +367,9 @@ typedef struct {
 typedef struct {
     sbx_ac pub;           /* also the state of the motion: pos, alt_ft, hdg, bank, pitch, gs_kt, vs_fpm */
     const sbx_type *t;
+    uint8_t slot;         /* the airport that it belongs to: sbx_sim.slot. Numbers of surfaces and places on the flat map are of that one */
+    char from[8];         /* the airport that it took off from last, "" */
+    char yours[8];        /* an instructor has cleared it at this airport: there it does as at one that somebody works. "" none */
     xy p;                 /* pub.pos on the flat map */
     /* on the ground */
     way *way;             /* counted; or NULL */
@@ -481,7 +485,9 @@ typedef struct {
     uint32_t at_ms;
     int told;             /* that its place is taken */
     waitdef *def;         /* counted */
+    uint8_t slot;         /* the airport that it comes to; SLOT_NONE: it is not loaded, def->d.at_airport is its code */
 } waiting;
+#define SLOT_NONE SBX_SIM_FIELDS /* a number that no airport has */
 
 typedef struct {
     shared by;
@@ -505,6 +511,7 @@ typedef struct {          /* a command that waits */
     uint32_t at_ms;       /* UINT32_MAX: not known yet, it waits for `on` */
     uint32_t id;          /* 0: no aircraft */
     int first;            /* one of the first commands of a scenario's aircraft */
+    uint8_t slot;         /* the airport that it is about */
     waitfor on;
     oneline *line;        /* counted */
 } later;
@@ -541,6 +548,7 @@ typedef struct {
     sidtop top[SBX_TOPS_MAX]; /* `topalt`, in the order of the names */
     size_t ntop;
     unsigned arrivals, departures;
+    unsigned ops[SBX_SIM_FIELDS][2]; /* the same at each airport */
     windbox *wind;        /* counted; NULL: there is none */
 } state;
 
@@ -551,14 +559,35 @@ typedef struct {
     state st;             /* a, w and l are in mem */
     unsigned char *mem;
     size_t bytes;
+    unsigned fields;      /* the airports that anything in it belongs to: a bit for each slot */
+    unsigned worked;      /* and those that were worked then */
 } snap;
+
+/* An airport, its file and its taxi graph. Never changes once it is made; counted. */
+struct sbx_field {
+    int refs;
+    sbx_apt apt;
+    buf text;             /* its file, "" when it was not given */
+    net g;
+};
+extern const sbx_field sim_no_field; /* no airport */
+
+typedef struct {          /* an airport of a simulation */
+    sbx_field *f;         /* counted; NULL: this place is free */
+    int worked;           /* somebody works there: arrivals wait to be cleared. Else they land and leave by themselves */
+    uint32_t used;        /* sbx_sim.looked when anything had to do with it last */
+} fieldslot;
 
 struct sbx_sim {
     sbx_sim_config cfg;
-    sbx_apt apt;
-    buf apt_text;         /* its file, "" when it was not given */
-    int have_apt;
-    net g;
+    const sbx_field *f;   /* the airport of the aircraft that is moved, told something or looked at (sim_about); never NULL.
+                           * Between two calls: the primary one */
+    unsigned at;          /* its number in slot */
+    fieldslot slot[SBX_SIM_FIELDS]; /* an airport keeps its number while anything belongs to it */
+    unsigned nfield;      /* how many there are */
+    unsigned primary;     /* the number of the first one */
+    unsigned here;        /* and of the one that a command is about which names neither an aircraft nor an airport */
+    uint32_t looked;      /* +1 each time that it is seen to who belongs where */
     state st;
     uint32_t next_id;
     uint32_t ways;        /* how many were given a number (way.no) */
@@ -572,6 +601,7 @@ struct sbx_sim {
     int depth;            /* commands inside commands */
     int queued;           /* the command is one that has waited */
     uint32_t lines;       /* transmissions so far (sbx_sim_next_line) */
+    int named;            /* the command names an airport in front of what it is about: it means that one and no other */
     const char *about;    /* that command, or the callsign of who comes now: a notice may begin with it. NULL */
     long work;            /* things that may still be looked at for the command or the step */
     long ahead;           /* the same for ground_ahead */
@@ -589,6 +619,36 @@ struct sbx_sim {
 #define NAV_WORK_MAX 1000000L
 #define WAYS_BYTES (32u * 1024u * 1024u) /* all ways of a session */
 
+
+/* ---- field.c -------------------------------------------------------------- */
+
+sbx_field *field_take(sbx_apt *a, buf *text, int *rc); /* both taken over, also when it fails: then NULL, and rc is NET_* */
+int sim_have(const sbx_sim *s);          /* there is an airport */
+const sbx_field *sim_field_of(const sbx_sim *s, unsigned slot); /* never NULL */
+int sim_slot(const sbx_sim *s, const char *icao); /* its number, or -1: it is not loaded */
+void sim_about(sbx_sim *s, const ac *c); /* s->f is from now on the airport that c belongs to; NULL: the one `here` */
+void sim_about_slot(sbx_sim *s, unsigned slot);
+void sim_rest(sbx_sim *s);               /* at the end of whatever others call */
+double sim_miles_to_any(const sbx_sim *s, sbx_pt p); /* to the nearest airport that is loaded */
+int sim_same_field(const ac *a, const ac *b); /* only then their surfaces and places on the flat map can be compared */
+/* It belongs to that airport from now on. It is where it was, and flies the heading with the same number. 0, or -1: not now. */
+int sim_rebind(sbx_sim *s, ac *c, unsigned slot);
+int sim_can_rebind(const sbx_sim *s, const ac *c, unsigned slot);
+void sim_belongs(sbx_sim *s, ac *c);     /* every step: to another one, when that is nearer */
+int sim_worked(const sbx_sim *s, const ac *c, const char *icao); /* c, or NULL, is an instructor's business at that airport */
+void sim_yours(sbx_sim *s, ac *c, const char *icao); /* it was cleared there */
+void sim_find_airports(sbx_sim *s);      /* scenario aircraft to come whose airport was not loaded: is it now? */
+void sim_take_fields(sbx_sim *s, sbx_sim *from); /* all airports, for a session that was loaded there. While s has no aircraft */
+void sim_took_off(const sbx_sim *s, ac *c); /* from its airport, and not from its last one any more */
+int field_from_rw(const sbx_field *f, const ac *c); /* the same for that airport */
+int sim_from_rw(const sbx_sim *s, const ac *c); /* the runway there that it took off from, as in ac.from_rw; 0: none of this airport */
+void sim_counts(sbx_sim *s, int departure); /* one more arrival or departure there (at) */
+void sim_look(sbx_sim *s);               /* every step: which airports are in use */
+unsigned sim_worked_fields(const sbx_sim *s); /* those that are worked */
+void sim_work_here(sbx_sim *s); /* somebody puts aircraft at that airport (at): it is worked from now on */
+void sim_work_since(sbx_sim *s, unsigned then); /* the state is one in which those were worked: what the others mean for whoever flies there */
+unsigned sim_fields_of(const state *st); /* those that something in it belongs to: a bit for each slot */
+unsigned sim_fields_used(const sbx_sim *s); /* and those that are worked or flown to, and the primary one */
 
 /* ---- sim.c ---------------------------------------------------------------- */
 
@@ -631,9 +691,13 @@ void ac_place(sbx_sim *s, ac *c, sbx_pt pos, double alt_ft, double course, doubl
 void ac_refresh(sbx_sim *s, ac *c);      /* what others read, from what it does */
 double sim_field(const sbx_sim *s);
 double to_mag(const sbx_sim *s, double true_deg); /* 1..360 */
+double field_mag(const sbx_field *f, double true_deg); /* the same at that airport */
 double to_true(const sbx_sim *s, double mag_deg);
 void snaps_clear(sbx_sim *s);
-int sim_use_airport(sbx_sim *s, sbx_apt *a, buf *text); /* both taken over, also when it fails. 0 or NET_* */
+unsigned snaps_fields(sbx_sim *s);       /* the airports that anything of the past belongs to: a bit for each slot */
+void snaps_new(sbx_sim *s, unsigned slot); /* another airport comes there: it was not in the past */
+void snaps_without(sbx_sim *s, unsigned slot); /* the oldest go, until nothing belongs to that one */
+void sim_use_field(sbx_sim *s, sbx_field *f); /* the only airport from now on; NULL: none. Takes the reference. While there are no aircraft */
 #define FAR_FT (600.0 * NM_FT)           /* nobody comes back from there */
 void copy_str(char *dst, size_t cap, const char *src);   /* cut at a whole character */
 void copy_text(char *dst, size_t cap, const char *src);  /* from outside: without control characters, and UTF-8 */

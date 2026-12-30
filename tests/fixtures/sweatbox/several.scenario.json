@@ -1,0 +1,44 @@
+{
+  "format": "openfsd scenario",
+  "version": 2,
+  "title": "Several airports",
+  "airport": "ZZZA",
+  "airports": [
+    "ZZZB",
+    {"icao": "ZZZC", "run": "by itself", "top_altitudes": {"LUMI": 9000, "BANOR": 6500}},
+    {
+      "icao": "ZZZ9",
+      "run": "by itself",
+      "top_altitudes": {"LUMI": 7000, "OSTIM": 5000},
+      "layout": {
+        "format": "openfsd airport",
+        "version": 1,
+        "icao": "ZZZ9",
+        "elevation": 12.5,
+        "variation": "3E",
+        "runways": [{"ends": [{"name": "9", "at": [11, 20]}, {"name": "27", "at": [11, 20.03]}]}],
+        "stands": [{"name": "T-1", "at": [11.004, 20.01], "heading": 180}]
+      }
+    }
+  ],
+  "top_altitudes": {"LUMI": 14000, "BANOR": 6500},
+  "aircraft": [
+    {"notes": "Three airports, and one of them travels in this file."},
+    {"callsign": "EIN1", "type": "A320", "at": {"stand": "T-1", "heading": 90}},
+    {"callsign": "EIN2", "type": "A320", "at": {"airport": "ZZZ9", "stand": "T-1"}},
+    {"callsign": "EIN3", "type": "A320", "at": {"airport": "ZZZB", "final": "27", "distance": 7.25}},
+    {
+      "callsign": "EIN4",
+      "type": "C172",
+      "at": {"airport": "ZZZC", "radial": 45, "distance": 3, "altitude": 900},
+      "after": 30
+    },
+    {
+      "callsign": "EIN5",
+      "type": "A320",
+      "at": {"airport": "ZZZD", "position": [10.1, 20.1], "altitude": 1000, "speed": 120}
+    },
+    {"callsign": "EIN6", "type": "A320", "at": {"airport": "ZZZB", "fix": "LUMIX", "distance": 5}},
+    {"callsign": "EIN7", "type": "A320", "at": {"airport": "ZZZB", "route": 40}}
+  ]
+}

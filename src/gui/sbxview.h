@@ -9,6 +9,8 @@
  * exact, and within 200 nm of it anything else is off by less than one part in
  * a thousand). What the view does to the plane is then only a scale and a
  * shift, in double precision: no wobble when it is panned, whatever the zoom.
+ * On a map with airports far apart the reference goes along with the view, too
+ * slowly to be seen (sbv_follow): north is up at each of them.
  *
  * Pure: tests/unit/test_gui_sbxview.c.
  */
@@ -69,6 +71,27 @@ typedef struct {
     double units;
 } sbv_bar;
 sbv_bar sbv_scale_bar(double ppf, double most);
+
+/* ---- a plane that moves on ------------------------------------------------------------- */
+
+/* The plane that `to` puts places on, whichever that is. near: a place on it, not on the other side of the globe. */
+void sbv_plane_of(sbv_plane *p, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud, sbx_pt near_it);
+/* The same place on another plane, for what is within three miles of the reference of `was`, as an airport about its middle: shifted and
+ * turned. Off by less than a foot when the other reference is 600 nm away. */
+typedef struct {
+    double x, y, xx, xy, yx, yy;
+} sbv_turn;
+sbv_turn sbv_turn_of(const sbv_plane *was, const sbv_plane *is);
+sbv_xy sbv_turned(const sbv_turn *t, sbv_xy p);
+/* The view of the one plane as one of the other: what is at (x, y) in the window stays there. */
+void sbv_move(sbv_view *v, const sbv_plane *was, const sbv_plane *is, double x, double y);
+/* How far that moves what is in the corners of the window, in units. */
+double sbv_shift(const sbv_view *v, const sbv_plane *was, const sbv_plane *is, double x, double y);
+/* The most that anything in the window has moved from the one view to the other of the same plane, in units. */
+double sbv_moved(const sbv_view *was, const sbv_view *is);
+/* The view has just moved by so many units: the reference goes toward its middle, but only so far that this moves nothing in the window by
+ * more than a small part of that, and what is at (x, y) not at all. *on (0 at first): it is on its way. 1: the plane is another one now. */
+int sbv_follow(sbv_plane *p, sbv_view *v, double moved, double x, double y, int *on);
 
 /* ---- lines and areas ------------------------------------------------------------------ */
 

@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* How a flight ends. The session's own airport is an instructor's business: an arrival
- * waits there for its approach. At another airport nobody controls it: it gets the
+/* How a flight ends. An airport that somebody works is an instructor's business: an arrival
+ * waits there for its approach. At any other airport nobody controls it: it gets the
  * arrival and the approach that fit, comes down in time, lands, and leaves the session.
  * And whatever flies on without anybody leading it leaves once it is far away. */
 #include <math.h>
@@ -12,21 +12,39 @@
 #include "sweatbox/fms.h"
 #include "text/sweatbox.h"
 
-#define AWAY_NM 250.0      /* from the session's airport: a flight that nobody leads ends there, */
+#define AWAY_NM 250.0      /* from every airport of the session: a flight that nobody leads ends there, */
 #define ALONE_S 900.0      /* after so long */
 #define DOWN_NM 170.0      /* so far before its destination it looks for where to begin its descent */
 #define VECTORS_S FMS_VECTORS_S
 
 /* ---- where ---------------------------------------------------------------------------- */
 
-int fms_elsewhere(const sbx_sim *s, const fplan *p)
+/* The only airport may have no name: then every flight goes to it. */
+static int nameless(const sbx_sim *s) { return s->nfield == 1u && sim_field_of(s, s->primary)->apt.icao[0] == '\0'; }
+
+int fms_elsewhere(const sbx_sim *s, const ac *c, const fplan *p)
 {
-    return p != NULL && p->arr[0] != '\0' && s->have_apt && s->apt.icao[0] != '\0' && !sbxt_ieq(slice_cstr(p->arr), s->apt.icao);
+    return p != NULL && p->arr[0] != '\0' && sim_have(s) && !nameless(s) && !sim_worked(s, c, p->arr);
 }
 
-double fms_field(const sbx_sim *s, const fplan *p)
+int fms_not_here(const sbx_sim *s, const fplan *p)
 {
-    if (!fms_elsewhere(s, p) || p->there.kind == 0)
+    return p != NULL && p->arr[0] != '\0' && sim_have(s) && s->f->apt.icao[0] != '\0' && !sbxt_ieq(slice_cstr(p->arr), s->f->apt.icao);
+}
+
+/* The airport it goes to, when it is one of the session; or NULL. */
+static const sbx_field *arrives_at(const sbx_sim *s, const fplan *p)
+{
+    int k = sim_slot(s, p->arr);
+    return k >= 0 ? sim_field_of(s, (unsigned)k) : nameless(s) ? sim_field_of(s, s->primary) : NULL;
+}
+
+double fms_field(const sbx_sim *s, const ac *c, const fplan *p)
+{
+    const sbx_field *to = arrives_at(s, p);
+    if (p->there.kind == 0 || (to != NULL && !fms_elsewhere(s, c, p)))
+        return to != NULL ? to->apt.field_ft : sim_field(s);
+    if (p->arr[0] == '\0')
         return sim_field(s);
     return p->rwy.kind != 0 && fabsf(p->rwy.elev_ft) > 0.0f ? (double)p->rwy.elev_ft : (double)p->there.elev_ft;
 }
@@ -34,15 +52,15 @@ double fms_field(const sbx_sim *s, const fplan *p)
 double fms_ground(const sbx_sim *s, const ac *c)
 {
     double there, here;
-    if (c->plan == NULL || !fms_elsewhere(s, c->plan) || c->plan->there.kind == 0)
+    if (c->plan == NULL || !fms_not_here(s, c->plan) || c->plan->there.kind == 0)
         return sim_field(s);
     there = sbx_dist_nm(c->pub.pos, c->plan->there.pos);
-    here = sbx_dist_nm(c->pub.pos, s->g.pl.o);
+    here = sbx_dist_nm(c->pub.pos, s->f->g.pl.o);
     if (there < 50.0 && there < here)
-        return fms_field(s, c->plan);
+        return fms_field(s, c, c->plan);
     if (here < 50.0)
         return sim_field(s);
-    return fmin(sim_field(s), fms_field(s, c->plan)); /* between the two the lower one: no step up on the way out */
+    return fmin(sim_field(s), fms_field(s, c, c->plan)); /* between the two the lower one: no step up on the way out */
 }
 
 /* ---- the arrival and the approach that nobody will say ----------------------------------- */
@@ -240,6 +258,7 @@ static void no_open(fdraft *d)
 void fdest_goes_to(sbx_sim *s, fdraft *d, const char *airport)
 {
     fplan *h = &d->h;
+    const sbx_field *f;
     uint32_t at;
     if (airport != NULL) {
         copy_upper(h->arr, sizeof h->arr, strlen(airport) < sizeof h->arr ? airport : "");
@@ -249,14 +268,14 @@ void fdest_goes_to(sbx_sim *s, fdraft *d, const char *airport)
     memset(&h->there, 0, sizeof h->there);
     if (h->arr[0] == '\0')
         return;
-    if (s->nav != NULL && (at = fnav_find(s, h->arr, s->g.pl.o, NULL, 1u << SBX_NV_AIRPORT)) != SBX_NAV_NONE)
+    if (s->nav != NULL && (at = fnav_find(s, h->arr, s->f->g.pl.o, NULL, 1u << SBX_NV_AIRPORT)) != SBX_NAV_NONE)
         h->there = *sbx_nav_point(s->nav, at);
-    else if (s->have_apt && !fms_elsewhere(s, h)) { /* the data may not have the airport of the session */
+    else if ((f = arrives_at(s, h)) != NULL) { /* the data may not have an airport of the session */
         h->there.kind = SBX_NV_AIRPORT;
         copy_str(h->there.id, sizeof h->there.id, h->arr);
-        h->there.pos = s->g.pl.o;
-        h->there.elev_ft = (float)sim_field(s);
-        h->there.var = (float)fms_var(s);
+        h->there.pos = f->g.pl.o;
+        h->there.elev_ft = (float)f->apt.field_ft;
+        h->there.var = (float)fms_var_at(s, f);
     }
 }
 
@@ -265,7 +284,7 @@ int fdest_is_airport(const fplan *h, const fleg *l)
     return l->fix.kind == SBX_NV_AIRPORT && h->there.kind != 0 && !fleg_is_hold(l) && fleg_ends_at_fix(l) && fms_same_place(&l->fix, &h->there);
 }
 
-void fdest_complete(sbx_sim *s, fdraft *d, fms_answer *a)
+void fdest_complete(sbx_sim *s, const ac *c, fdraft *d, fms_answer *a)
 {
     text_lang l = s->cfg.lang;
     const sbx_nav_route *f = NULL;
@@ -275,7 +294,7 @@ void fdest_complete(sbx_sim *s, fdraft *d, fms_answer *a)
     if (s->nav == NULL || d->err)
         return;
     fdest_goes_to(s, d, NULL);
-    if (!fms_elsewhere(s, &d->h))
+    if (!fms_elsewhere(s, c, &d->h))
         return;
     for (i = 0; i < d->n; i++)
         if (d->v[i].sec == FSEC_APPROACH || d->v[i].sec == FSEC_MISSED) {
@@ -345,7 +364,7 @@ void fms_down_in_time(sbx_sim *s, ac *c)
     int away;
     if (p == NULL || c->nav != NAV_FMS || f->around || f->vnav == VNAV_GLIDE || (size_t)f->leg >= p->n)
         return;
-    away = fms_elsewhere(s, p) && p->there.kind != 0;
+    away = fms_elsewhere(s, c, p) && p->there.kind != 0;
     if (f->filed == FFILED_DOWN && (!away || p->app_at >= p->n))
         return;
     end = p->missed_at < p->n ? p->missed_at : p->n;
@@ -366,6 +385,7 @@ void fms_down_in_time(sbx_sim *s, ac *c)
     { /* as high as it is usual so far from the airport, but within what is published */
         size_t i;
         double nm = 0.0, up = 1e9, least = away ? -1.0 : fms_via_end(c, 0);
+        const sbx_field *to = arrives_at(s, p);
         for (i = (size_t)f->leg; i < end && i <= p->app_at; i++) /* the approach's own altitudes come with its clearance */
             if (p->v[i].d.alt == SBX_ALT_AT || p->v[i].d.alt == SBX_ALT_BELOW || p->v[i].d.alt == SBX_ALT_BETWEEN)
                 up = fmin(up, fmax(p->v[i].d.alt1, least));
@@ -373,8 +393,8 @@ void fms_down_in_time(sbx_sim *s, ac *c)
         while (i > (size_t)f->leg && !fleg_ends_at_fix(&p->v[i]))
             i--;
         if (fleg_ends_at_fix(&p->v[i]))
-            nm = sbx_dist_nm(p->v[i].fix.pos, away ? p->there.pos : s->g.pl.o);
-        low = fmin(fmax(ceil((fms_field(s, p) + 3000.0 + 250.0 * nm) / 1000.0) * 1000.0, least), up);
+            nm = sbx_dist_nm(p->v[i].fix.pos, away ? p->there.pos : to != NULL ? to->g.pl.o : s->f->g.pl.o);
+        low = fmin(fmax(ceil((fms_field(s, c, p) + 3000.0 + 250.0 * nm) / 1000.0) * 1000.0, least), up);
     }
     f->filed = FFILED_DOWN;
     if (low >= c->hold_alt)
@@ -394,7 +414,7 @@ int fms_there(sbx_sim *s, ac *c, int ended)
     int here = ended;
     if (c->dead)
         return 1;
-    if (!fms_elsewhere(s, p) || p->there.kind == 0 || c->fms.around)
+    if (!fms_elsewhere(s, c, p) || p->there.kind == 0 || c->fms.around)
         return 0;
     if (p->app_at < p->n) {
         double to = leg >= p->faf ? fms_to_runway(c) : -1.0;
@@ -419,7 +439,7 @@ void fms_adrift(sbx_sim *s, ac *c)
                                   : c->nav == NAV_FMS && (size_t)f->leg < p->n && fleg_open(&p->v[f->leg]) && p->v[f->leg].via[0] != '\0' && f->wait_s >= VECTORS_S;
     if (alone && c->nav == NAV_HEADING)
         f->wait_s = fmin(f->wait_s + DT, 1e6);
-    if (!alone || f->wait_s < ALONE_S || sbx_dist_nm(c->pub.pos, s->g.pl.o) < AWAY_NM)
+    if (!alone || f->wait_s < ALONE_S || sim_miles_to_any(s, c->pub.pos) < AWAY_NM)
         return;
     c->dead = 1;
     sim_say(s, SBX_SAY_NOTICE, c, "%s", TL(s->cfg.lang, sweatbox_notice_left_area));
@@ -429,7 +449,7 @@ int fms_end_hold(const sbx_sim *s, const ac *c, size_t done, fleg *out)
 {
     const fplan *p = c->plan;
     const fleg *l = &p->v[done];
-    if (!s->have_apt || p->arr[0] == '\0' || !sbxt_ieq(slice_cstr(p->arr), s->apt.icao) || l->gap == FGAP_TOLD ||
+    if (!sim_worked(s, c, p->arr) || l->gap == FGAP_TOLD ||
         (l->gap == FGAP_NONE && done + 1u < p->n) || !fleg_ends_at_fix(l) || fleg_is_hold(l) || (c->fms.around ? l->sec != FSEC_MISSED : l->sec >= FSEC_APPROACH))
         return 0;
     *out = fms_hold_at(s, &l->fix, NULL, l->ends >= 0.0f ? (double)l->ends : air_way(c));

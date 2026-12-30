@@ -28,7 +28,7 @@ typedef struct {
     size_t n;
 } gold;
 
-static gold g_gold[32];
+static gold g_gold[48];
 static size_t g_ngold;
 
 static int hex_digit(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; }
@@ -41,7 +41,7 @@ static void gold_load(void)
     T_ASSERT(f != NULL);
     if (f == NULL)
         return;
-    while (fgets(line, sizeof line, f) != NULL && g_ngold < 32) {
+    while (fgets(line, sizeof line, f) != NULL && g_ngold < sizeof g_gold / sizeof g_gold[0]) {
         gold *g = &g_gold[g_ngold];
         char *hex = strchr(line, '\t'), *end = hex ? strchr(hex + 1, '\t') : NULL;
         if (line[0] == '#' || end == NULL)
@@ -53,7 +53,7 @@ static void gold_load(void)
         g_ngold++;
     }
     fclose(f);
-    T_ASSERT(g_ngold >= V2_SBX_K_FMS_LINE);
+    T_ASSERT(g_ngold >= V2_SBX_K_FOUND && g_ngold < sizeof g_gold / sizeof g_gold[0]);
 }
 
 static slice gold_of(const char *name)
@@ -98,7 +98,7 @@ static void test_golden(void)
             t_fail(__FILE__, __LINE__, "%s: other bytes", g_gold[i].name);
         T_EQ_INT(v2_sbx_next(s, &at, &r), 0);
     }
-    T_EQ_INT(seen, 0x1FFEu); /* kinds 1 to 12 */
+    T_EQ_INT(seen, 0x1FFFEu); /* kinds 1 to 16 */
     buf_free(&b);
 
     T_CASE("sweatbox records: values");
@@ -139,7 +139,10 @@ static void test_golden(void)
     T_ASSERT(!r.u.session.aloft[0].hand && r.u.session.aloft[2].ft == 39000 && r.u.session.aloft[2].dir == 0);
     r = rec_of("session-new");
     T_ASSERT(r.u.session.wind_lack == V2_SBX_WIND_NO_SOURCE && r.u.session.forecast_min == -1 && r.u.session.nwind == 0);
-    T_EQ_INT(rec_of("current").u.id, 1);
+    T_EQ_INT(rec_of("current").u.current.id, 1);
+    T_EQ_STR(rec_of("current").u.current.at, "");
+    T_EQ_INT(rec_of("current-elsewhere").u.current.id, 1);
+    T_EQ_STR(rec_of("current-elsewhere").u.current.at, "XXDB");
     T_EQ_INT(rec_of("session-gone").u.id, 300);
     r = rec_of("aircraft-pattern");
     T_ASSERT(r.u.ac.session == v2fx_session("GBOZI"));
@@ -271,6 +274,59 @@ static void test_golden(void)
     T_ASSERT(r.u.file.shared && !r.u.file.closed && !r.u.file.mine);
     r = rec_of("file-closed");
     T_ASSERT(!r.u.file.shared && r.u.file.closed && r.u.file.mine && r.u.file.icao[0] == '\0');
+    r = rec_of("airport-primary");
+    T_EQ_STR(r.u.airport.icao, "EIDW");
+    T_EQ_STR(r.u.airport.name, "Dublin");
+    T_EQ_INT(r.u.airport.lat_e7, 534213000);
+    T_EQ_INT(r.u.airport.lon_e7, -62701000);
+    T_ASSERT(r.u.airport.field_ft == 242 && r.u.airport.var10 == -15 && r.u.airport.state == V2_SBX_APT_HERE);
+    T_ASSERT(r.u.airport.primary == 1 && r.u.airport.worked == 1 && r.u.airport.source == V2_SBX_FROM_LIBRARY);
+    T_EQ_STR(r.u.airport.file, "EIDW");
+    T_ASSERT(r.u.airport.gen == 1 && r.u.airport.aircraft == 9 && r.u.airport.inbound == 2 && r.u.airport.waiting == 1);
+    T_EQ_STR(r.u.airport.wind, "270/15G25");
+    T_ASSERT(r.u.airport.wind_from == V2_SBX_WIND_REPORT && r.u.airport.report_min == 17 && r.u.airport.nwind == 2);
+    T_ASSERT(r.u.airport.aloft[1].ft == 30000 && r.u.airport.aloft[1].dir == 290 && r.u.airport.aloft[1].kt == 90 && r.u.airport.aloft[1].hand == 1);
+    r = rec_of("airport-second");
+    T_ASSERT(r.u.airport.field_ft == -11 && r.u.airport.var10 == 125 && !r.u.airport.primary && !r.u.airport.worked);
+    T_ASSERT(r.u.airport.source == V2_SBX_FROM_SERVER && r.u.airport.gen == 300 && r.u.airport.aircraft == 3 && r.u.airport.inbound == 0);
+    T_ASSERT(r.u.airport.wind[0] == '\0' && r.u.airport.report_min == -1 && r.u.airport.nwind == 1 && r.u.airport.aloft[0].kt == 0);
+    T_ASSERT(rec_of("airport-coming").u.airport.state == V2_SBX_APT_COMING && rec_of("airport-nobody").u.airport.state == V2_SBX_APT_NOBODY);
+    T_EQ_STR(rec_of("airport-gone").u.airport.icao, "XXDB");
+    T_ASSERT(rec_of("source-off").u.source.state == V2_SBX_SOURCE_OFF && rec_of("source-ready").u.source.state == V2_SBX_SOURCE_READY);
+    r = rec_of("source-coming");
+    T_ASSERT(r.u.source.state == V2_SBX_SOURCE_COMING && r.u.source.percent == 42);
+    r = rec_of("found");
+    T_ASSERT(r.u.found.id == 12 && !r.u.found.coming && r.u.found.nhit == 2);
+    T_EQ_STR(r.u.found.hit[0].icao, "XXDB");
+    T_EQ_STR(r.u.found.hit[1].name, "Bravo Sand Strip");
+    T_ASSERT(r.u.found.hit[0].lat_e7 == 530000000 && r.u.found.hit[0].lon_e7 == -55000000 && r.u.found.hit[0].library == 1);
+    T_ASSERT(r.u.found.hit[1].lat_e7 == -1 && r.u.found.hit[1].lon_e7 == 1799999999 && r.u.found.hit[1].library == 0);
+    r = rec_of("found-none");
+    T_ASSERT(r.u.found.id == 300 && r.u.found.coming == 1 && r.u.found.nhit == 0);
+}
+
+/* What came with sessions of several airports is behind everything else, and not there at all while there is one: an older
+ * reader finds the record it knows, and an older writer's says nothing of it. */
+static void test_one_airport(void)
+{
+    static const struct {
+        const char *without, *with, *tail;
+        size_t n;
+    } both[] = {{"server-on", "server-airports", "\x10", 1}, {"session-dublin", "session-two", "\x09" "EIDW XXDB", 10},
+                {"aircraft-arrival", "aircraft-elsewhere", "\x04XXDB", 5}};
+    size_t i;
+    T_CASE("sweatbox records: a session with one airport is what it was");
+    for (i = 0; i < sizeof both / sizeof both[0]; i++) {
+        slice a = gold_of(both[i].without), b = gold_of(both[i].with);
+        size_t head = i == 2 ? 3u : 2u; /* the kind and the length */
+        T_ASSERT(b.n == a.n + both[i].n && memcmp(a.p + head, b.p + head, a.n - head) == 0);
+        T_ASSERT(memcmp(b.p + a.n, both[i].tail, both[i].n) == 0);
+    }
+    T_ASSERT(rec_of("server-on").u.server.max_airports == 0 && rec_of("server-airports").u.server.max_airports == 16);
+    T_EQ_STR(rec_of("session-dublin").u.session.airports, "");
+    T_EQ_STR(rec_of("session-two").u.session.airports, "EIDW XXDB");
+    T_EQ_STR(rec_of("aircraft-arrival").u.ac.at, "");
+    T_EQ_STR(rec_of("aircraft-elsewhere").u.ac.at, "XXDB");
 }
 
 /* The motion of an aircraft: the fields of a FULL state, out of the record and in again. */
@@ -637,7 +693,7 @@ typedef struct {
     uint64_t cmd_ac;
     char line[256];
     int watches;
-    char want[32];        /* the newest `watch` */
+    char want[64];        /* the newest `watch` */
     uint32_t watch;
     char *put;            /* what PUT pieces brought */
     size_t put_n, put_total, pieces;
@@ -646,6 +702,13 @@ typedef struct {
     uint8_t put_kind;
     uint64_t put_first, put_last; /* sim times */
     size_t cmd_after;     /* pieces here when the newest command came */
+    int several;          /* it knows several airports in a session, and tells of them who asks */
+    int finds, find_mute; /* `find` commands that came; find_mute: they get no answer */
+    int coming;           /* and the server's list is not there yet */
+    char look[80];        /* the newest of them */
+    uint32_t find;
+    double tokens;        /* for pieces, as the real server counts them */
+    uint64_t tokens_at;
     v2c *c;
     sbxc *s;
     int online;
@@ -742,6 +805,42 @@ static void f_record(fake *f, const v2_sbx_record *r)
     buf_free(&b);
 }
 
+#define SECOND "{\"icao\": \"XXDB\"}"
+
+/* What a server says to `watch`: all of it. */
+static void f_tell(fake *f)
+{
+    if (f->several && strstr(f->want, " airports") != NULL) {
+        f_state(f, "server-airports source-ready session-two session-new current airport-second airport-primary aircraft-elsewhere aircraft-holding");
+        f_file(f, 0, V2_SBX_OP_LIVE, "XXDB", SECOND, 16, 0, 16);
+        f_file(f, 0, V2_SBX_OP_LIVE, "EIDW", "{\"icao\": \"EIDW\"}", 16, 0, 16);
+        return;
+    }
+    f_state(f, "server-on session-dublin session-new current aircraft-pattern aircraft-holding file-scenario");
+    f_file(f, 0, V2_SBX_OP_LIVE, "EIDW", "{\"icao\": \"EIDW\"}", 16, 0, 10);
+    f_file(f, 0, V2_SBX_OP_LIVE, "EIDW", "{\"icao\": \"EIDW\"}", 16, 10, 6);
+}
+
+/* A piece came: 40 at once and 40 a second is all that the server takes. */
+static void f_piece(fake *f)
+{
+    f->tokens += (double)(f->sm.now - f->tokens_at) * 40.0 / 1e6;
+    f->tokens_at = f->sm.now;
+    if (f->tokens > 40.0)
+        f->tokens = 40.0;
+    f->tokens -= 1.0;
+    T_ASSERT(f->tokens >= 0.0);
+}
+
+/* The answer to the newest `find`: always the same two airports, or that its list is not there yet. */
+static void f_found(fake *f)
+{
+    v2_sbx_record r = rec_of(f->coming ? "found-none" : "found");
+    r.u.found.id = f->find;
+    f_record(f, &r);
+    f_reply(f, f->find, V2_SBX_R_OK, 0, "");
+}
+
 static void f_message(fake *f, slice b)
 {
     v2_msg m, r;
@@ -772,11 +871,17 @@ static void f_message(fake *f, slice b)
             f->watches++;
             f->watch = m.u.sbx_command.id;
             if (!f->mute) {
-                f_state(f, "server-on session-dublin session-new current aircraft-pattern aircraft-holding file-scenario");
-                f_file(f, 0, V2_SBX_OP_LIVE, "EIDW", "{\"icao\": \"EIDW\"}", 16, 0, 10);
-                f_file(f, 0, V2_SBX_OP_LIVE, "EIDW", "{\"icao\": \"EIDW\"}", 16, 10, 6);
+                f_tell(f);
                 f_reply(f, f->watch, V2_SBX_R_OK, 0, "");
             }
+            break;
+        }
+        if (slice_has_prefix(m.u.sbx_command.line, "find ")) {
+            f->finds++;
+            f->find = m.u.sbx_command.id;
+            snprintf(f->look, sizeof f->look, "%.*s", (int)m.u.sbx_command.line.n, m.u.sbx_command.line.p);
+            if (!f->find_mute)
+                f_found(f);
             break;
         }
         f->cmd = m.u.sbx_command.id;
@@ -791,6 +896,7 @@ static void f_message(fake *f, slice b)
             snprintf(f->get_name, sizeof f->get_name, "%.*s", (int)x->name.n, x->name.p);
             break;
         }
+        f_piece(f);
         T_EQ_INT(x->op, V2_SBX_OP_PUT);
         if (x->offset == 0) {
             free(f->put);
@@ -851,7 +957,9 @@ static uint64_t f_pump(sim *sm, sim_node *n, uint64_t now)
 
 static void f_run(fake *f, unsigned ms) { (void)sim_run(&f->sm, f->sm.now + (uint64_t)ms * 1000u, NULL, NULL); }
 
-static void f_init(fake *f, uint64_t caps, uint64_t delay_us)
+enum { NEW_SERVER = 1, SAY_AIRPORTS = 2 };
+
+static void f_begin(fake *f, uint64_t caps, uint64_t delay_us, int how)
 {
     tp_config tc;
     v2c_config cc;
@@ -865,6 +973,8 @@ static void f_init(fake *f, uint64_t caps, uint64_t delay_us)
     f->sm.now = 5u * SEC;
     f->caps = caps;
     f->session = 77;
+    f->several = (how & NEW_SERVER) != 0;
+    f->tokens = 40.0;
     for (i = 0; i < sizeof priv; i++)
         priv[i] = (uint8_t)(i * 5u + 3u);
     noise_keypair_from_private(&key, priv);
@@ -882,6 +992,8 @@ static void f_init(fake *f, uint64_t caps, uint64_t delay_us)
     n = sim_add(&f->sm, f->ep, &peer.addr, 0);
     n->out.delay_us = delay_us;
     f->s = sbxc_new();
+    if (how & SAY_AIRPORTS)
+        sbxc_say_airports(f->s, NULL, 0);
     v2c_config_defaults(&cc);
     cc.servers[0] = peer;
     cc.nservers = 1;
@@ -908,6 +1020,8 @@ static void f_init(fake *f, uint64_t caps, uint64_t delay_us)
     T_EQ_INT(v2c_start(f->c, f->sm.now), 0);
     f_run(f, 1000);
 }
+
+static void f_init(fake *f, uint64_t caps, uint64_t delay_us) { f_begin(f, caps, delay_us, 0); }
 
 static void f_free(fake *f)
 {
@@ -1329,7 +1443,7 @@ static void test_navdata(void)
     f_run(f, 100);
     T_ASSERT(v->navdata != NULL);
     r.kind = V2_SBX_K_CURRENT; /* it left the session */
-    r.u.id = 0;
+    memset(&r.u.current, 0, sizeof r.u.current);
     f_record(f, &r);
     f_run(f, 100);
     T_ASSERT(v->navdata == NULL && sbxc_nav(f->s) == SBXC_NAVDATA_NONE);
@@ -1417,10 +1531,329 @@ static void test_navdata(void)
     free(big);
 }
 
+static void f_live(fake *f, const char *icao, const char *text, size_t from, size_t n)
+{
+    f_file(f, 0, V2_SBX_OP_LIVE, icao, text, strlen(text), from, n);
+}
+
+static void test_airports(void)
+{
+    fake *f = calloc(1, sizeof *f);
+    const sbxc_view *v;
+    const sbxc_airport *a;
+    v2_sbx_record r;
+    uint32_t gen, first, many;
+    int i;
+    if (f == NULL)
+        return;
+
+    T_CASE("sbxc: the airports of a session, the primary one first");
+    f_begin(f, V2_CAP_SWEATBOX, 5000, NEW_SERVER | SAY_AIRPORTS);
+    v = sbxc_get(f->s);
+    T_EQ_STR(f->want, "watch airports");
+    T_EQ_INT(f->watches, 1);
+    T_ASSERT(v->state == SBXC_READY && v->server.max_airports == 16 && v->nairports == 2);
+    if (v->nairports != 2) {
+        f_free(f);
+        free(f);
+        return;
+    }
+    T_EQ_STR(v->airports[0].r.icao, "EIDW"); /* though it came second */
+    T_EQ_STR(v->airports[1].r.icao, "XXDB");
+    T_EQ_STR(sbxc_current(f->s)->airports, "EIDW XXDB");
+    T_ASSERT(v->airports[1].len == 16 && memcmp(v->airports[1].file, SECOND, 17) == 0);
+    T_ASSERT(v->airport == v->airports[0].file && v->airport_len == 16 && v->airport_gen == 1);
+    T_EQ_STR(v->airport, "{\"icao\": \"EIDW\"}");
+    T_ASSERT(sbxc_airport_of(f->s, "XXDB") == &v->airports[1] && sbxc_airport_of(f->s, "XXDC") == NULL);
+    T_ASSERT(sbxc_airport_of(f->s, sbxc_by_callsign(f->s, "AAL365")->at) == &v->airports[1]);
+    T_ASSERT(sbxc_airport_of(f->s, sbxc_by_callsign(f->s, "AAL123")->at) == &v->airports[0]);
+    T_EQ_STR(sbxc_by_callsign(f->s, "AAL123")->at, "EIDW"); /* the server left it empty */
+
+    T_CASE("sbxc: another layout, one that another takes the place of, one that goes on its way");
+    first = v->airports[1].gen;
+    T_ASSERT(first != 0 && v->airports[0].gen != 0 && first != v->airports[0].gen);
+    f_live(f, "XXDB", "{\"icao\": \"XXDB\", \"name\": 1}", 0, 20);
+    f_run(f, 100);
+    T_ASSERT(v->airports[1].gen == first && v->airports[1].len == 16); /* the one before, until all of it is here */
+    f_live(f, "XXDB", "{\"icao\": \"XXDB\", \"name\": 1}", 20, 7);
+    f_run(f, 100);
+    T_ASSERT(v->airports[1].gen != first && v->airports[1].len == 27 && v->airport_gen == 1);
+    gen = v->airports[1].gen;
+    f_live(f, "XXDB", SECOND, 0, 10);
+    f_live(f, "EIDW", "{\"icao\":  \"EIDW\"}", 0, 17); /* the server thought better of it */
+    f_live(f, "XXDB", SECOND, 10, 6);
+    f_run(f, 100);
+    T_ASSERT(v->airports[1].gen == gen && v->airports[1].len == 27);
+    T_ASSERT(v->airport_len == 17 && v->airport_gen == 2 && v->airport == v->airports[0].file);
+    f_live(f, "XXDB", SECOND, 0, 10);
+    f_state(f, "airport-gone");
+    f_live(f, "XXDB", SECOND, 10, 6);
+    f_live(f, "XXDB", SECOND, 0, 16);
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 1 && sbxc_airport_of(f->s, "XXDB") == NULL && v->airport_gen == 2);
+    f_state(f, "airport-second");
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 2 && v->airports[1].file == NULL && v->airports[1].gen == 0); /* it is there, its layout is not yet */
+    f_live(f, "XXDB", SECOND, 0, 16);
+    f_run(f, 100);
+    T_ASSERT(v->airports[1].file != NULL && v->airports[1].gen != 0 && v->airports[1].gen != first && v->airports[1].gen != gen);
+
+    T_CASE("sbxc: one that nobody has, and one that has no layout any more");
+    f_state(f, "airport-coming");
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 3 && v->airports[2].r.state == V2_SBX_APT_COMING && v->airports[2].r.worked && v->airports[2].file == NULL);
+    f_live(f, "XXDC", "{\"icao\": \"XXDC\"}", 0, 16);
+    f_run(f, 100);
+    T_ASSERT(v->airports[2].file != NULL);
+    f_state(f, "airport-nobody");
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 3 && v->airports[2].r.state == V2_SBX_APT_NOBODY && v->airports[2].file == NULL && v->airports[2].gen == 0);
+    f_live(f, "XXDB", "", 0, 0);
+    f_run(f, 100);
+    T_ASSERT(v->airports[1].file == NULL && v->airports[1].len == 0 && v->airport != NULL);
+    f_live(f, "XXDB", SECOND, 0, 16);
+    f_run(f, 100);
+
+    T_CASE("sbxc: an airport without a name is none, and any number but 0 says that it is the primary one");
+    r = rec_of("airport-second");
+    r.u.airport.icao[0] = '\0';
+    f_record(f, &r);
+    r = rec_of("airport-primary");
+    r.u.airport.primary = 7;
+    f_record(f, &r);
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 3 && v->airports[0].r.primary == 1 && v->airports[1].r.icao[0] != '\0');
+    T_EQ_STR(v->airports[0].r.icao, "EIDW");
+
+    T_CASE("sbxc: another one is the primary one now");
+    gen = v->airport_gen;
+    r = rec_of("airport-primary");
+    r.u.airport.primary = 0;
+    f_record(f, &r);
+    r = rec_of("airport-second");
+    r.u.airport.primary = 1;
+    f_record(f, &r);
+    f_run(f, 100);
+    T_EQ_STR(v->airports[0].r.icao, "XXDB");
+    T_EQ_STR(v->airports[1].r.icao, "EIDW");
+    T_ASSERT(v->airport == v->airports[0].file && v->airport_gen != gen && sbxc_airport_of(f->s, "") == &v->airports[0]);
+    T_ASSERT(v->airport_len == 16 && v->airports[1].len == 17);
+
+    T_CASE("sbxc: going back keeps the airports, another session does not");
+    f_state(f, "reset");
+    f_run(f, 100);
+    T_ASSERT(v->nac == 0 && v->nairports == 3 && v->airport != NULL);
+    gen = v->airport_gen;
+    f_state(f, "current-none");
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 0 && v->airport == NULL && v->airport_gen == gen + 1u && sbxc_airport_of(f->s, "") == NULL);
+
+    T_CASE("sbxc: more airports than anybody has");
+    f_state(f, "current");
+    r = rec_of("airport-second");
+    for (i = 0; i < 100; i++) {
+        snprintf(r.u.airport.icao, sizeof r.u.airport.icao, "X%03u", (unsigned)i % 1000u);
+        f_record(f, &r);
+        if (i % 20 == 0)
+            f_run(f, 50);
+    }
+    f_run(f, 200);
+    many = (uint32_t)v->nairports;
+    T_ASSERT(many >= 16 && many < 100);
+
+    T_CASE("sbxc: a server that changes its mind has one airport again");
+    f_state(f, "server-on session-dublin");
+    f_run(f, 200);
+    T_ASSERT(v->server.max_airports == 0 && v->nairports == 1 && v->airports[0].r.primary);
+    T_EQ_STR(v->airports[0].r.icao, "EIDW");
+    many = 1;
+
+    T_CASE("sbxc: the airports after a new connection");
+    tp_conn_close(f->conn, TP_CLOSE_APP, "go away");
+    f_run(f, 100);
+    T_ASSERT(!f->online && v->nairports == many); /* what was, until the answer */
+    f_run(f, 8000);
+    T_ASSERT(f->online && v->state == SBXC_READY && v->nairports == 2 && v->airport != NULL);
+    T_EQ_STR(f->want, "watch airports");
+    f_free(f);
+
+    T_CASE("sbxc: a client that does not say that it can show several");
+    f_begin(f, V2_CAP_SWEATBOX, 5000, NEW_SERVER);
+    v = sbxc_get(f->s);
+    T_EQ_STR(f->want, "watch");
+    a = sbxc_airport_of(f->s, "");
+    T_ASSERT(v->nairports == 1 && a == v->airports && a != NULL && v->airport == a->file && v->airport_gen == 1);
+    if (a != NULL) {
+        T_EQ_STR(a->r.icao, "EIDW");
+        T_EQ_STR(a->r.file, "EIDW");
+        T_ASSERT(a->r.primary && a->r.worked && a->r.state == V2_SBX_APT_HERE && a->r.aircraft == 12 && a->r.source == V2_SBX_FROM_LIBRARY);
+    }
+    f_state(f, "session-two aircraft-elsewhere"); /* what it is told of them does no harm */
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 1 && v->nac == 3 && v->airport_gen == 1);
+
+    T_CASE("sbxc: it says so later, and everything comes again");
+    sbxc_say_airports(f->s, f->c, ms_of(f));
+    sbxc_say_airports(f->s, f->c, ms_of(f));
+    f_run(f, 200);
+    T_EQ_STR(f->want, "watch airports");
+    T_ASSERT(f->watches == 2 && v->nairports == 2 && v->nac == 2 && v->airport != NULL);
+    f_free(f);
+
+    T_CASE("sbxc: an older server, to a client that can show several");
+    f_begin(f, V2_CAP_SWEATBOX, 5000, SAY_AIRPORTS);
+    v = sbxc_get(f->s);
+    sbxc_want(f->s, f->c, SBXC_NAV_ALL, ms_of(f));
+    f_run(f, 200);
+    T_EQ_STR(f->want, "watch navdata live airports");
+    T_ASSERT(f->watches == 2 && v->server.max_airports == 0 && v->nairports == 1 && v->airport == v->airports[0].file);
+    T_ASSERT(sbxc_airport_of(f->s, sbxc_by_callsign(f->s, "AAL123")->at) == v->airports);
+    gen = v->airport_gen;
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_SESSION;
+    r.u.session = *sbxc_current(f->s);
+    snprintf(r.u.session.icao, sizeof r.u.session.icao, "XXDB"); /* `airport NAME` there */
+    snprintf(r.u.session.airport, sizeof r.u.session.airport, "Bravo easy");
+    f_record(f, &r);
+    f_live(f, "Bravo easy", SECOND, 0, 16);
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 1 && v->airport_gen == gen + 1u && v->airport != NULL && strcmp(v->airport, SECOND) == 0);
+    T_EQ_STR(v->airports[0].r.icao, "XXDB");
+    T_EQ_STR(v->airports[0].r.file, "Bravo easy");
+    r.u.session.icao[0] = r.u.session.airport[0] = '\0'; /* and none */
+    f_record(f, &r);
+    f_live(f, "", "", 0, 0);
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 0 && v->airport == NULL && v->airport_gen == gen + 2u);
+    snprintf(r.u.session.icao, sizeof r.u.session.icao, "XXDC");
+    f_record(f, &r);
+    f_run(f, 100);
+    T_ASSERT(v->nairports == 1 && v->airports[0].r.state == V2_SBX_APT_COMING && v->airport == NULL && v->airport_gen == gen + 2u);
+    sbxc_find(f->s, 0, "bravo"); /* it would not know the word */
+    f_run(f, 20000);
+    T_ASSERT(f->watches == 2 && f->finds == 0 && v->source.state == V2_SBX_SOURCE_NONE && sbxc_found(f->s, 0, NULL) == NULL);
+    f_free(f);
+    free(f);
+}
+
+static void test_find(void)
+{
+    fake *f = calloc(1, sizeof *f);
+    const sbxc_line *l[8];
+    const v2_sbx_found *r;
+    const char *of = NULL;
+    char big[200];
+    size_t i;
+    int n;
+    if (f == NULL)
+        return;
+
+    T_CASE("sbxc: airports by name, from the server");
+    f_begin(f, V2_CAP_SWEATBOX, 5000, NEW_SERVER | SAY_AIRPORTS);
+    T_ASSERT(sbxc_get(f->s)->source.state == V2_SBX_SOURCE_READY && sbxc_found(f->s, 0, NULL) == NULL);
+    sbxc_find(f->s, 0, "bravo");
+    f_run(f, 300);
+    T_EQ_STR(f->look, "find bravo");
+    r = sbxc_found(f->s, 0, &of);
+    T_ASSERT(f->finds == 1 && r != NULL && r->nhit == 2 && strcmp(r->hit[0].icao, "XXDB") == 0);
+    T_EQ_STR(of, "bravo");
+    for (i = 0; i < 50; i++) { /* as a window does it, in each of its pictures */
+        sbxc_find(f->s, 0, "bravo");
+        f_run(f, 100);
+    }
+    T_ASSERT(f->finds == 1 && sbxc_lines(f->s, 0, l, 8) == 0); /* not again, and nobody reads of it */
+
+    T_CASE("sbxc: only the newest of what is typed is asked for, one at a time");
+    f->find_mute = 1;
+    sbxc_find(f->s, 0, "c");
+    f_run(f, 300);
+    T_ASSERT(f->finds == 2);
+    sbxc_find(f->s, 0, "ch");
+    f_run(f, 300);
+    sbxc_find(f->s, 0, "cha");
+    f_run(f, 300);
+    r = sbxc_found(f->s, 0, &of);
+    T_ASSERT(f->finds == 2 && r != NULL && strcmp(of, "bravo") == 0); /* what was, until there is something newer */
+    f_found(f);
+    f->find_mute = 0;
+    f_run(f, 400);
+    T_ASSERT(f->finds == 3 && strcmp(f->look, "find cha") == 0 && sbxc_found(f->s, 0, &of) != NULL && strcmp(of, "cha") == 0);
+    n = f->finds;
+    for (i = 0; i < 40; i++) {
+        snprintf(big, sizeof big, "x%u", (unsigned)i);
+        sbxc_find(f->s, 0, big);
+        f_run(f, 25);
+    }
+    T_ASSERT(f->finds - n <= 5); /* somebody types very fast for a second */
+
+    T_CASE("sbxc: two searches side by side");
+    f_run(f, 1000);
+    n = f->finds;
+    sbxc_find(f->s, 1, "@53.42,-6.27");
+    f_run(f, 300);
+    T_ASSERT(f->finds == n + 1 && strcmp(f->look, "find @53.42,-6.27") == 0 && sbxc_found(f->s, 1, &of) != NULL && strcmp(of, "@53.42,-6.27") == 0);
+    T_ASSERT(sbxc_found(f->s, 0, &of) != NULL && strcmp(of, "x39") == 0 && sbxc_found(f->s, 2, NULL) == NULL);
+
+    T_CASE("sbxc: the server has not got its list yet");
+    f->coming = 1;
+    sbxc_find(f->s, 0, "delta");
+    f_run(f, 400);
+    n = f->finds;
+    T_ASSERT((r = sbxc_found(f->s, 0, &of)) != NULL && r->coming && r->nhit == 0);
+    f_run(f, 1000);
+    T_EQ_INT(f->finds, n);
+    f->coming = 0;
+    f_run(f, 3000);
+    T_ASSERT(f->finds == n + 1 && (r = sbxc_found(f->s, 0, &of)) != NULL && !r->coming && r->nhit == 2);
+
+    T_CASE("sbxc: the server has got others in the meantime");
+    f_run(f, 5000);
+    n = f->finds;
+    f_state(f, "source-coming"); /* only that is new */
+    f_run(f, 200);
+    f_state(f, "source-ready");
+    f_run(f, 5000);
+    T_ASSERT(f->finds > n && f->finds <= n + 4); /* each of the two */
+    n = f->finds;
+    f_run(f, 5000);
+    T_EQ_INT(f->finds, n);
+
+    T_CASE("sbxc: no answer, a long text, and another connection");
+    f->find_mute = 1;
+    sbxc_find(f->s, 0, "echo");
+    f_run(f, 400);
+    n = f->finds;
+    f_run(f, 16000);
+    T_EQ_INT(f->finds, n + 1);
+    T_ASSERT(sbxc_lines(f->s, 0, l, 8) == 0);
+    f->find_mute = 0;
+    f_reply(f, f->find, V2_SBX_R_ERROR, 0, "Not now.");
+    memset(big, 0, sizeof big);
+    for (i = 0; i + 2u < sizeof big; i += 2)
+        memcpy(big + i, "\xC3\xA9", 2);
+    sbxc_find(f->s, 0, big);
+    f_run(f, 600);
+    T_ASSERT(strlen(f->look) == 5 + 62 && sbxc_found(f->s, 0, &of) != NULL && strlen(of) == 62);
+    sbxc_find(f->s, 0, "");
+    f_run(f, 300);
+    n = f->finds;
+    tp_conn_close(f->conn, TP_CLOSE_APP, "go away");
+    f_run(f, 100);
+    T_ASSERT(!f->online && sbxc_found(f->s, 0, NULL) == NULL);
+    f_run(f, 8000);
+    T_ASSERT(f->online && f->finds == n && sbxc_lines(f->s, 0, l, 8) == 0);
+    f_state(f, "source-coming");
+    f_run(f, 100);
+    T_ASSERT(sbxc_get(f->s)->source.state == V2_SBX_SOURCE_COMING && sbxc_get(f->s)->source.percent == 42);
+    f_free(f);
+    free(f);
+}
+
 void suite_v2_sweatbox(void)
 {
     gold_load();
     test_golden();
+    test_one_airport();
     test_motion();
     test_lenient();
     test_names();
@@ -1428,4 +1861,6 @@ void suite_v2_sweatbox(void)
     test_view();
     test_transfers();
     test_navdata();
+    test_airports();
+    test_find();
 }

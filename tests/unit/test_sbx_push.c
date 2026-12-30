@@ -151,7 +151,7 @@ static pushed push_it(sbx_sim *s, uint32_t id, const sbx_route *drawn, double mo
         int back = c->way != NULL && c->s < c->way->back - 0.1;
         if (a->st == SBX_ST_HOLD && !c->stop)
             break;
-        r.off = fmax(r.off, from_line(&s->g, drawn->pt, drawn->npt, c->p));
+        r.off = fmax(r.off, from_line(&s->f->g, drawn->pt, drawn->npt, c->p));
         if (back)
             r.back_kt = fmax(r.back_kt, a->gs_kt);
         else

@@ -7,3 +7,8 @@ hex      70 07 00 02 d8 8b 87 d0 49 d0 0c 74 61 78 69 20 61 20 62 20 32 38 6c
 name     sweatbox-watch
 desc     The first command of an operator's client: tell me everything from now on.
 hex      70 01 00 00 00 00 00 00 00 00 05 77 61 74 63 68
+
+name     sweatbox-watch-airports
+desc     The same from a client that shows several airports of a session.
+hex      70 01 00 00 00 00 00 00 00 00 1b 77 61 74 63 68 20 6e 61 76 64 61 74 61 20 6c 69 76 65 20 61 69
+hex      72 70 6f 72 74 73

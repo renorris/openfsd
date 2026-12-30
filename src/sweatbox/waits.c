@@ -45,8 +45,17 @@ static int plan_over(const ac *c)
     return l->d.term == SBX_PT_HM && (f->loose || (l->put & FPUT_HERE) == 0) && f->hold_n > 0 && f->hold_out == 0 && f->efc_ms == 0;
 }
 
+/* At an airport that nobody works, and it was not told anything there. */
+static int by_itself(const sbx_sim *s, const ac *c)
+{
+    const fieldslot *k = &s->slot[c->slot];
+    return k->f != NULL && !k->worked && !sim_worked(s, c, k->f->apt.icao) && c->pub.st != SBX_ST_DEPARTING && c->pub.st != SBX_ST_FLYING;
+}
+
 static int waits(sbx_sim *s, const ac *c)
 {
+    if (by_itself(s, c))
+        return SBX_WAITS_NO;
     if (c->after_far && c->pub.st == SBX_ST_DOWNWIND && follow_whom(s, c) != NULL)
         return SBX_WAITS_YOU; /* the one that it lands behind takes long: it flies on, and has said so */
     switch (c->pub.st) {
@@ -66,11 +75,15 @@ static int waits(sbx_sim *s, const ac *c)
 
 void sim_waits(sbx_sim *s)
 {
+    unsigned at = s->at;
     size_t i;
     for (i = 0; i < s->st.n; i++) {
         ac *c = &s->st.a[i];
-        const ac *o = c->pub.st == SBX_ST_FOLLOW ? sim_get(s, c->behind) : follow_whom(s, c);
-        int w = waits(s, c);
+        const ac *o;
+        int w;
+        sim_about(s, c);
+        o = c->pub.st == SBX_ST_FOLLOW ? sim_get(s, c->behind) : follow_whom(s, c);
+        w = waits(s, c);
         copy_str(c->pub.behind, sizeof c->pub.behind, o != NULL ? o->pub.callsign : "");
         if (w == c->pub.waits)
             continue;
@@ -79,4 +92,5 @@ void sim_waits(sbx_sim *s)
             c->pub.waits_s = w == SBX_WAITS_NO ? 0 : s->st.ms / 1000u;
         c->pub.waits = w;
     }
+    sim_about_slot(s, at);
 }

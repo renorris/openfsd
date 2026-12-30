@@ -62,6 +62,15 @@ static struct nk_color faint(struct nk_color c, int a)
     return c;
 }
 
+/* West positive, of the airport of the aircraft selected. */
+static double magvar(const ctl *t)
+{
+    const char *icao = ctl_airport_of(t, ctl_sel(t));
+    const sbx_apt *d = sbc_apt(t->c, icao);
+    const sbxc_airport *p = d == NULL ? sbxc_airport_of(sbw_box(t->w), icao) : NULL;
+    return d != NULL ? d->magvar : p != NULL ? -0.1 * p->r.var10 : 0.0;
+}
+
 /* ---- lines ------------------------------------------------------------------------------ */
 
 static sbx_pt pt_of(const v2_sbx_point *p)
@@ -105,6 +114,7 @@ static uint64_t mixed(uint64_t h, const void *p, size_t n)
 /* The line on the map's plane, and the legs along it. missed: it flies the missed approach; -1: the server did not say. */
 static void lay(ctl *t, nav_course *c, const sbx_pt *pts, size_t npt, const v2_sbx_fms *f, int missed)
 {
+    const uint32_t plane = sbc_plane(t->c);
     uint64_t of = mixed(14695981039346656037ull ^ t->apt_gen, pts, npt * sizeof *pts);
     sbv_xy fix[V2_SBX_FMS_LEGS];
     double end[V2_SBX_FMS_LEGS];
@@ -113,6 +123,7 @@ static void lay(ctl *t, nav_course *c, const sbx_pt *pts, size_t npt, const v2_s
     int open = 0;
     of = mixed(of, &f->fms, sizeof f->fms);
     of = mixed(of, &missed, sizeof missed);
+    of = mixed(of, &plane, sizeof plane);
     of = mixed(of, f->leg, f->nleg * sizeof f->leg[0]);
     if (of == c->of && c->n == npt)
         return;
@@ -359,7 +370,7 @@ static void draw_fixes(ctl *t, const nav_course *c, const v2_sbx_fms *f, int loo
     }
     if (n->trans_fms != f->fms || n->trans_ft == 0) {
         n->trans_fms = f->fms;
-        n->trans_ft = sbn_trans_ft(n->set, f->arr[0] != '\0' ? f->arr : t->s->icao);
+        n->trans_ft = sbn_trans_ft(n->set, f->arr[0] != '\0' ? f->arr : ctl_airport_of(t, ctl_sel(t)));
     }
     for (i = 1; i < c->over; i++)
         if (!(f->leg[i - 1u].flags & V2_SBX_L_DONE) && f->leg[i].sec != 4 && sbn_named(&f->leg[i])) {
@@ -409,7 +420,7 @@ static void draw_fixes(ctl *t, const nav_course *c, const v2_sbx_fms *f, int loo
         col = kind == LINE_MISSED ? mix(base, 0.5f) : kind == LINE_EXPECTED || look == SHOW_OFF ? mix(base, 0.72f) : active ? base : mix(base, 0.86f);
         for (j = 0; (int)j < drawn && hypot(sign_at[j].x - c->fix[i].x, sign_at[j].y - c->fix[i].y) * v->ppf > (sign == SBN_SIGN_RUNWAY ? 4.0 : 9.0); j++) {}
         if ((int)j == drawn || active || hot) {
-            double dir = l->crs >= 0 && t->apt != NULL ? sbc_dir(t->c, pt_of(&l->pos), l->crs - t->apt->magvar) : 0.0;
+            double dir = l->crs >= 0 ? sbc_dir(t->c, pt_of(&l->pos), l->crs - magvar(t)) : 0.0;
             double x, y;
             sbv_screen(v, c->fix[i], &x, &y);
             if (sign != SBN_SIGN_RUNWAY) { /* the runway itself is on the map */
@@ -434,6 +445,51 @@ static void draw_fixes(ctl *t, const nav_course *c, const v2_sbx_fms *f, int loo
 
 /* ---- the layers ------------------------------------------------------------------------------ */
 
+/* The layers' data was put on the plane that the map had then. With several airports the map's plane moves on, and going over all of the
+ * data each time would take too long: it is asked with the map's view as it is on that plane, and what comes of it is put where it
+ * belongs. 1: it is still the same one. */
+static int as_laid(const ctl *t)
+{
+    const sbv_plane *p = sbn_plane(t->nav->map);
+    sbx_pt ref;
+    sbv_xy at;
+    ref.lat = p->lat0;
+    ref.lon = p->lon0;
+    at = sbc_xy(t->c, ref);
+    return hypot(at.x, at.y) < 0.01;
+}
+
+static sbv_view view_there(const ctl *t)
+{
+    const sbv_plane *p = sbn_plane(t->nav->map);
+    sbv_view v = *sbc_view(t->c);
+    const double w = (double)v.w * 1.01, h = (double)v.h * 1.01;
+    double turned;
+    sbv_xy mid;
+    sbx_pt at;
+    if (as_laid(t))
+        return v;
+    mid.x = v.cx;
+    mid.y = v.cy;
+    at = sbc_pt(t->c, mid);
+    mid = sbv_to(p, at);
+    turned = (sbv_heading(p, at, 0.0) - sbc_dir(t->c, at, 0.0)) * 3.14159265358979 / 180.0;
+    v.cx = mid.x;
+    v.cy = mid.y;
+    v.w = (float)(w * fabs(cos(turned)) + h * fabs(sin(turned)));
+    v.h = (float)(h * fabs(cos(turned)) + w * fabs(sin(turned)));
+    return v;
+}
+
+static sbv_xy there(const ctl *t, uint32_t pt, float x, float y, int laid)
+{
+    const sbx_nav_pt *q = laid ? NULL : sbx_nav_point(t->nav->set, pt);
+    sbv_xy at;
+    at.x = (double)x;
+    at.y = (double)y;
+    return q != NULL ? sbc_xy(t->c, q->pos) : at;
+}
+
 /* The points of the layers, but for the places where a flight has a symbol already. */
 static void points(ctl *t)
 {
@@ -442,6 +498,7 @@ static void points(ctl *t)
     float tone = t->sel != 0 ? 0.55f : 0.8f; /* behind the flight of the aircraft selected */
     double room = (double)v->w * (double)v->h, each_fix, each_aid;
     size_t i, aids = 0;
+    const int laid = n->npt == 0 || as_laid(t);
     for (i = 0; i < n->npt; i++)
         aids += n->pt[i]->kind != SBX_NV_FIX;
     each_fix = n->npt > 0 ? room / (double)n->npt : 0.0;
@@ -455,8 +512,7 @@ static void points(ctl *t)
         double x, y;
         float r = navaid ? 5.0f : 3.4f;
         memset(&d, 0, sizeof d);
-        d.at.x = (double)p->x;
-        d.at.y = (double)p->y;
+        d.at = there(t, p->pt, p->x, p->y, laid);
         if (q == NULL || is_said(n, q->id, d.at))
             continue;
         sbc_sign(t->c, SBC_LINES, d.at, sbn_sign_of(q), r, 0.0, navaid ? 1.2f : 1.0f, col, C_MAP);
@@ -481,20 +537,19 @@ static void airways(ctl *t)
 {
     ctl_nav *n = t->nav;
     const sbn_seg *const *g;
-    const sbv_view *v = sbc_view(t->c);
+    const sbv_view *v = sbc_view(t->c), at = view_there(t);
+    const int laid = as_laid(t);
     struct nk_color col = mix(C_AIRWAY, (t->sel != 0 ? 0.3f : 0.45f) * (v->ppf * NM < 3.0 ? 0.75f : 1.0f));
     struct { uint32_t awy; double x, y; } named[64]; /* where an airway has its name already */
     size_t i, j, k, nnamed = 0;
     if (across_nm(t) < 12.0)
         return; /* at the airport they are only in the way */
-    k = sbn_airways(n->map, v, &g);
+    k = sbn_airways(n->map, &at, &g);
     for (i = 0; i < k; i++) {
         sbv_xy p[2];
         double x, y;
-        p[0].x = (double)g[i]->x0;
-        p[0].y = (double)g[i]->y0;
-        p[1].x = (double)g[i]->x1;
-        p[1].y = (double)g[i]->y1;
+        p[0] = there(t, g[i]->a, g[i]->x0, g[i]->y0, laid);
+        p[1] = there(t, g[i]->b, g[i]->x1, g[i]->y1, laid);
         sbc_line(t->c, SBC_GROUND, p, 2, 1.0f, 0.0f, col);
         sbc_beside(t->c, p, 2, 1.0f, 0);
         if (hypot(p[1].x - p[0].x, p[1].y - p[0].y) * v->ppf < 110.0 || nnamed == sizeof named / sizeof named[0])
@@ -527,14 +582,15 @@ static void airways(ctl *t)
 
 /* ---- procedures --------------------------------------------------------------------------- */
 
-/* The layer: the straight ways in to the runways, and, when no aircraft has the map, faintly where departures and arrivals go. */
+/* The layer, of the airport that the map is at: the straight ways in to the runways, and, when no aircraft has the map, faintly where departures and arrivals go. */
 static void procedures(ctl *t)
 {
     static uint64_t have[2048]; /* pieces that many procedures share are drawn once */
     ctl_nav *n = t->nav;
     const sbx_nav_route *r;
     sbn_final f[40];
-    size_t i, j, k = sbx_nav_routes(n->set, t->s->icao, &r);
+    const char *icao = t->ground.at;
+    size_t i, j, k = sbx_nav_routes(n->set, icao, &r);
     if (across_nm(t) < 6.0)
         return;
     memset(have, 0, sizeof have);
@@ -555,7 +611,7 @@ static void procedures(ctl *t)
             sbc_line(t->c, SBC_GROUND, p, 2, 1.0f, 0.0f, mix(C_FINAL, 0.24f));
         }
     }
-    k = sbn_finals(n->set, t->s->icao, 12.0, f, sizeof f / sizeof f[0]);
+    k = sbn_finals(n->set, icao, 12.0, f, sizeof f / sizeof f[0]);
     for (i = 0; i < k; i++) {
         sbv_xy p[2];
         sbc_tag_def d;
@@ -713,6 +769,7 @@ static int preview(ctl *t, const char *line, const sbx_pt *to)
         sbv_xy at = q != NULL ? sbc_xy(t->c, q->at) : n->next.p[0];
         double from = n->next.n >= 2u ? left_of(n->next.p, n->next.n, at) : 0.0;
         size_t i, k;
+        lay(t, &n->next, n->try_fms.pt, n->try_fms.npt, &n->try_plan, sbt_missed(n->tries)); /* the map can have another plane since */
         if (a != NULL && a->on_ground)
             from = 0.0;
         if (a != NULL && n->try_of != n->now.of) /* it has flown on, or something else was said */
@@ -811,7 +868,7 @@ static int shows_missed(const ctl *t, const v2_sbx_fms *f)
     if (c->around || (t->nav->hot > 0 && (size_t)t->nav->hot <= f->nleg && f->leg[t->nav->hot - 1].sec == 4))
         return 1;
     for (i = 0; i < f->nleg && (f->leg[i].flags & V2_SBX_L_DONE); i++) {}
-    if (i == f->nleg || f->leg[i].sec != 3 || pose == NULL || sbn_off(ctl_sel(t), f, t->s->icao))
+    if (i == f->nleg || f->leg[i].sec != 3 || pose == NULL || sbn_off(ctl_sel(t), f, ctl_airport_of(t, ctl_sel(t))))
         return 0;
     for (k = i; k + 1u < f->nleg && f->leg[k + 1u].sec != 4; k++) {} /* the runway */
     here = sbc_xy(t->c, pose->at);
@@ -842,8 +899,14 @@ static int fix_at(ctl *t, float x, float y, char name[12], sbx_pt *at)
         }
     }
     if (!got && t->nav->map != NULL && t->nav->npt > 0) {
-        const sbn_pt *p = sbn_at(t->nav->map, v, (double)x, (double)y, (double)REACH);
-        const sbx_nav_pt *q = p != NULL ? sbx_nav_point(t->nav->set, p->pt) : NULL;
+        const sbv_view as = view_there(t);
+        const sbn_pt *p;
+        const sbx_nav_pt *q;
+        double sx = (double)x, sy = (double)y;
+        if (!as_laid(t))
+            sbv_screen(&as, sbv_to(sbn_plane(t->nav->map), sbc_pt(t->c, sbv_world(v, sx, sy))), &sx, &sy);
+        p = sbn_at(t->nav->map, &as, sx, sy, (double)REACH);
+        q = p != NULL ? sbx_nav_point(t->nav->set, p->pt) : NULL;
         if (q != NULL) {
             gw_copy(name, 12, q->id);
             *at = q->pos;
@@ -999,7 +1062,7 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int how, uint64_t over)
             for (k = 0; k < l->npoint; k++)
                 p[k] = pt_of(&l->point[k]);
         lay(t, &n->now, p, k, f, a->motion ? a->missed != 0 : -1); /* a server from before there was the motion does not say it */
-        n->now.lands = sbn_lands(a, f, t->s->icao);
+        n->now.lands = sbn_lands(a, f, ctl_airport_of(t, a));
     } else
         n->now.n = 0;
     if (mode != NAV_MODE_NONE || n->drag)
@@ -1011,7 +1074,11 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int how, uint64_t over)
             procedures(t);
     }
     n->nsaid = 0;
-    n->npt = n->map != NULL && layers != 0 ? sbn_points(n->map, sbc_view(t->c), layers, &n->pt) : 0;
+    n->npt = 0;
+    if (n->map != NULL && layers != 0) {
+        const sbv_view v = view_there(t);
+        n->npt = sbn_points(n->map, &v, layers, &n->pt);
+    }
     if (m.over || n->drag)
         on = fix_at(t, m.x, m.y, n->on, &n->on_at);
     if (!on)
@@ -1080,7 +1147,7 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int how, uint64_t over)
     n->lead_x = n->lead_y = 0.0f;
     if (f != NULL) {
         const ctl_pose *q = ctl_pose_of(t, t->sel);
-        int lands = n->now.lands, look = told ? SHOW_OLD : sbn_off(a, f, t->s->icao) ? SHOW_OFF : SHOW_PLAN, missed = shows_missed(t, f);
+        int lands = n->now.lands, look = told ? SHOW_OLD : sbn_off(a, f, ctl_airport_of(t, a)) ? SHOW_OFF : SHOW_PLAN, missed = shows_missed(t, f);
         int flies = (a->lnav != 0 || lands) && !a->on_ground && q != NULL && n->now.n >= 2u;
         sbv_xy at = q != NULL ? sbc_xy(t->c, q->at) : n->now.p[0];
         double from = flies ? left_of(n->now.p, n->now.n, at) : 0.0;
@@ -1224,7 +1291,7 @@ static void menu(ctl *t)
     struct nk_rect b = n->menu_box;
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     char z[160], khz[16];
-    uint32_t i = n->set != NULL ? sbx_nav_find(n->set, n->menu_fix, n->menu_at, t->s != NULL ? t->s->icao : NULL, 0) : 0;
+    uint32_t i = n->set != NULL ? sbx_nav_find(n->set, n->menu_fix, n->menu_at, t->icao, 0) : 0;
     const sbx_nav_pt *p = n->set != NULL ? sbx_nav_point(n->set, i) : NULL;
     gm_str s;
     nk_fill_rect(cv, b, 7.0f, nk_rgba(16, 21, 29, 248));

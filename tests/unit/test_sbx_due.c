@@ -328,7 +328,7 @@ static void test_unplaced(void)
             if (strcmp(a->callsign, "GIVEN1") == 0)
                 T_ASSERT(!a->on_ground && fabs(a->alt_ft - 4321) < 50 && fabs(a->ias_kt - 211) < 15);
             else
-                T_ASSERT(a->on_ground && a->gs_kt == 0 && a->alt_ft == t->apt.field_ft);
+                T_ASSERT(a->on_ground && a->gs_kt == 0 && a->alt_ft == t->f->apt.field_ft);
         }
         sbx_sim_free(s);
         sbx_sim_free(t);

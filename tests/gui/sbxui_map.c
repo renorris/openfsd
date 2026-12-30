@@ -1679,7 +1679,7 @@ static void rings_are_right(const sbx_apt *a, const char *cs)
     char wind[24];
     size_t n;
     size_t i, k;
-    sbx_sim_wind_text(desk_sim(), wind, sizeof wind);
+    sbx_sim_wind_text(desk_sim(), "", wind, sizeof wind);
     n = sct_exits(a, wind, it, e, 64);
     for (i = 0; i < a->ns; i++) {
         char z[60];

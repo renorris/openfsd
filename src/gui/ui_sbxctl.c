@@ -93,6 +93,7 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_off_plan_long),
     TR(gui_sweatbox_off_plan_same),
     TR(gui_sweatbox_off_add_wrong),
+    TR(gui_sweatbox_place_none),
     TR(gui_sweatbox_off_wind),
     TR(gui_sweatbox_off_clearance), TR(gui_sweatbox_off_cleared),
 };
@@ -171,7 +172,8 @@ static void buttons_begin(ctl *t)
 {
     ctl_shown *q = t->shown;
     const struct nk_vec2 m = t->f->ctx->input.mouse.pos;
-    const uint32_t open = (uint32_t)t->act->cell * 16u + (t->act->form != 0) * 2u + (t->act->menu != 0) + word_is(word_is(word_is(1u, t->hdg), t->alt), t->spd);
+    const uint32_t open = (uint32_t)t->act->cell * 16u + (t->act->form != 0) * 2u + (t->act->menu != 0) + (uint32_t)t->menu * 977u +
+                          word_is(word_is(word_is(word_is(1u, t->hdg), t->alt), t->spd), t->places.find);
     const int other = t->sel != t->shown_sel || (open != t->shown_open && t->hit_at < t->drawn_at), /* not what a command has shut */
         same = same_places(&q[0], &q[1]);
     const double gap = t->f->now - t->drawn_at;
@@ -528,8 +530,24 @@ uint32_t ctl_send(ctl *t, uint64_t ac, const char *line, int why, int file, cons
     s->file = file;
     s->say = t->say;
     gw_copy(s->line, sizeof s->line, why == FOR_NOTHING ? line : name);
+    if (why == FOR_NOTHING && ac == 0)
+        ctl_ground_told(t, line);
     return n;
 }
+
+#define QUIET 4 /* ctl.result: nobody typed it */
+
+void ctl_quietly(ctl *t, const char *line)
+{
+    const uint32_t n = sbw_send(t->w, 0, line);
+    if (n != 0)
+        t->result[n % sizeof t->result] = QUIET;
+}
+
+int ctl_quiet(const ctl *t, uint32_t cmd) { return cmd != 0 && t->result[cmd % sizeof t->result] == QUIET; }
+
+/* "airport KSFO": of what is refused with it the map does not wait any longer. */
+static int goes_elsewhere(const char *line) { return strncmp(line, "airport ", 8) == 0 || strncmp(line, "center ", 7) == 0; }
 
 void ctl_say(ctl *t, uint64_t ac, const char *line)
 {
@@ -583,7 +601,7 @@ static void news(ctl *t)
             t->seen_line = q->seq;
             t->stamp[q->seq % SBXC_LINES].seq = q->seq;
             t->stamp[q->seq % SBXC_LINES].s = t->s != NULL ? t->s->elapsed_s : 0;
-            if (q->kind != V2_SBX_R_OK && q->kind != V2_SBX_R_ERROR)
+            if ((q->kind != V2_SBX_R_OK && q->kind != V2_SBX_R_ERROR) || ctl_quiet(t, q->cmd))
                 continue;
             memset(&s, 0, sizeof s);
             for (k = 0; k < SENT_MAX && q->cmd != 0; k++)
@@ -595,6 +613,8 @@ static void news(ctl *t)
                 t->result[q->cmd % sizeof t->result] = q->kind == V2_SBX_R_OK ? 1 : 2;
             if (q->kind == V2_SBX_R_ERROR) {
                 int away = sbw_tab_shown(t->w) != SBW_CONTROL;
+                if (goes_elsewhere(s.line))
+                    t->ground.go[0] = t->first_at[0] = '\0';
                 if (away && s.cmd == 0 && q->cmd != 0)
                     continue; /* another tab's: it says so itself */
                 if (away && s.why != FOR_BRIEFING) {
@@ -1199,6 +1219,16 @@ static void next_waiting(ctl *t)
     t->bring = BRING_VIEW;
 }
 
+/* F3: round the airports that somebody works. */
+static void next_airport(ctl *t)
+{
+    const sbxc_airport *a = spl_next(t->v, t->ground.at);
+    if (a != NULL)
+        ctl_ground_go(t, a->r.icao);
+    else
+        ctl_ground_fit(t); /* there is no other: back to this one */
+}
+
 static void shortcuts(ctl *t)
 {
     struct nk_context *ctx = t->f->ctx;
@@ -1208,6 +1238,8 @@ static void shortcuts(ctl *t)
         if (t->menu) {
             if (t->menu == MENU_WIND)
                 ctl_wind_esc(t);
+            else
+                sbw_focus(t->w, sbw_focused(t->w) == EDIT_PLACE ? 0 : sbw_focused(t->w), 0);
             t->menu = MENU_SHUT;
         }
         else if (ctl_desk_esc(t) || ctl_filed_esc(t) || ctl_clear_esc(t) || ctl_act_esc(t) || ctl_nav_esc(t)) {
@@ -1261,15 +1293,22 @@ static void shortcuts(ctl *t)
         if (cmd)
             ctl_desk_go(t, t->desk ? DESK_SHUT : DESK_SESSIONS);
         break;
+    case 'K':
+        if (cmd && t->s != NULL)
+            ctl_places_open(t, t->airport_at);
+        else if (cmd)
+            sbw_focus(t->w, EDIT_PLACE, 1);
+        break;
     case '0':
         if (cmd)
-            sbc_fit_airport(t->c);
+            ctl_ground_fit(t);
         break;
     case '9':
         if (cmd)
-            ctl_fit_all(t);
+            ctl_fit_all(t, 0);
         break;
     case GK_F1 + 1: next_waiting(t); break;
+    case GK_F1 + 2: next_airport(t); break;
     default: break;
     }
     if (t->f->live && ctx->input.keyboard.keys[NK_KEY_CTRL].down && t->list.n > 0) { /* the next one on the list */
@@ -1333,13 +1372,15 @@ static void bring(ctl *t, struct nk_rect map, float under)
     double x, y;
     if (t->bring && p != NULL) {
         sbv_screen(sbc_view(t->c), sbc_xy(t->c, p->at), &x, &y);
-        if (t->bring == BRING_MIDDLE)
+        if (t->bring != BRING_MIDDLE && ctl_ground_bring(t, ctl_sel(t), x > (double)map.x && x < (double)(map.x + map.w) && y > (double)map.y && y < (double)(map.y + map.h)))
+            ;
+        else if (t->bring == BRING_MIDDLE)
             ctl_middle(t);
         else if (t->bring == BRING_VIEW || (x > (double)(map.x + map.w) - 20.0 && x < (double)(map.x + map.w + under) && y > (double)map.y && y < (double)(map.y + map.h)))
             sbc_glide(t->c, p->at, IN_VIEW);
         t->bring = BRING_NOT;
     }
-    t->moving |= sbc_gliding(t->c);
+    t->moving |= sbc_gliding(t->c) || t->ground.fit || t->ground.more;
 }
 
 static void ctl_poll(void *p)
@@ -1367,15 +1408,31 @@ static void page(ctl *t, struct nk_rect a)
         draw_said(t, o.told_at);
 }
 
+/* What lies over the parts: the menu that is open; and while there is no connection, a card, and Session, which has the editors. */
+static void finish(ctl *t, struct nk_rect a, int lost, int menu, gw_mute *off, gw_mute *menus)
+{
+    struct nk_context *ctx = t->f->ctx;
+    gw_mute_end(ctx, menus);
+    if (lost) {
+        gw_mute_end(ctx, off);
+        if (menu && t->menu)
+            gw_mute_begin(ctx, menus, 0);
+        ctl_lost(t, a);
+        ctl_row_session(t, t->f->row);
+        gw_mute_end(ctx, menus);
+    }
+    if (menu && t->menu)
+        ctl_drop_draw(t);
+}
+
 static void parts(ctl *t, const sbw_frame *f)
 {
-    uint32_t gen;
     struct nk_rect a = f->area, list, map, log, side, cmd;
     const struct nk_input *in = &f->ctx->input;
     float most_list, most_log, mid, side_w = a.w < NARROW_W ? 270.0f : 300.0f, list_w, from, to;
     gw_mute m, off, menus, over;
     hanging o;
-    int lost, menu = t->menu, panel, all;
+    int lost, menu = t->menu, panel, all, open_places = 0;
     m.used = off.used = menus.used = over.used = 0;
     t->f = f;
     t->now = f->now;
@@ -1383,15 +1440,7 @@ static void parts(ctl *t, const sbw_frame *f)
     t->v = sbxc_get(sbw_box(t->w));
     t->s = sbxc_current(sbw_box(t->w));
     t->can = sbw_can_send(t->w) && t->s != NULL && t->s->mine;
-    t->apt = sbw_apt(t->w, SBW_APT_SESSION, &gen);
-    if (gen != t->apt_gen) {
-        t->apt_gen = gen;
-        (void)sbc_airport(t->c, t->apt);
-        ctl_way_free(t);
-        t->plan_line[0] = '\0';
-        t->planned = 0;
-        t->marks_gen = 0;
-    }
+    ctl_ground_frame(t);
     if (t->s != NULL && t->s->id != t->kept_of) { /* another session: other aircraft */
         t->kept_of = t->s->id;
         drop_kept(t);
@@ -1421,23 +1470,41 @@ static void parts(ctl *t, const sbw_frame *f)
     buttons_begin(t);
     t->why_next = t->unsaid = 0;
     t->moving = 0;
-    if (menu && (t->s == NULL || lost))
+    most_list = a.w - side_w - MAP_MIN_W;
+    most_list = most_list > LIST_MAX ? LIST_MAX : most_list < LIST_MIN ? LIST_MIN : most_list;
+    list_w = t->list_w > 0.0f ? t->list_w : a.w < NARROW_W ? 240.0f : 300.0f;
+    t->col_list = list_w > most_list ? most_list : list_w < LIST_MIN ? LIST_MIN : list_w;
+    t->col_side = side_w;
+    if (menu && menu != MENU_SESSION && (t->s == NULL || lost)) /* that one has what can be done without a server, too */
         menu = t->menu = MENU_SHUT;
+    if (menu && (t->s == NULL || lost)) {
+        ctl_drop_keys(t);
+        gw_mute_begin(f->ctx, &menus, 0);
+    }
     if (ctl_nothing(t, a)) {
+        t->menu = f->chord == GK_ESC ? MENU_SHUT : t->menu;
         t->why = 0;
         o = over_at(t, nk_rect(a.x, a.y + a.h, a.w, 0.0f), a.x, a.x + a.w);
         if (o.told == TOLD_SAID)
             draw_said(t, o.told_at);
+        ctl_row(t, f->row);
+        ctl_row_session(t, f->row);
+        gw_mute_end(f->ctx, &menus);
+        if (menu && t->menu)
+            ctl_drop_draw(t);
         return;
     }
-    if (lost)
+    if (lost) {
+        t->menu = f->chord == GK_ESC ? MENU_SHUT : t->menu;
+        gw_mute_end(f->ctx, &menus);
         gw_mute_begin(f->ctx, &off, 1);
-    else {
-        ctl_drop_keys(t);
+    } else {
+        if (t->s != NULL)
+            ctl_drop_keys(t);
         shortcuts(t);
+        if (menu && t->s != NULL) /* the mouse is the menu's: elsewhere a click only shuts it */
+            gw_mute_begin(f->ctx, &menus, 0);
     }
-    if (menu) /* the mouse is the menu's: elsewhere a click only shuts it */
-        gw_mute_begin(f->ctx, &menus, 0);
     hints(t);
     ctl_plan(t);
     cmd = nk_rect(a.x, a.y + a.h - CMD_H, a.w, CMD_H);
@@ -1445,33 +1512,34 @@ static void parts(ctl *t, const sbw_frame *f)
     if (t->s == NULL) { /* a session is joined or opened first */
         t->desk = t->desk == DESK_SHUT ? DESK_SESSIONS : t->desk;
         t->desk_auto = 1;
-        page(t, a);
-        return;
-    }
-    if (t->desk_auto) { /* joined: to the map, or to what a new session needs first */
-        t->desk_auto = 0;
-        t->desk = t->s->icao[0] == '\0' && t->s->mine && !t->starting ? DESK_AIRPORTS : DESK_SHUT;
-        t->desk_y = 0;
-        t->starting = 0;
-    }
-    ctl_row(t, f->row);
-    if (t->desk) {
-        t->act->menu = 0;
+        ctl_row(t, f->row);
+        ctl_row_session(t, f->row);
         page(t, a);
         gw_mute_end(f->ctx, &menus);
         if (menu && t->menu)
             ctl_drop_draw(t);
-        if (lost) {
-            gw_mute_end(f->ctx, &off);
-            ctl_lost(t, a);
-        }
+        return;
+    }
+    if (t->desk_auto) { /* joined: to the map; a new session chooses its airport there */
+        t->desk_auto = 0;
+        t->desk = DESK_SHUT;
+        t->desk_y = 0;
+        open_places = t->s->icao[0] == '\0' && t->s->mine && !t->starting;
+        t->starting = 0;
+    }
+    ctl_row(t, f->row);
+    if (!lost)
+        ctl_row_session(t, f->row);
+    if (open_places) /* it hangs from the button that was just drawn */
+        ctl_places_open(t, t->airport_at);
+    if (t->desk) {
+        t->act->menu = 0;
+        page(t, a);
+        finish(t, a, lost, menu, &off, &menus);
         return;
     }
     panel = t->sel != 0 || t->side == SIDE_ADD;
-    most_list = a.w - side_w - MAP_MIN_W;
-    most_list = most_list > LIST_MAX ? LIST_MAX : most_list < LIST_MIN ? LIST_MIN : most_list;
-    list_w = t->list_w > 0.0f ? t->list_w : a.w < NARROW_W ? 240.0f : 300.0f;
-    list = nk_rect(a.x, a.y, list_w > most_list ? most_list : list_w < LIST_MIN ? LIST_MIN : list_w, mid);
+    list = nk_rect(a.x, a.y, t->col_list, mid);
     from = list.x + list.w;
     to = a.x + a.w - (panel ? side_w : 0.0f);
     all = ctl_menu_begin(t, nk_rect(a.x, a.y, a.w, mid)); /* every instruction for one: the mouse is that menu's */
@@ -1520,13 +1588,8 @@ static void parts(ctl *t, const sbw_frame *f)
         draw_over(t, &o);
     }
     gw_mute_end(f->ctx, &over);
-    gw_mute_end(f->ctx, &menus);
-    if (menu && t->menu)
-        ctl_drop_draw(t);
-    if (lost) {
-        gw_mute_end(f->ctx, &off);
-        ctl_lost(t, a);
-    } else if (all && t->act->menu)
+    finish(t, a, lost, menu, &off, &menus);
+    if (!lost && all && t->act->menu)
         ctl_menu(t);
 }
 
@@ -1574,7 +1637,7 @@ static void ctl_frame(void *p, const sbw_frame *f)
         card(t, cv, all, t->why_at, text_get(text_lang_now, why_off[t->why]));
     } else if (t->tip_next[0] != '\0' && !t->tip_done && f->now - t->tip_since >= EDK_TIP_S) { /* which command the button is */
         const sbx_cmd *c = sbx_cmd_find(t->tip_next, strcspn(t->tip_next, " "));
-        char z[600], cmd[sizeof t->tip_next];
+        char z[1000], cmd[sizeof t->tip_next];
         size_t n;
         gw_copy(cmd, sizeof cmd, t->tip_next);
         for (n = strlen(cmd); n > 0 && cmd[n - 1u] == ' '; n--) /* of one that needs a word: "dct: fly direct..." */
@@ -1615,6 +1678,8 @@ static const text_ref help[] = {
     TR(gui_sweatbox_key_esc), TR(gui_sweatbox_help_control_esc),
     TR(gui_sweatbox_key_ctrl_up_down), TR(gui_sweatbox_help_control_next),
     TR(gui_sweatbox_key_f2), TR(gui_sweatbox_help_control_waits),
+    TR(gui_sweatbox_key_ctrl_k), TR(gui_sweatbox_help_control_place),
+    TR(gui_sweatbox_key_f3), TR(gui_sweatbox_help_control_next_airport),
     TR(gui_sweatbox_key_ctrl_p), TR(gui_sweatbox_help_control_pause),
     TR(gui_sweatbox_key_ctrl_t), TR(gui_sweatbox_help_control_taxi),
     TR(gui_sweatbox_key_ctrl_l), TR(gui_sweatbox_help_control_clearance),

@@ -756,7 +756,7 @@ typedef struct {
 } v2_sweatbox_reply;
 
 typedef struct {
-    uint32_t id;       /* the transfer's, numbered with the commands; 0: LIVE */
+    uint32_t id;       /* the transfer's, numbered with the commands; 0: LIVE; OFFER: that of the WANT */
     uint8_t op;        /* V2_SBX_OP_* */
     uint8_t kind;      /* V2_SBX_F_* */
     slice name;

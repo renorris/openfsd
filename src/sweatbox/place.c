@@ -162,9 +162,14 @@ static int no_name(char *err, size_t cap, text_lang lang, int at, const char *na
 
 static int nm_ok(double nm) { return nm > 0 && nm <= 500; }
 
+/* Is it at that airport, as far as it says? */
+static int is_at(const sbx_acdef *d, const sbx_apt *a) { return d->at_airport[0] == '\0' || sbxt_icmp(d->at_airport, a->icao) == 0; }
+
 /* The place by name, with nothing worked out yet. */
-static void name_place(sbx_acdef *d, int at, const char *name, double nm, double bearing)
+static void name_place(sbx_acdef *d, const sbx_apt *a, int at, const char *name, double nm, double bearing)
 {
+    if (!is_at(d, a))
+        d->at_airport[0] = '\0';
     d->at = at;
     sbxt_copy(d->at_name, sizeof d->at_name, slice_cstr(name));
     d->at_nm = sbxt_round(nm, SBX_DEC_NM);
@@ -178,7 +183,7 @@ int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, text_la
     int i = sbx_apt_find(a, SBX_PARKING, space, NULL);
     if (i < 0 || a->s[i].npt == 0)
         return no_name(err, cap, lang, SBX_AT_PARKING, space);
-    name_place(d, SBX_AT_PARKING, a->s[i].name, 0, 0);
+    name_place(d, a, SBX_AT_PARKING, a->s[i].name, 0, 0);
     put_on_stand(d, a, i, stand_heading(a, i));
     return 0;
 }
@@ -190,7 +195,7 @@ int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double n
         return no_name(err, cap, lang, SBX_AT_FINAL, runway);
     if (!nm_ok(sbxt_round(nm, SBX_DEC_NM)))
         return fail(err, cap, TL(lang, sweatbox_place_distance));
-    name_place(d, SBX_AT_FINAL, r.end ? a->s[r.surface].name2 : a->s[r.surface].name, nm, 0);
+    name_place(d, a, SBX_AT_FINAL, r.end ? a->s[r.surface].name2 : a->s[r.surface].name, nm, 0);
     put_on_final(d, a, &r);
     return 0;
 }
@@ -207,7 +212,7 @@ int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, 
         return fail(err, cap, TL(lang, sweatbox_place_distance));
     if (!(alt_ft >= -2000 && alt_ft <= 60000))
         return fail(err, cap, TL(lang, sweatbox_place_altitude));
-    name_place(d, SBX_AT_RADIAL, "", nm, heading_of(bearing));
+    name_place(d, a, SBX_AT_RADIAL, "", nm, heading_of(bearing));
     d->alt_ft = sbxt_round(alt_ft, SBX_DEC_NUM);
     d->have_alt = 1;
     put_on_radial(d, a, centre);
@@ -222,7 +227,7 @@ int sbx_place_fix(sbx_acdef *d, const sbx_apt *a, const char *fix, double nm, do
         return fail(err, cap, TL(lang, sweatbox_place_distance));
     if (!(alt_ft <= 60000))
         return fail(err, cap, TL(lang, sweatbox_place_altitude));
-    name_place(d, SBX_AT_FIX, fix, nm, 0);
+    name_place(d, a, SBX_AT_FIX, fix, nm, 0);
     if (alt_ft >= 0) {
         d->alt_ft = sbxt_round(alt_ft, SBX_DEC_NUM);
         d->have_alt = 1;
@@ -241,73 +246,143 @@ int sbx_place_route(sbx_acdef *d, const sbx_apt *a, double percent, double alt_f
     return 0;
 }
 
-int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
-{
-    double *turn = NULL; /* of each stand, once it was needed: many can name the same */
+typedef struct {             /* one airport, while places at it are worked out */
+    const sbx_apt *apt;
+    double *turn;            /* of each stand, once it was needed: many can name the same */
     sbx_pt centre;
-    int have_centre = sbx_apt_centre(apt, &centre) == 0, bad = 0;
+    int have_centre;
+} site;
+
+typedef struct {
+    site at[SBX_SIM_FIELDS];
+    size_t n;
+} sites;
+
+static void site_open(site *t, const sbx_apt *apt)
+{
+    t->apt = apt;
+    t->turn = NULL;
+    t->have_centre = sbx_apt_centre(apt, &t->centre) == 0;
+}
+
+static site *site_of(sites *v, const sbx_apt *apt)
+{
     size_t i;
+    for (i = 0; i < v->n && v->at[i].apt != apt; i++)
+        ;
+    if (i == SBX_SIM_FIELDS) { /* no session has that many: the last one is worked out again */
+        free(v->at[--i].turn);
+        site_open(&v->at[i], apt);
+    } else if (i == v->n) {
+        site_open(&v->at[v->n++], apt);
+    }
+    return &v->at[i];
+}
+
+static double turn_of(site *t, int stand)
+{
+    size_t i;
+    if (t->turn == NULL) {
+        t->turn = malloc((t->apt->ns + 1u) * sizeof *t->turn);
+        if (t->turn == NULL)
+            return stand_heading(t->apt, stand);
+        for (i = 0; i < t->apt->ns; i++)
+            t->turn[i] = -1;
+    }
+    if (t->turn[stand] < 0)
+        t->turn[stand] = stand_heading(t->apt, stand);
+    return t->turn[stand];
+}
+
+/* 0, or -1 with an issue: it is not at this airport. */
+static int resolve_at(sbx_acdef *d, site *t, int line, int i, sbx_issues *issues)
+{
+    const text_lang lang = sbxt_lang(issues);
+    const sbx_apt *apt = t->apt;
+    sbx_runway r;
+    int k;
+    switch (d->at) {
+    case SBX_AT_PARKING:
+        k = sbx_apt_find(apt, SBX_PARKING, d->at_name, NULL);
+        if (k < 0 || apt->s[k].npt == 0) {
+            sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, i, -1, -1, TL(lang, sweatbox_scenario_no_stand), d->callsign, d->at_name);
+            return -1;
+        }
+        put_on_stand(d, apt, k, turn_of(t, k));
+        return 0;
+    case SBX_AT_FINAL:
+        if (sbx_apt_runway(apt, d->at_name, &r) != 0 || !nm_ok(d->at_nm)) {
+            sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, i, -1, -1, TL(lang, sweatbox_scenario_no_runway), d->callsign, d->at_name);
+            return -1;
+        }
+        put_on_final(d, apt, &r);
+        return 0;
+    case SBX_AT_RADIAL:
+        if (!t->have_centre || !nm_ok(d->at_nm)) {
+            sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, i, -1, -1, TL(lang, sweatbox_scenario_no_radial), d->callsign);
+            return -1;
+        }
+        put_on_radial(d, apt, t->centre);
+        return 0;
+    case SBX_AT_FIX:
+    case SBX_AT_ROUTE: put_on_fix(d, apt, t->have_centre ? &t->centre : NULL); return 0;
+    default: put_on_position(d, apt); return 0;
+    }
+}
+
+/* Nothing about it depends on an airport. */
+static int in_full(const sbx_acdef *d)
+{
+    return d->at == SBX_AT_POSITION && (d->resolved || (d->have_alt && d->have_speed)) && !sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
+}
+
+int sbx_air_resolve_all(sbx_air *a, sbx_air_apt_fn apt, void *ctx, sbx_issues *issues)
+{
+    sites v;
+    size_t i;
+    int bad = 0;
+    v.n = 0;
     for (i = 0; i < a->n; i++) {
         sbx_acdef *d = &a->e[i].ac;
-        int line = a->e[i].line, k;
-        sbx_runway r;
+        const char *icao = d->at_airport[0] != '\0' ? d->at_airport : a->airport;
+        const sbx_apt *there;
         if (!a->e[i].is_ac)
             continue;
-        switch (d->at) {
-        case SBX_AT_PARKING:
-            k = sbx_apt_find(apt, SBX_PARKING, d->at_name, NULL);
-            if (k < 0 || apt->s[k].npt == 0) {
-                sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1,
-                                   TL(sbxt_lang(issues), sweatbox_scenario_no_stand),
-                                   d->callsign, d->at_name);
-                d->resolved = 0;
-                bad++;
-                break;
-            }
-            if (turn == NULL) {
-                size_t j;
-                turn = malloc((apt->ns + 1u) * sizeof *turn);
-                for (j = 0; turn != NULL && j < apt->ns; j++)
-                    turn[j] = -1;
-            }
-            if (turn == NULL) {
-                put_on_stand(d, apt, k, stand_heading(apt, k));
-                break;
-            }
-            if (turn[k] < 0)
-                turn[k] = stand_heading(apt, k);
-            put_on_stand(d, apt, k, turn[k]);
-            break;
-        case SBX_AT_FINAL:
-            if (sbx_apt_runway(apt, d->at_name, &r) != 0 || !nm_ok(d->at_nm)) {
-                sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1,
-                                   TL(sbxt_lang(issues), sweatbox_scenario_no_runway),
-                                   d->callsign, d->at_name);
-                d->resolved = 0;
-                bad++;
-                break;
-            }
-            put_on_final(d, apt, &r);
-            break;
-        case SBX_AT_RADIAL:
-            if (!have_centre || !nm_ok(d->at_nm)) {
-                sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1,
-                                   TL(sbxt_lang(issues), sweatbox_scenario_no_radial), d->callsign);
-                d->resolved = 0;
-                bad++;
-                break;
-            }
-            put_on_radial(d, apt, centre);
-            break;
-        case SBX_AT_FIX:
-        case SBX_AT_ROUTE: put_on_fix(d, apt, have_centre ? &centre : NULL); break;
-        default:
-            put_on_position(d, apt);
-            break;
+        there = apt(ctx, icao);
+        if (there == NULL && in_full(d)) {
+            d->resolved = 1;
+            continue;
+        }
+        if (there == NULL)
+            sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, a->e[i].line, (int)i, -1, -1,
+                               TL(sbxt_lang(issues), sweatbox_scenario_no_airport), d->callsign, icao);
+        if (there == NULL || resolve_at(d, site_of(&v, there), a->e[i].line, (int)i, issues) != 0) {
+            d->resolved = 0;
+            bad++;
         }
     }
-    free(turn);
+    for (i = 0; i < v.n; i++)
+        free(v.at[i].turn);
     return bad;
+}
+
+typedef struct {
+    const sbx_air *a;
+    const sbx_apt *apt;
+} only;
+
+static const sbx_apt *only_one(void *ctx, const char *icao)
+{
+    const only *o = ctx;
+    return icao == o->a->airport || sbxt_icmp(icao, o->apt->icao) == 0 ? o->apt : NULL;
+}
+
+int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
+{
+    only o;
+    o.a = a;
+    o.apt = apt;
+    return sbx_air_resolve_all(a, only_one, &o, issues);
 }
 
 /* ---- checks -------------------------------------------------------------------- */
@@ -354,7 +429,7 @@ static size_t aircraft_points(const sbx_air *a, const sbx_apt *ground, const sbx
     size_t i, n = 0;
     for (i = 0; i < a->n; i++) {
         const sbx_acdef *d = &a->e[i].ac;
-        if (!a->e[i].is_ac || !usable(d) || (ground != NULL && !on_ground(d, ground)))
+        if (!a->e[i].is_ac || !usable(d) || (ground != NULL && (!is_at(d, ground) || !on_ground(d, ground))))
             continue;
         memset(&v[n], 0, sizeof v[n]);
         v[n].a = v[n].b = sbx_to_xy(pl, d->pos);
@@ -421,7 +496,7 @@ static void check_ground(const sbx_air *a, const sbx_apt *apt, sbx_pt mid, sbx_i
         }
         if (n > 0 && m > n && sbx_seg_pairs(v, m, NEAR_SURFACE_FT, 0, near_surface, &x) == 0)
             for (i = 0; i < a->n; i++)
-                if (a->e[i].is_ac && usable(&a->e[i].ac) && on_ground(&a->e[i].ac, apt) && !x.other[i])
+                if (a->e[i].is_ac && usable(&a->e[i].ac) && is_at(&a->e[i].ac, apt) && on_ground(&a->e[i].ac, apt) && !x.other[i])
                     sbx_issue_add_code(is, SBX_I_NO_SURFACE, SBX_WARN, a->e[i].line, (int)i, -1, -1,
                                        TL(sbxt_lang(is), sweatbox_scenario_no_surface),
                                        a->e[i].ac.callsign);
@@ -530,7 +605,7 @@ void sbx_air_check(const sbx_air *a, const sbx_apt *apt, sbx_issues *is)
         apt = NULL;
     if (apt != NULL) {
         for (i = 0; i < a->n; i++) {
-            if (a->e[i].is_ac && usable(&a->e[i].ac)) {
+            if (a->e[i].is_ac && usable(&a->e[i].ac) && is_at(&a->e[i].ac, apt)) {
                 n++;
                 far_away += sbx_dist_nm(a->e[i].ac.pos, mid) > OTHER_AIRPORT_NM;
             }
@@ -549,7 +624,7 @@ void sbx_air_check(const sbx_air *a, const sbx_apt *apt, sbx_issues *is)
         if (!a->e[i].is_ac)
             continue;
         check_commands(a, (int)i, is);
-        if (apt != NULL && here && usable(&a->e[i].ac))
+        if (apt != NULL && here && usable(&a->e[i].ac) && is_at(&a->e[i].ac, apt))
             check_flying(a, (int)i, apt, is);
     }
     check_spots(a, is);

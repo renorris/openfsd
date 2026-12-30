@@ -29,6 +29,16 @@ static int in_line(const ctl *t)
     const struct nk_rect all = bn_window();
     const float top = 41.0f, h = all.h - top;
     const sbv_view *v = sbc_view(t->c);
+    if (t->desk == DESK_SESSIONS && t->s == NULL) { /* the first page: two halves, each with a button in its rows */
+        const text_ref HEAD[] = {TR(gui_sweatbox_desk_sessions_running), TR(gui_sweatbox_desk_nav_scenarios), TR(gui_sweatbox_desk_nav_saved)};
+        const float w = fminf(all.w - 48.0f, 760.0f), x = (float)(int)((all.w - w) / 2.0f), half = (w - 24.0f) / 2.0f;
+        float from = all.h;
+        bn_text z;
+        int i;
+        for (i = 0; i < 3; i++)
+            from = bn_find(text_get(text_lang_now, HEAD[i]), 1, 0, &z) ? fminf(from, z.r.y) : from;
+        return bn_ragged(nk_rect(x, from, half, all.h - from), 9.0f) == 0 && bn_ragged(nk_rect(x + w - half, from, half, all.h - from), 9.0f) == 0;
+    }
     if (t->desk != DESK_SHUT) {
         const float nav = t->desk_nav, w = fminf(all.w - nav - 48.0f, 760.0f);
         return bn_ragged(nk_rect(0, top, nav, h), GW_EDGE) == 0 && bn_ragged(nk_rect(nav + (float)(int)((all.w - nav - w) / 2.0f), top, w, h), 0.0f) == 0;
@@ -1225,14 +1235,15 @@ static void test_states(void)
     CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "sweatbox on") == 0);
     bn_wait(0.5);
     /* on: there is no session yet; one is opened, and wants an airport first */
-    CHECK(bn_sees(T(gui_sweatbox_desk_sessions_start_title)));
+    CHECK(bn_sees(T(gui_sweatbox_place_start_title)));
     shot("state-first");
     CHECK(bn_cut_text() == 0);
-    bn_click_on(T(gui_sweatbox_desk_sessions_new));
+    bn_key(NK_KEY_BACKSPACE); /* what stands there is marked: no airport, so it is asked for once the session is there */
+    bn_click_on(T(gui_sweatbox_desk_start));
     CHECK(strcmp(desk_last(), "open") == 0);
     bn_wait(0.5);
-    CHECK(tab()->desk == DESK_AIRPORTS);
-    shot("state-airports");
+    CHECK(tab()->s != NULL && tab()->desk == DESK_SHUT && tab()->menu == MENU_PLACES);
+    shot("state-places");
     /* or without: an airport opens one by itself, and there is the map */
     say("close");
     CHECK(tab()->s == NULL);
@@ -1684,7 +1695,7 @@ static void grey_file(const char *label, const char *why)
     bn_move(1.0f, 1.0f);
     bn_wait(0.2);
     bn_check(bn_count(why) == 1, __FILE__, __LINE__, label);
-    CHECK(bn_sees(T(gui_sweatbox_desk_airports_open))); /* still open */
+    CHECK(bn_sees(T(gui_sweatbox_desk_scenarios_open))); /* still open */
 }
 
 /* An entry of the menu behind "Session". */
@@ -1728,54 +1739,64 @@ static int file_there(const char *name)
     return 0;
 }
 
+/* One of the last lines sent. */
+static int said(const char *line)
+{
+    int i;
+    for (i = 1; i <= 4 && i <= desk_sent(); i++)
+        if (strcmp(desk_line(-i), line) == 0)
+            return 1;
+    return 0;
+}
+
 static void test_files(void)
 {
     char path[900];
-    bn_text at;
+
     buf b;
     int n;
     (void)mkdir(TMP, 0755);
     buf_init(&b, SBX_FILE_MAX);
     CHECK(sbx_airport_write(desk_apt(0), &b) == 0);
-    here("EIZX new.airport.json", path, sizeof path);
+    here("other.airport.json", path, sizeof path);
     (void)put_file(path, (const char *)b.p, b.len);
     buf_free(&b);
     here("two.scenario.json", path, sizeof path);
+    (void)put_file(path, SCENARIO, sizeof SCENARIO - 1u);
+    here("three.scenario.json", path, sizeof path);
+    (void)put_file(path, SCENARIO, sizeof SCENARIO - 1u);
+    here("EIZZ busy evening.scenario.json", path, sizeof path); /* somebody else's file has this name */
     (void)put_file(path, SCENARIO, sizeof SCENARIO - 1u);
     here("readme.json", path, sizeof path);
     (void)put_file(path, "{}", 2);
 
     control(1360, 860, 1.0f, 16);
+    desk_file[3].mine = 0;
+    desk_tell();
     open_desk();
     shot("desk-sessions");
     CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
     CHECK(bn_sees("Ground practice"));
-    bn_click_on(T(gui_sweatbox_desk_nav_airports));
-    shot("desk-airports");
-    CHECK(bn_sees(T(gui_sweatbox_desk_airports_in_use)) && bn_cut_text() == 0 && bn_crossed() == 0);
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
     CHECK(!bn_sees(T(gui_sweatbox_desk_delete)) && bn_count(T(gui_sweatbox_control_hint)) == 0); /* only what one needs here */
-    CHECK(bn_find("EIZZ", 1, 1, &at)); /* the first one is the session's, above. What else can be done with it does not cover "in use" */
-    bn_move(at.r.x + 6.0f, at.r.y + 6.0f);
-    bn_frames(2);
-    CHECK(bn_sees(T(gui_sweatbox_desk_edit)) && bn_sees(T(gui_sweatbox_desk_delete)) && bn_sees(T(gui_sweatbox_desk_airports_in_use)) && control_in_line());
+    on_row("EIZZ easy");
+    CHECK(bn_sees(T(gui_sweatbox_desk_edit)) && bn_sees(T(gui_sweatbox_desk_delete)) && control_in_line());
     /* from a file: chosen, sent and used in one step */
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))));
-    CHECK(bn_sees(T(gui_sweatbox_desk_airports_open)));
-    here("EIZX new.airport.json", path, sizeof path);
+    CHECK(bn_sees(T(gui_sweatbox_desk_scenarios_open)));
+    here("three.scenario.json", path, sizeof path);
     bn_type(path);
     bn_wait(0.3);
     shot("file-open");
     CHECK(bn_cut_text() == 0);
     bn_key(NK_KEY_ENTER);
-    bn_wait(0.5);
-    CHECK(file_there("EIZX new"));
-    CHECK(strcmp(desk_line(-2), "(put) airport EIZX new") == 0);
-    CHECK(strcmp(desk_line(-1), "airport EIZX new") == 0);
-    CHECK(strcmp(tab()->s->airport, "EIZX new") == 0 && tab()->desk == DESK_SHUT);
+    bn_wait(0.8);
+    CHECK(file_there("three") && tab()->desk == DESK_SHUT);
+    CHECK(said("(put) scenario three") && said("scenario three"));
     /* the same again: it asks; "Keep both" gives it another name */
-    if (tab()->desk == DESK_SHUT)
-        open_desk();
-    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    open_desk();
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
     bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     bn_type(path);
     bn_key(NK_KEY_ENTER);
@@ -1783,17 +1804,13 @@ static void test_files(void)
     CHECK(bn_sees(T(gui_sweatbox_desk_exists_replace_title)));
     shot("file-replace");
     bn_click_on(T(gui_sweatbox_desk_exists_keep));
-    bn_wait(0.5);
-    CHECK(file_there("EIZX new 2") && strcmp(desk_last(), "airport EIZX new 2") == 0);
+    bn_wait(0.8);
+    CHECK(file_there("three 2") && said("scenario three 2"));
     /* another operator's file cannot be replaced */
-    here("EICK.airport.json", path, sizeof path);
-    buf_init(&b, SBX_FILE_MAX);
-    CHECK(sbx_airport_write(desk_apt(0), &b) == 0);
-    (void)put_file(path, (const char *)b.p, b.len);
-    buf_free(&b);
+    here("EIZZ busy evening.scenario.json", path, sizeof path);
     if (tab()->desk == DESK_SHUT)
         open_desk();
-    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
     bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     bn_type(path);
     bn_key(NK_KEY_ENTER);
@@ -1811,11 +1828,12 @@ static void test_files(void)
     bn_chord(GK_ESC, 0);
     /* a file that is something else is not sent */
     bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
-    here("two.scenario.json", path, sizeof path);
+    here("other.airport.json", path, sizeof path);
     bn_type(path);
     bn_key(NK_KEY_ENTER);
     bn_wait(0.3);
-    CHECK(desk_sent() == n && bn_sees(T(gui_sweatbox_desk_not_airport)));
+    CHECK(desk_sent() == n && bn_sees(T(gui_sweatbox_desk_not_scenario)));
+    here("two.scenario.json", path, sizeof path);
     /* a scenario; what its author wrote for the instructor is shown */
     tab()->side = SIDE_ADD; /* the form is open, as it is after an airport was loaded: it goes, and the briefing comes */
     bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
@@ -1926,7 +1944,7 @@ static void test_files(void)
 static void test_first(void)
 {
     bn_text x;
-    int i, n;
+    int n;
     bn_open(1360, 800, 1.0f, "");
     desk_reset();
     desk_scene(0);
@@ -1935,9 +1953,9 @@ static void test_first(void)
     bn_net(SBW_ONLINE, NULL);
     bn_wait(0.5);
     shot("first-start");
-    CHECK(bn_sees(T(gui_sweatbox_desk_sessions_start_title)) && bn_cut_text() == 0 && bn_crossed() == 0);
+    CHECK(bn_sees(T(gui_sweatbox_place_start_title)) && bn_cut_text() == 0 && bn_crossed() == 0);
     n = desk_sent();
-    /* the airport at the top of the page: one click, and the form for the first aircraft is there */
+    /* the airport in the field: one click, and the form for the first aircraft is there */
     CHECK(bn_find(T(gui_sweatbox_desk_start), 1, 0, &x));
     bn_click(x.r.x + 3.0f, x.r.y + 3.0f);
     CHECK(desk_sent() == n + 1 && strncmp(desk_last(), "airport ", 8) == 0);
@@ -1951,15 +1969,12 @@ static void test_first(void)
     say("leave");
     bn_wait(0.3);
     CHECK(tab()->s == NULL);
-    CHECK(bn_find("EICK", 1, 0, &x));
-    for (i = 0; bn_find(T(gui_sweatbox_desk_start), 1, i, &x) && i < 1; i++) {
-    }
-    CHECK(bn_find(T(gui_sweatbox_desk_start), 1, 0, &x));
+    CHECK(bn_sees("EICK"));
     n = desk_sent();
-    bn_click(x.r.x + 3.0f, x.r.y + 3.0f);
+    bn_key(NK_KEY_ENTER); /* the field has the keyboard */
     CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "airport EICK") == 0);
     bn_close();
-    /* a server without any airport: the one thing to do is to add one */
+    /* a server without any airport: a code is typed, and the server looks for it */
     bn_open(1360, 800, 1.0f, "");
     desk_reset();
     desk_scene(0);
@@ -1969,8 +1984,28 @@ static void test_first(void)
     bn_net(SBW_ONLINE, NULL);
     bn_wait(0.5);
     shot("first-no-files");
-    CHECK(bn_says(T(gui_sweatbox_desk_sessions_no_airport)) && bn_count(T(gui_sweatbox_desk_start)) == 0);
-    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))) && bn_sees(T(gui_sweatbox_desk_airports_open)));
+    CHECK(bn_says(T(gui_sweatbox_place_start_library)) && bn_cut_text() == 0 && bn_crossed() == 0);
+    bn_type("eizz");
+    bn_wait(0.2);
+    shot("first-typed");
+    CHECK(bn_sees(T(gui_sweatbox_place_guess)));
+    bn_key(NK_KEY_ENTER);
+    CHECK(strcmp(desk_last(), "airport EIZZ") == 0);
+    bn_close();
+    /* what is no code and no name: nothing is sent, and the button says what is missing */
+    bn_open(1360, 800, 1.0f, "");
+    desk_reset();
+    desk_scene(0);
+    desk_sessions = 0;
+    desk_current = 0;
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(0.5);
+    n = desk_sent();
+    bn_type("qq qq");
+    bn_wait(0.2);
+    CHECK(bn_sees(T(gui_sweatbox_place_none)));
+    bn_key(NK_KEY_ENTER);
+    CHECK(desk_sent() == n && bn_cut_text() == 0);
     bn_close();
 }
 
@@ -2045,8 +2080,11 @@ static void test_grey(void)
     bn_chord(GK_ESC, 0);
     /* files and settings */
     bn_chord('D', GK_MOD_CMD);
-    bn_click_on(T(gui_sweatbox_desk_nav_airports));
-    on_row("EICK");
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
+    desk_file[3].mine = 0;
+    desk_tell();
+    bn_wait(0.5);
+    on_row("EIZZ busy evening");
     grey(T(gui_sweatbox_desk_delete), 0, /* somebody else's */
          T(gui_sweatbox_off_owner));
     bn_click_on(T(gui_sweatbox_desk_nav_saved));
@@ -2088,66 +2126,71 @@ static void test_grey(void)
     bn_close();
 }
 
-/* What takes several steps goes on while another tab is in front, and leaves the user there. */
+/* What takes several steps goes on while an editor is in front, and leaves the user there. */
 static void test_away(void)
 {
     char path[900];
     bn_text row, x;
     int i;
-    buf b;
     (void)mkdir(TMP, 0755);
-    buf_init(&b, SBX_FILE_MAX);
-    CHECK(sbx_airport_write(desk_apt(0), &b) == 0);
-    here("EIAW.airport.json", path, sizeof path);
-    (void)put_file(path, (const char *)b.p, b.len);
-    buf_free(&b);
+    here("away.scenario.json", path, sizeof path);
+    (void)put_file(path, SCENARIO, sizeof SCENARIO - 1u);
 
     /* sent, then used */
     control(1360, 860, 1.0f, 6);
     open_desk();
-    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
     bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     bn_type(path);
     desk_hold = 1;
     bn_key(NK_KEY_ENTER);
-    bn_click_on(T(gui_sweatbox_tab_scenario));
-    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO && strcmp(desk_last(), "airport EIAW") != 0);
+    bn_chord('3', GK_MOD_CMD);
+    CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT && strcmp(desk_last(), "scenario away") != 0);
     desk_hold = 0;
     bn_wait(0.5);
-    CHECK(strcmp(desk_line(-2), "(put) airport EIAW") == 0 && strcmp(desk_line(-1), "airport EIAW") == 0);
-    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
+    CHECK(said("(put) scenario away") && said("scenario away"));
+    CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT);
     /* refused: it is said where the user is, and still there on the way back */
-    bn_click_on(T(gui_sweatbox_tab_control));
+    bn_control();
     bn_wait(0.2);
     desk_hold = 1;
     ctl_write(tab(), "add i l j -EIDW10099 b738");
     bn_wait(0.1);
     desk_refuse("add", "There is no room for another aircraft.");
     bn_key(NK_KEY_ENTER);
-    bn_click_on(T(gui_sweatbox_tab_scenario));
+    bn_chord('3', GK_MOD_CMD);
     desk_hold = 0;
     bn_wait(0.3);
     CHECK(bn_sees("There is no room for another aircraft."));
-    bn_click_on(T(gui_sweatbox_tab_control));
+    bn_control();
     CHECK(tab()->toast_on && bn_sees("There is no room for another aircraft."));
     desk_refuse("", "");
     /* fetched for an editor: it opens when the user is back, not over what they do */
     if (tab()->desk == DESK_SHUT)
         open_desk();
-    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
     desk_hold = 1;
-    on_row("EIAW");
-    CHECK(bn_find("EIAW", 1, 0, &row));
+    on_row("away");
+    CHECK(bn_find("away", 1, 0, &row));
     for (i = 0; bn_find(T(gui_sweatbox_desk_edit), 1, i, &x) && (x.r.y < row.r.y - 15.0f || x.r.y > row.r.y + 25.0f); i++) {
     }
     bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
-    bn_click_on(T(gui_sweatbox_tab_scenario));
+    bn_chord('3', GK_MOD_CMD);
     desk_hold = 0;
     bn_wait(0.5);
-    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
-    bn_click_on(T(gui_sweatbox_tab_control));
-    bn_wait(0.2);
     CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT);
+    bn_chord('1', GK_MOD_CMD);
+    bn_wait(0.2);
+    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
+    /* the way back lies where "Pause" is then: neither the click nor a second one is for that */
+    i = desk_sent();
+    CHECK(bn_find(T(gui_sweatbox_tab_control), 1, 0, &x) && x.r.y < 40.0f);
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    CHECK(sbw_tab_shown(bn_w) == SBW_CONTROL && desk_sent() == i);
+    bn_wait(0.6);
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    CHECK(desk_sent() == i + 1);
     bn_close();
 }
 
@@ -2410,7 +2453,11 @@ static void st_add_in(void)
     bn_click_on(T(gui_sweatbox_add_inbound));
 }
 static void st_sessions(void) { desk_page(DESK_SESSIONS); }
-static void st_airports(void) { desk_page(DESK_AIRPORTS); }
+static void st_places(void)
+{
+    bn_chord('K', GK_MOD_CMD);
+    bn_type("ei");
+}
 static void st_scenarios(void) { desk_page(DESK_SCENARIOS); }
 static void st_saved(void) { desk_page(DESK_SAVED); }
 static void st_settings(void) { desk_page(DESK_SETTINGS); }
@@ -2431,7 +2478,7 @@ static void st_question(void)
 }
 static void st_file(void)
 {
-    desk_page(DESK_AIRPORTS);
+    desk_page(DESK_SCENARIOS);
     bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
 }
 static void st_lost(void) { bn_net(SBW_LOST, "The server does not answer."); }
@@ -2450,7 +2497,7 @@ static int do_taxi(void) { return sends(T(gui_sweatbox_control_send), "SAS1Q: ta
 static int do_add(void) { return bn_click_on(T(gui_sweatbox_add_on_final)) && bn_sees(T(gui_sweatbox_add_distance)); }
 static int do_add_in(void) { return sends(T(gui_sweatbox_add_add), "add i l j -360 20 6000"); }
 static int do_sessions(void) { return sends(T(gui_sweatbox_desk_sessions_join), "join 2"); }
-static int do_airports(void) { return sends(T(gui_sweatbox_desk_use), "airport EICK"); }
+static int do_places(void) { return sends("EICK", "airport EICK"); }
 static int do_scenarios(void) { return bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))) && bn_sees(T(gui_sweatbox_desk_scenarios_open)); }
 static int do_saved(void) { return bn_click_on(T(gui_sweatbox_desk_nav_back)) && tab()->desk == DESK_SHUT; }
 static int do_settings(void)
@@ -2486,7 +2533,7 @@ static int do_error(void)
     return desk_sent() == n + 1 && strcmp(desk_last(), "EIN12A: cto 275") == 0;
 }
 static int do_question(void) { return sends(T(gui_sweatbox_desk_sessions_delete_yes), "delall"); }
-static int do_file(void) { return bn_click_on(T(gui_files_cancel)) && !bn_sees(T(gui_sweatbox_desk_airports_open)); }
+static int do_file(void) { return bn_click_on(T(gui_files_cancel)) && !bn_sees(T(gui_sweatbox_desk_scenarios_open)); }
 static int do_lost(void)
 {
     int n = desk_sent();
@@ -2512,7 +2559,7 @@ static void test_sizes(void)
                  {"add", st_add, do_add},
                  {"add-in", st_add_in, do_add_in},
                  {"sessions", st_sessions, do_sessions},
-                 {"airports", st_airports, do_airports},
+                 {"places", st_places, do_places},
                  {"scenarios", st_scenarios, do_scenarios},
                  {"saved", st_saved, do_saved},
                  {"settings", st_settings, do_settings},
@@ -2540,7 +2587,7 @@ static void test_sizes(void)
             CHECK(bn_cut_text() == 0);
             CHECK(bn_crossed() == 0);
             if (state[k].go != st_offers && state[k].go != st_taxi && state[k].go != st_file && state[k].go != st_error &&
-                state[k].go != st_commands)
+                state[k].go != st_commands && state[k].go != st_places)
                 CHECK(still()); /* the others have a cursor that blinks, or a message that goes */
             CHECK(state[k].then());
             if (bn_fails > fails)
@@ -2596,7 +2643,7 @@ static void test_long(void)
     for (page = DESK_SESSIONS; page <= DESK_COMMANDS; page++) {
         desk_page(page);
         CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
-        if (page == DESK_AIRPORTS)
+        if (page == DESK_SCENARIOS)
             shot("long-files");
     }
     bn_close();
@@ -2811,6 +2858,8 @@ static void part_clear(void) { the_clearance(shots); }
 static void part_panel(void) { panel_of_one(shots); }
 
 static void part_map(void) { the_map(shots); }
+static void part_world(void) { many_airports(shots); }
+static void part_places(void) { several_airports(shots); }
 static void part_along(void) { routes_to_begin_on(shots); }
 
 /* All that there is. None needs what another did: they can run side by side. */
@@ -2820,8 +2869,8 @@ static const struct {
 } part[] = {{"control", control_tab}, {"ways", control_ways}, {"more", control_more}, {"apt", part_apt}, {"air", part_air},
             {"lost", part_lost}, {"xp", part_xp}, {"nav", navigation_data}, {"fms", part_fms}, {"manual", part_manual},
             {"draw", part_draw}, {"any", anything}, {"frame", part_frame}, {"wind", part_wind}, {"clear", part_clear}, {"panel", part_panel},
-            {"moment", at_the_wrong_moment}, {"map", part_map}, {"press", presses},
-            {"along", part_along}, {"page", part_page}};
+            {"moment", at_the_wrong_moment}, {"map", part_map}, {"places", part_places}, {"press", presses},
+            {"along", part_along}, {"world", part_world}, {"page", part_page}};
 #define PARTS (int)(sizeof part / sizeof part[0])
 
 int main(int argc, char **argv)

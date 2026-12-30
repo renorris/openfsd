@@ -152,7 +152,7 @@ One thing has one word everywhere. Aviation words are ICAO's.
 | plaintext FSD | port 6809; first use: "plaintext FSD (unencrypted, officially unsupported)"; "officially unsupported" always goes with it | classic, legacy |
 | API token | a password for a program | secret, bearer |
 | sweatbox | first use: "sweatbox (training simulator)" | simulator (alone) |
-| training session | one airport with its aircraft and instructors; "session" once it is clear | room, desk |
+| training session | aircraft at one or more airports, and their instructors; "session" once it is clear | room, desk |
 | message; broadcast | to one person or a frequency; to everybody | text, wallop |
 | backup; back up; restore | | snapshot, dump |
 | update | a newer version, and installing it | upgrade |

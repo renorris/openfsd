@@ -161,13 +161,13 @@ const char *fapp_find(sbx_sim *s, const char *apt, const char *name)
 
 const char *fapp_airport(sbx_sim *s, const ac *c, const char *name)
 {
-    const char *home = s->have_apt && strlen(s->apt.icao) < 5u ? s->apt.icao : "", *first, *second;
+    const char *home = sim_have(s) && strlen(s->f->apt.icao) < 5u ? s->f->apt.icao : "", *first, *second;
     const fplan *p = c != NULL ? c->plan : NULL;
-    if (p == NULL || p->arr[0] == '\0')
+    if (p == NULL || p->arr[0] == '\0' || s->named)
         return home;
-    if (home[0] == '\0' || !fms_elsewhere(s, p))
+    if (home[0] == '\0' || !fms_not_here(s, p))
         return p->arr;
-    first = c->pub.on_ground || (p->there.kind != 0 && sbx_dist_nm(c->pub.pos, p->there.pos) < sbx_dist_nm(c->pub.pos, s->g.pl.o)) ? p->arr : home;
+    first = c->pub.on_ground || (p->there.kind != 0 && sbx_dist_nm(c->pub.pos, p->there.pos) < sbx_dist_nm(c->pub.pos, s->f->g.pl.o)) ? p->arr : home;
     second = first == home ? p->arr : home;
     return name == NULL || fapp_find(s, first, name) != NULL || fapp_find(s, second, name) == NULL ? first : second;
 }
@@ -386,7 +386,7 @@ static int final_line(sbx_sim *s, fdraft *d, double *crs)
         d->v[0].d.term = SBX_PT_CF;
         d->v[0].d.turn = 0;
         d->v[0].crs_true = (float)c;
-        d->v[0].d.course = (float)sbx_norm360(c - (double)d->h.var);
+        d->v[0].d.course = (float)sbx_norm360(c - fms_sec_var(s, &d->h, d->v[0].sec));
         *crs = c;
     }
     fplan_drop(p);
@@ -566,7 +566,7 @@ static void cleared_to(sbx_sim *s, ac *c, int cleared)
             f->level = c->hold_alt;
         f->vnav = VNAV_GLIDE;
     } else if (cleared != 1 && f->vnav == VNAV_GLIDE) {
-        if (fms_elsewhere(s, c->plan))
+        if (fms_elsewhere(s, c, c->plan))
             c->hold_alt = fms_settled(c);
         f->vnav = VNAV_OFF;
     }
@@ -754,7 +754,7 @@ int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared
         if (!d.err && first > 0 && !joined && first < d.n) {
             fleg *z = &d.v[first - 1u];
             if (z->sec != FSEC_APPROACH && !fleg_open(z))
-                z->gap = cleared || fms_elsewhere(s, &d.h) ? FGAP_NONE : FGAP_UNKNOWN;
+                z->gap = cleared || fms_elsewhere(s, c, &d.h) ? FGAP_NONE : FGAP_UNKNOWN;
             if (d.v[first].d.term == SBX_PT_IF)
                 d.v[first].d.term = SBX_PT_DF;
         }
@@ -816,6 +816,7 @@ int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared
 
 int fms_approach(sbx_sim *s, ac *c, const char *name, const char *from, int cleared, fms_answer *a)
 {
+    int to;
     if (fms_has_data(s, a) != 0)
         return -1;
     if (c->pub.on_ground ? cleared != 0 : 1)
@@ -823,6 +824,9 @@ int fms_approach(sbx_sim *s, ac *c, const char *name, const char *from, int clea
             return -1;
     if (name == NULL || name[0] == '\0')
         return fms_refuse(s, a, "%s", TL(s->cfg.lang, sweatbox_fms_which_approach));
+    to = cleared ? sim_slot(s, fapp_airport(s, c, name)) : -1;
+    if (to >= 0) /* it belongs there from now on; or later, if it cannot now */
+        (void)sim_rebind(s, c, (unsigned)to);
     return fapp_load(s, c, name, from, cleared, NULL, a);
 }
 
@@ -882,10 +886,14 @@ int fms_clear_approach(sbx_sim *s, ac *c, fms_answer *a)
 {
     const fplan *p = c->plan;
     size_t i;
+    int to;
     if (fms_flying(s, c, a) != 0 || fms_has_plan(s, c, a) != 0)
         return -1;
     if (p->app[0] == '\0' || c->fms.around)
         return fms_refuse(s, a, "%s", TL(s->cfg.lang, sweatbox_fms_none_expected));
+    to = sim_slot(s, p->arr);
+    if (to >= 0) /* as in fms_approach */
+        (void)sim_rebind(s, c, (unsigned)to);
     if (c->nav == NAV_FMS && (size_t)c->fms.leg + 1u == p->app_at && p->app_at < p->n && fdest_is_airport(p, &p->v[c->fms.leg]) && p->v[c->fms.leg].gap) {
         /* "to the airport" was all that was known: not over it first, but to where the approach begins, as was said */
         char id[8], from[8];
@@ -983,19 +991,24 @@ static int other_runway(sbx_sim *s, ac *c, const char *runway, int side, fms_ans
         return -1;
     if (c->plan->app[0] == '\0' || c->fms.around)
         return fms_refuse(s, a, "%s", TL(l, sweatbox_fms_none_expected));
-    fms_rwy(its, final ? rw_name(&s->g, c->rw_surf, c->rw_end) : c->plan->rwy_arr);
+    if (s->nfield > 1u && fms_not_here(s, c->plan)) { /* a runway of the airport that the approach leads to */
+        int to = sim_slot(s, c->plan->arr);
+        if (to < 0 || sim_rebind(s, c, (unsigned)to) != 0)
+            return fms_refuse(s, a, TL(l, sweatbox_fms_no_runway), c->plan->arr, runway);
+    }
+    fms_rwy(its, final ? rw_name(&s->f->g, c->rw_surf, c->rw_end) : c->plan->rwy_arr);
     fms_rwy(rw, runway);
-    if (rw[0] == '\0' || !s->have_apt || rw_find(&s->g, rw, &v) != 0)
-        return fms_refuse(s, a, TL(l, sweatbox_fms_no_runway), s->apt.icao, rw);
+    if (rw[0] == '\0' || !sim_have(s) || rw_find(&s->f->g, rw, &v) != 0)
+        return fms_refuse(s, a, TL(l, sweatbox_fms_no_runway), s->f->apt.icao, rw);
     if (side) {
-        if (rw_find(&s->g, its, &w) != 0 || fabs(sbx_angle(v.course, w.course)) > 15.0 ||
+        if (rw_find(&s->f->g, its, &w) != 0 || fabs(sbx_angle(v.course, w.course)) > 15.0 ||
             fabs(rw_w(&w, rw_at(&v, v.thr, 0.0))) > 1.2 * NM_FT)
             return fms_refuse(s, a, TL(l, sweatbox_fms_not_beside), rw, its, rw);
     }
     if (final && strcmp(rw, its) == 0)
         return 0;
     if (final) { /* off the final of the runway, and on along the approach until it is on the other one's */
-        if (rw_view(&s->g, c->rw_surf, c->rw_end, &w) != 0 || w.thr - rw_u(&w, c->p) < CHANGE_FT)
+        if (rw_view(&s->f->g, c->rw_surf, c->rw_end, &w) != 0 || w.thr - rw_u(&w, c->p) < CHANGE_FT)
             return fms_refuse(s, a, TL(l, sweatbox_fms_too_near_to_change), its, rw);
         c->hold_alt = fmin(c->hold_alt, c->pub.alt_ft);
         back_to_plan(s, c);

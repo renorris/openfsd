@@ -149,6 +149,127 @@ sbv_bar sbv_scale_bar(double ppf, double most)
     return b;
 }
 
+/* ---- a plane that moves on ------------------------------------------------------------- */
+
+void sbv_plane_of(sbv_plane *p, sbv_xy (*to)(const void *ud, sbx_pt at), const void *ud, sbx_pt near_it)
+{
+    int i;
+    sbv_plane_at(p, near_it);
+    for (i = 0; i < 40; i++) { /* from here the reference is that way: nearly, as north is turned a little */
+        sbv_xy at = to(ud, near_it);
+        if (hypot(at.x, at.y) < 1e-4)
+            return;
+        at.x = -at.x;
+        at.y = -at.y;
+        near_it = sbv_from(p, at);
+        sbv_plane_at(p, near_it);
+    }
+}
+
+#define TURN_FT 10000.0
+sbv_turn sbv_turn_of(const sbv_plane *was, const sbv_plane *is)
+{
+    static const double at[4][2] = {{TURN_FT, 0}, {-TURN_FT, 0}, {0, TURN_FT}, {0, -TURN_FT}};
+    sbv_xy q[4];
+    sbv_turn t;
+    int i;
+    for (i = 0; i < 4; i++) {
+        q[i].x = at[i][0];
+        q[i].y = at[i][1];
+        q[i] = sbv_to(is, sbv_from(was, q[i]));
+    }
+    t.xx = (q[0].x - q[1].x) / (2.0 * TURN_FT);
+    t.yx = (q[0].y - q[1].y) / (2.0 * TURN_FT);
+    t.xy = (q[2].x - q[3].x) / (2.0 * TURN_FT);
+    t.yy = (q[2].y - q[3].y) / (2.0 * TURN_FT);
+    q[0].x = q[0].y = 0.0;
+    q[0] = sbv_to(is, sbv_from(was, q[0]));
+    t.x = q[0].x;
+    t.y = q[0].y;
+    return t;
+}
+
+sbv_xy sbv_turned(const sbv_turn *t, sbv_xy p)
+{
+    sbv_xy q;
+    q.x = t->x + t->xx * p.x + t->xy * p.y;
+    q.y = t->y + t->yx * p.x + t->yy * p.y;
+    return q;
+}
+
+void sbv_move(sbv_view *v, const sbv_plane *was, const sbv_plane *is, double x, double y)
+{
+    const sbv_xy at = sbv_world(v, x, y), to = sbv_to(is, sbv_from(was, at));
+    v->cx += to.x - at.x;
+    v->cy += to.y - at.y;
+}
+
+static void corner(const sbv_view *v, int i, double *x, double *y)
+{
+    *x = (double)v->x + (i & 1 ? (double)v->w : 0.0);
+    *y = (double)v->y + (i & 2 ? (double)v->h : 0.0);
+}
+
+double sbv_shift(const sbv_view *v, const sbv_plane *was, const sbv_plane *is, double x, double y)
+{
+    sbv_view to = *v;
+    double most = 0.0;
+    int i;
+    sbv_move(&to, was, is, x, y);
+    for (i = 0; i < 4; i++) {
+        double cx, cy, sx, sy;
+        corner(v, i, &cx, &cy);
+        sbv_screen(&to, sbv_to(is, sbv_from(was, sbv_world(v, cx, cy))), &sx, &sy);
+        most = fmax(most, hypot(sx - cx, sy - cy));
+    }
+    return most;
+}
+
+double sbv_moved(const sbv_view *was, const sbv_view *is)
+{
+    double most = 0.0;
+    int i;
+    for (i = 0; i < 4; i++) {
+        double cx, cy, sx, sy;
+        corner(is, i, &cx, &cy);
+        sbv_screen(was, sbv_world(is, cx, cy), &sx, &sy);
+        most = fmax(most, hypot(sx - cx, sy - cy));
+    }
+    return most;
+}
+
+#define FOLLOW_FROM 1.5  /* units: less than that is left as it is, so that a map moved about one airport keeps its plane */
+#define FOLLOW_PART 0.05 /* of what the map moves anyway, */
+#define FOLLOW_MORE 0.25 /* and that much where the reference is so far behind that the map would come to its end */
+int sbv_follow(sbv_plane *p, sbv_view *v, double moved, double x, double y, int *on)
+{
+    const double off = hypot(v->cx, v->cy) / SBV_FAR_FT, late = off < 0.4 ? 0.0 : off > 0.8 ? 1.0 : (off - 0.4) / 0.4,
+                 may = moved * (FOLLOW_PART + late * (FOLLOW_MORE - FOLLOW_PART));
+    sbv_plane to;
+    sbv_xy mid;
+    double shift, part;
+    if (moved < 0.01)
+        return 0;
+    mid.x = v->cx;
+    mid.y = v->cy;
+    sbv_plane_at(&to, sbv_from(p, mid));
+    shift = sbv_shift(v, p, &to, x, y);
+    if (shift < (*on ? 0.02 : FOLLOW_FROM)) {
+        *on = 0;
+        return 0;
+    }
+    part = may >= shift ? 1.0 : may / shift;
+    *on = part < 1.0;
+    if (part < 1.0) {
+        mid.x *= part;
+        mid.y *= part;
+        sbv_plane_at(&to, sbv_from(p, mid));
+    }
+    sbv_move(v, p, &to, x, y);
+    *p = to;
+    return 1;
+}
+
 /* ---- lines and areas ------------------------------------------------------------------ */
 
 int sbv_clip(const sbv_box *b, sbv_xy *p, sbv_xy *q)

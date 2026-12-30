@@ -22,7 +22,8 @@ enum {
     R_HOLDS, /* v2_sbx_hold[size], the same: varint, then varint and text each */
     R_LINE,  /* v2_sbx_point[size], the same: varint, then for each how far from the one before it, two R_SVU in STEP */
     R_LEGS,  /* v2_sbx_leg[size], the same: varint, then each as varint length and its fields, f_leg */
-    R_WINDS  /* v2_sbx_wind[size], the same with f_wind */
+    R_WINDS, /* v2_sbx_wind[size], the same with f_wind */
+    R_HITS   /* v2_sbx_hit[size], the same with f_hit */
 };
 #define STEP 100 /* 1e-5 degrees, in units of lat_e7 */
 
@@ -46,6 +47,7 @@ static const field f_server[] = {
     F_U8(v2_sbx_server, may_operate),   F_U8(v2_sbx_server, may_admin),
     F_U8(v2_sbx_server, min_rating),    F_VU(v2_sbx_server, max_sessions),
     F_VU(v2_sbx_server, max_aircraft),  F_VU(v2_sbx_server, max_navdata),
+    F_VU(v2_sbx_server, max_airports), /* lone_end */
 };
 static const field f_session[] = {
     F_VU(v2_sbx_session, id),           F_STR(v2_sbx_session, name),
@@ -65,6 +67,7 @@ static const field f_session[] = {
     F_U8(v2_sbx_session, wind_from),    F_U8(v2_sbx_session, wind_lack),
     F_SVU(v2_sbx_session, forecast_min), F_SVU(v2_sbx_session, report_min),
     F_LIST(R_WINDS, v2_sbx_session, aloft),
+    F_STR(v2_sbx_session, airports), /* lone_end */
 };
 static const field f_wind[] = {
     F_VU(v2_sbx_wind, ft),              F_VU(v2_sbx_wind, dir),
@@ -111,6 +114,7 @@ static const field f_aircraft[] = {
     F_VU(v2_sbx_aircraft, ias_kt),      F_U8(v2_sbx_aircraft, clearance),
     F_STR(v2_sbx_aircraft, clr),        F_VU(v2_sbx_aircraft, atc_squawk),
     F_VU(v2_sbx_aircraft, atc_temp_ft), F_VU(v2_sbx_aircraft, atc_cruise_ft),
+    F_STR(v2_sbx_aircraft, at), /* lone_end */
 };
 static const field f_route[] = {
     F_U64(v2_sbx_route, session),       F_VU(v2_sbx_route, way),
@@ -143,6 +147,7 @@ static const field f_line[] = {
 };
 /* The count of a list is right before it. */
 typedef char winds_after_count[offsetof(v2_sbx_session, aloft) == offsetof(v2_sbx_session, nwind) + 4u ? 1 : -1];
+typedef char its_winds_after_count[offsetof(v2_sbx_airport, aloft) == offsetof(v2_sbx_airport, nwind) + 4u ? 1 : -1];
 typedef char legs_after_count[offsetof(v2_sbx_fms, leg) == offsetof(v2_sbx_fms, nleg) + 4u ? 1 : -1];
 typedef char line_after_count[offsetof(v2_sbx_fms_line, point) == offsetof(v2_sbx_fms_line, npoint) + 4u ? 1 : -1];
 typedef char points_after_count[offsetof(v2_sbx_route, point) == offsetof(v2_sbx_route, npoint) + 4u ? 1 : -1];
@@ -163,6 +168,34 @@ static const field f_file_gone[] = {
     F_U8(v2_sbx_file, kind),            F_STR(v2_sbx_file, name),
     F_VU(v2_sbx_file, owner_cid),
 };
+static const field f_airport[] = {
+    F_STR(v2_sbx_airport, icao),        F_STR(v2_sbx_airport, name),
+    F_I32(v2_sbx_airport, lat_e7),      F_I32(v2_sbx_airport, lon_e7),
+    F_SVU(v2_sbx_airport, field_ft),    F_SVU(v2_sbx_airport, var10),
+    F_U8(v2_sbx_airport, state),        F_U8(v2_sbx_airport, primary),
+    F_U8(v2_sbx_airport, worked),       F_U8(v2_sbx_airport, source),
+    F_STR(v2_sbx_airport, file),        F_VU(v2_sbx_airport, gen),
+    F_VU(v2_sbx_airport, aircraft),     F_VU(v2_sbx_airport, inbound),
+    F_VU(v2_sbx_airport, waiting),
+    F_STR(v2_sbx_airport, wind),        F_U8(v2_sbx_airport, wind_from),
+    F_SVU(v2_sbx_airport, report_min),  F_LIST(R_WINDS, v2_sbx_airport, aloft),
+};
+static const field f_airport_gone[] = {F_STR(v2_sbx_airport, icao)};
+static const field f_source[] = {F_U8(v2_sbx_source, state), F_U8(v2_sbx_source, percent)};
+static const field f_hit[] = {
+    F_STR(v2_sbx_hit, icao),            F_STR(v2_sbx_hit, name),
+    F_I32(v2_sbx_hit, lat_e7),          F_I32(v2_sbx_hit, lon_e7),
+    F_U8(v2_sbx_hit, library),
+};
+static const field f_found[] = {
+    F_VU(v2_sbx_found, id),             F_U8(v2_sbx_found, coming),
+    F_LIST(R_HITS, v2_sbx_found, hit),
+};
+typedef char hits_after_count[offsetof(v2_sbx_found, hit) == offsetof(v2_sbx_found, nhit) + 4u ? 1 : -1];
+static const field f_current[] = {
+    F_VU(v2_sbx_current, id),
+    F_STR(v2_sbx_current, at), /* lone_end */
+};
 static const field f_id[] = {{R_VU, 0, 4}};
 static const field f_gone[] = {{R_U64, 0, 8}};
 
@@ -172,7 +205,7 @@ static const field *fields_of(uint8_t kind, size_t *n)
     switch (kind) {
     case V2_SBX_K_SERVER: *n = NF(f_server); return f_server;
     case V2_SBX_K_SESSION: *n = NF(f_session); return f_session;
-    case V2_SBX_K_CURRENT:
+    case V2_SBX_K_CURRENT: *n = NF(f_current); return f_current;
     case V2_SBX_K_SESSION_GONE: *n = NF(f_id); return f_id;
     case V2_SBX_K_AIRCRAFT: *n = NF(f_aircraft); return f_aircraft;
     case V2_SBX_K_GONE: *n = NF(f_gone); return f_gone;
@@ -182,6 +215,10 @@ static const field *fields_of(uint8_t kind, size_t *n)
     case V2_SBX_K_ROUTE: *n = NF(f_route); return f_route;
     case V2_SBX_K_FMS: *n = NF(f_fms); return f_fms;
     case V2_SBX_K_FMS_LINE: *n = NF(f_line); return f_line;
+    case V2_SBX_K_AIRPORT: *n = NF(f_airport); return f_airport;
+    case V2_SBX_K_AIRPORT_GONE: *n = NF(f_airport_gone); return f_airport_gone;
+    case V2_SBX_K_SOURCE: *n = NF(f_source); return f_source;
+    case V2_SBX_K_FOUND: *n = NF(f_found); return f_found;
     default: return NULL;
     }
 }
@@ -290,6 +327,8 @@ static void put_list(buf *b, const field *f, const void *at)
             put_sized(b, &t, f_leg, NF(f_leg), &l);
         } else if (f->kind == R_WINDS) {
             put_sized(b, &t, f_wind, NF(f_wind), (const v2_sbx_wind *)at + i);
+        } else if (f->kind == R_HITS) {
+            put_sized(b, &t, f_hit, NF(f_hit), (const v2_sbx_hit *)at + i);
         } else {
             const v2_sbx_hold *h = (const v2_sbx_hold *)at + i;
             v2_msg_put_varint(b, h->at);
@@ -316,10 +355,20 @@ static void put_fields(buf *b, const field *f, size_t n, const char *base)
         case R_LINE:
         case R_LEGS:
         case R_WINDS:
+        case R_HITS:
         case R_HOLDS: put_list(b, &f[i], at); break;
         default: put_text(b, at, f[i].size); break;
         }
     }
+}
+
+/* The last field of these came with sessions of several airports. It is left out when it says nothing, and the record is
+ * what it was before that. (A field that comes later goes behind it, and this one is always written then.) */
+static int lone_end(uint8_t kind, const field *last, const char *base)
+{
+    if (kind != V2_SBX_K_SERVER && kind != V2_SBX_K_SESSION && kind != V2_SBX_K_CURRENT && kind != V2_SBX_K_AIRCRAFT)
+        return 0;
+    return last->kind == R_STR ? base[last->off] == '\0' : *(const uint32_t *)(const void *)(base + last->off) == 0;
 }
 
 int v2_sbx_put(buf *b, const v2_sbx_record *r)
@@ -330,6 +379,8 @@ int v2_sbx_put(buf *b, const v2_sbx_record *r)
     int rc = -1;
     if (f == NULL || b->err)
         return -1;
+    if (n > 0 && lone_end(r->kind, &f[n - 1u], (const char *)&r->u))
+        n--;
     buf_init(&t, V2_SBX_BODY_MAX);
     put_fields(&t, f, n, (const char *)&r->u);
     len = 1u + v2_msg_varint_len(t.len) + t.len;
@@ -451,6 +502,13 @@ static int get_list(slice s, size_t *at, uint64_t n, const field *f, char *to)
                 return -1;
             if (have < f->size)
                 ((v2_sbx_wind *)(void *)to)[have++] = x;
+        } else if (f->kind == R_HITS) {
+            v2_sbx_hit x;
+            memset(&x, 0, sizeof x);
+            if (get_sized(s, at, f_hit, NF(f_hit), &x) != 0)
+                return -1;
+            if (have < f->size)
+                memcpy((v2_sbx_hit *)(void *)to + have++, &x, sizeof x);
         } else {
             v2_sbx_hold h;
             memset(&h, 0, sizeof h);
@@ -498,6 +556,7 @@ static int get_fields(slice s, const field *f, size_t n, char *base)
         case R_LINE:
         case R_LEGS:
         case R_WINDS:
+        case R_HITS:
         case R_HOLDS:
             if (get_list(s, &at, v, &f[i], to) != 0)
                 return -1;

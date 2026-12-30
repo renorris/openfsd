@@ -239,19 +239,23 @@ static void test_text(void)
 
     T_CASE("the prompt");
     memset(&s, 0, sizeof s);
-    st_prompt(p, sizeof p, NULL, "");
+    st_prompt(p, sizeof p, NULL, "", "");
     snprintf(want, sizeof want, "%s> ", T(gui_terminal_prompt_no_session));
     T_EQ_STR(p, want);
-    st_prompt(p, sizeof p, &s, "");
+    st_prompt(p, sizeof p, &s, "", "");
     snprintf(want, sizeof want, "%s> ", T(gui_terminal_prompt_no_airport));
     T_EQ_STR(p, want);
     memcpy(s.icao, "EIDW", 5);
     s.paused = 1;
-    st_prompt(p, sizeof p, &s, "EIN123");
+    st_prompt(p, sizeof p, &s, "", "EIN123");
     (void)text_snprintf(paused, sizeof paused, T(gui_terminal_prompt_paused), "EIDW");
     snprintf(want, sizeof want, "%s EIN123> ", paused);
     T_EQ_STR(p, want);
-    st_prompt(q, sizeof q, &s, "EIN123"); /* cut, and ended */
+    s.paused = 0;
+    st_prompt(p, sizeof p, &s, "XXDB", "EIN123"); /* they work at another airport of the session: that is where a command goes */
+    T_EQ_STR(p, "XXDB EIN123> ");
+    s.paused = 1;
+    st_prompt(q, sizeof q, &s, "", "EIN123"); /* cut, and ended */
     T_ASSERT(strlen(q) < sizeof q);
 
     T_CASE("words stay whole");
@@ -300,7 +304,7 @@ static void test_table(void)
             int rows = 1, n = 0;
             size_t k;
             buf_reset(&b);
-            st_table(&b, &l, &s, w, h, 0);
+            st_table(&b, &l, &s, "", w, h, 0);
             buf_putc(&b, '\n');
             for (k = 0; k < b.len; k++) {
                 unsigned char c = (unsigned char)b.p[k];
@@ -316,13 +320,13 @@ static void test_table(void)
             T_EQ_INT(rows - 1, h);
         }
     buf_reset(&b);
-    st_table(&b, &l, &s, 200, 12, 1);
+    st_table(&b, &l, &s, "", 200, 12, 1);
     buf_putc(&b, '\0');
     (void)text_snprintf(want, sizeof want, T(gui_terminal_list_head), "EIDW", "1:02:05", 5, 5);
     T_ASSERT(strstr((char *)b.p, want) != NULL);
     T_ASSERT(strstr((char *)b.p, "Taxi to 28L via F B4") != NULL);
     buf_reset(&b);
-    st_table(&b, &l, NULL, 46, 5, 0);
+    st_table(&b, &l, NULL, "", 46, 5, 0);
     buf_putc(&b, '\0');
     (void)text_snprintf(want, sizeof want, TN(gui_terminal_list_more, 4), 4);
     T_ASSERT(strstr((char *)b.p, want) != NULL);

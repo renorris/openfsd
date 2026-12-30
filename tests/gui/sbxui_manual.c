@@ -14,6 +14,7 @@
 #include "desk.h"
 #include "gui/input.h"
 #include "gui/sbxctl.h"
+#include "gui/sbxplace.h"
 #include "gui/ui_sbxact.h"
 #include "gui/ui_sbxctl.h"
 #include "sbxui.h"
@@ -122,6 +123,101 @@ static const v2_sbx_aircraft *until(const char *cs, int st, double most)
     if (a == NULL || a->st != st)
         printf("%s: wanted status %d, it is %s (%d)\n", cs, st, a ? a->status : "gone", a ? a->st : -1);
     return a;
+}
+
+/* Has the window sent this line? */
+static int sent(const char *line)
+{
+    int i;
+    for (i = 0; i < desk_sent(); i++)
+        if (strcmp(desk_line(i), line) == 0)
+            return 1;
+    return 0;
+}
+
+/* Steps 2 and 3: the first page, and both files as somebody has them after the download. */
+static void begin(const buf *airport, const buf *scenario, const sbx_air *air)
+{
+    char z[600];
+    FILE *f;
+    int i;
+    for (i = 0; i < 2; i++) {
+        bn_open(1360, 800, 1.0f, "");
+        bn_net(SBW_ONLINE, NULL);
+        desk_reset();
+        desk_source.state = V2_SBX_SOURCE_READY;
+        if (i == 1) { /* the next time both are there */
+            desk_shelve(V2_SBX_F_AIRPORT, "EIDW", airport->p, airport->len);
+            desk_shelve(V2_SBX_F_SCENARIO, "EIDW", scenario->p, scenario->len);
+            desk_file[0].mine = desk_file[1].mine = 1;
+            gw_copy(desk_file[0].icao, sizeof desk_file[0].icao, "EIDW");
+            gw_copy(desk_file[1].icao, sizeof desk_file[1].icao, "EIDW");
+            desk_file[1].aircraft = (uint32_t)air->n;
+        }
+        bn_frames(8);
+        bn_wait(1.0);
+        CHECK(tab()->s == NULL && bn_sees(T(gui_sweatbox_place_start_title)));
+        if (i == 0) {
+            sbw_drop(bn_w, FILES "EIDW.airport.json");
+            bn_wait(1.0);
+            CHECK(bn_click_on(T(gui_edit_bar_file))); /* of the editor that it opens in */
+            bn_wait(0.5);
+            CHECK(bn_click_on(T(gui_edit_menu_use)));
+            bn_wait(2.0);
+            CHECK(sent("airport EIDW") && tab()->s != NULL && strcmp(tab()->s->icao, "EIDW") == 0);
+            CHECK(tab()->side == SIDE_ADD); /* "a form to add aircraft opens too" */
+            CHECK(bn_click_on(T(gui_sweatbox_control_session)));
+            bn_wait(0.5);
+            CHECK(bn_click_on(T(gui_sweatbox_desk_nav_scenarios)));
+            bn_wait(0.5);
+            CHECK(bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))));
+            snprintf(z, sizeof z, "%s/EIDW.scenario.json", getenv("HOME"));
+            f = fopen(z, "wb");
+            CHECK(f != NULL && fwrite(scenario->p, 1, scenario->len, f) == scenario->len);
+            if (f != NULL)
+                fclose(f);
+            bn_type(z);
+            bn_key(NK_KEY_ENTER);
+            bn_wait(2.0);
+            CHECK(sent("scenario EIDW") && tab()->desk == DESK_SHUT);
+        } else {
+            aside();
+            shot("start");
+            CHECK(bn_count(T(gui_sweatbox_desk_start)) == 2); /* beside the field, and beside the scenario */
+            bn_type("eidw");
+            bn_key(NK_KEY_ENTER);
+            bn_wait(1.0);
+            CHECK(sent("airport EIDW"));
+        }
+        bn_close();
+    }
+}
+
+/* "More than one airport": Dublin, and four that are invented. */
+static void several(const sbx_apt *a, const sbx_air *air)
+{
+    int i;
+    bn_open(1360, 800, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(0);
+    bn_frames(8);
+    desk_lesson(a, air, air->title, 4.0);
+    for (i = 1; i < 5; i++)
+        (void)desk_add(desk_apt_no(i)->icao, desk_apt_no(i), i % 2);
+    bn_wait(1.0);
+    sbc_fit_airport(tab()->c);
+    bn_wait(1.0);
+    CHECK(spl_several(tab()->v));
+    bn_chord('K', GK_MOD_CMD);
+    bn_wait(0.5);
+    CHECK(bn_sees(T(gui_sweatbox_place_here)) && bn_sees(T(gui_sweatbox_place_whole)));
+    aside();
+    shot("airports");
+    bn_type(desk_apt_no(2)->icao); /* which nobody works */
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.0);
+    CHECK(strcmp(tab()->ground.at, desk_apt_no(2)->icao) == 0);
+    bn_close();
 }
 
 static void lesson(const sbx_apt *a, const sbx_air *air)
@@ -350,7 +446,9 @@ void manual_lesson(const char *to)
     whole_file(FILES "EIDW.scenario.json", &two);
     CHECK(sbx_airport_read(slice_make(one.p, one.len), &a, NULL, NULL) == 0);
     CHECK(sbx_scenario_read(slice_make(two.p, two.len), &air, NULL, NULL) == 0);
+    begin(&one, &two, &air);
     lesson(&a, &air);
+    several(&a, &air);
     stuck(&a, &air);
     vectors(&a, &air);
     editors();

@@ -76,6 +76,8 @@ static void test_channels(void)
     T_ASSERT(!gup_on_channel(GUP_DEV, "v1.0-beta.9", 1)); /* not a version */
     T_ASSERT(!gup_on_channel(GUP_DEV, "terrain-1", 1));
     T_ASSERT(!gup_on_channel(GUP_STABLE, "terrain-1", 0));
+    T_ASSERT(!gup_on_channel(GUP_DEV, "airports-1", 1));
+    T_ASSERT(!gup_on_channel(GUP_STABLE, "airports-1", 0));
 }
 
 /* A trimmed GitHub release list: newest first by date, not by version. */

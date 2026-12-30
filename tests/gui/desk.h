@@ -59,6 +59,33 @@ void desk_airport(const sbx_apt *a); /* the session has this one now, NULL none:
 int desk_navdata(const char *name, int closed);
 void desk_tell(void);          /* everything is sent again in the next frame, with what has changed */
 
+/* ---- several airports in the session joined ----
+ * A window that says `airports` hears of all of them, with their layouts; another one only of the first, as with the real server.
+ * The first, the primary one, is what desk_airport and desk_scene set, with the ICAO of the session. These are the others.
+ * From a window that says `airports` the desk obeys `airport NAME [off]`, `center NAME`, `airports` and `find TEXT`, and looks for the
+ * airport as the server does: those of desk_apt_no, its library, and then what desk_source has. */
+#define DESK_PLACES 16               /* the first one too */
+typedef struct {
+    v2_sbx_airport r;                /* change worked, state or name as you like, then desk_tell. The counts are made of desk_ac */
+    uint32_t session;                /* the session that has it */
+} desk_place;
+extern desk_place desk_more[DESK_PLACES];
+extern int desk_nmore;
+extern int desk_one;                 /* a server that knows one airport in a session, as older ones do (0) */
+/* The session has this one too, or another layout of it. a NULL: it is known, and its layout is on its way (r.state). */
+v2_sbx_airport *desk_add(const char *icao, const sbx_apt *a, int worked);
+void desk_drop(const char *icao);    /* not any more */
+/* Made-up airports: 0 is EIZZ (desk_apt(1)), 1 to 15 EIZA to EIZO, the same field 40 to 210 miles around it. */
+const sbx_apt *desk_apt_no(int i);
+sbx_pt desk_at_no(int i, double east_ft, double north_ft); /* from the middle of that one */
+/* desk_scene with its aircraft at so many of these airports in turn, every second one worked. */
+void desk_scene_at(int places, int n);
+/* The airports that the server has beside its library: none at first. V2_SBX_SOURCE_READY: those of
+ * tests/fixtures/sweatbox/made-up.apt.dat ("Merrow Field", ZZMA). A layout of theirs comes a moment after it was asked for. */
+extern v2_sbx_source desk_source;
+int desk_finds(void);                /* so often it was asked for airports by name or place */
+const char *desk_found(void);        /* the newest of these questions */
+
 /* The next command (or the next that begins with `word`) is refused with this. */
 void desk_refuse(const char *word, const char *why);
 void desk_forget(uint64_t aircraft);   /* it is deleted there: the window is told */
@@ -68,6 +95,8 @@ void desk_say(int kind, uint64_t aircraft, const char *text); /* a line nobody a
  * aircraft just the line). */
 int desk_sent(void);
 const char *desk_line(int i);  /* < 0 from the end */
+/* What the window said last that it wants to hear: "watch nav airports". */
+const char *desk_watched(void);
 /* The last line sent; "" none. */
 const char *desk_last(void);
 

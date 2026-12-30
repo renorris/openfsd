@@ -507,8 +507,12 @@ static float session_part(ctl *t, float x, float y, float w)
         float room = w - bw - 2.0f * GW_EDGE, h = gw_lines(cv, f->ui, first, x, y, room, GW_DIM, 0), high = fmaxf(h, CTL_ROW_H);
         (void)gw_lines(cv, f->ui, first, x, y + (float)(int)((high - h) / 2.0f) + 2.0f, room, GW_DIM, 1); /* as high as the words of the button */
         if (ctl_button(t, nk_rect(x + w - bw, y + (float)(int)((high - CTL_ROW_H) / 2.0f), bw, CTL_ROW_H),
-                       t->s == NULL ? T(gui_sweatbox_desk_nav_sessions) : T(gui_sweatbox_desk_nav_airports), "", SCT_FIRST))
-            ctl_desk_go(t, t->s == NULL ? DESK_SESSIONS : DESK_AIRPORTS);
+                       t->s == NULL ? T(gui_sweatbox_desk_nav_sessions) : T(gui_sweatbox_navdata_go_to), "", SCT_FIRST)) {
+            if (t->s == NULL)
+                ctl_desk_go(t, DESK_SESSIONS);
+            else
+                ctl_places_open(t, t->airport_at);
+        }
         return high + CTL_GAP + PART;
     }
     memset(&r, 0, sizeof r);

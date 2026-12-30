@@ -15,7 +15,7 @@
 #include "text/gui.h"
 
 enum { OWNER_FILE = 900, OWNER_LIB = 901 };
-enum { M_NEW = 1, M_OPEN, M_LIBRARY, M_SAVE, M_SAVE_AS, M_USE, M_EXPORT };
+enum { M_NEW = 1, M_OPEN, M_LIBRARY, M_SAVE, M_SAVE_AS, M_USE, M_EXPORT, M_DELETE };
 
 #define LOST_SHOWN 16u
 #define LOST_ASKED 8u      /* of what was not read, in the question */
@@ -357,9 +357,11 @@ static void load(edd *d, const char *path, const char *name, slice text, const b
     }
     if (path[0] == '\0' && saved) { /* from the server: there it is, and there it is saved */
         gw_copy(d->server, sizeof d->server, name);
-        gw_copy(d->there, sizeof d->there, name);
-        d->there_size = text.n;
-        d->home = 1;
+        if (shelved(d, name) >= 0) { /* else the session had it from somebody's X-Plane */
+            gw_copy(d->there, sizeof d->there, name);
+            d->there_size = text.n;
+            d->home = 1;
+        }
     }
     if (left != NULL) {
         take_more(d, buf_slice(left));
@@ -976,6 +978,47 @@ static int ended(const edd *d, uint32_t cmd, const char **text)
     return ED_NO_ANSWER;
 }
 
+/* What was just saved there, into the session. */
+static void use_it(edd *d)
+{
+    char line[V2_SBX_FILENAME_MAX + 16];
+    gm_str s;
+    gm_str_init(&s, line, sizeof line);
+    gm_str_puts(&s, d->o->what);
+    gm_str_putc(&s, ' ');
+    gm_str_puts(&s, d->up_name);
+    d->use = sbw_send(d->w, 0, line);
+}
+
+static void use_now(void *ud, int a)
+{
+    if (a == 0)
+        use_it(ud);
+}
+
+/* An airport that the session has was changed: the session goes on with what it had, unless somebody says so. With aircraft there it
+ * cannot be another one. */
+static void ask_use(edd *d)
+{
+    const sbx_apt *is = is_airport(d) ? sbw_apt(d->w, SBW_APT_EDITOR, NULL) : NULL;
+    const sbxc_view *v = sbxc_get(sbw_box(d->w));
+    const sbxc_airport *a = is != NULL && is->icao[0] != '\0' ? sbxc_airport_of(sbw_box(d->w), is->icao) : NULL;
+    sbw_question q;
+    char z[EDK_WHY];
+    if (a == NULL || !sbw_can_send(d->w) || sbw_modal(d->w) || (v->server.max_airports > 0 ? a->r.aircraft > 0 : v->nac > 0))
+        return;
+    (void)text_snprintf(z, sizeof z, T(gui_edit_server_use_now_text), d->up_name, a->r.icao);
+    memset(&q, 0, sizeof q);
+    q.title = T(gui_edit_server_use_now_title);
+    q.text = z;
+    q.answer[0] = T(gui_edit_server_use_now);
+    q.answer[1] = T(gui_edit_server_use_later);
+    q.danger = -1;
+    q.done = use_now;
+    q.ud = d;
+    sbw_ask(d->w, &q);
+}
+
 void edd_transfers(edd *d)
 {
     const char *z = "";
@@ -1006,15 +1049,12 @@ void edd_transfers(edd *d)
         else if (r < 0)
             say(d, SBW_ERROR, T(gui_edit_server_save_refused), z);
         else if (d->use_after) {
-            char line[V2_SBX_FILENAME_MAX + 16];
-            gm_str s;
-            gm_str_init(&s, line, sizeof line);
-            gm_str_puts(&s, d->o->what);
-            gm_str_putc(&s, ' ');
-            gm_str_puts(&s, d->up_name);
-            d->use = sbw_send(d->w, 0, line);
-        } else
+            use_it(d);
+        } else {
             say(d, SBW_GOOD, T(gui_edit_server_saved), d->up_name);
+            if (front && !d->asked_save && d->then == EDD_NOTHING) /* nothing waits for it */
+                ask_use(d);
+        }
         if (waits)
             save_ended(d, r > 0 && whole);
     }
@@ -1027,8 +1067,22 @@ void edd_transfers(edd *d)
             say(d, SBW_ERROR, T(gui_edit_server_use_refused), z);
         else {
             say(d, SBW_GOOD, T(gui_edit_server_used), d->up_name);
-            if (front) /* else the user is somewhere else by now, and stays there */
+            if (front) { /* else the user is somewhere else by now, and stays there */
+                if (is_airport(d))
+                    sbw_gave(d->w, d->up_name);
                 sbw_go(d->w, SBW_CONTROL);
+            }
+        }
+    }
+    r = ended(d, d->rm, &z);
+    if (r != 0) {
+        d->rm = 0;
+        if (r == -1)
+            say(d, SBW_ERROR, T(gui_edit_server_delete_refused), z);
+        else if (r > 0) { /* what is open stays, and can be saved again */
+            say(d, SBW_GOOD, T(gui_edit_server_deleted), d->there);
+            d->there[0] = '\0';
+            d->home = 0;
         }
     }
     if (d->there_changed == 0 && d->up == 0 && (i = shelved(d, d->there)) >= 0 && sbxc_get(sbw_box(d->w))->files[i].size == d->there_size)
@@ -1178,6 +1232,37 @@ static void show_lost(edd *d)
     sbw_ask(d->w, &q);
 }
 
+static void delete_there(void *ud, int a)
+{
+    edd *d = ud;
+    char line[V2_SBX_FILENAME_MAX + 24];
+    gm_str s;
+    if (a != 0)
+        return;
+    gm_str_init(&s, line, sizeof line);
+    gm_str_puts(&s, "rm ");
+    gm_str_puts(&s, d->o->what);
+    gm_str_putc(&s, ' ');
+    gm_str_puts(&s, d->there);
+    d->rm = sbw_send(d->w, 0, line);
+}
+
+static void ask_delete(edd *d)
+{
+    sbw_question q;
+    char z[EDK_WHY];
+    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_remove_text), d->there);
+    memset(&q, 0, sizeof q);
+    q.title = T(gui_sweatbox_desk_remove_title);
+    q.text = z;
+    q.answer[0] = T(gui_sweatbox_desk_remove_yes);
+    q.answer[1] = T(gui_sweatbox_desk_remove_no);
+    q.danger = 0;
+    q.done = delete_there;
+    q.ud = d;
+    sbw_ask(d->w, &q);
+}
+
 struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nmore, float keep)
 {
     edk *k = d->k;
@@ -1206,6 +1291,9 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         ITEM(T(gui_edit_menu_save_as), T(gui_edit_menu_save_as_key), M_SAVE_AS, d->open ? 0 : EDK_OFF);
         ITEM(T(gui_edit_menu_use), on ? "" : T(gui_edit_menu_no_connection), M_USE, d->open && on ? EDK_LINE : EDK_LINE | EDK_OFF);
         ITEM(T(gui_edit_menu_export), d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
+        id = d->open ? shelved(d, d->there) : -1;
+        ITEM(T(gui_edit_menu_delete), !on ? T(gui_edit_menu_no_connection) : id < 0 ? T(gui_edit_menu_not_there) : sbxc_get(sbw_box(d->w))->files[id].mine ? "" : T(gui_edit_menu_not_yours),
+             M_DELETE, on && id >= 0 && sbxc_get(sbw_box(d->w))->files[id].mine ? EDK_LINE : EDK_LINE | EDK_OFF);
 #undef ITEM
         edk_menu(k, OWNER_FILE, b, it, n, 240.0f);
     }
@@ -1283,6 +1371,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     case M_SAVE_AS: save_as(d); break;
     case M_USE: to_server(d, 1); break;
     case M_EXPORT: export(d); break;
+    case M_DELETE: ask_delete(d); break;
     default: break;
     }
     id = edk_picked(k, OWNER_LIB);

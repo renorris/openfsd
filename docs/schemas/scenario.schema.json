@@ -6,7 +6,10 @@
   "required": ["format", "version"],
   "properties": {
     "format": {"const": "openfsd scenario"},
-    "version": {"description": "Of this format. An openfsd that is older than the version refuses the file.", "const": 1},
+    "version": {
+      "description": "Of this format: 2 when the scenario has aircraft at other airports than its own, or \"airports\", else 1. An openfsd that is older than the version refuses the file.",
+      "enum": [1, 2]
+    },
     "title": {"type": "string", "maxLength": 255},
     "airport": {
       "description": "The airport it is for: its code, or the airport itself (airport.schema.json), so that one file is enough. Missing: the airport that is loaded.",
@@ -15,15 +18,36 @@
         {"type": "object", "required": ["format"], "properties": {"format": {"const": "openfsd airport"}}}
       ]
     },
-    "briefing": {"description": "For the instructor.", "$ref": "#/$defs/notes"},
-    "top_altitudes": {
-      "description": "Feet, up to which aircraft climb by themselves on the departures of the airport. The name of a departure without its number, or with it: all its versions have the same. Missing: as the navigation data has it.",
-      "type": "object",
-      "maxProperties": 64,
-      "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9]{1,8}$"},
-      "additionalProperties": {"type": "number", "minimum": 100, "maximum": 60000},
-      "examples": [{"LUMI": 14000}]
+    "airports": {
+      "description": "Other airports that the scenario has, as far as there is something to say about them: those where aircraft are belong to it anyway, and instructors work at all of them.",
+      "type": "array",
+      "maxItems": 15,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["icao"],
+            "properties": {
+              "icao": {"description": "Its code, 1 to 7 letters and digits.", "type": "string", "maxLength": 7, "pattern": "^[A-Za-z0-9]+$"},
+              "run": {
+                "description": "\"by itself\": nobody works there, and aircraft land and leave without a clearance. Missing: instructors work there.",
+                "enum": ["by itself"]
+              },
+              "top_altitudes": {"$ref": "#/$defs/tops"},
+              "layout": {
+                "description": "The airport itself (airport.schema.json), for one that a server may not have. Its code is the one above.",
+                "type": "object",
+                "required": ["format"],
+                "properties": {"format": {"const": "openfsd airport"}}
+              }
+            }
+          },
+          {"description": "Its code alone.", "type": "string", "maxLength": 7, "pattern": "^[A-Za-z0-9]+$"}
+        ]
+      }
     },
+    "briefing": {"description": "For the instructor.", "$ref": "#/$defs/notes"},
+    "top_altitudes": {"$ref": "#/$defs/tops"},
     "aircraft": {
       "description": "In the order they are listed. An entry with \"notes\" and nothing else of an aircraft is a heading.",
       "type": "array",
@@ -42,6 +66,14 @@
     }
   },
   "$defs": {
+    "tops": {
+      "description": "Feet, up to which aircraft climb by themselves on the departures of the airport. The name of a departure without its number, or with it: all its versions have the same. Missing: as the navigation data has it.",
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9]{0,8}$"},
+      "additionalProperties": {"type": "number", "minimum": 100, "maximum": 60000},
+      "examples": [{"LUMI": 14000}]
+    },
     "aircraft": {
       "type": "object",
       "required": ["callsign", "at"],
@@ -84,6 +116,9 @@
     "place": {
       "description": "Where it is when it appears: by one of \"stand\", \"final\", \"radial\", \"position\", \"fix\" and \"route\".",
       "type": "object",
+      "properties": {
+        "airport": {"description": "The code of the airport that this is about: stands and runways are its own, and distances are from its field. Missing: the scenario's own.", "type": "string", "maxLength": 7, "pattern": "^[A-Za-z0-9]+$"}
+      },
       "oneOf": [
         {
           "title": "On a stand",

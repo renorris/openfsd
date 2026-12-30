@@ -32,6 +32,7 @@ int fms_set_top(sbx_sim *s, const char *apt, const char *sid, int ft)
 {
     char stem[SBX_SID_STEM + 1];
     size_t i, k;
+    unsigned at = s->at;
     sbx_sid_stem(sid, stem);
     i = find(s, apt, stem);
     if (i == s->st.ntop) {
@@ -54,10 +55,12 @@ int fms_set_top(sbx_sim *s, const char *apt, const char *sid, int ft)
         s->st.top[i].ft = ft;
     for (k = 0; k < s->st.n; k++) {
         ac *c = &s->st.a[k];
+        sim_about(s, c);
         fms_follow_top(s, c);
         if (c->pub.sid_top_by != FTOP_NONE)
             ac_refresh(s, c); /* people see it at once, also while time stands still */
     }
+    sim_about_slot(s, at);
     return 0;
 }
 
@@ -83,6 +86,13 @@ static int coded_top(const fplan *p, size_t *leg) /* leg: that has it */
     return ft > 0 ? ft : -1;
 }
 
+/* The airport that its departure is of. */
+static const char *departs_from(const sbx_sim *s, const ac *c)
+{
+    const fplan *p = c->plan;
+    return p->dep[0] != '\0' ? p->dep : s->nfield > 1u && c->pub.dep[0] != '\0' ? c->pub.dep : s->f->apt.icao;
+}
+
 void fms_over_top(sbx_sim *s, ac *c, double alt)
 {
     fplan *p = c->plan;
@@ -92,7 +102,7 @@ void fms_over_top(sbx_sim *s, ac *c, double alt)
     int top, set;
     if (p == NULL || p->sid[0] == '\0' || (top = coded_top(p, &leg)) < 0 || alt <= top || (int)leg < c->fms.leg || p->v[leg].told_alt)
         return;
-    set = fms_top_set(s, p->dep[0] != '\0' ? p->dep : s->apt.icao, p->sid);
+    set = fms_top_set(s, departs_from(s, c), p->sid);
     if (set >= 0 && set != top) /* then the end of the path is a restriction like others */
         return;
     fdraft_init(&d, p);
@@ -162,7 +172,7 @@ double fms_sid_top(const sbx_sim *s, const ac *c, int *by)
     if (p == NULL || p->sid[0] == '\0')
         return initial_climb(s, c);
     *by = FTOP_SET;
-    if ((ft = fms_top_set(s, p->dep[0] != '\0' ? p->dep : s->apt.icao, p->sid)) >= 0)
+    if ((ft = fms_top_set(s, departs_from(s, c), p->sid)) >= 0)
         return ft;
     *by = FTOP_PATH;
     if ((ft = coded_top(p, &leg)) >= 0)

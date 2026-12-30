@@ -117,7 +117,7 @@ static void approach(sbx_sim *s, uint32_t id, const sbx_nav_route *r, size_t n, 
         }
         for (k = 0; k < r[at].nleg && !(r[at].leg[k].flags & SBX_NL_MISSED); k++) { /* "from CI28L" */
             const sbx_nav_pt *q = r[at].leg[k].fix != SBX_NAV_NONE ? sbx_nav_point(s->nav, r[at].leg[k].fix) : NULL;
-            if (q == NULL || !fapp_enters(s, s->apt.icao, app, q->id))
+            if (q == NULL || !fapp_enters(s, s->f->apt.icao, app, q->id))
                 continue;
             (void)snprintf(line, sizeof line, "expect %s %s", name[x], q->id);
             count(out, obeys(s, id, line, &h, NULL) && has(s, id, app, NULL), line, &h);
@@ -150,7 +150,7 @@ static void route(sbx_sim *s, uint32_t id, const sbx_nav_route *r, size_t n, siz
 void sbx_names_try(sbx_sim *s, uint32_t id, sbx_names *n)
 {
     const sbx_nav_route *r;
-    size_t i, k = sbx_nav_routes(s->nav, s->apt.icao, &r);
+    size_t i, k = sbx_nav_routes(s->nav, s->f->apt.icao, &r);
     memset(n, 0, sizeof *n);
     for (i = 0; i < k; i++) {
         if (r[i].kind == SBX_NP_APPROACH) {

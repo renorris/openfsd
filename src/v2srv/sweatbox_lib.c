@@ -76,8 +76,10 @@ void sb_job_free(sb_job *j)
     if (j == NULL)
         return;
     free(j->text);
-    free(j->apt_text);
     free(j->nav_text);
+    sb_apt_got_free(j->got, j->ngot);
+    sb_apt_got_free(j->has, j->nhas);
+    sb_index_drop(j->index);
     sbx_nav_drop(j->nav);
     sb_navset_drop(j->navset);
     if (j->have_apt)
@@ -90,7 +92,7 @@ void sb_job_free(sb_job *j)
     for (i = 0; i < j->nput; i++) {
         free(j->put[i].head);
         free(j->put[i].text);
-        free(j->put[i].apt);
+        sb_apt_got_free(j->put[i].has, j->put[i].nhas);
         sb_sess_free(j->put[i].made);
     }
     free(j->put);
@@ -592,7 +594,7 @@ static void slot_empty(store *db, const sb_file *f, unsigned edge, const a32 *qu
         (void)store_config_set(db, row, "");
 }
 
-static int file_read(store *db, const sb_file *f, char **p, size_t *n, text_lang lang, char *err, size_t cap)
+int sb_lib_file_read(store *db, const sb_file *f, char **p, size_t *n, text_lang lang, char *err, size_t cap)
 {
     char key[64], digest[17];
     data_prefix(key, sizeof key, DATA_KEY, f->slot, 0, 0);
@@ -711,19 +713,169 @@ static void apt_file(const sbx_apt *a, char **p, size_t *n)
     *n = out.len;
 }
 
-/* The airport, worked out here in a simulation of its own: the loop only moves
- * it into the session's (sbx_sim_take_airport). A made-up one within the size
- * limit takes a second. */
-static void ready_airport(sb_job *j, const char *text, size_t n, const sbx_apt *own)
+/* An airport that travels in a scenario, made ready here: a made-up one within the size limit takes a second. */
+static void carried(sb_job *j, const sbx_apt *a, sb_got *g)
 {
-    j->rc = -1;
-    if ((j->made = sb_sess_make(j->seed, j->max_aircraft, j->lang)) == NULL)
+    char *p, err[SB_WHY_MAX] = "";
+    size_t n;
+    g->from = V2_SBX_FROM_FILE;
+    v2s_strcpy(g->icao, sizeof g->icao, a->icao);
+    apt_file(a, &p, &n);
+    if (p != NULL) {
+        digest_of(p, n, g->digest);
+        g->made = sbx_field_make(slice_make(p, n), j->lang, err, sizeof err);
+    }
+    if (g->made == NULL) {
+        g->why = SB_NOT_BECAUSE;
+        sb_cut(g->err, sizeof g->err, slice_cstr(err[0] ? err : TL(j->lang, server_sweatbox_airport_unusable_its)));
+    }
+    free(p);
+}
+
+/* What a scenario needs: its own airports are here already, the others are to be looked for. */
+static void scenario_airports(sb_job *j)
+{
+    char name[SBX_SIM_FIELDS][SBX_NAME_MAX + 1];
+    const sbx_air *air = &j->air;
+    size_t n = sbx_air_airports(air, name), i, k;
+    if ((j->got = calloc(SBX_SIM_FIELDS + 1u, sizeof *j->got)) == NULL) {
         fail(j, "%s", TL(j->lang, server_sweatbox_out_of_memory));
-    else if (text != NULL ? sbx_sim_set_airport_file(j->made->sim, slice_make(text, n), j->err, sizeof j->err) == 0
-                          : sbx_sim_set_airport(j->made->sim, own, j->err, sizeof j->err) == 0)
-        j->rc = 0;
-    else if (j->err[0] == '\0')
-        fail(j, "%s", TL(j->lang, server_sweatbox_airport_unusable));
+        return;
+    }
+    if (air->own_airport != NULL)
+        carried(j, air->own_airport, &j->got[j->ngot++]);
+    for (i = 0; i < n; i++) {
+        sb_got *g = &j->got[j->ngot];
+        if (air->own_airport != NULL && ((i == 0 && air->airport[0] != '\0') || sb_same(name[i], air->own_airport->icao)))
+            continue;
+        for (k = 0; k < air->nmore && !(air->more[k].layout != NULL && sb_same(air->more[k].icao, name[i])); k++) {
+        }
+        if (k < air->nmore) {
+            carried(j, air->more[k].layout, g);
+        } else {
+            g->wanted = 1;
+            sb_cut(g->file.name, sizeof g->file.name, slice_cstr(name[i]));
+        }
+        j->ngot++;
+    }
+}
+
+/* ---- saved sessions ---- */
+
+typedef struct {             /* on a worker: where the layouts of a session that is read come from */
+    store *db;
+    sb_job *j;               /* NULL: the server's airport data cannot be asked */
+    text_lang lang;
+    sb_got *has;
+    size_t n;
+} layouts;
+
+typedef struct {
+    const char *digest;
+    sb_file f;
+} by_digest;
+
+static void on_digest(void *ctx, const char *key, const char *value)
+{
+    by_digest *q = ctx;
+    int slot;
+    sb_file f;
+    if (*value == '\0' || q->f.used || slice_to_int(slice_cstr(key + strlen(FILE_KEY)), 0, (int)SB_SLOTS - 1, &slot) != 0 ||
+        meta_read(value, &f) != 0 || f.kind != V2_SBX_F_AIRPORT || strcmp(f.digest, q->digest) != 0)
+        return;
+    q->f = f;
+    q->f.slot = (uint16_t)slot;
+}
+
+/* sbx_layout_fn: "library DIGEST", or "source DIGEST ID": that one only the loop can get, and then the session is read again. */
+static sbx_field *layout_named(void *ctx, const char *icao, const char *name)
+{
+    layouts *l = ctx;
+    slice r = slice_cstr(name), what = slice_make(name, strcspn(name, " ")), digest;
+    char err[SB_WHY_MAX], d[17];
+    sbx_field *made = NULL;
+    sb_got *g;
+    size_t i;
+    r = slice_drop(r, what.n + (what.n < r.n ? 1u : 0u));
+    digest = slice_make(r.p, r.n < 16u ? r.n : 16u);
+    r = slice_drop(r, digest.n + (digest.n < r.n ? 1u : 0u));
+    if (digest.n != 16 || l->n == SBX_SIM_FIELDS)
+        return NULL;
+    memcpy(d, digest.p, 16);
+    d[16] = '\0';
+    g = &l->has[l->n];
+    memset(g, 0, sizeof *g);
+    v2s_strcpy(g->icao, sizeof g->icao, icao);
+    memcpy(g->digest, d, sizeof g->digest);
+    if (slice_eq_cstr(what, "library")) {
+        by_digest q;
+        char *p = NULL;
+        size_t n;
+        memset(&q, 0, sizeof q);
+        q.digest = d;
+        if (store_config_prefix(l->db, FILE_KEY, on_digest, &q) != 0 || !q.f.used ||
+            sb_lib_file_read(l->db, &q.f, &p, &n, l->lang, err, sizeof err) != 0)
+            return NULL;
+        g->from = V2_SBX_FROM_LIBRARY;
+        g->file = q.f;
+        made = sbx_field_make(slice_make(p, n), l->lang, err, sizeof err);
+        free(p);
+    } else if (slice_eq_cstr(what, "source") && l->j != NULL) {
+        sb_job *j = l->j;
+        for (i = 0; i < j->ngot && strcmp(j->got[i].digest, d) != 0; i++) {
+        }
+        if (i < j->ngot) { /* the second time: a layout of its own, from the same bytes. Its count is not for this thread */
+            if (j->got[i].f == NULL || strcmp(j->got[i].f->digest, d) != 0)
+                return NULL;
+            g->from = V2_SBX_FROM_SERVER;
+            (void)copy_field(g->entry, sizeof g->entry, r);
+            made = sbx_field_make(slice_make(j->got[i].f->file->p, j->got[i].f->file->n), TEXT_ENGLISH, err, sizeof err);
+        } else if (j->got_all == 0 && j->ngot < SBX_SIM_FIELDS &&
+                   (j->got != NULL || (j->got = calloc(SBX_SIM_FIELDS + 1u, sizeof *j->got)) != NULL)) {
+            sb_got *q = &j->got[j->ngot++];
+            v2s_strcpy(q->icao, sizeof q->icao, icao);
+            memcpy(q->digest, d, sizeof q->digest);
+            q->from = V2_SBX_FROM_SERVER;
+            q->wanted = 1;
+            j->again = 1;
+        }
+    }
+    if (made != NULL)
+        l->n++;
+    return made;
+}
+
+/* A session from its text, with a list of its airports, *has. 0, or -1 with err (or ""). */
+static int sess_load(sb_sess *ss, slice text, store *db, sb_job *j, text_lang lang, sb_got **has, size_t *nhas, char *err, size_t cap)
+{
+    sbx_sim_place at[SBX_SIM_FIELDS];
+    layouts l;
+    size_t n, i, k;
+    memset(&l, 0, sizeof l);
+    l.db = db;
+    l.j = j;
+    l.lang = lang;
+    if ((l.has = calloc(SBX_SIM_FIELDS + 1u, sizeof *l.has)) == NULL)
+        return -1;
+    if (sbx_sim_load_with(ss->sim, text, layout_named, &l, err, cap) != 0) {
+        free(l.has);
+        return -1;
+    }
+    n = sbx_sim_places(ss->sim, at);
+    for (i = 0; i < n; i++) {
+        sb_got *g;
+        for (k = 0; k < l.n && !sb_same(l.has[k].icao, at[i].icao); k++) {
+        }
+        if (k < l.n || l.n == SBX_SIM_FIELDS)
+            continue;
+        g = &l.has[l.n++]; /* it was in the text */
+        v2s_strcpy(g->icao, sizeof g->icao, at[i].icao);
+        g->from = V2_SBX_FROM_FILE;
+        digest_of(sbx_field_file(at[i].f).p, sbx_field_file(at[i].f).n, g->digest);
+    }
+    *has = l.has;
+    *nhas = l.n;
+    return 0;
 }
 
 /* Navigation data for a session: j->nav, or why not in j->nav_err. */
@@ -731,7 +883,7 @@ static void run_nav(sb_job *j, store *db)
 {
     if (j->navset != NULL) /* a session has it */
         return;
-    if (file_read(db, &j->nav_f, &j->nav_text, &j->nav_n, j->lang, j->nav_err, sizeof j->nav_err) != 0)
+    if (sb_lib_file_read(db, &j->nav_f, &j->nav_text, &j->nav_n, j->lang, j->nav_err, sizeof j->nav_err) != 0)
         return;
     if (sbx_nav_read(slice_make(j->nav_text, j->nav_n), &j->nav, j->lang, j->nav_err, sizeof j->nav_err) != 0)
         j->nav = NULL;
@@ -745,35 +897,30 @@ static void run_read(sb_job *j, store *db)
         run_nav(j, db);
         return;
     }
-    if (j->have_air) { /* the airport for a scenario that is read already */
-        if (file_read(db, &j->old, &j->apt_text, &j->apt_n, j->lang, j->err, sizeof j->err) != 0)
-            j->rc = -1;
-        else
-            ready_airport(j, j->apt_text, j->apt_n, NULL);
-        return;
-    }
-    if (file_read(db, &j->f, &j->text, &j->n, j->lang, j->err, sizeof j->err) != 0) {
+    if (j->text == NULL && sb_lib_file_read(db, &j->f, &j->text, &j->n, j->lang, j->err, sizeof j->err) != 0) {
         j->rc = -1;
         return;
     }
-    if (j->why == SB_FOR_AIRPORT) {
-        ready_airport(j, j->text, j->n, NULL);
-    } else if (j->why == SB_FOR_SCENARIO) {
+    if (j->why == SB_FOR_SCENARIO) {
         parse(j);
-        if (j->rc != 0) {
+        if (j->rc != 0)
             first_issue(j, TL(j->lang, server_sweatbox_file_unreadable));
-        } else if (j->air.own_airport != NULL) {
-            apt_file(j->air.own_airport, &j->apt_text, &j->apt_n);
-            ready_airport(j, j->apt_text, j->apt_n, j->air.own_airport);
-        }
+        else
+            scenario_airports(j);
     } else if (j->why == SB_FOR_RESUME) {
+        j->again = 0;
         j->made = sb_sess_make(j->seed, j->max_aircraft, j->lang);
-        if (j->made == NULL || sbx_sim_load(j->made->sim, slice_make(j->text, j->n), j->err, sizeof j->err) != 0) {
+        if (j->made == NULL ||
+            sess_load(j->made, slice_make(j->text, j->n), db, j, j->lang, &j->has, &j->nhas, j->err, sizeof j->err) != 0) {
             if (j->err[0] == '\0')
                 fail(j, "%s", TL(j->lang, server_sweatbox_file_resume_unreadable));
             j->rc = -1;
-        } else {
-            apt_file(sbx_sim_airport(j->made->sim), &j->apt_text, &j->apt_n);
+        } else if (j->again) { /* the loop gets what is missing */
+            sb_sess_free(j->made);
+            j->made = NULL;
+            sb_apt_got_free(j->has, j->nhas);
+            j->has = NULL;
+            j->nhas = 0;
         }
     }
 }
@@ -895,7 +1042,7 @@ static void run_check(sb_job *j, store *db)
             size_t n;
             sbx_apt a;
             char why[SB_WHY_MAX];
-            if (file_read(db, &j->old, &p, &n, j->lang, why, sizeof why) == 0 &&
+            if (sb_lib_file_read(db, &j->old, &p, &n, j->lang, why, sizeof why) == 0 &&
                 sbx_airport_read(slice_make(p, n), &a, NULL, NULL) == 0) {
                 j->named = sbx_scenario_name_places(&j->air, &a);
                 if (j->f.icao[0] == '\0') /* some place of this airport was named: so it is for it */
@@ -1165,13 +1312,12 @@ static void bring_one(sb_job *j, store *db, struct sb_put *q, unsigned area)
         v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_no_memory));
     } else if (head_read(q->head, ss) != 0) {
         v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_damaged));
-    } else if (sbx_sim_load(ss->sim, slice_make(q->text, q->n), q->err, sizeof q->err) != 0) {
+    } else if (sess_load(ss, slice_make(q->text, q->n), db, NULL, j->lang, &q->has, &q->nhas, q->err, sizeof q->err) != 0) {
         if (q->err[0] == '\0')
             v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_damaged));
     } else {
         q->made = ss;
         sbx_sim_set_paused(ss->sim, 1);
-        apt_file(sbx_sim_airport(ss->sim), &q->apt, &q->apt_n);
         ss = NULL;
     }
     sb_sess_free(ss);
@@ -1208,6 +1354,10 @@ static void job_run(v2s_job *vj)
 {
     sb_job *j = (sb_job *)vj;
     store *db = v2s_db(vj->v);
+    if (j->what == J_FIND || (j->what == J_LAYOUT && j->got[0].from == V2_SBX_FROM_SERVER)) {
+        sb_apt_work(j, db);
+        return;
+    }
     if (db == NULL) {
         fail(j, "%s", TL(j->lang, server_sweatbox_file_no_store));
         return;
@@ -1227,6 +1377,7 @@ static void job_run(v2s_job *vj)
     case J_PUT_AWAY: run_put_away(j, db); break;
     case J_BRING_BACK: run_bring_back(j, db); break;
     case J_FORGET: run_forget(j, db); break;
+    case J_LAYOUT: sb_apt_work(j, db); break;
     default: break;
     }
 }
@@ -1278,6 +1429,16 @@ static void next_of(sbox *b, sb_lane *l)
     if ((l->first = j->next) == NULL)
         l->last = NULL;
     submit_to(b, l, j);
+}
+
+sb_job *sb_lib_job(const sbox *b, int what, const sb_client *c) { return job_new(b, (uint8_t)what, c); }
+void sb_lib_digest(const char *p, size_t n, char out[17]) { digest_of(p, n, out); }
+void sb_lib_submit(sbox *b, sb_lane *l, sb_job *j)
+{
+    if (l != NULL)
+        submit_to(b, l, j);
+    else
+        submit(b, j);
 }
 
 static void submit_write(sbox *b, sb_job *j) { submit_to(b, &b->writes, j); }
@@ -1362,7 +1523,7 @@ static void clean_up(sbox *b, const sb_file *there)
 
 static void index_done(sbox *b, sb_job *j)
 {
-    int first = !b->ready, clean = 0;
+    int first = !b->ready, clean = 0, airports = 0;
     size_t i, k;
     b->index_job = 0;
     if (j->rc != 0) {
@@ -1393,9 +1554,12 @@ static void index_done(sbox *b, sb_job *j)
             if (j->files[i].used == 1) {
                 *f = j->files[i];
                 f->chg = ++b->seq;
+                airports |= f->kind == V2_SBX_F_AIRPORT;
             }
         }
         nav_moved(b);
+        if (airports)
+            sb_apt_library_changed(b);
         clean = first; /* later there is nothing: what this server writes now is on its way, and not from before */
     } else {
         b->index_again = 1;
@@ -1620,6 +1784,8 @@ static void write_done(sbox *b, sb_job *j)
                             TE(server_sweatbox_log_stored_saved), TE(server_sweatbox_log_stored_navdata)), f->owner, f->name, (unsigned)f->size);
         if (f->kind == V2_SBX_F_NAVDATA)
             nav_moved(b);
+        else if (f->kind == V2_SBX_F_AIRPORT)
+            sb_apt_library_changed(b);
     }
     if (j->id != 0) {
         if (c != NULL)
@@ -1687,7 +1853,7 @@ void sb_lib_put_away(sbox *b)
             continue; /* nothing in it yet */
         buf_init(&out, RUN_MAX);
         put_away_text(ss, &t);
-        if (sbx_sim_save(ss->sim, &out) != 0 || out.err || !is_text(out.p, out.len) ||
+        if (sbx_sim_save_with(ss->sim, &out, sb_apt_name_library, ss) != 0 || out.err || !is_text(out.p, out.len) ||
             (q->head = malloc(t.n + 1u)) == NULL) {
             log_warn(TE(server_sweatbox_log_keep_not), (unsigned)ss->id, ss->name);
             buf_free(&out);
@@ -1752,12 +1918,11 @@ static void bring_back_done(sbox *b, sb_job *j)
         struct sb_put *q = &j->put[i];
         ss = q->made;
         q->made = NULL;
-        if (ss != NULL) {
+        if (ss != NULL && (ss = sb_sess_open(b, NULL, NULL, ss, q->err, sizeof q->err)) != NULL) {
             char name[V2_SBX_FILENAME_MAX + 1];
             v2s_strcpy(name, sizeof name, ss->airport);
-            sb_sess_airport(ss, name, sb_blob_take(q->apt, q->apt_n));
-            q->apt = NULL;
-            ss = sb_sess_open(b, NULL, NULL, ss, q->err, sizeof q->err);
+            sb_apt_adopt(ss, q->has, q->nhas);
+            sb_sess_airport(ss, name);
         }
         if (ss == NULL) {
             char key[64];
@@ -1765,7 +1930,7 @@ static void bring_back_done(sbox *b, sb_job *j)
             log_warn(TE(server_sweatbox_log_back_not), key, q->err);
             continue;
         }
-        ss->was[0] = ss->owner_cid;
+        ss->was[0].cid = ss->owner_cid;
         ss->more = 1; /* its aircraft go on the network over the next ticks */
         ss->kept = q->slot + 1;
         sb_lib_nav_back(b, ss);
@@ -1827,6 +1992,7 @@ int sb_lib_read_nav(sbox *b, sb_job *j, const sb_file *f)
         return 0;
     }
     j->nav_step = 1;
+    j->what = J_READ; /* it may have looked for an airport until now */
     submit_to(b, &b->reads, j);
     return 1;
 }
@@ -1898,6 +2064,11 @@ static void job_done(v2s_job *vj)
         next_of(b, &b->reads);
         check_done(b, j);
         return;
+    case J_LAYOUT:
+        next_of(b, &b->reads);
+        sb_apt_work_done(b, j);
+        return;
+    case J_FIND: sb_apt_work_done(b, j); return;
     case J_READ:
         if (j->why != SB_FOR_GET) {
             next_of(b, &b->reads);
@@ -2026,23 +2197,7 @@ int sb_lib_read(sbox *b, sb_client *c, int why, uint32_t id, int kind, const cha
     return 0;
 }
 
-int sb_lib_read_airport(sbox *b, sb_job *j, const char *name, char *err, size_t cap)
-{
-    const sb_file *f = sb_lib_find(b, V2_SBX_F_AIRPORT, name, 0);
-    size_t i;
-    for (i = 0; i < SB_SLOTS && f == NULL; i++)
-        if (b->files[i].used == 1 && b->files[i].kind == V2_SBX_F_AIRPORT && b->files[i].icao[0] &&
-            sb_same(b->files[i].icao, name))
-            f = &b->files[i];
-    if (f == NULL) {
-        no_file(err, cap, j->lang, V2_SBX_F_AIRPORT, name);
-        return -1;
-    }
-    j->old = *f;
-    v2s_strcpy(j->apt_name, sizeof j->apt_name, f->name);
-    submit_to(b, &b->reads, j);
-    return 0;
-}
+void sb_lib_read_again(sbox *b, sb_job *j) { submit_to(b, &b->reads, j); }
 
 void sb_lib_upload(sbox *b, sb_client *c, uint32_t id, int kind, const char *name, char *p, size_t n)
 {
@@ -2159,7 +2314,7 @@ int sb_lib_autosave(sbox *b, sb_sess *ss, char *err, size_t cap)
         return -1;
     }
     buf_init(&out, V2_SBX_FILE_MAX);
-    if (sbx_sim_save(ss->sim, &out) != 0 || out.err) {
+    if (sbx_sim_save_with(ss->sim, &out, sb_apt_name, ss) != 0 || out.err) {
         buf_free(&out);
         v2s_strcpy(err, cap, TE(server_sweatbox_log_too_large));
         return -1;

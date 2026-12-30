@@ -475,15 +475,23 @@ static int no_room(sbx_sim *s, const fdraft *d, fms_answer *a)
 
 /* ---- finding ------------------------------------------------------------------------------- */
 
-double fms_var(const sbx_sim *s)
+double fms_var_at(const sbx_sim *s, const sbx_field *f)
 {
     if (s->nav != NULL) {
-        uint32_t i = sbx_nav_airport(s->nav, s->apt.icao);
+        uint32_t i = sbx_nav_airport(s->nav, f->apt.icao);
         const sbx_nav_pt *q = i != SBX_NAV_NONE ? sbx_nav_point(s->nav, i) : NULL;
         if (q != NULL)
             return (double)q->var;
     }
-    return -s->apt.magvar;
+    return -f->apt.magvar;
+}
+
+double fms_var(const sbx_sim *s) { return fms_var_at(s, s->f); }
+
+double fms_sec_var(const sbx_sim *s, const fplan *h, int sec)
+{
+    int k = sec == FSEC_SID ? sim_slot(s, h->dep) : sec == FSEC_STAR || sec == FSEC_APPROACH || sec == FSEC_MISSED ? sim_slot(s, h->arr) : -1;
+    return k >= 0 && s->nfield > 1u ? fms_var_at(s, sim_field_of(s, (unsigned)k)) : (double)h->var;
 }
 
 /* That very name: ends there, or a runway "28L" also as "RW28L". */
@@ -557,7 +565,7 @@ int fms_place(sbx_sim *s, const ac *c, const char *name, sbx_nav_pt *out, fms_an
 {
     uint32_t i;
     char big[32];
-    const char *apt = c != NULL && c->plan != NULL && c->plan->arr[0] != '\0' ? c->plan->arr : s->apt.icao;
+    const char *apt = c != NULL && c->plan != NULL && c->plan->arr[0] != '\0' ? c->plan->arr : s->f->apt.icao;
     if (name == NULL || name[0] == '\0')
         return fms_refuse(s, a, "%s", TL(s->cfg.lang, sweatbox_fms_which_fix));
     if (c != NULL && c->plan != NULL) {
@@ -570,7 +578,7 @@ int fms_place(sbx_sim *s, const ac *c, const char *name, sbx_nav_pt *out, fms_an
     copy_upper(big, sizeof big, name);
     if (s->nav == NULL)
         return fms_has_data(s, a);
-    if (fnav_place(s, big, c != NULL ? c->pub.pos : s->g.pl.o, apt, out, &i) != 0)
+    if (fnav_place(s, big, c != NULL ? c->pub.pos : s->f->g.pl.o, apt, out, &i) != 0)
         return fms_refuse(s, a, TL(s->cfg.lang, sweatbox_fms_no_fix), big);
     fms_own_place(out, big);
     return 0;
@@ -591,7 +599,7 @@ static fplan *in_front(sbx_sim *s, const ac *c, const fleg *l, int *at, fms_answ
     fplan *p;
     fdraft_init(&d, c->plan);
     if (c->plan == NULL) {
-        copy_str(d.h.arr, sizeof d.h.arr, strlen(s->apt.icao) < sizeof d.h.arr ? s->apt.icao : "");
+        copy_str(d.h.arr, sizeof d.h.arr, strlen(s->f->apt.icao) < sizeof d.h.arr ? s->f->apt.icao : "");
         d.h.var = (float)fms_var(s);
     }
     *at = c->plan != NULL ? (int)clampd(c->fms.leg, 0.0, (double)d.n) : 0;

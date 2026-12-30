@@ -210,7 +210,7 @@ static void test_rule(void)
     NEAR(apart(uv_at(s, at, sim_field(s)), sbx_uv_from(to_true(s, 120), 12.0)), 0.0, 1e-6);
     T_CASE("what a window shows of it");
     OK(0, "wind fl240 270/200 fl350 none 5000 90/10");
-    sbx_sim_wind_view(s, &v);
+    sbx_sim_wind_view(s, "", &v);
     T_ASSERT(v.real && v.ground == SBX_BLOW_HAND && v.lack == SBX_WIND_THERE && v.report == 0);
     T_EQ_INT(v.made, NOON - 6 * HOUR);
     T_EQ_INT(v.nrow, 11);
@@ -219,7 +219,7 @@ static void test_rule(void)
     T_ASSERT(v.row[9].ft == 35000 && v.row[9].hand && v.row[9].dir == 0 && v.row[9].kt == 0 && v.row[10].ft == 39000);
     T_ASSERT(v.row[7].dir % 10 == 0 && v.row[7].kt > 0);
     OK(0, "wind real");
-    sbx_sim_wind_view(s, &v);
+    sbx_sim_wind_view(s, "", &v);
     T_ASSERT(v.ground == SBX_BLOW_ESTIMATE && v.nrow == 9 && !v.row[5].hand);
     T_CASE("after `wind none` one thing set is that one, and the rest is calm");
     OK(0, "wind none");
@@ -352,13 +352,13 @@ static void test_reports(void)
     sbx_sim_wind_report(s, icao, slice_cstr("EIDW 011230Z 24010KT"), NOON + HOUR);
     a = uv_at(s, at, sim_field(s));
     NEAR(apart(a, sbx_uv_from(240.0, 10.0)), 0.0, 1e-6);
-    sbx_sim_wind_view(s, &v);
+    sbx_sim_wind_view(s, "", &v);
     T_ASSERT(v.ground == SBX_BLOW_REPORT);
     T_EQ_INT(v.report, NOON + HOUR / 2);
     sbx_sim_wind_report(s, icao, slice_cstr("EIDW 011300Z 30030G45KT"), NOON + HOUR + 60);
     b = sbx_uv_from(300.0, 30.0);
     NEAR(apart(uv_at(s, at, sim_field(s)), a), 0.0, 1e-6);
-    sbx_sim_wind_text(s, text, sizeof text); /* what is said is the report */
+    sbx_sim_wind_text(s, "", text, sizeof text); /* what is said is the report */
     T_EQ_STR(text, play_text("%03d/30G45", (int)floor(to_mag(s, 300) / 10.0 + 0.5) * 10));
     s->st.ms += 150000u;
     is = uv_at(s, at, sim_field(s));
@@ -615,21 +615,21 @@ static void test_wind(void)
     T_CASE("wind real: calm as long as there is no weather, and why");
     SAYS(0, "wind real", TE(sweatbox_answer_wind_no_source));
     SAYS(0, "wind", play_text(TE(sweatbox_answer_wind_no_weather), "EIDW"));
-    sbx_sim_wind_view(s, &v);
+    sbx_sim_wind_view(s, "", &v);
     T_ASSERT(v.real && v.lack == SBX_WIND_NO_SOURCE && v.ground == 0 && v.nrow == 9 && v.row[8].kt == 0);
     OK(0, "wind 270/15"); /* by hand it blows all the same */
     T_ASSERT(play_like(play_said, TE(sweatbox_answer_wind_aloft_calm)));
     sbx_sim_wind_source(s, 1);
     SAYS(0, "wind real", TE(sweatbox_answer_wind_real));
     SAYS(0, "wind", play_text(TE(sweatbox_answer_wind_not_yet), "EIDW"));
-    sbx_sim_wind_view(s, &v);
+    sbx_sim_wind_view(s, "", &v);
     T_EQ_INT(v.lack, SBX_WIND_COMING);
     sbx_sim_wind_missing(s);
     SAYS(0, "wind", play_text(TE(sweatbox_answer_wind_lost), "EIDW"));
-    sbx_sim_wind_view(s, &v);
+    sbx_sim_wind_view(s, "", &v);
     T_EQ_INT(v.lack, SBX_WIND_LOST);
     give(s, NOON);
-    sbx_sim_wind_view(s, &v);
+    sbx_sim_wind_view(s, "", &v);
     T_EQ_INT(v.lack, SBX_WIND_THERE);
     sbx_sim_free(s);
 }

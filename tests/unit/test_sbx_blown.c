@@ -597,7 +597,7 @@ static void intercepts(void)
             uint32_t id;
             double over = 0.0, most = 0.0;
             int on = 0, j;
-            T_ASSERT(rw_find(&s->g, "28L", &rv) == 0);
+            T_ASSERT(rw_find(&s->f->g, "28L", &rv) == 0);
             blow(s, sbx_norm360(rv.course + (i == 0 ? 90.0 : -90.0)), 30.0, 0.0);
             id = play_add(s, k == 0 ? "i l j -75 20 3000 B738" : "i l j -118 20 3000 B738");
             OK(id, play_text("fh %s", hdg[k]));
@@ -674,7 +674,7 @@ static round_ circuit(const char *runway, const char *what, const char *turn, do
     memset(&r, 0, sizeof r);
     blow(s, from, kt, gust);
     play_heard[0] = '\0';
-    T_ASSERT(rw_find(&s->g, runway, &rv) == 0);
+    T_ASSERT(rw_find(&s->f->g, runway, &rv) == 0);
     id = play_add(s, play_text("%s %s 3 %s", what[0] == 'B' || what[0] == 'A' ? "v l j" : "v s p", runway, what));
     OK(id, turn);
     OK(id, "tg");
@@ -802,7 +802,7 @@ static void too_much_wind(void)
         int i, landed = 0;
         s->cfg.say = on_around;
         s->cfg.ud = &said;
-        T_ASSERT(rw_find(&s->g, "28L", &rv) == 0);
+        T_ASSERT(rw_find(&s->f->g, "28L", &rv) == 0);
         blow(s, sbx_norm360(rv.course + (ils ? 90 : v[k].from)), ils ? 42.0 : v[k].kt, ils ? 0.0 : v[k].gust);
         id = play_add(s, ils ? "i l j -75 20 3000 B738" : v[k].add);
         if (ils) {
@@ -852,7 +852,7 @@ static double run_ft(double from, double kt, double *ias, double *gs)
     rwview rv;
     double u0;
     int i;
-    T_ASSERT(rw_find(&s->g, "28L", &rv) == 0);
+    T_ASSERT(rw_find(&s->f->g, "28L", &rv) == 0);
     blow(s, from, kt, 0.0);
     OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_HOLD_SHORT, 1200);

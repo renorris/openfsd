@@ -45,7 +45,7 @@ static uint32_t on_downwind(sbx_sim *s, const char *add)
     uint32_t id = joins(s, add, "erd 28l");
     rwview rv;
     int i;
-    T_ASSERT(rw_find(&s->g, "28L", &rv) == 0);
+    T_ASSERT(rw_find(&s->f->g, "28L", &rv) == 0);
     for (i = 0; i < 4000 && !(play_at(s, id)->st == SBX_ST_DOWNWIND && rw_u(&rv, sim_get(s, id)->p) < rv.thr + 500.0); i++)
         play_step(s);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_DOWNWIND);
@@ -76,7 +76,7 @@ static double turns_base(sbx_sim *s, uint32_t id, double secs)
     double usual = c->u_base, u = 0.0;
     rwview rv;
     int i, n = (int)(secs / DT);
-    T_ASSERT(rw_find(&s->g, "28L", &rv) == 0);
+    T_ASSERT(rw_find(&s->f->g, "28L", &rv) == 0);
     for (i = 0; i < n && play_at(s, id)->st == SBX_ST_DOWNWIND; i++) {
         u = rw_u(&rv, sim_get(s, id)->p);
         play_step(s);
@@ -528,7 +528,7 @@ static void test_never_for_ever(void)
     play_heard[0] = '\0';
     for (i = 0; i < 6000 && play_at(s, a)->st == SBX_ST_DOWNWIND; i++) {
         play_step(s);
-        far_nm = fmax(far_nm, sbx_dist_nm(play_at(s, a)->pos, sbx_from_xy(&s->g.pl, s->g.p[s->g.first[0]])));
+        far_nm = fmax(far_nm, sbx_dist_nm(play_at(s, a)->pos, sbx_from_xy(&s->f->g.pl, s->f->g.p[s->f->g.first[0]])));
     }
     T_EQ_INT(play_at(s, a)->st, SBX_ST_BASE);
     T_EQ_INT(play_at(s, a)->waits, SBX_WAITS_NO);

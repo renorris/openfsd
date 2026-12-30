@@ -366,7 +366,7 @@ def scripts():
     ok("put: an ARINC 424 file, under another name", p.returncode == 0 and "mine" in p.stdout, p.stdout + p.stderr)
     p = run("-c", f"put {nav}/gen.py")
     ok("put: what is none", p.returncode == 1 and p.stderr != "", p.stdout + p.stderr)
-    p = run("-c", "airport EIDW", "-c", f"put {nav}/xplane as other")
+    p = run("-c", "delall; airport EIDW", "-c", f"put {nav}/xplane as other")
     ok("put: data that does not have the session's airport", p.returncode == 1 and p.stderr != "", p.stdout + p.stderr)
     p = run("-c", "rm navdata XXDB 2601; rm airport XXDB; delall")
     ok("and all of it goes again", p.returncode == 0, p.stdout + p.stderr)
@@ -407,6 +407,42 @@ def programs():
     ok("interrupted: 130, soon", p.wait(10) == 130 and time.monotonic() - t < 3)
 
 
+# ---- two airports
+
+
+def shifted(east, code, name):
+    """The invented airport of the fixtures, so many degrees farther east, as an apt.dat of its own."""
+    rows = open(os.path.join(FIX, "made-up.apt.dat"), encoding="utf-8").read()
+    rows = rows[:rows.index("\n1 45 ")].replace("ZZMA", code).replace("Merrow Field", name)
+    return re.sub(r"(?<![\d.])8[78]\.\d{6,7}\b", lambda m: f"{float(m.group(0)) + east:.7f}", rows) + "\n\n99\n"
+
+
+def airports():
+    for east, code, name in ((0.0, "ZZMA", "Merrow Field"), (1.0, "ZZWB", "Withy Bank")):
+        with open(os.path.join(T, code + ".dat"), "w", encoding="utf-8") as f:
+            f.write(shifted(east, code, name))
+        p = bare("airport", code, "--aptdat", code + ".dat", "-o", code + ".airport.json")
+        ok(f"{code} is made", p.returncode == 0, p.stdout + p.stderr)
+    run("-c", "close")  # that of the parts before: who comes back is in it again
+    p = run("-c", "open two airports; put ZZMA.airport.json; put ZZWB.airport.json; airport zzma; wind zzma 280/12; airports")
+    ok("a session at one airport", p.returncode == 0 and "ZZMA, Merrow Field" in p.stdout and "ZZWB, " not in p.stdout, p.stdout + p.stderr)
+    p = run("-c", "add i l j -090 12 6000 a320; rename EIN77; tl 090", "-c", "EIN77, fp a320 60 zzma dct zzwb", "-c", "airports; skip 300")
+    ok("an aircraft that flies to another one", p.returncode == 0 and "ZZWB, " not in p.stdout, p.stdout + p.stderr)
+    for _ in range(60):
+        p = run("-c", "wait 0.5; airports")
+        if "ZZWB, " in p.stdout:
+            break
+    ok("which comes by itself", p.returncode == 0 and re.search(rf"^ZZWB, Withy Bank: [01] aircraft, {pattern('server.sweatbox.airport.by_itself')}$", p.stdout, re.M) is not None, p.stdout + p.stderr)
+    p = run("-c", "airport zzwb; wind zzwb 070/8; EIN77, visual zzwb/09; cl; add i l j 27 14 b738; rename EIN78; add i l j zzma/27 14 a319; rename EIN79; list; wind zzma; wind zzwb")
+    ok("commands at both, and both winds", p.returncode == 0 and re.search(r"^EIN77 A320, ZZWB: ", p.stdout, re.M) is not None
+       and re.search(r"^EIN78 B738, ZZWB: ", p.stdout, re.M) is not None and re.search(r"^EIN79 A319, ZZMA: ", p.stdout, re.M) is not None
+       and "280/12" in p.stdout and "070/8" in p.stdout, p.stdout + p.stderr)
+    p = run("-c", "EIN79, del; EIN78, del; skip 1200; wait 40 for EIN77 ground; EIN77, info; airports")
+    ok("it lands there", p.returncode == 0 and re.search(r"^ZZWB, Withy Bank: 1 aircraft$", p.stdout, re.M) is not None, p.stdout + p.stderr)
+    p = run("-c", "save both; close; resume both; airports; EIN77, info; close; rm saved both; rm airport ZZMA; rm airport ZZWB")
+    ok("saved with both, and back", p.returncode == 0 and len(re.findall(r"^ZZWB, Withy Bank: 1 aircraft", p.stdout, re.M)) == 1, p.stdout + p.stderr)
+
+
 # ---- a person
 
 
@@ -416,7 +452,7 @@ def person():
     p.type(S.password + "\r")
     ok("signed in", p.until(text("gui.terminal.ready", callsign="SBT1")), p.s.text())
     ok("the password was not shown", S.password.encode() not in p.raw and S.password not in p.s.text())
-    ok("a prompt", p.until(lambda: p.s.here().endswith(text("gui.terminal.prompt_no_session") + ">") or p.s.here().startswith("EIDW")), p.s.here())
+    ok("a prompt", p.until(lambda: p.s.here() == "EIDW>"), p.s.here())  # where the account was last
     p.do("sessions", "EIDW")
     p.type("\x04")
     ok("Ctrl+D: 0", p.end() == 0)
@@ -497,10 +533,10 @@ def person():
     S.start()
     ok("it comes back by itself", p.until(text("gui.terminal.ready", callsign="SBT1"), 60), p.s.text())
     p.type("t\r")
-    ok("and the line is given", p.until(lambda: re.search(r"^EIN77 \w+: ", p.s.text(), re.M) is not None, 20), p.s.text())
+    ok("and the line is given", p.until(lambda: re.search(r"^EIN77 \w+(, \w+)?: ", p.s.text(), re.M) is not None, 20), p.s.text())
     ok("nothing odd was written", p.s.odd == [], str(p.s.odd))
     p.do("EIN77, del", "")
-    ok("deleted: none is chosen", p.until(lambda: p.s.here() in ("EIDW>", text("gui.terminal.prompt_paused", place="EIDW") + ">")), p.s.here())
+    ok("deleted: none is chosen", p.until(lambda: p.s.here() in ("XXDB>", text("gui.terminal.prompt_paused", place="XXDB") + ">")), p.s.here())  # a server that starts again knows the session's first airport
     p.type("quit\r")
     ok("quit: 0", p.end() == 0)
 
@@ -532,7 +568,7 @@ NOBODY = subprocess.Popen(line("-c", "list", "--password-env", "SBX_PW", conf=os
                                link=re.sub(r":\d+#", f":{port(socket.SOCK_DGRAM)}#", S.link)), env=ENV, cwd=T,
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 try:
-    for f in (files, scripts, programs, person, gone):
+    for f in (files, scripts, programs, person, airports, gone):
         t1 = time.monotonic()
         f()
         if VERBOSE:

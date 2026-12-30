@@ -47,7 +47,7 @@ static double end_of(const piece *q) { return q->from + q->nm; }
 
 static const sbx_nav_pt *airport(sbx_sim *s, const char *name)
 {
-    uint32_t i = name[0] != '\0' && s->nav != NULL ? fnav_find(s, name, s->g.pl.o, NULL, 1u << SBX_NV_AIRPORT) : SBX_NAV_NONE;
+    uint32_t i = name[0] != '\0' && s->nav != NULL ? fnav_find(s, name, s->f->g.pl.o, NULL, 1u << SBX_NV_AIRPORT) : SBX_NAV_NONE;
     return i != SBX_NAV_NONE ? sbx_nav_point(s->nav, i) : NULL;
 }
 
@@ -55,11 +55,12 @@ static const sbx_nav_pt *airport(sbx_sim *s, const char *name)
 static int takes_off(sbx_sim *s, const fplan *p, sbx_pt *at, double *elev)
 {
     const sbx_nav_pt *q;
+    int k = sim_slot(s, p->dep);
     if (p->dep[0] == '\0')
         return -1;
-    if (s->have_apt && sbxt_ieq(slice_cstr(p->dep), s->apt.icao)) {
-        *at = s->g.pl.o;
-        *elev = sim_field(s);
+    if (k >= 0) {
+        *at = sim_field_of(s, (unsigned)k)->g.pl.o;
+        *elev = sim_field_of(s, (unsigned)k)->apt.field_ft;
         return 0;
     }
     if ((q = airport(s, p->dep)) == NULL)
@@ -256,11 +257,11 @@ static int named(const fms_line *o, const fplan *p, const char *name, double *x)
     return -1;
 }
 
-/* Where an instructor would want it: an arrival before the first fix of its STAR; one that flies through where it comes into the
- * session's area; one that has departed there where its departure ends. */
+/* Where an instructor would want it at this airport: an arrival before the first fix of its STAR; one that flies through where it comes into the
+ * airport's area; one that has departed there where its departure ends. */
 static double usual(const sbx_sim *s, const fms_line *o, const fplan *p)
 {
-    int here = s->have_apt && !fms_elsewhere(s, p), from = s->have_apt && sbxt_ieq(slice_cstr(p->dep), s->apt.icao);
+    int here = sim_have(s) && !fms_not_here(s, p), from = sim_have(s) && sbxt_ieq(slice_cstr(p->dep), s->f->apt.icao);
     double x, best = -1.0, near = 1e9;
     size_t i;
     if (here && p->arr[0] != '\0') {
@@ -278,7 +279,7 @@ static double usual(const sbx_sim *s, const fms_line *o, const fplan *p)
         return FSPOT_OUT;
     }
     for (x = o->begins ? FSPOT_OUT : -BACK_NM; x < o->most; x += 2.0) {
-        double d = sbx_dist_nm(on_piece(&o->v[piece_at(o, x)], x).p, s->g.pl.o);
+        double d = sbx_dist_nm(on_piece(&o->v[piece_at(o, x)], x).p, s->f->g.pl.o);
         if (d < FMS_AREA_NM)
             return x;
         if (d < near) {
@@ -601,7 +602,12 @@ int sbx_sim_along(sbx_sim *s, uint32_t id, sbx_along *out)
     fms_line *o;
     size_t i;
     memset(out, 0, sizeof *out);
-    if (c == NULL || c->plan == NULL || (o = fms_line_of(s, c)) == NULL)
+    if (c == NULL || c->plan == NULL)
+        return 0;
+    sim_about(s, c);
+    o = fms_line_of(s, c);
+    sim_rest(s);
+    if (o == NULL)
         return 0;
     out->least = o->least;
     out->most = o->most;

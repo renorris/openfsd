@@ -46,6 +46,7 @@ struct xpd {
     int64_t file_time;
     xpd_result *made;
     unsigned picked, gen; /* the number of the last pick that was answered */
+    unsigned list;
     thread_t thread;
     int started;
     /* under the mutex */
@@ -368,7 +369,7 @@ static void work(void *arg)
             mutex_lock(&x->m);
             result_free(x->got_made);
             x->got_made = r;
-            x->stale = stale;
+            x->stale |= stale;
             x->made_no = p->no;
         }
     }
@@ -422,6 +423,7 @@ static void forget(xpd *x)
 {
     aptdat_index_free(x->index);
     x->index = NULL;
+    x->list++;
     x->percent = 0;
     x->picked = x->pick.no; /* the window alone writes pick.no */
 }
@@ -461,17 +463,18 @@ void xpd_stop(xpd *x)
 
 void xpd_pick(xpd *x, const aptdat_entry *e, const aptdat_options *o)
 {
+    pick_order *q = &x->pick;
     if (x->state != XPD_READY || !x->started)
         return;
     mutex_lock(&x->m);
-    x->pick.no++;
-    gw_copy(x->pick.path, sizeof x->pick.path, x->path);
-    memcpy(x->pick.id, e->id, sizeof x->pick.id);
-    x->pick.off = e->off;
-    x->pick.len = e->len;
-    x->pick.file_size = x->file_size;
-    x->pick.file_time = x->file_time;
-    x->pick.how = *o;
+    q->no++;
+    gw_copy(q->path, sizeof q->path, x->path);
+    memcpy(q->id, e->id, sizeof q->id);
+    q->off = e->off;
+    q->len = e->len;
+    q->file_size = x->file_size;
+    q->file_time = x->file_time;
+    q->how = *o;
     cond_signal(&x->c);
     mutex_unlock(&x->m);
 }
@@ -503,9 +506,9 @@ int xpd_poll(xpd *x)
         x->got_made = NULL;
         if (x->made != NULL)
             x->made->gen = ++x->gen;
-        stale = x->stale;
         changed = 1;
     }
+    stale = changed && x->stale && x->state == XPD_READY;
     mutex_unlock(&x->m);
     if (stale)
         xpd_open(x, x->path);
@@ -517,6 +520,7 @@ int xpd_percent(const xpd *x) { return x->percent; }
 const char *xpd_path(const xpd *x) { return x->path; }
 const char *xpd_why(const xpd *x) { return x->why; }
 const aptdat_index *xpd_index(const xpd *x) { return x->state == XPD_READY ? x->index : NULL; }
+unsigned xpd_list(const xpd *x) { return x->list; }
 int xpd_busy(const xpd *x) { return x->picked != x->pick.no; }
 const xpd_result *xpd_made(const xpd *x) { return x->made; }
 

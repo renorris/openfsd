@@ -12,7 +12,9 @@
 #include <string.h>
 
 #include "desk.h"
+#include "gui/fetch.h"
 #include "gui/fonts.h"
+#include "gui/platform.h"
 #include "gui/png.h"
 #include "gui/sbxcanvas.h"
 
@@ -684,6 +686,14 @@ int bn_click_on(const char *z)
     return 1;
 }
 
+void bn_control(void)
+{
+    bn_text x;
+    bn_check(bn_find(T(gui_sweatbox_tab_control), 1, 0, &x) && x.r.y < 40.0f && x.r.x < 134.0f, __FILE__, __LINE__, "the way back to Control");
+    bn_click(x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f);
+    bn_check(sbw_tab_shown(bn_w) == SBW_CONTROL, __FILE__, __LINE__, "back in Control");
+}
+
 int bn_cut_text(void)
 {
     int i, n = 0;
@@ -763,6 +773,20 @@ static int in_table(const struct nk_rect *row, int n)
 }
 
 struct nk_rect bn_window(void) { return nk_rect(0, 0, W, H); }
+
+int bn_boxes(struct nk_rect part, struct nk_rect *out, int most)
+{
+    int i, k, n = 0;
+    for (i = 0; i < nbox && n < most; i++) {
+        const struct nk_rect a = box[i].r;
+        if (box[i].hidden || a.h < 18.0f || a.h > 42.0f || !gw_in_rect(part, a.x + a.w / 2.0f, a.y + a.h / 2.0f))
+            continue;
+        for (k = n++; k > 0 && out[k - 1].x > a.x; k--)
+            out[k] = out[k - 1];
+        out[k] = a;
+    }
+    return n;
+}
 
 /* Does a text field, as a card its corners are rounder than a button's, end at x1, as high as this row? */
 static int field_to(float x1, float y, float h)
@@ -1047,4 +1071,34 @@ int bn_shot(const char *path)
     buf_free(&b);
     CHECK(rc == 0);
     return rc;
+}
+
+void bn_xplane(int there)
+{
+    static const char *const DIR[] = {"X-Plane 12", "X-Plane 12/Global Scenery", "X-Plane 12/Global Scenery/Global Airports", "X-Plane 12/Global Scenery/Global Airports/Earth nav data"};
+    char z[900], top[700];
+    size_t i;
+    buf b;
+    FILE *f;
+    if (strstr(getenv("HOME"), "/sbxui-home-") == NULL) { /* main's; never a person's own */
+        CHECK(0);
+        return;
+    }
+    snprintf(top, sizeof top, "%s/X-Plane 12", getenv("HOME"));
+    if (!there) {
+        (void)plat_remove_tree(top);
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        snprintf(z, sizeof z, "%s/%s", getenv("HOME"), DIR[i]);
+        (void)plat_mkdir(z);
+    }
+    snprintf(z, sizeof z, "%s/%s/apt.dat", getenv("HOME"), DIR[3]);
+    buf_init(&b, 1u << 20);
+    CHECK(gft_read("tests/fixtures/sweatbox/made-up.apt.dat", 1u << 20, &b) == 0);
+    f = fopen(z, "wb");
+    CHECK(f != NULL && fwrite(b.p, 1, b.len, f) == b.len);
+    if (f != NULL)
+        fclose(f);
+    buf_free(&b);
 }

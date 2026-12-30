@@ -119,9 +119,9 @@ void ground_make_req(const sbx_sim *s, const ac *c, wayreq *r)
 
 int ground_rolling_view(const sbx_sim *s, const ac *c, rwview *v)
 {
-    if (!s->have_apt || c->rw_surf < 0)
+    if (!sim_have(s) || c->rw_surf < 0)
         return -1;
-    return rw_view(&s->g, c->rw_surf, c->rw_end, v);
+    return rw_view(&s->f->g, c->rw_surf, c->rw_end, v);
 }
 
 static size_t ways_bytes(const sbx_sim *s)
@@ -179,13 +179,13 @@ static int names_exit(const sbx_sim *s, const ac *c, const char *path)
     const rw_exit *e;
     size_t n, i;
     char err[400];
-    if (ground_rolling_view(s, c, &rv) != 0 || route_words(&s->g, path, &k, s->cfg.lang, err, sizeof err) != 0 || k.n == 0 ||
+    if (ground_rolling_view(s, c, &rv) != 0 || route_words(&s->f->g, path, &k, s->cfg.lang, err, sizeof err) != 0 || k.n == 0 ||
         k.st[0].kind != SBX_TAXIWAY)
         return -1;
-    n = net_exits(&s->g, &rv, &e);
+    n = net_exits(&s->f->g, &rv, &e);
     for (i = 0; i < n; i++)
-        if (s->g.head[e[i].surf] == s->g.head[k.st[0].surf])
-            return s->g.head[k.st[0].surf];
+        if (s->f->g.head[e[i].surf] == s->f->g.head[k.st[0].surf])
+            return s->f->g.head[k.st[0].surf];
     return -1;
 }
 
@@ -230,7 +230,7 @@ static int from_standing(sbx_sim *s, const wayreq *r, const way *end, char *note
     }
     q.v = 0.0;
     q.rw_surf = q.rw_end = -1;
-    w = way_plan(&s->g, &q, &s->work, s->cfg.lang, err, cap);
+    w = way_plan(&s->f->g, &q, &s->work, s->cfg.lang, err, cap);
     if (w == NULL)
         return 0;
     copy_str(note, ncap, w->note);
@@ -357,7 +357,7 @@ int ground_read(sbx_sim *s, const ac *c, const char *said, char path[SBX_LINE_MA
         r.v = 0.0;
         r.parked = 0;
     }
-    return way_read(&s->g, &r, said, path, &s->work, s->cfg.lang, err, cap);
+    return way_read(&s->f->g, &r, said, path, &s->work, s->cfg.lang, err, cap);
 }
 
 /* Does the route for later say that it may cross that runway? Then that is used up: 1. */
@@ -372,7 +372,7 @@ static int let_later(const sbx_sim *s, ac *c, int surf)
             continue;
         memcpy(name, q, n);
         name[n] = '\0';
-        if (sbx_apt_find(&s->apt, SBX_RUNWAY, name[0] == '0' ? name + 1 : name, NULL) != surf)
+        if (sbx_apt_find(&s->f->apt, SBX_RUNWAY, name[0] == '0' ? name + 1 : name, NULL) != surf)
             continue;
         memmove(p, q + n, strlen(q + n) + 1u);
         return 1;
@@ -403,7 +403,7 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         return -1;
     }
     if (first_pushed(c)) {
-        w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+        w = way_plan(&s->f->g, &r, &s->work, s->cfg.lang, err, cap);
         if (w == NULL)
             return -1;
         copy_str(note, ncap, w->note);
@@ -411,7 +411,7 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         set_pend(c, path);
         return 0;
     }
-    w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+    w = way_plan(&s->f->g, &r, &s->work, s->cfg.lang, err, cap);
     if (w != NULL && rolling && beyond_lahso(s, c, w)) { /* first it stops there */
         int at = names_another(s, c, path);
         copy_str(note, ncap, w->note);
@@ -491,7 +491,7 @@ int ground_taxi_then(sbx_sim *s, ac *c, const char *path, char *err, size_t cap,
         r.from.p = rw_at(&rv, rv.thr + aim_ft(&rv, c->t) + LANDS_S * r.v, 0.0);
         r.rw_surf = c->rw_surf;
         r.rw_end = c->rw_end;
-        w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+        w = way_plan(&s->f->g, &r, &s->work, s->cfg.lang, err, cap);
         if (w == NULL || !way_in_time(w)) {
             if (w != NULL)
                 copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_fast));
@@ -529,7 +529,7 @@ int ground_push(sbx_sim *s, ac *c, const char *where, char *err, size_t cap)
         copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_many_routes));
         return -1;
     }
-    w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+    w = way_plan(&s->f->g, &r, &s->work, s->cfg.lang, err, cap);
     if (w == NULL)
         return -1;
     c->pend[0] = '\0';
@@ -583,19 +583,19 @@ static way *with_holds(sbx_sim *s, const way *w, const rwords *more, double from
         copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_many_routes));
         return NULL;
     }
-    n = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+    n = way_plan(&s->f->g, &r, &s->work, s->cfg.lang, err, cap);
     if (n == NULL)
         return NULL;
     for (i = 0; i < more->nhs; i++) {
         const rstep *x = &more->hs[i];
         const wayhold *h = NULL;
         for (k = 0; k < n->nhold && (h == NULL || h->s < from - 1.0); k++) /* the first one ahead, else one behind it */
-            if (is_for(&s->g, &n->hold[k], x))
+            if (is_for(&s->f->g, &n->hold[k], x))
                 h = &n->hold[k];
         if (h == NULL && n->nhold >= SBX_MAX_HOLDS)
             text_snprintf(err, cap, TL(s->cfg.lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
         else if (h == NULL || !same_line(w, n))
-            text_snprintf(err, cap, h == NULL && x->kind != SBX_HOLD && way_on(&s->g, x->surf, w->p[0].p) ? TL(s->cfg.lang, sweatbox_refused_hs_near)
+            text_snprintf(err, cap, h == NULL && x->kind != SBX_HOLD && way_on(&s->f->g, x->surf, w->p[0].p) ? TL(s->cfg.lang, sweatbox_refused_hs_near)
                                                                                                           : TL(s->cfg.lang, sweatbox_refused_hs_not_there), x->name);
         else if (h->at < from)
             text_snprintf(err, cap, TL(s->cfg.lang, sweatbox_refused_hs_behind), x->name);
@@ -619,7 +619,7 @@ static int hold_on_way(sbx_sim *s, ac *c, rwords *x, char *err, size_t cap)
     unsigned held = c->held, i, k, keep = 0;
     int runway = 0;
     for (i = 0; i < x->nhs; i++) {
-        for (k = 0; k < w->nhold && !(is_for(&s->g, &w->hold[k], &x->hs[i]) && w->hold[k].s >= c->s - 1.0); k++)
+        for (k = 0; k < w->nhold && !(is_for(&s->f->g, &w->hold[k], &x->hs[i]) && w->hold[k].s >= c->s - 1.0); k++)
             ;
         if (k == w->nhold) {
             x->hs[keep++] = x->hs[i];
@@ -672,7 +672,7 @@ static int hold_later(sbx_sim *s, ac *c, rwords *x, char *err, size_t cap)
         return -1;
     }
     for (i = 0; i < x->nhs; i++) {
-        for (k = 0; k < c->then->nhold && !is_for(&s->g, &c->then->hold[k], &x->hs[i]); k++)
+        for (k = 0; k < c->then->nhold && !is_for(&s->f->g, &c->then->hold[k], &x->hs[i]); k++)
             ;
         if (k == c->then->nhold)
             x->hs[keep++] = x->hs[i];
@@ -692,7 +692,7 @@ static int hold_later(sbx_sim *s, ac *c, rwords *x, char *err, size_t cap)
         text_snprintf(err, cap, TL(s->cfg.lang, sweatbox_refused_hs_not_there), x->hs[0].name);
         return -1;
     }
-    n = way_plan(&s->g, &c->then->req, &s->work, s->cfg.lang, err, cap); /* `then` may begin with what comes before it */
+    n = way_plan(&s->f->g, &c->then->req, &s->work, s->cfg.lang, err, cap); /* `then` may begin with what comes before it */
     if (n != NULL) {
         way *w = with_holds(s, n, x, 0.0, 0.0, err, cap);
         way_drop(n);
@@ -732,7 +732,7 @@ int ground_cross_later(sbx_sim *s, ac *c, int surf, int *dep)
             *dep = 1;
             continue;
         }
-        if ((size_t)snprintf(path, sizeof path, "%s CROSS %s", c->pend, rw_name(&s->g, surf, 0)) >= sizeof path)
+        if ((size_t)snprintf(path, sizeof path, "%s CROSS %s", c->pend, rw_name(&s->f->g, surf, 0)) >= sizeof path)
             return -1;
         set_pend(c, path);
         return 0;
@@ -746,7 +746,7 @@ static unsigned on_way_off(const sbx_sim *s, ac *c, rwords *x)
 {
     unsigned i, k, keep = 0;
     for (i = 0; i < x->nhs; i++) {
-        for (k = 0; k < c->way->nhold && !(is_for(&s->g, &c->way->hold[k], &x->hs[i]) && c->way->hold[k].s - c->s >= stop_ft(ac_fps(c), HOLD_FT)); k++)
+        for (k = 0; k < c->way->nhold && !(is_for(&s->f->g, &c->way->hold[k], &x->hs[i]) && c->way->hold[k].s - c->s >= stop_ft(ac_fps(c), HOLD_FT)); k++)
             ;
         if (k == c->way->nhold)
             x->hs[keep++] = x->hs[i];
@@ -760,14 +760,14 @@ int ground_hold_short(sbx_sim *s, ac *c, const char *names, char *err, size_t ca
 {
     rwords x;
     int rc;
-    if (route_holds(&s->g, names, &x, s->cfg.lang, err, cap) != 0)
+    if (route_holds(&s->f->g, names, &x, s->cfg.lang, err, cap) != 0)
         return -1;
     if (c->way != NULL && c->way->req.kind == W_EXIT && on_way_off(s, c, &x) == 0)
         return 0;
     if (c->pend[0] == '\0' && c->exit_to >= 0 && (c->way == NULL || c->way->req.kind == W_EXIT)) {
         /* "exit c, hold short of 28r": on along that taxiway up to there */
         int no_stop = c->no_stop, stop = c->stop;
-        ground_taxi_later(c, s->apt.s[c->exit_to].name);
+        ground_taxi_later(c, s->f->apt.s[c->exit_to].name);
         rc = hold_later(s, c, &x, err, cap);
         if (rc != 0) {
             set_pend(c, "");
@@ -817,7 +817,7 @@ static void put(ac *c, xy p, double h, double v)
 
 void ground_parked(sbx_sim *s, ac *c, int park)
 {
-    const char *space = s->apt.s[park].name;
+    const char *space = s->f->apt.s[park].name;
     ground_no_way(c);
     c->surf = -1;
     c->pub.st = SBX_ST_PARKED;
@@ -833,7 +833,7 @@ void ground_parked(sbx_sim *s, ac *c, int park)
 
 static const char *surf_name(const sbx_sim *s, int surf)
 {
-    return surf >= 0 && (size_t)surf < s->apt.ns ? s->apt.s[surf].name : "";
+    return surf >= 0 && (size_t)surf < s->f->apt.ns ? s->f->apt.s[surf].name : "";
 }
 
 static void say_clear(sbx_sim *s, ac *c, int rw_surf, int rw_end)
@@ -841,16 +841,16 @@ static void say_clear(sbx_sim *s, ac *c, int rw_surf, int rw_end)
     const char *on = surf_name(s, c->surf);
     if (c->rw_surf == rw_surf && c->rw_end >= 0) /* it is called as it landed on it, also when it turned round there */
         rw_end = c->rw_end;
-    if (on[0] != '\0' && s->apt.s[c->surf].kind == SBX_TAXIWAY)
-        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear_on), rw_name(&s->g, rw_surf, rw_end), on);
+    if (on[0] != '\0' && s->f->apt.s[c->surf].kind == SBX_TAXIWAY)
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear_on), rw_name(&s->f->g, rw_surf, rw_end), on);
     else
-        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear), rw_name(&s->g, rw_surf, rw_end));
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear), rw_name(&s->f->g, rw_surf, rw_end));
 }
 
 /* Is it at one end of a taxiway or runway, or somewhere in between? A taxiway can have several lines that go on one from the other. */
 static int at_an_end(const sbx_sim *s, int surf, xy p)
 {
-    const net *g = &s->g;
+    const net *g = &s->f->g;
     size_t i, k;
     int last;
     for (i = 0; i < g->apt->ns; i++)
@@ -1027,7 +1027,7 @@ static void drive_step(sbx_sim *s, ac *c)
         return;
     }
     /* takeoff begins as soon as it is lined up */
-    if (c->pub.cleared_takeoff && w->dep_surf >= 0 && rw_view(&s->g, w->dep_surf, w->dep_end, &rv) == 0 && c->s > w->back &&
+    if (c->pub.cleared_takeoff && w->dep_surf >= 0 && rw_view(&s->f->g, w->dep_surf, w->dep_end, &rv) == 0 && c->s > w->back &&
         fabs(sbx_angle(c->pub.hdg, rv.course)) < 1.5 && fabs(rw_w(&rv, c->p)) < 8.0 && (h < 0 || c->s > w->hold[h].at) &&
         w->len - c->s < 90.0 + c->t->length_ft) {
         c->rw_surf = w->dep_surf;
@@ -1213,7 +1213,7 @@ static void takeoff_step(sbx_sim *s, ac *c, const rwview *rv)
         if (v2 < STILL) {
             c->abort = 0;
             c->pub.st = SBX_ST_POSITION;
-            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->g, c->rw_surf, c->rw_end));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->f->g, c->rw_surf, c->rw_end));
         }
         return;
     }
@@ -1226,7 +1226,7 @@ static void takeoff_step(sbx_sim *s, ac *c, const rwview *rv)
         c->surf = -1;
         air_lift(s, c);
         if (!(c->counted & 2)) {
-            s->st.departures++;
+            sim_counts(s, 1);
             c->counted |= 2;
         }
         pattern_climb_out(s, c);
@@ -1253,7 +1253,7 @@ void ground_touchdown(sbx_sim *s, ac *c)
     fms_landed(c);
     c->counted &= ~2; /* the next takeoff counts again */
     if (!(c->counted & 1)) {
-        s->st.arrivals++;
+        sim_counts(s, 0);
         c->counted |= 1;
     }
 }
@@ -1265,11 +1265,11 @@ static int exit_taken(const sbx_sim *s, const ac *c, const rwview *rv, const rw_
     for (i = 0; i < s->st.n; i++) {
         const ac *o = &s->st.a[i];
         double w;
-        if (o == c || !o->pub.on_ground || o->pub.st == SBX_ST_PARKED || sbx_xy_dist(o->p, s->g.p[e->point]) > 450.0)
+        if (o == c || !o->pub.on_ground || !sim_same_field(o, c) || o->pub.st == SBX_ST_PARKED || sbx_xy_dist(o->p, s->f->g.p[e->point]) > 450.0)
             continue;
         w = rw_w(rv, o->p);
         if (fabs(w) > rv->half - 15.0 && (w > 0.0) == (e->side == SBX_TURNOFF_RIGHT) && o->surf >= 0 &&
-            s->g.head[o->surf] == s->g.head[e->surf])
+            s->f->g.head[o->surf] == s->f->g.head[e->surf])
             return 1;
     }
     return 0;
@@ -1287,7 +1287,7 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
     r.rw_end = end;
     r.point = e->point;
     r.step = e->step;
-    w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, sizeof err);
+    w = way_plan(&s->f->g, &r, &s->work, s->cfg.lang, err, sizeof err);
     if (w == NULL)
         return -1;
     /* Too fast for it, or not on that runway at all: a damaged session can do that. */
@@ -1303,7 +1303,7 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
 /* Is it that taxiway, on that side? side 0: either. */
 static int is_exit(const sbx_sim *s, const rw_exit *e, int surf, int side)
 {
-    return s->g.head[e->surf] == s->g.head[surf] && (side == 0 || e->side == side);
+    return s->f->g.head[e->surf] == s->f->g.head[surf] && (side == 0 || e->side == side);
 }
 
 /* From u along the runway, at v: does it still slow down for that way off, when it brakes hard? */
@@ -1316,7 +1316,7 @@ static int can_exit(const ac *c, const rw_exit *e, double u, double v)
 static const rw_exit *told_exit(const sbx_sim *s, const ac *c, const rwview *rv, int *soon)
 {
     const rw_exit *e;
-    size_t n = net_exits(&s->g, rv, &e), i;
+    size_t n = net_exits(&s->f->g, rv, &e), i;
     double u = rw_u(rv, c->p), v = ac_fps(c), br = fmin(0.8 * c->t->brake * KT, 5.0);
     *soon = 0;
     if (c->exit_to < 0)
@@ -1342,7 +1342,7 @@ static size_t best_exit(const sbx_sim *s, const ac *c, const rwview *rv, const r
     size_t best = n, i;
     int side = c->exit_side;
     if (side == 0) {
-        side = s->apt.s[rv->surf].turnoff;
+        side = s->f->apt.s[rv->surf].turnoff;
         if (rv->end && side != 0)
             side = side == SBX_TURNOFF_LEFT ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT;
     }
@@ -1361,7 +1361,7 @@ static size_t best_exit(const sbx_sim *s, const ac *c, const rwview *rv, const r
 static int choose_exit(sbx_sim *s, ac *c, const rwview *rv, double limit)
 {
     const rw_exit *e;
-    size_t n = net_exits(&s->g, rv, &e);
+    size_t n = net_exits(&s->f->g, rv, &e);
     double u = rw_u(rv, c->p), v = ac_fps(c);
     int pass;
     for (pass = 0; pass < EXIT_PASSES; pass++) {
@@ -1385,9 +1385,9 @@ static int back_track(sbx_sim *s, ac *c)
     const rw_exit *e;
     size_t n, i;
     double u;
-    if (rw_view(&s->g, c->rw_surf, !c->rw_end, &rv) != 0)
+    if (rw_view(&s->f->g, c->rw_surf, !c->rw_end, &rv) != 0)
         return 0;
-    n = net_exits(&s->g, &rv, &e);
+    n = net_exits(&s->f->g, &rv, &e);
     u = rw_u(&rv, c->p);
     for (i = 0; i < n; i++)
         if (e[i].u > u + 4.0 * turn_radius_ft(c->t) && take_exit(s, c, &e[i], !c->rw_end) == 0)
@@ -1402,7 +1402,7 @@ static int back_track(sbx_sim *s, ac *c)
 static double stop_at(sbx_sim *s, ac *c, const rwview *rv)
 {
     double end = rv->len - 60.0 - c->t->length_ft / 2.0, t;
-    const net_rwy *x = c->lahso >= 0 ? net_runway(&s->g, c->lahso) : NULL;
+    const net_rwy *x = c->lahso >= 0 ? net_runway(&s->f->g, c->lahso) : NULL;
     if (x != NULL && seg_cross(rv->o, rw_at(rv, rv->len, 0.0), x->a, x->b, &t)) {
         double stop = t * rv->len - HOLD_RUNWAY_FT - c->t->length_ft / 2.0;
         if (stop > rw_u(rv, c->p) - 1.0)
@@ -1416,7 +1416,7 @@ static double stop_at(sbx_sim *s, ac *c, const rwview *rv)
 /* The names of ways off, for people: "E5, E6". */
 static void add_exit(const sbx_sim *s, const rw_exit *e, char *list, size_t cap)
 {
-    const char *name = s->apt.s[e->surf].name, *p = list;
+    const char *name = s->f->apt.s[e->surf].name, *p = list;
     size_t n = strlen(list), k = strlen(name);
     while ((p = strstr(p, name)) != NULL) {
         if ((p == list || p[-1] == ' ') && (p[k] == ',' || p[k] == '\0'))
@@ -1453,7 +1453,7 @@ int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap)
     }
     u += 0.2 * v;
     end = stop_at(s, c, &rv);
-    n = net_exits(&s->g, &rv, &e);
+    n = net_exits(&s->f->g, &rv, &e);
     for (i = 0; i < n; i++) {
         add_exit(s, &e[i], all, sizeof all);
         if (can_exit(c, &e[i], u, v))
@@ -1466,8 +1466,8 @@ int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap)
             }
         }
     }
-    if (!can && stands && rw_view(&s->g, c->rw_surf, !c->rw_end, &back) == 0) { /* behind it: it turns round */
-        n = net_exits(&s->g, &back, &e);
+    if (!can && stands && rw_view(&s->f->g, c->rw_surf, !c->rw_end, &back) == 0) { /* behind it: it turns round */
+        n = net_exits(&s->f->g, &back, &e);
         for (i = 0; i < n && !can; i++)
             if (is_exit(s, &e[i], surf, side == 0 ? 0 : side == SBX_TURNOFF_LEFT ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT)) {
                 meets = 1;
@@ -1476,19 +1476,19 @@ int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap)
     }
     if (!meets) {
         if (all[0] != '\0')
-            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_not_there), s->apt.s[surf].name, rw_name(&s->g, c->rw_surf, c->rw_end), all);
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_not_there), s->f->apt.s[surf].name, rw_name(&s->f->g, c->rw_surf, c->rw_end), all);
         else
-            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_none), rw_name(&s->g, c->rw_surf, c->rw_end));
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_none), rw_name(&s->f->g, c->rw_surf, c->rw_end));
         return -1;
     }
     if (!can) {
         if (ahead[0] != '\0')
-            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_late), s->apt.s[surf].name, ahead);
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_late), s->f->apt.s[surf].name, ahead);
         else
-            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_too_late), s->apt.s[surf].name);
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_too_late), s->f->apt.s[surf].name);
         return -1;
     }
-    c->exit_to = s->g.head[surf];
+    c->exit_to = s->f->g.head[surf];
     c->exit_side = side;
     c->pub.landing = SBX_LAND_FULL_STOP;
     if (stands && (c->way != NULL || c->lahso < 0 || before)) { /* else it goes on after `res` */
@@ -1536,7 +1536,7 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
             c->counted &= ~1;
             c->waiting_go = c->sg_s < 0.0;
             c->pause_s = fmax(c->sg_s, 0.0);
-            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->g, c->rw_surf, c->rw_end));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->f->g, c->rw_surf, c->rw_end));
         }
         return;
     }
@@ -1569,7 +1569,7 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
             return;
     } else {
         if (c->exit_to >= 0) {
-            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_exit_missed), s->apt.s[c->exit_to].name);
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_exit_missed), s->f->apt.s[c->exit_to].name);
             ground_any_exit(c);
         }
         if (choose_exit(s, c, rv, c->lahso >= 0 ? end : 1e9))
@@ -1579,11 +1579,11 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
         if (c->lahso >= 0) {
             c->pub.st = SBX_ST_STOPPED;
             c->waiting_go = 1;
-            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), rw_name(&s->g, c->lahso, 0));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), rw_name(&s->f->g, c->lahso, 0));
         } else if (!back_track(s, c)) {
             c->pub.st = SBX_ST_STOPPED;
             c->waiting_go = 1;
-            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->g, c->rw_surf, c->rw_end));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->f->g, c->rw_surf, c->rw_end));
         }
     }
 }
@@ -1598,7 +1598,7 @@ static const rw_exit *exit_ahead(sbx_sim *s, ac *c, const rwview *rv, double u, 
 {
     static const unsigned char none[EXITS_MAX];
     const rw_exit *e;
-    size_t n = net_exits(&s->g, rv, &e), i;
+    size_t n = net_exits(&s->f->g, rv, &e), i;
     double end = stop_at(s, c, rv), limit = c->lahso >= 0 ? end : 1e9;
     int pass, k;
     for (i = 0; c->exit_to >= 0 && i < n; i++)
@@ -1637,7 +1637,7 @@ static way *exit_way(sbx_sim *s, const ac *c, const rwview *rv, const rw_exit *e
     r.rw_end = c->rw_end;
     r.point = e->point;
     r.step = e->step;
-    return way_plan(&s->g, &r, work, s->cfg.lang, err, sizeof err);
+    return way_plan(&s->f->g, &r, work, s->cfg.lang, err, sizeof err);
 }
 
 /* Where `pend` leads from the way off the runway `off`: from where it goes on without a stop when it can, else from its end (as drive_step
@@ -1664,7 +1664,7 @@ static way *from_exit(sbx_sim *s, const ac *c, const way *off, double from, long
             r.rw_surf = off->req.rw_surf;
             r.rw_end = off->req.rw_end;
         }
-        w = way_plan(&s->g, &r, work, s->cfg.lang, err, sizeof err);
+        w = way_plan(&s->f->g, &r, work, s->cfg.lang, err, sizeof err);
         if (w == NULL || (round == 0 && (w->loose || !way_in_time(w) || !can_hold(w)))) {
             way_drop(w);
             continue;
@@ -1704,7 +1704,7 @@ static way *from_runway(sbx_sim *s, ac *c, const rwview *rv, long *work)
         r.v = v;
         r.rw_surf = c->rw_surf;
         r.rw_end = c->rw_end;
-        w = way_plan(&s->g, &r, work, s->cfg.lang, err, sizeof err);
+        w = way_plan(&s->f->g, &r, work, s->cfg.lang, err, sizeof err);
         if (w != NULL && way_in_time(w) && !beyond_lahso(s, c, w)) {
             off = way_join(w, fmax(0.0, w->s_off - 1.0), w->len, NULL); /* the runway itself says nothing */
             way_drop(w);
@@ -1723,7 +1723,7 @@ static way *from_runway(sbx_sim *s, ac *c, const rwview *rv, long *work)
     r.from.p = rw_at(rv, clampd(u, 0.0, rv->len - 60.0), 0.0); /* it turns round, or nobody knows */
     r.v = 0.0;
     r.rw_surf = r.rw_end = -1;
-    return way_plan(&s->g, &r, work, s->cfg.lang, err, sizeof err);
+    return way_plan(&s->f->g, &r, work, s->cfg.lang, err, sizeof err);
 }
 
 void ground_ahead(sbx_sim *s, ac *c)
@@ -1732,7 +1732,7 @@ void ground_ahead(sbx_sim *s, ac *c)
     uint32_t of[4];
     long work = s->ahead;
     rwview rv;
-    if (c->pend[0] == '\0' || !s->have_apt) {
+    if (c->pend[0] == '\0' || !sim_have(s)) {
         if (c->then != NULL || c->then_of[0] != 0)
             no_then(c);
         return;
@@ -1755,7 +1755,7 @@ void ground_ahead(sbx_sim *s, ac *c)
             ground_make_req(s, c, &r);
             copy_str(r.path, sizeof r.path, c->pend);
             from_push(w, &r);
-            c->then = way_plan(&s->g, &r, &work, s->cfg.lang, err, sizeof err);
+            c->then = way_plan(&s->f->g, &r, &work, s->cfg.lang, err, sizeof err);
         } else if (w != NULL)
             c->then = from_exit(s, c, w, 1e9, &work);
         else if (ground_rolling_view(s, c, &rv) == 0)
@@ -1930,7 +1930,7 @@ static void space_one(sbx_sim *s, ac *c, uint32_t only)
         double wide, room, at, mine, theirs;
         seen m, t;
         unsigned k;
-        if (o == c || (only != 0 && o->pub.id != only) || !o->pub.on_ground || o->dead || fabs(o->p.x - c->p.x) > look + 700.0 || fabs(o->p.y - c->p.y) > look + 700.0)
+        if (o == c || (only != 0 && o->pub.id != only) || !o->pub.on_ground || o->dead || !sim_same_field(o, c) || fabs(o->p.x - c->p.x) > look + 700.0 || fabs(o->p.y - c->p.y) > look + 700.0)
             continue;
         for (k = 0; k < PASS_MAX && c->pass[k] != o->pub.id; k++) {}
         if (k < PASS_MAX) {
@@ -2061,6 +2061,7 @@ void ground_spacing(sbx_sim *s)
     uint32_t turn = s->st.ms / SBX_STEP_MS;
     for (i = 0; i < s->st.n; i++) {
         ac *c = &s->st.a[i];
+        sim_about(s, c);
         if (!taxiing(c)) {
             c->behind = 0;
             c->giving = 0;
@@ -2077,4 +2078,5 @@ void ground_spacing(sbx_sim *s)
             space_one(s, c, s->st.spacing ? 0 : c->gives_to);
         stuck(s, c, DT);
     }
+    sim_rest(s);
 }

@@ -64,6 +64,7 @@
     X(sbx_chat)     \
     X(sbx_crowd)    \
     X(sbx_navserver) \
+    X(sbx_airports) \
     X(handoff)      \
     X(roles)        \
     X(roles_voice)  \
@@ -83,6 +84,7 @@
     X(gui_sbxview)  \
     X(gui_sbxctl)   \
     X(gui_sbxadd)   \
+    X(gui_sbxplace) \
     X(gui_sbxact)   \
     X(gui_sbxroute) \
     X(gui_sbxgo)    \
@@ -120,6 +122,8 @@
     X(sbx_waits)         \
     X(sbx_holds)         \
     X(sbx_top)           \
+    X(sbx_fields)        \
+    X(sbx_several)       \
     X(sbx_clearance)     \
     X(sbx_push)          \
     X(sbx_yield)         \

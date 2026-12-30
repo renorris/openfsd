@@ -23,14 +23,14 @@
 #define FOUND 300        /* airports in the list */
 #define FILES 8          /* of an X-Plane on this computer */
 #define SLOW_S 0.3       /* reading that takes longer is mentioned */
-#define CONF "xplane.apt"
 
 enum { O_XP_FILE = 41, O_XP_BAR };
 
 struct sxp {
     sbw *w;
     edk *k;
-    xpd *d;
+    xpd *d;               /* the window's */
+    unsigned list;        /* whose entries hit and sel are of: xpd_list */
     sbc *c;
     char files[FILES][FL_PATH];
     int nfiles;
@@ -54,9 +54,9 @@ sxp *sxp_new(sbw *w, edk *k)
         return NULL;
     x->w = w;
     x->k = k;
-    x->d = xpd_new(sbw_dir(w));
+    x->d = sbw_xplane(w);
     x->c = sbc_new();
-    if (x->d == NULL || x->c == NULL) {
+    if (x->c == NULL) {
         sxp_free(x);
         return NULL;
     }
@@ -68,7 +68,6 @@ void sxp_free(sxp *x)
 {
     if (x == NULL)
         return;
-    xpd_free(x->d);
     sbc_free(x->c);
     free(x);
 }
@@ -76,6 +75,18 @@ void sxp_free(sxp *x)
 const xpd_result *sxp_made(const sxp *x) { return xpd_busy(x->d) ? NULL : xpd_made(x->d); }
 xpd *sxp_data(sxp *x) { return x->d; }
 const sbc *sxp_map(const sxp *x) { return x->c; }
+
+/* Another list came, asked for here or elsewhere: what was chosen of the one before is gone. */
+static void look_again(sxp *x)
+{
+    if (x->list == xpd_list(x->d))
+        return;
+    x->list = xpd_list(x->d);
+    x->sel = NULL;
+    x->nhit = 0;
+    x->want = SXP_STAY;
+    x->fresh = 1;
+}
 
 static void pick(sxp *x, const aptdat_entry *e)
 {
@@ -97,45 +108,25 @@ static void found(void *ud, const char *path)
 
 static void use_file(sxp *x, const char *path)
 {
-    x->sel = NULL;
-    x->nhit = 0;
-    x->want = SXP_STAY;
-    x->fresh = 1;
     x->top = 0.0f;
-    xpd_open(x->d, path);
+    sbw_xplane_use(x->w, path);
+    look_again(x);
 }
 
 void sxp_show(sxp *x)
 {
-    const char *last = sbw_conf(x->w, CONF);
+    sbw_xplane_need(x->w);
+    look_again(x);
     if (xpd_state(x->d) == XPD_READY && x->sel != NULL && xpd_made(x->d) == NULL)
         pick(x, x->sel); /* it was taken the last time */
+    x->nfiles = 0;
+    xpd_find(found, x); /* for the button "File" */
     if (xpd_state(x->d) == XPD_LISTING || xpd_state(x->d) == XPD_READY)
         return;
-    x->nfiles = 0;
-    xpd_find(found, x);
-    if (last[0] && plat_exists(last, NULL))
-        use_file(x, last);
+    if (xpd_path(x->d)[0] != '\0' && plat_exists(xpd_path(x->d), NULL))
+        xpd_open(x->d, xpd_path(x->d));
     else if (x->nfiles > 0)
-        use_file(x, x->files[0]);
-}
-
-static void chosen(void *ud, const char *path)
-{
-    if (path != NULL)
-        use_file(ud, path);
-}
-
-static void choose_file(sxp *x)
-{
-    filebox_ask a;
-    memset(&a, 0, sizeof a);
-    a.title = T(gui_xplane_file_dialog_title);
-    a.what = T(gui_xplane_file_dialog_files);
-    a.exts = ".dat";
-    a.done = chosen;
-    a.ud = x;
-    sbw_file(x->w, &a);
+        xpd_open(x->d, x->files[0]);
 }
 
 static void file_menu(sxp *x, struct nk_rect at)
@@ -285,7 +276,7 @@ static void side(sxp *x, struct nk_rect r)
         file_menu(x, b);
     i = edk_picked(k, O_XP_FILE);
     if (i == FILES + 1)
-        choose_file(x);
+        sbw_xplane_choose(x->w);
     else if (i > 0 && i <= x->nfiles)
         use_file(x, x->files[i - 1]);
     k->about = 0;
@@ -327,7 +318,7 @@ static void ask_for_file(sxp *x, struct nk_rect r)
         y += 34.0f;
         y += edk_wrap(k->cv, k->f.f->ui, T(gui_xplane_choose_text), px, y, w, 5, GW_DIM, 1);
         if (edk_button(k, nk_rect(px, y + 14.0f, 150.0f, 30.0f), T(gui_xplane_choose_choose), EDK_PRIMARY, 1, T(gui_xplane_choose_choose_tip)))
-            choose_file(x);
+            sbw_xplane_choose(x->w);
     } else if (xpd_state(x->d) == XPD_READY)
         edk_label(k, nk_rect((float)(int)(r.x + (r.w - gw_text_w(k->f.f->ui, first)) / 2.0f), r.y + r.h / 2.0f - 12.0f, r.w, 24.0f), first,
                   k->f.f->ui, GW_DIM, 0);
@@ -482,13 +473,7 @@ int sxp_page(sxp *x, struct nk_rect r, const char *not_behind)
     int out = SXP_STAY;
     if (xpd_poll(x->d))
         k->again = 1;
-    if (xpd_state(x->d) != XPD_READY) {
-        x->sel = NULL; /* it is of a list that is gone */
-        x->nhit = 0;
-        x->fresh = 1;
-        x->want = SXP_STAY;
-    } else if (strcmp(sbw_conf(x->w, CONF), xpd_path(x->d)) != 0)
-        sbw_conf_set(x->w, CONF, xpd_path(x->d));
+    look_again(x);
     nk_push_scissor(k->cv, r);
     nk_fill_rect(k->cv, right, 0.0f, GW_BG);
     side(x, left);

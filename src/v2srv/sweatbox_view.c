@@ -264,6 +264,7 @@ void sb_notice_text(const sb_notice *x, text_lang lang, sb_text *t)
         else
             sbt_put(t, TL(lang, server_sweatbox_notice_squawk_unknown), x->callsign, x->text);
         break;
+    case SB_N_NO_LAYOUT: sbt_put(t, TL(lang, server_sweatbox_notice_no_layout), x->text); break;
     case SB_N_MESSAGE:
         if (*who != '\0')
             sbt_put(t, TL(lang, server_sweatbox_notice_message), who, x->callsign, x->text);
@@ -353,24 +354,48 @@ static int tombs_lost(const sb_tombs *g, uint64_t seen)
 
 static int32_t minutes_since(int64_t at, int64_t now) { return at == 0 ? -1 : now < at ? 0 : (int32_t)((now - at) / 60); }
 
+int sb_wind_at(const sbx_sim *sim, const char *icao, int64_t now, sbx_wind_view *v, char wind[24], uint8_t *from, int32_t *report_min,
+               v2_sbx_wind aloft[V2_SBX_WINDS])
+{
+    size_t i;
+    sbx_sim_wind_text(sim, icao, wind, 24);
+    sbx_sim_wind_view(sim, icao, v);
+    *from = v->ground == SBX_BLOW_HAND ? V2_SBX_WIND_BY_HAND : v->ground == SBX_BLOW_REPORT ? V2_SBX_WIND_REPORT : v->ground ? V2_SBX_WIND_ESTIMATE : 0;
+    *report_min = minutes_since(v->report, now);
+    for (i = 0; i < v->nrow && i < V2_SBX_WINDS; i++) {
+        aloft[i].ft = (uint32_t)v->row[i].ft;
+        aloft[i].dir = (uint32_t)v->row[i].dir;
+        aloft[i].kt = (uint32_t)v->row[i].kt;
+        aloft[i].hand = v->row[i].hand != 0;
+    }
+    return (int)i;
+}
+
 static void put_wind(const sbx_sim *sim, int64_t now, v2_sbx_session *r)
 {
     sbx_wind_view v;
-    size_t i;
-    sbx_sim_wind_text(sim, r->wind, sizeof r->wind);
-    sbx_sim_wind_view(sim, &v);
+    r->nwind = (uint32_t)sb_wind_at(sim, "", now, &v, r->wind, &r->wind_from, &r->report_min, r->aloft);
     r->wind_base = v.real ? V2_SBX_WIND_REAL : V2_SBX_WIND_NONE;
-    r->wind_from = v.ground == SBX_BLOW_HAND ? V2_SBX_WIND_BY_HAND : v.ground == SBX_BLOW_REPORT ? V2_SBX_WIND_REPORT : v.ground ? V2_SBX_WIND_ESTIMATE : 0;
     r->wind_lack = (uint8_t)v.lack;
     r->forecast_min = minutes_since(v.made, now);
-    r->report_min = minutes_since(v.report, now);
-    for (i = 0; i < v.nrow; i++) {
-        v2_sbx_wind *w = &r->aloft[r->nwind++];
-        w->ft = (uint32_t)v.row[i].ft;
-        w->dir = (uint32_t)v.row[i].dir;
-        w->kt = (uint32_t)v.row[i].kt;
-        w->hand = v.row[i].hand != 0;
-    }
+}
+
+/* The airports that somebody works, the first one first; nothing when that is all. */
+static void put_worked(const sbx_sim *sim, char out[V2_SBX_AIRPORTS_MAX])
+{
+    sbx_sim_place at[SBX_SIM_FIELDS];
+    size_t n = sbx_sim_places(sim, at), i, others = 0;
+    sb_text t;
+    int first;
+    sbt_init(&t);
+    for (first = 1; first >= 0; first--)
+        for (i = 0; i < n; i++)
+            if (at[i].worked && at[i].primary == first && at[i].icao[0] != '\0') {
+                sbt_cat(&t, t.n > 0 ? " " : "", at[i].icao, (const char *)NULL);
+                others += !first;
+            }
+    if (others > 0)
+        v2s_strcpy(out, V2_SBX_AIRPORTS_MAX, t.s);
 }
 
 void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r)
@@ -386,6 +411,7 @@ void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r)
     if (apt != NULL)
         v2s_strcpy(r->icao, sizeof r->icao, apt->icao);
     v2s_strcpy(r->airport, sizeof r->airport, ss->airport);
+    put_worked(ss->sim, r->airports);
     v2s_strcpy(r->owner, sizeof r->owner, ss->owner);
     r->owner_cid = ss->owner_cid > 0 ? (uint32_t)ss->owner_cid : 0;
     r->paused = st.paused != 0 && ss->skip_steps == 0;
@@ -497,6 +523,8 @@ static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record
         r->kind = V2_SBX_K_SESSION;
         r->u.session = ss->rec;
         r->u.session.mine = (uint8_t)sb_may_steer(b, c, ss);
+        if (!c->airports)
+            memset(r->u.session.airports, 0, sizeof r->u.session.airports);
         if (sb_nav_open(ss, c->cid)) {
             r->u.session.nav_private = 0;
         } else if (ss->nav != NULL) { /* another account's: what it is called is for that one only, and the rest for who is in the session */
@@ -535,6 +563,8 @@ static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record
     case 3:
         r->kind = V2_SBX_K_AIRCRAFT;
         r->u.ac = ((const sb_plane *)it->p)->rec;
+        if (!c->airports) /* it knows one airport, and shows the others' aircraft where they are */
+            memset(r->u.ac.at, 0, sizeof r->u.ac.at);
         break;
     case 5:
         r->kind = V2_SBX_K_ROUTE;
@@ -653,6 +683,50 @@ static int put_planes(writer *w, sb_client *c, sb_sess *ss)
     return all;
 }
 
+/* The airports of its session, and which are not there any more: before aircraft that are at them. 1 if all went out. */
+static int put_airports(writer *w, sb_client *c, sb_sess *ss)
+{
+    v2_sbx_record r;
+    size_t i, k;
+    int first;
+    for (i = 0; i < c->napt;) {
+        for (k = 0; k < SB_PLACES && !(ss->apt[k].used && strcmp(ss->apt[k].icao, c->apt[i].icao) == 0); k++) {
+        }
+        if (k < SB_PLACES) {
+            i++;
+            continue;
+        }
+        memset(&r, 0, sizeof r);
+        r.kind = V2_SBX_K_AIRPORT_GONE;
+        v2s_strcpy(r.u.airport.icao, sizeof r.u.airport.icao, c->apt[i].icao);
+        if (!put(w, &r))
+            return 0;
+        c->apt[i] = c->apt[--c->napt];
+    }
+    for (first = 1; first >= 0; first--)
+        for (k = 0; k < SB_PLACES; k++) {
+            const sb_place *p = &ss->apt[k];
+            if (!p->used || p->chg == 0 || p->rec.primary != first)
+                continue;
+            for (i = 0; i < c->napt && strcmp(c->apt[i].icao, p->icao) != 0; i++) {
+            }
+            if (i < c->napt && c->apt[i].chg == p->chg)
+                continue;
+            memset(&r, 0, sizeof r);
+            r.kind = V2_SBX_K_AIRPORT;
+            r.u.airport = p->rec;
+            if (!put(w, &r))
+                return 0;
+            if (i == c->napt) {
+                memset(&c->apt[i], 0, sizeof c->apt[i]);
+                memcpy(c->apt[i].icao, p->icao, sizeof c->apt[i].icao);
+                c->napt++;
+            }
+            c->apt[i].chg = p->chg;
+        }
+    return 1;
+}
+
 /* ---- files to a client ----------------------------------------------------------------- */
 
 static void out_free(sb_out *o)
@@ -745,6 +819,50 @@ static void put_live(sb_client *c, uint8_t kind, const char *name, sb_blob *blob
     (void)out_add(c, 0, V2_SBX_OP_LIVE, kind, name, blob);
 }
 
+/* What it does not know of this airport's layout: the order in which they go. */
+static int live_rank(const sb_client *c, const sb_place *p)
+{
+    return sb_same(p->icao, c->at_apt) || (c->at_apt[0] == '\0' && p->rec.primary) ? 4 : p->rec.primary ? 3 : p->rec.worked ? 2 : 1;
+}
+
+/* The layouts of its session, one after the other: that of the airport where it looks first. */
+static void put_layouts(sb_client *c, sb_sess *ss)
+{
+    sb_out **at = &c->out, *o;
+    const sb_place *best = NULL;
+    size_t i, k, told = 0;
+    while (*at != NULL) { /* one on its way of an airport that went, or has another layout by now */
+        o = *at;
+        for (k = 0; k < SB_PLACES && !(ss->apt[k].used && ss->apt[k].gen == o->gen && strcmp(ss->apt[k].icao, o->name) == 0); k++) {
+        }
+        if (o->op != V2_SBX_OP_LIVE || o->kind != V2_SBX_F_AIRPORT || k < SB_PLACES) {
+            if (o->op == V2_SBX_OP_LIVE && o->kind == V2_SBX_F_AIRPORT)
+                return;
+            at = &o->next;
+            continue;
+        }
+        *at = o->next;
+        c->nout--;
+        out_free(o);
+    }
+    for (i = 0; i < c->napt; i++)
+        for (k = 0; k < SB_PLACES; k++) {
+            const sb_place *p = &ss->apt[k];
+            if (p->used && p->f != NULL && p->rec.gen == p->gen && c->apt[i].gen != p->gen && strcmp(p->icao, c->apt[i].icao) == 0 &&
+                (best == NULL || live_rank(c, p) > live_rank(c, best))) {
+                best = p;
+                told = i;
+            }
+        }
+    if (best == NULL)
+        return;
+    best->f->file->refs++;
+    if ((o = out_add(c, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, best->icao, best->f->file)) == NULL)
+        return;
+    o->gen = best->gen;
+    c->apt[told].gen = best->gen;
+}
+
 static void put_files(writer *w, sb_client *c)
 {
     while (c->out != NULL && !w->full && w->room > 0) {
@@ -775,6 +893,44 @@ static void put_files(writer *w, sb_client *c)
         c->nout--;
         out_free(o);
     }
+}
+
+void sb_find_reply(sbox *b, sb_client *c, uint32_t id, sb_job *j)
+{
+    v2s_sess *s = c->v2 ? v2s_find(b->v, c->id) : NULL;
+    v2_sbx_record r;
+    writer w;
+    if (s == NULL || !v2s_online(s))
+        return;
+    memset(&w, 0, sizeof w);
+    w.b = b;
+    w.s = s;
+    w.room = SB_STREAM_FILL;
+    buf_reset(&b->body);
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_FOUND;
+    r.u.found.id = id;
+    r.u.found.coming = b->source.state == V2_SBX_SOURCE_COMING || (b->source.state == V2_SBX_SOURCE_READY && b->index == NULL);
+    r.u.found.nhit = (uint32_t)j->nhit;
+    memcpy(r.u.found.hit, j->hit, j->nhit * sizeof j->hit[0]);
+    (void)put(&w, &r);
+    flush_body(&w);
+    v2_reply(b, c, id, V2_SBX_R_OK, 0, "");
+}
+
+/* The session they are in, and where in it they work. */
+static int put_current(writer *w, sb_client *c)
+{
+    v2_sbx_record r;
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_CURRENT;
+    r.u.current.id = c->cur;
+    if (c->airports)
+        v2s_strcpy(r.u.current.at, sizeof r.u.current.at, c->at_apt);
+    if (!put(w, &r))
+        return 0;
+    v2s_strcpy(c->at_told, sizeof c->at_told, r.u.current.at);
+    return 1;
 }
 
 void sb_view(sbox *b, sb_client *c)
@@ -809,31 +965,45 @@ void sb_view(sbox *b, sb_client *c)
         r.u.server.max_sessions = b->v->cfg.sweatbox_sessions;
         r.u.server.max_aircraft = b->v->cfg.sweatbox_aircraft;
         r.u.server.max_navdata = V2_SBX_NAVDATA_MAX;
+        r.u.server.max_airports = c->airports ? SBX_SIM_FIELDS : 0;
         if (!put(&w, &r))
             return;
         c->full = 0;
         c->seen = c->ac_seen = 0;
         c->cur_told = 0;
+        c->at_told[0] = '\0';
         c->live_told = c->nav_told = 0;
+        c->napt = 0;
+        c->source_told = 0;
     }
     if (!sb_may_operate(b, c)) {
         flush_body(&w);
         return;
+    }
+    if (c->airports && c->source_told != b->source_n) {
+        memset(&r, 0, sizeof r);
+        r.kind = V2_SBX_K_SOURCE;
+        r.u.source = b->source;
+        if (!put(&w, &r))
+            return;
+        c->source_told = b->source_n;
     }
     if (!put_global(&w, c)) {
         flush_body(&w);
         return;
     }
     ss = sb_sess_find(b, c->cur);
+    if (c->airports && c->cur_told == c->cur && strcmp(c->at_told, c->at_apt) != 0) {
+        if (!put_current(&w, c))
+            return;
+    }
     if (c->cur_told != c->cur) {
-        memset(&r, 0, sizeof r);
-        r.kind = V2_SBX_K_CURRENT;
-        r.u.id = c->cur;
-        if (!put(&w, &r))
+        if (!put_current(&w, c))
             return;
         c->cur_told = c->cur;
         c->ac_seen = 0;
         c->live_told = c->nav_told = 0;
+        c->napt = 0;
     }
     if (ss != NULL) {
         if (c->ac_seen > 0 && tombs_lost(&ss->gone, c->ac_seen)) {
@@ -843,8 +1013,17 @@ void sb_view(sbox *b, sb_client *c)
                 return;
             c->ac_seen = 0;
         }
+        if (c->airports && !put_airports(&w, c, ss)) {
+            flush_body(&w);
+            return;
+        }
         (void)put_planes(&w, c, ss);
-        put_live(c, V2_SBX_F_AIRPORT, ss->airport, ss->live, ss->live_gen + 1u, &c->live_told);
+        if (c->airports) {
+            put_layouts(c, ss);
+        } else {
+            const sb_place *p = sb_apt_at(ss, "");
+            put_live(c, V2_SBX_F_AIRPORT, ss->airport, p != NULL && p->f != NULL ? p->f->file : NULL, p != NULL ? p->gen + 1u : 1u, &c->live_told);
+        }
         if (c->nav_live) { /* the same to its owner whether it is shared or not, to others nothing any more when it is not */
             int open = sb_nav_open(ss, c->cid);
             put_live(c, V2_SBX_F_NAVDATA, open ? ss->navdata : "", open ? ss->nav->file : NULL, 2u * ss->nav_gen + 1u + (unsigned)open,

@@ -24,13 +24,13 @@ static const fleg *before(const fdraft *d)
 
 /* How well leg k of a published route is the leg that was read: 0 not at all. *on: it follows the leg that is before it here too,
  * as far as that is known: the plan that was read may begin in the middle. */
-static int fits(const sbx_nav *n, const sbx_nav_route *r, size_t k, const sbx_fms_leg *o, const fdraft *d, fleg *l, int *on)
+static int fits(const sbx_sim *s, const sbx_nav_route *r, size_t k, const sbx_fms_leg *o, const fdraft *d, fleg *l, int *on)
 {
     char name[12];
     int hold = (o->flags & SBX_FL_HOLD) != 0, score = 1;
     const fleg *was = before(d);
     *on = 1;
-    *l = fleg_of(n, &r->leg[k], o->sec, r->id, (double)d->h.var);
+    *l = fleg_of(s->nav, &r->leg[k], o->sec, r->id, fms_sec_var(s, &d->h, o->sec));
     fleg_name(l, name, sizeof name);
     if (fleg_is_hold(l) != hold || fleg_open(l) != (strcmp(o->name, "(VECT)") == 0))
         return 0;
@@ -40,7 +40,7 @@ static int fits(const sbx_nav *n, const sbx_nav_route *r, size_t k, const sbx_fm
     score += l->d.alt == o->alt && l->d.alt1 == o->alt1;
     score += o->crs >= 0.0 && l->d.course >= 0.0f && fabs(sbx_angle(o->crs, (double)l->d.course)) < 3.0;
     if (k > 0 && was != NULL) {
-        const sbx_nav_pt *q = r->leg[k - 1u].fix != SBX_NAV_NONE ? sbx_nav_point(n, r->leg[k - 1u].fix) : NULL;
+        const sbx_nav_pt *q = r->leg[k - 1u].fix != SBX_NAV_NONE ? sbx_nav_point(s->nav, r->leg[k - 1u].fix) : NULL;
         *on = q == NULL || near_ft(q->pos, was->fix.pos);
         score += *on ? 4 : 0;
     } else if (k > 0 && d->n > 0) /* behind a gap, or behind one that ends at an altitude */
@@ -50,11 +50,11 @@ static int fits(const sbx_nav *n, const sbx_nav_route *r, size_t k, const sbx_fm
     return score;
 }
 
-static int published(const sbx_nav *n, const char *apt, const sbx_fms_leg *o, const fdraft *d, fleg *out, int *on)
+static int published(const sbx_sim *s, const char *apt, const sbx_fms_leg *o, const fdraft *d, fleg *out, int *on)
 {
     int kind = o->sec == FSEC_SID ? SBX_NP_SID : o->sec == FSEC_STAR ? SBX_NP_STAR : o->sec == FSEC_ENROUTE ? 0 : SBX_NP_APPROACH, best = 0;
     const sbx_nav_route *r;
-    size_t i, k, m = n != NULL && kind != 0 && o->via[0] != '\0' && apt[0] != '\0' ? sbx_nav_routes(n, apt, &r) : 0;
+    size_t i, k, m = s->nav != NULL && kind != 0 && o->via[0] != '\0' && apt[0] != '\0' ? sbx_nav_routes(s->nav, apt, &r) : 0;
     for (i = 0; i < m; i++) {
         int missed = 0;
         if (r[i].kind != kind || strcmp(r[i].id, o->via) != 0)
@@ -65,7 +65,7 @@ static int published(const sbx_nav *n, const char *apt, const sbx_fms_leg *o, co
             missed |= (r[i].leg[k].flags & SBX_NL_MISSED) != 0;
             if (kind == SBX_NP_APPROACH && missed != (o->sec == FSEC_MISSED))
                 continue;
-            score = fits(n, &r[i], k, o, d, &l, &follows);
+            score = fits(s, &r[i], k, o, d, &l, &follows);
             if (score > best) {
                 best = score;
                 *out = l;
@@ -93,20 +93,20 @@ static sbx_nav_pt place_of(const sbx_nav *n, const char *apt, const sbx_fms_leg 
     return q;
 }
 
-static double true_of(const fdraft *d, double mag) { return sbx_norm360(mag + (double)d->h.var); }
+static double true_of(const sbx_sim *s, const fdraft *d, const sbx_fms_leg *o) { return sbx_norm360(o->crs + fms_sec_var(s, &d->h, o->sec)); }
 
 /* The course that was read is only the way there from the fix before, behind a gap too: no course that somebody gave. */
-static int runs(const fdraft *d, const sbx_fms_leg *o, sbx_pt to)
+static int runs(const sbx_sim *s, const fdraft *d, const sbx_fms_leg *o, sbx_pt to)
 {
     const fleg *l = d->n > 0 ? &d->v[d->n - 1u] : NULL;
-    return l != NULL && fleg_ends_at_fix(l) && !near_ft(l->fix.pos, to) && fabs(sbx_angle(sbx_bearing(l->fix.pos, to), true_of(d, o->crs))) < 1.0;
+    return l != NULL && fleg_ends_at_fix(l) && !near_ft(l->fix.pos, to) && fabs(sbx_angle(sbx_bearing(l->fix.pos, to), true_of(s, d, o))) < 1.0;
 }
 
 /* A leg that no procedure has: 0, or -1: it is nothing that can be flown. */
 static int made(const sbx_sim *s, const char *apt, const sbx_fms_leg *o, const fdraft *d, fleg *l)
 {
     const fleg *was = before(d);
-    double crs = o->crs >= 0.0 ? true_of(d, o->crs) : -1.0;
+    double crs = o->crs >= 0.0 ? true_of(s, d, o) : -1.0;
     sbx_nav_pt q;
     if (o->name[0] == '(') {
         int open = strcmp(o->name, "(VECT)") == 0;
@@ -136,7 +136,7 @@ static int made(const sbx_sim *s, const char *apt, const sbx_fms_leg *o, const f
     *l = fleg_to(&q, SBX_PT_DF, o->sec, o->via);
     if (crs < 0.0)
         return 0;
-    if (runs(d, o, q.pos))
+    if (runs(s, d, o, q.pos))
         l->d.term = SBX_PT_TF;
     else {
         l->d.term = SBX_PT_CF;
@@ -187,11 +187,11 @@ static void names(const sbx_sim *s, const sbx_fms *f, fplan *h)
     copy_str(h->app_trans, sizeof h->app_trans, f->app_trans);
     if (n == NULL || h->arr[0] == '\0')
         return;
-    if ((k = sbx_nav_find(n, h->arr, s->g.pl.o, NULL, 1u << SBX_NV_AIRPORT)) != SBX_NAV_NONE)
+    if ((k = sbx_nav_find(n, h->arr, s->f->g.pl.o, NULL, 1u << SBX_NV_AIRPORT)) != SBX_NAV_NONE)
         h->there = *sbx_nav_point(n, k);
     if (h->app[0] == '\0')
         return;
-    if (h->rwy_arr[0] != '\0' && (k = sbx_nav_find(n, h->rwy_arr, h->there.kind != 0 ? h->there.pos : s->g.pl.o, h->arr, 1u << SBX_NV_RUNWAY)) != SBX_NAV_NONE)
+    if (h->rwy_arr[0] != '\0' && (k = sbx_nav_find(n, h->rwy_arr, h->there.kind != 0 ? h->there.pos : s->f->g.pl.o, h->arr, 1u << SBX_NV_RUNWAY)) != SBX_NAV_NONE)
         h->rwy = *sbx_nav_point(n, k);
     m = sbx_nav_routes(n, h->arr, &r);
     for (i = 0; i < m && h->app_type == '\0'; i++)
@@ -234,9 +234,8 @@ void sbx_sim_look(sbx_sim *s, uint32_t id)
     fms_publish(c);
 }
 
-int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_now *now)
+static int take_fms(sbx_sim *s, ac *c, const sbx_fms *f, const sbx_fms_now *now)
 {
-    ac *c = ac_of(s, id);
     fdraft d;
     fplan *p;
     fmsstate *m;
@@ -244,8 +243,6 @@ int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_no
     int on = now->lnav == LNAV_ON || now->lnav == LNAV_HOLD, bent = 0, any_left = 0, how;
     double crs = 0.0;
     sbx_pt at;
-    if (c == NULL)
-        return -1;
     fms_forget(s, c);
     if (f == NULL)
         return 0;
@@ -257,7 +254,7 @@ int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_no
         const sbx_fms_leg *o = &f->leg[i];
         const char *apt = o->sec == FSEC_SID ? d.h.dep : d.h.arr;
         fleg l, *z;
-        int over, follows = 1, own = published(s->nav, apt, o, &d, &l, &follows);
+        int over, follows = 1, own = published(s, apt, o, &d, &l, &follows);
         if (!own && made(s, apt, o, &d, &l) != 0) {
             if (d.n > 0 && (o->flags & SBX_FL_GAP))
                 d.v[d.n - 1u].gap = FGAP_UNKNOWN;
@@ -272,11 +269,11 @@ int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_no
         }
         if ((o->flags & SBX_FL_HOLD) && o->turn != '\0')
             l.d.turn = (unsigned char)o->turn;
-        if (own && o->crs >= 0.0 && l.d.course < 0.0f && !runs(&d, o, l.fix.pos) &&
+        if (own && o->crs >= 0.0 && l.d.course < 0.0f && !runs(s, &d, o, l.fix.pos) &&
             (l.d.term == SBX_PT_IF || l.d.term == SBX_PT_DF || l.d.term == SBX_PT_TF)) { /* onto a course to it, as for vectors */
             l.d.term = SBX_PT_CF;
             l.d.course = (float)o->crs;
-            l.crs_true = (float)true_of(&d, o->crs);
+            l.crs_true = (float)true_of(s, &d, o);
         }
         if (own && o->crs < 0.0 && l.d.term == SBX_PT_TF && before(&d) != NULL && !near_ft(before(&d)->fix.pos, l.fix.pos)) /* a way of its own there */
             l.d.term = SBX_PT_DF;
@@ -329,7 +326,7 @@ int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_no
     if (!on && !c->pub.on_ground) {
         fly_free(c);
         if (now->want_hdg >= 0.0)
-            c->want = sbx_norm360(now->want_hdg - s->apt.magvar);
+            c->want = sbx_norm360(now->want_hdg - s->f->apt.magvar);
         m->join = now->lnav == LNAV_JOIN;
     }
     fms_goal(s, c);
@@ -340,4 +337,16 @@ int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_no
     }
     fms_publish(c);
     return 0;
+}
+
+int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_now *now)
+{
+    ac *c = ac_of(s, id);
+    int rc;
+    if (c == NULL)
+        return -1;
+    sim_about(s, c);
+    rc = take_fms(s, c, f, now);
+    sim_rest(s);
+    return rc;
 }

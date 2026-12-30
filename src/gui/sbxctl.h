@@ -40,7 +40,7 @@ enum { SCT_WAITING = 0, SCT_MOVING, SCT_PARKED, SCT_NEW, SCT_GROUPS };
 int sct_group(const v2_sbx_aircraft *a);
 
 /* SITUATION: by group; who waits by how long, the longest first; the others by callsign. */
-enum { SCT_BY_CALLSIGN = 0, SCT_BY_SITUATION, SCT_BY_ALT, SCT_BY_SPEED, SCT_BY_TYPE, SCT_BY_COUNT };
+enum { SCT_BY_CALLSIGN = 0, SCT_BY_SITUATION, SCT_BY_ALT, SCT_BY_SPEED, SCT_BY_TYPE, SCT_BY_AIRPORT, SCT_BY_COUNT };
 
 typedef struct {
     v2_sbx_aircraft ac;  /* as it was last */

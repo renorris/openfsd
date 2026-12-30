@@ -188,11 +188,13 @@ static void away(void) /* the mouse, to where nothing is */
 /* Every place to import from has its button: this is the one of that path. 1 when all of it is done by this one click. */
 static int import_from(const char *path)
 {
-    const char *label = bn_fill(T(gui_sweatbox_navdata_import), "XXDB");
+    const char *label = bn_fill(T(gui_sweatbox_navdata_import), "XXDB"), *leaf = strrchr(path, '/');
     bn_text row, x;
-    int i;
+    int i, ok = 0;
     bn_frames(1);
-    CHECK(bn_find(path, 1, 0, &row));
+    for (i = 0; !ok && bn_find(leaf, 0, i, &row); i++) /* the first folders of a long one are left out */
+        ok = strcmp(row.text + strlen(row.text) - strlen(leaf), leaf) == 0;
+    CHECK(ok);
     for (i = 0; bn_find(label, 1, i, &x) && fabsf(x.r.y - row.r.y) > 4.0f; i++) {}
     CHECK(bn_find(label, 1, i, &x));
     if (!bn_find(label, 1, i, &x))
@@ -545,11 +547,13 @@ static void states(int w, int h, float scale)
     desk_session[0].icao[0] = desk_session[0].airport[0] = '\0';
     desk_tell();
     bn_wait(1.0);
+    CHECK(tab()->menu == MENU_PLACES); /* it asks for one at once */
+    bn_chord(GK_ESC, 0);
     tab()->desk = DESK_NAVDATA;
     bn_frames(3);
     CHECK(bn_says(T(gui_sweatbox_navdata_no_airport)));
     STATE("no-airport");
-    CHECK(bn_find(T(gui_sweatbox_desk_nav_airports), 1, 1, NULL)); /* the way there, beside the one in the list of pages */
+    CHECK(bn_sees(T(gui_sweatbox_navdata_go_to))); /* the way there */
     session(1.0);
     desk_tell();
     bn_wait(1.0);
@@ -591,7 +595,7 @@ static void states(int w, int h, float scale)
     STATE("imported");
     for (i = 0; i < 2; i++) {
         on_row("XXDB 2512", i);
-        CHECK(bn_sees(T(gui_sweatbox_desk_airports_in_use)) && bn_sees(i == 0 ? T(gui_sweatbox_navdata_remove) : T(gui_sweatbox_desk_delete)));
+        CHECK(bn_sees(T(gui_sweatbox_desk_in_use)) && bn_sees(i == 0 ? T(gui_sweatbox_navdata_remove) : T(gui_sweatbox_desk_delete)));
         snprintf(name, sizeof name, "page-%d-imported-row-%d", w, i);
         clean(name);
     }

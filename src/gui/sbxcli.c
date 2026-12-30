@@ -437,16 +437,17 @@ static void changes(cli *c)
     }
 }
 
-/* The session's, for completion and for places by name. */
+/* The one where they work, for completion and for places by name. */
 static void read_airport(cli *c)
 {
-    if (c->apt_gen == c->v->airport_gen)
+    const sbxc_airport *a = sbxc_airport_of(c->x, c->v->at);
+    const uint32_t g = a != NULL ? a->gen : 0;
+    if (c->apt_gen == g)
         return;
-    c->apt_gen = c->v->airport_gen;
+    c->apt_gen = g;
     if (c->have_apt)
         sbx_apt_free(&c->apt);
-    c->have_apt = c->v->airport != NULL &&
-                  sbx_airport_read(slice_make(c->v->airport, c->v->airport_len), &c->apt, NULL, NULL) == 0;
+    c->have_apt = a != NULL && a->file != NULL && sbx_airport_read(slice_make(a->file, a->len), &c->apt, NULL, NULL) == 0;
 }
 
 /* --json: said when it is not what it was. */
@@ -678,7 +679,7 @@ static void draw_live(cli *c)
     c->live_gen = c->v->gen;
     c->live_at = now;
     (void)sct_list_update(&c->list, c->v->ac, c->v->nac, 0);
-    st_table(&b, &c->list, sbxc_current(c->x), w, h > 4 ? h : 4, !(c->term & PLAT_TERM_PLAIN));
+    st_table(&b, &c->list, sbxc_current(c->x), c->v->at, w, h > 4 ? h : 4, !(c->term & PLAT_TERM_PLAIN));
     if (!b.err)
         (void)plat_term_write(PLAT_TERM_IN, (const char *)b.p, b.len);
     buf_free(&b);
@@ -780,7 +781,7 @@ static int go_on_importing(cli *c)
             return 1;
         }
         read_airport(c);
-        nvi_make(c->imp, s->icao, c->have_apt ? &c->apt : NULL);
+        nvi_make(c->imp, c->v->at[0] != '\0' ? c->v->at : s->icao, c->have_apt ? &c->apt : NULL);
         c->importing = IMP_CUT;
         return 1;
     }
@@ -1216,7 +1217,7 @@ static void draw(cli *c)
         draw_live(c);
         return;
     }
-    st_prompt(p, sizeof p, sbxc_current(c->x), c->sel_cs);
+    st_prompt(p, sizeof p, sbxc_current(c->x), c->v->at, c->sel_cs);
     plat_term_size(&w, &h);
     if (c->up && !c->dirty && w == c->width)
         return;
@@ -1867,6 +1868,7 @@ static int all(cli *c, int n, char **a)
     if (c->m == NULL || c->x == NULL)
         return wrong(c, "%s", T(gui_sweatbox_start_no_memory));
     sbxc_want(c->x, NULL, SBXC_NAV_FILES, 0);
+    sbxc_say_airports(c->x, NULL, 0);
     c->v = sbxc_get(c->x);
     return session(c);
 }

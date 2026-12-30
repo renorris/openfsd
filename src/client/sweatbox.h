@@ -41,14 +41,27 @@ enum { SBXC_UNKNOWN = 0,     /* not online yet, or the server has not answered *
        SBXC_FORBIDDEN,       /* on, but this account may not operate it */
        SBXC_READY };
 
+/* An airport of the session joined. */
+typedef struct {
+    v2_sbx_airport r;        /* of an older server: what its session says, so without a name and a place */
+    char *file; size_t len;  /* its layout (sbx_airport_read), NULL: not here yet. The one before stays until all of another is here */
+    uint32_t gen;            /* another number whenever file is another one, and never one that an airport had before; 0 without a file */
+} sbxc_airport;
+
 typedef struct {
     int state;               /* SBXC_* */
     v2_sbx_server server;
+    v2_sbx_source source;    /* the airports the server has beside its library's; state V2_SBX_SOURCE_NONE from an older server, and
+                              * without sbxc_say_airports */
     v2_sbx_session *sessions; size_t nsessions;
     uint32_t current;        /* the session joined, 0 none */
+    char at[8];              /* the airport of it where this operator works: commands that name none are about it. "": the primary one,
+                              * as without sbxc_say_airports and from an older server */
     v2_sbx_aircraft *ac; size_t nac;    /* of the session joined, by callsign */
     v2_sbx_file *files; size_t nfiles;  /* by kind and name; navigation data of one name may be there of several accounts */
-    char *airport; size_t airport_len;  /* the airport file of the session joined (sbx_airport_read), NULL: none */
+    sbxc_airport *airports; size_t nairports; /* of the session joined: the primary one first, the others by ICAO. One at most without
+                              * sbxc_say_airports, and from an older server */
+    char *airport; size_t airport_len;  /* the primary one's file, NULL: none */
     uint32_t airport_gen;    /* +1 when airport changes */
     char *navdata; size_t navdata_len;  /* the navigation data of the session joined (sbx_nav_read), or NULL: sbxc_nav */
     uint32_t navdata_gen;    /* +1 when it changes */
@@ -62,6 +75,21 @@ void sbxc_free(sbxc *s);
  * any (v2_sbx_server.max_navdata is 0) goes on as before. */
 enum { SBXC_NAV_NONE = 0, SBXC_NAV_FILES /* the files in the library */, SBXC_NAV_ALL /* and the data of the session, up to 4 MB */ };
 void sbxc_want(sbxc *s, v2c *c, int nav, long long now_ms);     /* c: may be NULL before it is online */
+
+/* This client can show several airports of a session: from now on all of them are in sbxc_view.airports, and without this
+ * the primary one alone. Beside others v2_sbx_aircraft.at always has a code, that of the primary one, too. Best before it is
+ * online: later everything is asked for once more. c as for sbxc_want. */
+void sbxc_say_airports(sbxc *s, v2c *c, long long now_ms);
+/* The airport of the session with this code. "" is the primary one, so v2_sbx_aircraft.at can be given as it is. NULL: none. */
+const sbxc_airport *sbxc_airport_of(const sbxc *s, const char *icao);
+/* Airports of the world by code or name, "@53.42,-6.27" for those around that place: the server looks in its library and in what else
+ * it has (sbxc_view.source). The same text can be given again and again: sbxc_poll asks when it changed, for the newest one alone, and
+ * asks again while the server's list is on its way. "": nothing any more. Only a server with v2_sbx_server.max_airports is asked, and
+ * nothing of it is in the conversation. who: there are several of these side by side, 0.. below SBXC_FINDS. */
+#define SBXC_FINDS 3
+void sbxc_find(sbxc *s, int who, const char *text);
+/* The newest answer, and *text (may be NULL) what it answers; NULL: none yet. While another one is under way it is that before. */
+const v2_sbx_found *sbxc_found(const sbxc *s, int who, const char **text);
 
 /* The navigation data of the session joined. Its file belongs to the account that uploaded it, and goes to others only
  * when its owner shares it. For who does not get it the session flies by it all the same, and the flight plans of the

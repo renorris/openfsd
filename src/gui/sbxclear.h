@@ -45,7 +45,7 @@ char *scl_text(scl_form *f, int field, size_t *cap);
 typedef struct {
     const v2_sbx_aircraft *a;
     const v2_sbx_fms *f;     /* its plan, NULL */
-    const char *here;        /* the session's airport */
+    const char *here;        /* the airport it belongs to */
     const sbx_nav *set;      /* the navigation data of the session, NULL: none */
     int no_data;             /* the session has none at all: the aircraft cannot fly a SID */
     int trans_ft;            /* the transition altitude, 0: not known */

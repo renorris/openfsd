@@ -44,7 +44,14 @@ const sbx_nav *nav_world(void);
 int nav_world_fill(sbx_navb *b);
 /* The same in another country: with that region code in place of XX. */
 int nav_world_fill_in(sbx_navb *b, const char *region);
+/* And with a second one: XXDC, 60 miles to the south-east, has all that XXDB has, by the same names in the region XY, and another variation. */
+#define NAV_TWIN "XXDC"
+#define NAV_TWIN_BRG 120.0       /* true */
+#define NAV_TWIN_NM 60.0
+#define NAV_TWIN_VAR 5.0
+const sbx_nav *nav_world_twin(void);
 /* XXDB on the ground, with the same thresholds: three runways, a taxiway beside each, stands. 0 or -1. */
 int nav_world_apt(sbx_apt *a);
+int nav_world_twin_apt(sbx_apt *a); /* the same for XXDC */
 
 #endif

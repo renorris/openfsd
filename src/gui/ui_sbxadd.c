@@ -20,17 +20,18 @@
 #define STEP 36.0f         /* from one row of the form to the next */
 #define ROW_H 26.0f        /* in a list */
 #define ROWS_MAX 640
+#define ROWS_AIRPORT 80
 #define WAIT_S 2.0         /* so long after the answer the new aircraft may take to come */
 
 /* ---- lists that hang down -------------------------------------------------------------------- */
 
-enum { L_NONE = 0, L_PLACE, L_KIND, L_COUNT, L_FAR, L_RULES, L_USED };
+enum { L_NONE = 0, L_PLACE, L_KIND, L_COUNT, L_FAR, L_RULES, L_USED, L_AIRPORT };
 #define ANY_FITS (-2)      /* choice.id: any type that fits the route */
 
 typedef struct {
     char name[40], note[40]; /* the note at the right */
-    char value[SBX_NAME_MAX + 1];
-    int id;                  /* a kind, a number; -1: the value counts */
+    char value[V2_SBX_FILENAME_MAX + 1];
+    int id;                  /* a kind, a number; -1: the value counts; an airport: 1: the session has it */
     int on;                  /* it is the one that is chosen */
 } choice;
 
@@ -143,6 +144,25 @@ static int places_of(const ctl *t, choice *c)
     return n;
 }
 
+/* The airports, those of the session first. */
+static int airports_of(const ctl *t, choice *c)
+{
+    static spl_row row[ROWS_AIRPORT];
+    char z[48];
+    int n = 0;
+    const char *of = "";
+    const v2_sbx_found *x;
+    size_t i, found;
+    sbw_find(t->w, SBW_FIND_ROUTE, t->adding.find);
+    x = sbxc_found(sbw_box(t->w), SBW_FIND_ROUTE, &of);
+    found = spl_find(t->adding.find, t->v, x, of, row, ROWS_AIRPORT);
+    for (i = 0; i < found; i++) {
+        gw_copy(z, sizeof c->name, row[i].icao);
+        (void)put(c, &n, z, row[i].name, row[i].file[0] != '\0' ? row[i].file : row[i].icao, row[i].here && row[i].worked ? 1 : 0, strcmp(row[i].icao, t->icao) == 0);
+    }
+    return n;
+}
+
 /* What a list has for the letters typed: how many rows. The numbers say what may be typed there, 0: any name. */
 static int rows_of(const ctl *t, int list, choice *c, int *least, int *most)
 {
@@ -177,7 +197,9 @@ static int rows_of(const ctl *t, int list, choice *c, int *least, int *most)
             if (fits(route, find))
                 (void)put(c, &n, name, middle, "", i, strcmp(route, f->route) == 0);
         }
-    } else if (list == L_PLACE && t->add_how == ADD_ROUTE)
+    } else if (list == L_AIRPORT)
+        n = airports_of(t, c);
+    else if (list == L_PLACE && t->add_how == ADD_ROUTE)
         n = places_of(t, c);
     else if (list == L_PLACE && t->add_how == ADD_STAND) {
         if (find[0] == '\0')
@@ -254,7 +276,19 @@ static void take(ctl *t, int list, const choice *c)
 {
     sba_form *f = &t->add;
     double v = 0.0;
-    if (list == L_KIND) {
+    if (list == L_AIRPORT) {
+        gw_copy(t->ground.form, sizeof t->ground.form, c->id ? c->value : "");
+        if (c->id) /* the map goes there, too: its stands and finals can be clicked then */
+            ctl_ground_go(t, c->value);
+        else { /* it comes into the session first */
+            char line[V2_SBX_FILENAME_MAX + 16];
+            gm_str s;
+            gm_str_init(&s, line, sizeof line);
+            gm_str_puts(&s, "airport ");
+            gm_str_puts(&s, c->value);
+            ctl_say(t, 0, line);
+        }
+    } else if (list == L_KIND) {
         gw_copy(f->type, sizeof f->type, c->value);
         f->fits = c->id == ANY_FITS;
         f->kind = c->id >= 0 ? c->id : f->fits ? f->kind : sba_kind_of(c->value);
@@ -299,7 +333,7 @@ static void hang(ctl *t, struct nk_rect at, struct nk_rect r)
     int i, n, least, most, list = a->list, by = 0;
     const char *hint;
     n = rows_of(t, list, c, &least, &most);
-    hint = list == L_KIND ? T(gui_sweatbox_add_find_kind) : list == L_PLACE && t->add_how == ADD_ROUTE ? T(gui_sweatbox_add_find_place) : most == 360 ? T(gui_sweatbox_add_find_degrees) : most > 0 ? T(gui_sweatbox_add_find_number)
+    hint = list == L_KIND ? T(gui_sweatbox_add_find_kind) : list == L_PLACE && t->add_how == ADD_ROUTE ? T(gui_sweatbox_add_find_place) : list == L_AIRPORT ? T(gui_sweatbox_place_start_hint) : most == 360 ? T(gui_sweatbox_add_find_degrees) : most > 0 ? T(gui_sweatbox_add_find_number)
            : T(gui_sweatbox_add_find);
     tall = ROW_H * (float)(n > 0 ? n : 1);
     o = nk_rect(r.x + GW_EDGE, at.y + at.h + 3.0f, r.w - 2.0f * GW_EDGE, tall + 42.0f);
@@ -390,7 +424,7 @@ static void hang(ctl *t, struct nk_rect at, struct nk_rect r)
 /* All labels are as wide as the longest one: the lists stand in one line, and stay there when the rest folds out. */
 static float label_w(const gui_fonts *f)
 {
-    static const text_ref label[] = {TR(gui_sweatbox_add_stand), TR(gui_sweatbox_add_runway), TR(gui_sweatbox_add_from),
+    static const text_ref label[] = {TR(gui_sweatbox_add_airport), TR(gui_sweatbox_add_stand), TR(gui_sweatbox_add_runway), TR(gui_sweatbox_add_from),
                                      TR(gui_sweatbox_add_kind), TR(gui_sweatbox_add_count), TR(gui_sweatbox_add_distance),
                                      TR(gui_sweatbox_add_apart), TR(gui_sweatbox_add_rules), TR(gui_sweatbox_add_altitude),
                                      TR(gui_sweatbox_add_route), TR(gui_sweatbox_add_where), TR(gui_sweatbox_add_level)};
@@ -457,6 +491,20 @@ static void usual(ctl *t)
     ctl_num(t->add_alt, sizeof t->add_alt, alt, 0);
 }
 
+/* It is about another airport from now on, whose names are others. */
+static void elsewhere(ctl *t)
+{
+    sba_form *f = &t->add;
+    char used[SBX_NAME_MAX + 1];
+    gw_copy(t->adding.at_icao, sizeof t->adding.at_icao, t->apt != NULL ? t->icao : "");
+    t->adding.own_runway = t->adding.own_alt = 0;
+    f->miles = 0.0;
+    f->stand[0] = '\0';
+    (void)runway_used(t, used);
+    gw_copy(f->runway, sizeof f->runway, used);
+    usual(t);
+}
+
 /* It was opened: what is likely now, and what was chosen the last time. */
 static void begin(ctl *t)
 {
@@ -491,10 +539,16 @@ static void begin(ctl *t)
     /* the one in use by the others, but the one chosen by hand as long as somebody uses that too */
     if (chosen[0] == '\0' || sbx_apt_find(t->apt, SBX_RUNWAY, chosen, NULL) < 0 || (any && !own))
         gw_copy(f->runway, sizeof f->runway, used);
+    gw_copy(a->at_icao, sizeof a->at_icao, t->apt != NULL ? t->icao : "");
     usual(t);
 }
 
-void ctl_add_line(const ctl *t, const char *where, char *out, size_t cap) { sba_one(&t->add, where, out, cap); }
+void ctl_add_line(const ctl *t, const char *icao, const char *where, char *out, size_t cap)
+{
+    sba_form f = t->add;
+    gw_copy(f.airport, sizeof f.airport, t->v->nairports > 1 ? icao : "");
+    sba_one(&f, where, out, cap);
+}
 
 /* Where it begins: in one row, or two in a row where the words of a language are too long for that. 1 when another one was taken; *y: that of
  * the last row. */
@@ -673,12 +727,17 @@ static float form(ctl *t, float x, float y, float w)
         if (t->add_how == ADD_ROUTE && f->route[0] == '\0')
             sbw_focus(t->w, EDIT_ADD_ROUTE, 0);
     }
+    gw_copy(f->airport, sizeof f->airport, t->v->nairports > 1 ? t->icao : "");
     f->how = t->add_how == ADD_STAND ? SBA_STAND : t->add_how == ADD_FINAL ? SBA_FINAL : t->add_how == ADD_ROUTE ? SBA_ROUTE : SBA_INBOUND;
     if (f->how == SBA_ROUTE)
         return y + 38.0f - y0 + route_form(t, x, y + 38.0f, w);
     usual(t);
     f->alt = slice_to_int(slice_cstr(t->add_alt), 0, 60000, &alt) == 0 ? alt : -1;
     y += 38.0f;
+    if (t->v->nairports > 1) { /* which one: else there is no question */
+        line_of(t, nk_rect(x, y, w, FIELD_H), L_AIRPORT, T(gui_sweatbox_add_airport), t->icao, "", 0);
+        y += STEP;
+    }
     r = nk_rect(x, y, w, FIELD_H);
     note[0] = '\0';
     if (t->add_how == ADD_STAND) {
@@ -779,6 +838,8 @@ void ctl_add_side(ctl *t, struct nk_rect r)
     m.used = 0;
     if (!a->shown)
         begin(t);
+    else if (strcmp(a->at_icao, t->apt != NULL ? t->icao : "") != 0)
+        elsewhere(t);
     follow(t);
     gw_text(nk_window_get_canvas(ctx), r.x + GW_EDGE, r.y + 10.0f, T(gui_sweatbox_add_title), t->f->f->title, GW_TEXT);
     if (a->list != L_NONE && gw_in_rect(a->over, mouse.x, mouse.y))
@@ -829,10 +890,16 @@ void ctl_add_frame(ctl *t)
     ctl_adding *a = &t->adding;
     const v2_sbx_aircraft *new_one;
     int open = t->s != NULL && t->side == SIDE_ADD && t->desk == DESK_SHUT, i, done = 0, no = 0;
+    char given[V2_SBX_FILENAME_MAX + 1];
     a->sent_at = t->sent_at; /* what was typed is not followed: more may be typed for whoever is selected */
     if (t->desk == DESK_SHUT)
         t->desk_was = DESK_SHUT;
-    if (t->first_at[0] != '\0' && t->desk == DESK_SHUT && t->s != NULL && t->apt != NULL && strcmp(t->s->airport, t->first_at) == 0) {
+    sbw_given(t->w, given, sizeof given);
+    if (given[0] != '\0') {
+        gw_copy(t->first_at, sizeof t->first_at, given);
+        ctl_ground_go(t, given);
+    }
+    if (t->first_at[0] != '\0' && t->desk == DESK_SHUT && t->s != NULL && t->apt != NULL && ctl_airport_here(t, t->first_at)) {
         t->first_at[0] = '\0'; /* the airport is there: now its first aircraft */
         if (t->s->mine && t->s->aircraft + t->s->waiting == 0 && t->sel == 0)
             t->side = SIDE_ADD;
@@ -840,6 +907,7 @@ void ctl_add_frame(ctl *t)
     if (!open) {
         a->shown = 0;
         a->list = L_NONE;
+        a->by_button = 0; /* opened again before the answer came, it stays */
     } else if (a->list != L_NONE)
         sbc_block(t->c, t->f->area); /* a click beside the list only closes it */
     if (a->ncmd == 0) {

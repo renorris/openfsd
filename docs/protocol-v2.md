@@ -277,6 +277,23 @@ text alone. A client made for operators uses four messages instead, if the serve
   and size. A file that is not shared any more is gone for the others (`FILE_GONE`), and a LIVE piece without bytes ends it in
   their session. A server that does not know it takes both for `watch`, and its `SERVER` record has no `max_navdata`: a client must
   not send it a file of that kind.
+- **Several airports.** A session can have more than one airport. All of them are told only to a client that asks with the word
+  `airports` in `watch`, after the words for navigation data: `watch navdata live airports`. Its `SERVER` record has `max_airports`,
+  `CURRENT` says at which airport this operator works, and
+  it gets an [`AIRPORT`](#record-13-airport) record for each airport of the session it is in, after `CURRENT`, and then their layouts
+  (`SWEATBOX_FILE`, LIVE, kind 1, with the ICAO code as `name`). All pieces of one layout come before those of the next, and a piece with
+  `offset` 0 ends one that is not complete. The layout that a client has holds until another one is complete or the airport is gone
+  (`AIRPORT_GONE`). `RESET` is not about airports; `CURRENT` with another session is. Every other client gets the layout of the primary
+  airport only, and the records that it always got: `max_airports`, `airports` of `SESSION` and `at` of `AIRCRAFT` are at the end of their
+  records and are left out while they say nothing. A server that does not know the word ignores it, its `SERVER` record has no
+  `max_airports`, and `SESSION` tells of the one airport.
+- **Finding airports.** A server with `max_airports` answers the command `find`: `find TEXT` looks for airports by code or name, and
+  `find @53.42,-6.27` for those around that place. The answer is one [`FOUND`](#record-16-found) record with the command's `id` and at most 20
+  airports, best first, and then the last `SWEATBOX_REPLY`. The command does not wait behind others of the same client. A client may send 5
+  in a second, and 3 can be under way: more are refused. [`SOURCE`](#record-15-source) says how the server's own airport data is.
+- **Waiting for an airport.** A command that needs an airport which the session does not have waits until its layout is there, for a minute at
+  most, and what stands behind it in the line waits too. Every 8 seconds a `SWEATBOX_REPLY` of kind 1 says so: a client that gives up a
+  command after a time without an answer counts from the last one.
 - **Commands.** `SWEATBOX_COMMAND` carries a line as a person types it and the aircraft it is for. The answer is one or more
   [`SWEATBOX_REPLY`](#0x71-sweatbox_reply) with the command's `id`; the last one has kind 2 (done) or 3 (refused).
 - **Files.** A client stores a file with PUT pieces, in order, and gets the last `SWEATBOX_REPLY` once it is stored or
@@ -316,6 +333,10 @@ aircraft is moved at once, a record comes at once.
 | 10 | [ROUTE](#record-10-route) | The way that an aircraft of the session taxies along, and the one that comes after it: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number. |
 | 11 | [FMS](#record-11-fms) | The flight plan that an aircraft of the session flies by, as it is now: sent when it gets another one, and when something about it changed, such as the leg it flies. It holds as long as `fms` of its `AIRCRAFT` is the same number. |
 | 12 | [FMS_LINE](#record-12-fms_line) | The line that an aircraft will fly along its plan, with turns, arcs and holds, from about where it was at that time. Sent with `FMS`, and again when the line is another one now. |
+| 13 | [AIRPORT](#record-13-airport) | An airport of the session the operator is in: new, or changed. Only to a client that sent `watch` with `airports`. |
+| 14 | [AIRPORT_GONE](#record-14-airport_gone) | The session does not have that airport any more. |
+| 15 | [SOURCE](#record-15-source) | The airports that the server has beside those of its library: X-Plane's airport data, which an administrator adds. Only to a client that sent `watch` with `airports`: after `SERVER`, and when it changes. |
+| 16 | [FOUND](#record-16-found) | The airports that the command `find` found, those that fit best first. It comes before the `SWEATBOX_REPLY` that ends the command. Only to a client that sent `watch` with `airports`. |
 
 #### Record 1 SERVER
 
@@ -331,6 +352,7 @@ What this operator may do here. The first record a client gets, and again when i
 | 6 | `max_sessions` | vu | Sessions at once. |
 | 7 | `max_aircraft` | vu | Aircraft in one session. |
 | 8 | `max_navdata` | vu | Bytes that a file with navigation data may have; 0: this server knows no such files. |
+| 9 | `max_airports` | vu | Airports that one session may have. Only to a client that sent `watch` with `airports`; to others it is left out. Left out or 0: `AIRPORT` records do not come, the session has one airport, and `SESSION` tells of it. |
 
 Example (`sweatbox.tsv`, `server-on`): An instructor on a network where the sweatbox is on.
 
@@ -346,7 +368,7 @@ One of the training sessions running: new, or changed.
 |---|---|---|---|
 | 1 | `id` | vu | Its number, 1.. |
 | 2 | `name` | str TEXT, 0..32 bytes | Its name. |
-| 3 | `icao` | str TEXT, 0..7 bytes | Airport, empty before one is loaded. |
+| 3 | `icao` | str TEXT, 0..7 bytes | Its primary airport, empty before one is loaded. |
 | 4 | `airport` | str TEXT, 0..48 bytes | That airport's name in the library, empty if it is not from there. |
 | 5 | `owner` | str TEXT, 0..10 bytes | Callsign of the operator who opened it. |
 | 6 | `owner_cid` | vu | Account. |
@@ -380,6 +402,7 @@ One of the training sessions running: new, or changed.
 | | `winds[].dir` | vu | Where it blows from, magnetic, 1 to 360; 0: calm. |
 | | `winds[].kt` | vu | Knots. |
 | | `winds[].hand` | u8 | 1: set by hand for this altitude. |
+| 33 | `airports` | str TEXT, 0..127 bytes | The ICAO codes of the airports that are worked, the primary one first, a blank between. Left out while that is `icao` alone. |
 
 Example (`sweatbox.tsv`, `session-dublin`): A session at Dublin with two operators.
 
@@ -400,6 +423,7 @@ The session this operator is in now.
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `id` | vu | Its number, 0: none. |
+| 2 | `at` | str TEXT, 0..7 bytes | The airport of the session where this operator works, by its ICAO code: commands that name none are about that one. Only to a client that sent `watch` with `airports`, and again when it changes. Left out or empty: the primary one. |
 
 Example (`sweatbox.tsv`, `current`): The operator is in session 1.
 
@@ -506,6 +530,7 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 77 | `atc_squawk` | vu | The squawk code that a controller entered for it last, digits as a decimal number; 0: none. |
 | 78 | `atc_temp_ft` | vu | The temporary altitude that a controller entered for it last, feet; 0: none. |
 | 79 | `atc_cruise_ft` | vu | The final altitude that a controller entered for it last, feet; 0: none. |
+| 80 | `at` | str TEXT, 0..7 bytes | The ICAO code of the airport it belongs to. Left out while that is the primary one, the `icao` of `SESSION`. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 
@@ -690,6 +715,96 @@ hex 0c 20 00 02 e5 cb d6 b8 4e 3a 0c 04 c0 fc 86 05 df 91 43 88 40 97 c0 01
 hex b8 17 d7 36 e0 b8 04 af 8d 07
 ```
 
+#### Record 13 AIRPORT
+
+An airport of the session the operator is in: new, or changed. Only to a client that sent `watch` with `airports`.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `icao` | str TEXT, 0..7 bytes | Its ICAO code, by which it is known here. |
+| 2 | `name` | str TEXT, 0..47 bytes | Its name, empty if it is not known. |
+| 3 | `lat_e7` | i32 | Latitude of about its middle, degrees × 10^7. |
+| 4 | `lon_e7` | i32 | Longitude, degrees × 10^7. Both 0: not known. |
+| 5 | `field_ft` | svu | Elevation, feet. |
+| 6 | `var10` | svu | Magnetic variation, tenths of a degree, east positive. |
+| 7 | `state` | u8 | Its layout: 1 on its way to the server, 2 there, 3 nobody has it. |
+| 8 | `primary` | u8 | 1: the primary airport, the `icao` of `SESSION`. One of them is. |
+| 9 | `worked` | u8 | 1: its arrivals wait for a clearance to land; 0: it runs by itself. |
+| 10 | `source` | u8 | Where the layout is from: 1 the server's library, 2 the server's [airport data](#record-15-source), 3 a scenario or a saved session; 0 not known. |
+| 11 | `file` | str TEXT, 0..48 bytes | Its name in the library, empty if it is not from there. |
+| 12 | `gen` | vu | The number of its layout: with another one, another layout follows (`SWEATBOX_FILE`, LIVE). 0: there is none yet. |
+| 13 | `aircraft` | vu | Aircraft that belong to it. |
+| 14 | `inbound` | vu | Aircraft filed to it that are near. |
+| 15 | `waiting` | vu | Of its aircraft, those that wait for an instruction. |
+| 16 | `wind` | str TEXT, 0..23 bytes | The wind on the ground there, magnetic, as in `SESSION`. Empty: calm, or there is no layout yet. |
+| 17 | `wind_from` | u8 | Where `wind` is from, as in `SESSION`. |
+| 18 | `report_min` | svu | Minutes since its weather report was made; -1: there is none. |
+| 19 | `winds` | list, 0..24 | The wind above it, as in `SESSION`. None while there is no layout. What is the same for the whole session is only there: `wind_base`, `wind_lack`, `forecast_min`. |
+| | `winds[].ft` | vu | The altitude, feet. |
+| | `winds[].dir` | vu | Where it blows from, magnetic, 1 to 360; 0: calm. |
+| | `winds[].kt` | vu | Knots. |
+| | `winds[].hand` | u8 | 1: set by hand for this altitude. |
+
+Example (`sweatbox.tsv`, `airport-primary`): The primary airport of a session, from the library.
+
+```text
+hex 0d 40 04 45 49 44 57 06 44 75 62 6c 69 6e 1f d7 71 88 fc 43 42 38 e4 03
+hex 1d 02 01 01 01 04 45 49 44 57 01 09 02 01 09 32 37 30 2f 31 35 47 32 35
+hex 02 22 02 06 b8 17 98 02 19 00 07 b0 ea 01 a2 02 5a 01
+```
+
+#### Record 14 AIRPORT_GONE
+
+The session does not have that airport any more.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `icao` | str TEXT, 0..7 bytes | Its ICAO code. |
+
+Example (`sweatbox.tsv`, `airport-gone`): Nobody has needed it for a while.
+
+```text
+hex 0e 05 04 58 58 44 42
+```
+
+#### Record 15 SOURCE
+
+The airports that the server has beside those of its library: X-Plane's airport data, which an administrator adds. Only to a client that sent `watch` with `airports`: after `SERVER`, and when it changes.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `state` | u8 | 0 this server cannot have them, 1 an administrator has not added them, 2 on their way to the server, 3 there, 4 they could not be fetched, and the server tries again by itself. |
+| 2 | `percent` | u8 | How much of them is there, 0 to 100, while `state` is 2. |
+
+Example (`sweatbox.tsv`, `source-off`): A server that has only the airports of its library.
+
+```text
+hex 0f 02 01 00
+```
+
+#### Record 16 FOUND
+
+The airports that the command `find` found, those that fit best first. It comes before the `SWEATBOX_REPLY` that ends the command. Only to a client that sent `watch` with `airports`.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `id` | vu | The number of the command. |
+| 2 | `coming` | u8 | 1: the list of the server's airport data is not there yet, and these are from the library. The same command finds more later. |
+| 3 | `airports` | list, 0..20 | Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows. |
+| | `airports[].icao` | str TEXT, 0..7 bytes | Its ICAO code, or the one that it is known by where it has none: what `center` and `airport` take. |
+| | `airports[].name` | str TEXT, 0..47 bytes | Its name, empty if it is not known. |
+| | `airports[].lat_e7` | i32 | Latitude of about its middle, degrees × 10^7. |
+| | `airports[].lon_e7` | i32 | Longitude, degrees × 10^7. Both 0: not known. |
+| | `airports[].library` | u8 | 1: it is in the server's library. |
+
+Example (`sweatbox.tsv`, `found`): Command 12 was `find bravo`: two made-up airports.
+
+```text
+hex 10 3e 0c 00 02 1a 04 58 58 44 42 0b 42 72 61 76 6f 20 46 69 65 6c 64 1f
+hex 97 28 80 fc b8 c4 40 01 1f 04 58 42 31 32 10 42 72 61 76 6f 20 53 61 6e
+hex 64 20 53 74 72 69 70 ff ff ff ff 6b 49 d1 ff 00
+```
+
 <!-- sweatbox:end -->
 
 ## Encoding
@@ -832,7 +947,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x66 | [LOOP_DROP](#0x66-loop_drop) | C→S | Stop and forget a recording. Capability `VOICE`. |
 | 0x70 | [SWEATBOX_COMMAND](#0x70-sweatbox_command) | C→S | A command for the server's sweatbox (see [Sweatbox](#sweatbox)). Capability `SWEATBOX`. |
 | 0x71 | [SWEATBOX_REPLY](#0x71-sweatbox_reply) | S→C | A line of the answer to a command or transfer, or something an operator should know. Only to clients that set the capability `SWEATBOX`. |
-| 0x72 | [SWEATBOX_FILE](#0x72-sweatbox_file) | both | A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`. |
+| 0x72 | [SWEATBOX_FILE](#0x72-sweatbox_file) | both | A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or an airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`. |
 | 0x73 | [SWEATBOX_STATE](#0x73-sweatbox_state) | S→C | What an operator's client is told about the sweatbox: [records](#sweatbox-records). Only to clients that set the capability `SWEATBOX`. |
 | 0x7F | [TUNNEL](#0x7f-tunnel) | both | Legacy tunnel: an FSD line the catalog does not model, carried verbatim. |
 
@@ -1979,14 +2094,14 @@ hex 76 69 61 20 41 20 42 2e
 
 ### 0x72 SWEATBOX_FILE
 
-A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`. Direction: both.
+A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or an airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`. Direction: both.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `id` | vu | The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE. |
 | 2 | `op` | u8 | 1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C). |
 | 3 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`). |
-| 4 | `name` | str TEXT, 0..48 bytes | Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library. |
+| 4 | `name` | str TEXT, 0..48 bytes | Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library; to a client that sent `watch` with `airports`, the ICAO code of the airport. |
 | 5 | `total` | vu | Bytes in the whole file, 0..1048576, navigation data 0..4194304; 0 in a GET. LIVE with 0: there is no airport, or no navigation data. |
 | 6 | `offset` | vu | Where `data` goes: the pieces come in order, without gaps. 0 in a GET. |
 | 7 | `data` | bytes, 0..7168 | The piece; `offset` and its length are at most `total` together. |

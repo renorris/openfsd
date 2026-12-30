@@ -97,7 +97,7 @@ sbx_format sbx_format_of(slice text)
 
 /* ---- reading and writing ----------------------------------------------------------- */
 
-int nf_version_ok(nj_doc *d, int tok)
+int nf_version_ok(nj_doc *d, int tok, int most)
 {
     int64_t v = 0;
     int at = json_get(d->t, tok, "version");
@@ -109,9 +109,9 @@ int nf_version_ok(nj_doc *d, int tok)
         nj_say(d, SBX_ERROR, at, TL(d->lang, sweatbox_file_format_bad_version));
         return 0;
     }
-    if (v <= SBX_NATIVE_VERSION)
+    if (v <= most)
         return 1;
-    nj_say(d, SBX_ERROR, at, TL(d->lang, sweatbox_file_format_newer), (long long)v, SBX_NATIVE_VERSION);
+    nj_say(d, SBX_ERROR, at, TL(d->lang, sweatbox_file_format_newer), (long long)v, most);
     return 0;
 }
 
@@ -151,7 +151,7 @@ int sbx_airport_read(slice text, sbx_apt *a, sbx_issues *issues, sbx_format *fmt
     if (f != SBX_FMT_AIRPORT) {
         wrong_format(text, f, 0, issues);
     } else if (nj_open(&d, slice_make(mem, n), issues) == 0) {
-        if (nf_version_ok(&d, 0))
+        if (nf_version_ok(&d, 0, SBX_NATIVE_VERSION))
             rc = nf_read_airport(&d, 0, a);
         nj_close(&d);
     }
@@ -197,7 +197,7 @@ int sbx_scenario_read(slice text, sbx_air *a, sbx_issues *issues, sbx_format *fm
     if (f != SBX_FMT_SCENARIO) {
         wrong_format(text, f, 1, issues);
     } else if (nj_open(&d, slice_make(mem, n), issues) == 0) {
-        if (nf_version_ok(&d, 0))
+        if (nf_version_ok(&d, 0, SBX_SCENARIO_VERSION))
             rc = nf_read_scenario(&d, a);
         nj_close(&d);
     }
@@ -250,6 +250,75 @@ int sbx_airport_write(const sbx_apt *a, buf *out)
 {
     buf plain;
     return plain_for(&plain, out) != 0 ? -1 : finish(nf_put_airport(a, &plain), &plain, out);
+}
+
+/* Some of a file in JSON, which begins and ends outside of its strings, without the blanks and line ends between the values. */
+static void put_tight(buf *out, const char *p, size_t n)
+{
+    size_t i, from = 0;
+    int in = 0;
+    for (i = 0; i < n; i++) {
+        if (in && p[i] == '\\') {
+            i++;
+        } else if (p[i] == '"') {
+            in = !in;
+        } else if (!in && (p[i] == ' ' || p[i] == '\n' || p[i] == '\r' || p[i] == '\t')) {
+            buf_put(out, p + from, i - from);
+            from = i + 1u;
+        }
+    }
+    if (from < n)
+        buf_put(out, p + from, n - from);
+}
+
+int sbx_airport_lean(slice file, buf *out)
+{
+    const char *p = file.p;
+    size_t i, from, kept = 0, comma = 0;
+    int depth = 0, key = 0, before = 0, skip = 0, found = 0; /* before: a member that stays comes before this one */
+    if (sbx_format_of(file) != SBX_FMT_AIRPORT)
+        return 0;
+    for (i = 0; i < file.n; i++) {
+        switch (p[i]) {
+        case '{':
+        case '[':
+            depth++;
+            key = depth == 1;
+            break;
+        case '}':
+        case ']':
+            if (--depth == 0 && skip) {
+                kept = i;
+                skip = 0;
+            }
+            break;
+        case ',':
+            if (depth != 1)
+                break;
+            key = 1;
+            before |= !skip;
+            if (skip)
+                kept = before ? i : i + 1u;
+            skip = 0;
+            comma = i;
+            break;
+        case ':': key = 0; break;
+        case '"':
+            for (from = i++; i < file.n && p[i] != '"'; i++)
+                if (p[i] == '\\')
+                    i++;
+            if (depth != 1 || !key || i >= file.n || !slice_eq_cstr(slice_make(p + from + 1u, i - from - 1u), NF_PAVEMENT))
+                break;
+            skip = found = 1;
+            from = before ? comma : from;
+            put_tight(out, p + kept, from - kept);
+            break;
+        default: break;
+        }
+    }
+    if (found)
+        put_tight(out, p + kept, file.n - kept);
+    return out->err || skip ? -1 : found;
 }
 
 int sbx_scenario_write(const sbx_air *a, buf *out)
@@ -341,7 +410,7 @@ int sbx_scenario_name_places(sbx_air *a, const sbx_apt *apt)
     sbx_plane_init(&pl, mid);
     for (i = 0; i < a->n; i++) {
         sbx_acdef *d = &a->e[i].ac;
-        if (a->e[i].is_ac && d->at == SBX_AT_POSITION && d->resolved)
+        if (a->e[i].is_ac && d->at == SBX_AT_POSITION && d->resolved && (d->at_airport[0] == '\0' || sbxt_icmp(d->at_airport, apt->icao) == 0))
             named += name_stand(d, apt, &pl) || name_final(d, apt);
     }
     if (a->airport[0] == '\0' && named > 0)

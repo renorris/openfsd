@@ -134,9 +134,23 @@ void sb_answer(sbox *b, sb_client *c, const char *text)
 
 /* ---- the queue ------------------------------------------------------------------------ */
 
+/* The command `find` does not wait behind the others: a program sends it while somebody types. 0: this is another one. */
+static int finds(sbox *b, sb_client *c, const sb_ask *a, slice text)
+{
+    char what[80];
+    if (a->way != SB_WAY_V2 || !c->airports || text.n < 6u || !sb_same_n(text.p, "find ", 5) || !sb_may_operate(b, c))
+        return 0;
+    sb_cut(what, sizeof what, slice_drop(text, 5));
+    if (sb_apt_find(b, c, a->id, what) != 0)
+        sb_reply(b, c, a, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_queue_full));
+    return 1;
+}
+
 int sb_submit(sbox *b, sb_client *c, const sb_ask *a, slice text)
 {
     sb_line *l;
+    if (!b->stopping && finds(b, c, a, text))
+        return 0;
     if (b->stopping || c->nq >= SB_MAX_QUEUED || text.n > V2_SBX_LINE_MAX)
         return -1;
     l = calloc(1, sizeof *l);
@@ -507,11 +521,13 @@ static int d_list(ctx *x)
     char w[64];
     int next = 0;
     size_t waiting = sbx_sim_waiting(x->ss->sim, &next);
+    sbx_sim_place places[SBX_SIM_FIELDS];
+    int several = sbx_sim_places(x->ss->sim, places) > 1u;
     sb_text t, one;
     v2s_strcpy(w, sizeof w, x->arg);
     for (i = 0; i < n; i++) {
         const sbx_ac *ac = sbx_sim_at(x->ss->sim, i);
-        if (*w && !has(ac->callsign, w) && !has(ac->type, w) && !has(ac->status, w) && !has(ac->todo, w))
+        if (*w && !has(ac->callsign, w) && !has(ac->type, w) && !has(ac->status, w) && !has(ac->todo, w) && !has(ac->at, w))
             continue;
         all++;
         if (shown == max)
@@ -520,7 +536,7 @@ static int d_list(ctx *x)
         sbt_init(&one);
         put_doing(&one, x->lang, ac);
         sbt_init(&t);
-        sbt_cat(&t, ac->callsign, " ", ac->type, ": ", one.s, (const char *)NULL);
+        sbt_cat(&t, ac->callsign, " ", ac->type, several && ac->at[0] ? ", " : "", several ? ac->at : "", ": ", one.s, (const char *)NULL);
         say_text(x->b, &t);
     }
     sbt_init(&t);
@@ -582,7 +598,7 @@ static void on_out(void *u, const char *line);
 static int d_info(ctx *x)
 {
     const sbx_ac *ac = sbx_sim_get(x->ss->sim, x->ac);
-    const sbx_apt *apt = sbx_sim_airport(x->ss->sim);
+    const sbx_apt *apt = ac != NULL ? sb_apt_of(sb_apt_at(x->ss, ac->at)) : NULL;
     sbox *b = x->b;
     text_lang lang = x->lang;
     sb_text t, one;
@@ -635,16 +651,33 @@ static int d_info(ctx *x)
 
 static int no_airport(ctx *x) { return refuse(x, "%s", TL(x->lang, server_sweatbox_airport_none)); }
 
+/* The airport where they work, or the session's first one while that is not here. */
+static sb_place *place_here(const ctx *x)
+{
+    sb_place *p = sb_apt_at(x->ss, x->c->at_apt);
+    return sb_apt_of(p) != NULL ? p : sb_apt_at(x->ss, "");
+}
+
 static int d_stands(ctx *x)
 {
-    const sbx_apt *apt = sbx_sim_airport(x->ss->sim);
+    const sb_place *p = place_here(x);
+    const sbx_apt *apt = sb_apt_of(p);
     size_t n = sbx_sim_count(x->ss->sim), i, k, nfree = 0, ntaken = 0;
     char w[16];
+    const char *rest = word(x->arg, w, sizeof w);
     sb_text t, f;
     if (apt == NULL)
         return no_airport(x);
-    (void)word(x->arg, w, sizeof w);
-    if (*x->arg && !sb_same("free", w))
+    if (w[0] != '\0' && !sb_same("free", w)) { /* "stands EIDW", "stands EIDW free" */
+        p = sb_apt_at(x->ss, w);
+        if (sb_apt_of(p) != NULL)
+            (void)word(rest, w, sizeof w);
+        if (p != NULL)
+            apt = sb_apt_of(p);
+        if (p == NULL || apt == NULL)
+            return refuse(x, "%s", TL(x->lang, server_sweatbox_airport_stands_how));
+    }
+    if (w[0] != '\0' && !sb_same("free", w))
         return refuse(x, "%s", TL(x->lang, server_sweatbox_airport_stands_how));
     sbt_init(&t);
     for (k = 0; k < 2; k++) { /* first who stands where, then what is free */
@@ -657,7 +690,7 @@ static int d_stands(ctx *x)
                 continue;
             for (j = 0; j < n && on == NULL; j++) {
                 const sbx_ac *ac = sbx_sim_at(x->ss->sim, j);
-                if (ac->on_ground && strcmp(ac->on, s->name) == 0)
+                if (ac->on_ground && strcmp(ac->on, s->name) == 0 && sb_same(ac->at, apt->icao))
                     on = ac;
             }
             if (k == 0 && on != NULL) {
@@ -740,15 +773,15 @@ static int d_who(ctx *x)
 }
 
 /* "Dublin (EIDW): runways 10L/28R 8652 ft, 16/34 6798 ft; 128 stands; elevation 242 ft" */
-static void put_airport(ctx *x, const sb_sess *ss)
+static void put_airport(ctx *x, sb_sess *ss, const sb_place *p)
 {
-    const sbx_apt *apt = sbx_sim_airport(ss->sim);
+    const sbx_apt *apt = sb_apt_of(p);
     sb_text t, head, all;
     size_t i, stands = 0;
     char name[96];
     if (apt == NULL)
         return;
-    v2s_strcpy(name, sizeof name, ss->airport[0] ? ss->airport : apt->icao);
+    v2s_strcpy(name, sizeof name, p == sb_apt_at(ss, "") && ss->airport[0] ? ss->airport : p->file[0] ? p->file : apt->icao);
     if (apt->icao[0] && !has(name, apt->icao)) {
         size_t n = strlen(name);
         text_snprintf(name + n, sizeof name - n, " (%s)", apt->icao);
@@ -820,7 +853,7 @@ static void put_nav(ctx *x, const sb_sess *ss)
         say_text(x->b, &t);
         if (!open)
             say(x->b, TL(x->lang, server_sweatbox_nav_private));
-        if (apt == NULL || sb_same(a->icao, apt->icao))
+        if (apt == NULL || sbx_sim_field(ss->sim, a->icao) != NULL)
             return;
         sbt_init(&t);
         sbt_put(&t, TL(x->lang, server_sweatbox_nav_other_airport), a->icao, apt->icao);
@@ -1153,11 +1186,20 @@ static int d_watch(ctx *x)
     x->c->watch = 1;
     x->c->full = 1;
     {
-        char w[16], how[16];
-        const char *rest = word(x->arg, w, sizeof w);
-        (void)word(rest, how, sizeof how);
-        x->c->nav_files = (uint8_t)sb_same(w, "navdata");
-        x->c->nav_live = x->c->nav_files && sb_same(how, "live");
+        char w[16];
+        const char *rest = x->arg;
+        x->c->nav_files = x->c->nav_live = x->c->airports = 0;
+        while (*rest != '\0') { /* what the program knows; a later one may know more */
+            rest = word(rest, w, sizeof w);
+            if (sb_same(w, "navdata"))
+                x->c->nav_files = 1;
+            else if (sb_same(w, "live"))
+                x->c->nav_live = x->c->nav_files;
+            else if (sb_same(w, "airports"))
+                x->c->airports = 1;
+        }
+        x->c->find_t = v2s_wall_ms(x->b->v);
+        x->c->find_tokens = 5.0;
     }
     x->c->was_may = (uint8_t)sb_may_operate(x->b, x->c);
     return DONE;
@@ -1190,26 +1232,140 @@ static int load(ctx *x, int why, int kind)
     return WAIT;
 }
 
-static int busy_airport(ctx *x, const sb_sess *ss)
+/* `airport NAME off`: it runs by itself from now on. */
+static int airport_off(ctx *x, const char *name, size_t n)
 {
-    if (ss == NULL || sbx_sim_count(ss->sim) + sbx_sim_waiting(ss->sim, NULL) == 0)
+    char w[V2_SBX_FILENAME_MAX + 1], code[8];
+    sb_text t;
+    sb_cut(w, sizeof w, slice_make(name, n));
+    if (!sb_apt_code_for(x->b, x->ss, x->ss->owner_cid, w, code) || sb_apt_of(sb_apt_at(x->ss, code)) == NULL)
+        return refuse(x, TL(x->lang, server_sweatbox_airport_not_loaded), w);
+    if (sbx_sim_work(x->ss->sim, code, 0) != 0)
+        return refuse(x, TL(x->lang, server_sweatbox_airport_off_not), code);
+    x->ss->apt_dirty = x->ss->more = 1;
+    sbt_init(&t);
+    sbt_put(&t, TL(x->lang, server_sweatbox_airport_is_off), code, code);
+    say_text(x->b, &t);
+    sb_echo(x->ss, x->c, x->c->q->text);
+    return DONE;
+}
+
+/* An airport for the job j, by its code or by the name of a file. 0: it is to be looked for; 1: only by its name. */
+static int want_airport(const ctx *x, const char *what, int cid, sb_got *g)
+{
+    const sb_file *f = sb_apt_file_named(x->b, what, cid);
+    const aptdat_entry *e = NULL;
+    int rc;
+    g->wanted = 1;
+    if (f != NULL) {
+        g->from = V2_SBX_FROM_LIBRARY;
+        g->file = *f;
+        v2s_strcpy(g->icao, sizeof g->icao, f->icao);
         return 0;
-    (void)refuse(x, "%s", TL(x->lang, server_sweatbox_airport_in_use));
+    }
+    g->from = V2_SBX_FROM_SERVER;
+    rc = sb_apt_entry(x->b, what, &e);
+    /* Also when there is no list of them: it is said why. While that is on its way, a word that is no usual code waits for it as a name. */
+    if (rc != -1 && (rc != 0 || strlen(what) == 4u) && sb_apt_code_for(x->b, NULL, cid, what, g->icao))
+        return 0;
+    g->wanted = 0;
     return 1;
+}
+
+static int no_airport_named(ctx *x, const char *name)
+{
+    sb_text t;
+    sb_apt_why(x->b, name, x->b->source.state == V2_SBX_SOURCE_OFF ? SB_NOT_OFF : x->b->source.state == V2_SBX_SOURCE_COMING ? SB_NOT_COMING
+                           : x->b->source.state == V2_SBX_SOURCE_FAILED ? SB_NOT_FAILED : SB_NOT_NOBODY, "", x->lang, &t);
+    return refuse(x, "%s", t.s);
 }
 
 static int d_airport(ctx *x)
 {
-    if (*x->arg == '\0') {
-        if (x->ss == NULL || sbx_sim_airport(x->ss->sim) == NULL)
+    size_t n = strlen(x->arg);
+    char name[V2_SBX_FILENAME_MAX + 1];
+    sb_job *j;
+    if (n == 0) {
+        const sb_place *p = x->ss != NULL ? place_here(x) : NULL;
+        if (sb_apt_of(p) == NULL)
             return no_airport(x);
-        put_airport(x, x->ss);
+        put_airport(x, x->ss, p);
         return DONE;
     }
-    if (busy_airport(x, x->ss) || (x->ss == NULL && !may_open(x)))
+    if (x->ss != NULL && n > 4u && sb_same(x->arg + n - 4u, " off"))
+        return airport_off(x, x->arg, n - 4u);
+    if (x->ss == NULL && !may_open(x))
         return REFUSED;
-    return load(x, SB_FOR_AIRPORT, V2_SBX_F_AIRPORT);
+    if (sb_lib_name(slice_make(x->arg, n), name) != 0) { /* "Chicago O'Hare" is no file's name, and an airport's */
+        if (n > V2_SBX_FILENAME_MAX)
+            return file_name(x, x->arg, name) != 0 ? REFUSED : DONE;
+        v2s_strcpy(name, sizeof name, x->arg);
+    }
+    j = sb_lib_job(x->b, J_LAYOUT, x->c);
+    if (j == NULL || (j->got = calloc(1, sizeof *j->got)) == NULL) {
+        sb_job_free(j);
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_out_of_memory));
+    }
+    j->ngot = 1;
+    j->why = SB_FOR_AIRPORT;
+    j->client = x->c->id;
+    j->ss = x->c->cur;
+    j->kind = V2_SBX_F_AIRPORT;
+    v2s_strcpy(j->name, sizeof j->name, name);
+    if (want_airport(x, name, x->ss != NULL ? x->ss->owner_cid : x->c->cid, j->got) == 0) {
+        v2s_strcpy(j->name, sizeof j->name, j->got->from == V2_SBX_FROM_LIBRARY ? j->got->file.name : j->got->icao);
+        sb_apt_hold(x->b, x->c, j);
+        return WAIT;
+    }
+    if (sb_apt_named(x->b, x->c, j, name) == 0)
+        return WAIT;
+    sb_job_free(j);
+    return no_airport_named(x, name);
 }
+
+/* `center AIRPORT`: they look there from now on, and commands that name no airport are about that one. Nobody else notices. */
+static int d_center(ctx *x)
+{
+    char code[8];
+    sb_place *p = NULL;
+    sb_text t;
+    if (*x->arg == '\0')
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_airport_center_how));
+    if (!sb_apt_code_for(x->b, x->ss, x->ss->owner_cid, x->arg, code))
+        return no_airport_named(x, x->arg);
+    if (sb_apt_need(x->ss, code, 1, x->lang, &p) == V2_SBX_APT_NOBODY) {
+        sb_apt_why(x->b, code, p != NULL ? p->why : SB_NOT_NOBODY, p != NULL ? p->err : "", x->lang, &t);
+        return refuse(x, "%s", t.s);
+    }
+    sb_works_at(x->c, x->ss, code);
+    return DONE;
+}
+
+/* `airports`: those of the session, "XXDB, Merrow Field: 3 aircraft, runs by itself". */
+static int d_airports(ctx *x)
+{
+    sbx_sim_place at[SBX_SIM_FIELDS];
+    size_t n = x->ss != NULL ? sbx_sim_places(x->ss->sim, at) : 0, i;
+    sb_text t, one;
+    int first;
+    if (n == 0)
+        return no_airport(x);
+    for (first = 1; first >= 0; first--)
+        for (i = 0; i < n; i++) {
+            if (at[i].primary != first)
+                continue;
+            sbt_init(&one);
+            sbt_put(&one, TNL(x->lang, server_sweatbox_aircraft_count, at[i].aircraft), (unsigned)at[i].aircraft);
+            sbt_init(&t);
+            sbt_cat(&t, at[i].icao, sbx_field_apt(at[i].f)->name[0] ? ", " : "", sbx_field_apt(at[i].f)->name, ": ", one.s, at[i].worked ? "" : ", ",
+                    at[i].worked ? "" : TL(x->lang, server_sweatbox_airport_by_itself), (const char *)NULL);
+            say_text(x->b, &t);
+        }
+    return DONE;
+}
+
+/* Only for programs: finds() has it when one sent it. */
+static int d_find(ctx *x) { return refuse(x, "%s", TL(x->lang, server_sweatbox_answer_find)); }
 
 static int d_scenario(ctx *x)
 {
@@ -1222,7 +1378,7 @@ static int d_scenario(ctx *x)
 static int d_navdata(ctx *x)
 {
     sbox *b = x->b;
-    const sbx_apt *apt = sbx_sim_airport(x->ss->sim);
+    const sbx_apt *apt = sb_apt_of(place_here(x));
     sb_text t, head;
     size_t i;
     if (apt == NULL)
@@ -1279,7 +1435,7 @@ static int d_save(ctx *x)
     if (file_name(x, x->arg, name) != 0)
         return REFUSED;
     buf_init(&out, V2_SBX_FILE_MAX);
-    if (sbx_sim_save(x->ss->sim, &out) != 0 || out.err || out.len == 0) {
+    if (sbx_sim_save_with(x->ss->sim, &out, sb_apt_name, x->ss) != 0 || out.err || out.len == 0) {
         int full = out.err;
         buf_free(&out);
         return refuse(x, "%s", full ? TL(x->lang, server_sweatbox_file_save_large)
@@ -1452,9 +1608,10 @@ static void take_nav(ctx *x, sb_sess *ss, sb_job *j)
 
 /* Does what was loaded want navigation data, too, that a worker has to read first? The newest of the airport, or that
  * which a saved session had. */
+static int is_first(const ctx *x, const sbx_apt *apt);
 static int waits_for_nav(ctx *x, sb_job *j)
 {
-    const sbx_apt *apt = j->made != NULL ? sbx_sim_airport(j->made->sim) : NULL;
+    const sbx_apt *apt = j->made != NULL ? sbx_sim_airport(j->made->sim) : j->ngot > 0 && j->got[0].f != NULL ? sbx_field_apt(j->got[0].f->f) : NULL;
     const sb_file *f = NULL;
     if (j->nav_step != 0 || apt == NULL)
         return 0;
@@ -1462,7 +1619,8 @@ static int waits_for_nav(ctx *x, sb_job *j)
         f = sb_nav_ref_file(x->b, sbx_sim_nav_name(j->made->sim));
         if (f != NULL && !f->shared && f->cid != x->c->cid)
             f = NULL;
-    } else if (j->why == SB_FOR_AIRPORT || x->ss == NULL || sbx_sim_airport(x->ss->sim) == NULL)
+    } else if (x->ss == NULL || sbx_sim_airport(x->ss->sim) == NULL || (j->why == SB_FOR_AIRPORT && is_first(x, apt)) ||
+               sbx_sim_nav_name(x->ss->sim)[0] == '\0') /* a session has one navigation data: another airport does not change it */
         f = sb_lib_nav_for(x->b, apt->icao, x->c->cid);
     j->nav_step = 2;
     return f != NULL && sb_lib_read_nav(x->b, j, f);
@@ -1484,77 +1642,166 @@ static int loaded_nav(ctx *x, sb_job *j)
     return DONE;
 }
 
+/* Will this airport be the session's only one, in place of what it has? As long as there are no aircraft, and nobody else is there who
+ * works at that, nor they themselves at others: but a program that shows one airport shows the first. */
+static int is_first(const ctx *x, const sbx_apt *apt)
+{
+    const sb_sess *ss = x->ss;
+    const sbx_apt *first = ss != NULL ? sbx_sim_airport(ss->sim) : NULL;
+    sbx_sim_place at[SBX_SIM_FIELDS];
+    size_t n, i;
+    if (first == NULL)
+        return 1;
+    if (sbx_sim_count(ss->sim) + sbx_sim_waiting(ss->sim, NULL) > 0)
+        return 0;
+    n = sbx_sim_places(ss->sim, at);
+    for (i = 0; i < n && x->c->airports; i++)
+        if (!at[i].primary && at[i].worked)
+            return 0;
+    for (i = 0; i < x->b->ncl; i++)
+        if (x->b->cl[i] != x->c && x->b->cl[i]->cur == ss->id && x->b->cl[i]->airports && !sb_same(first->icao, apt->icao))
+            return 0;
+    return 1;
+}
+
+/* Do aircraft belong to it, or are any still to come there? */
+static int has_aircraft(const sb_sess *ss, const char *icao)
+{
+    sbx_sim_place at[SBX_SIM_FIELDS];
+    size_t n = sbx_sim_places(ss->sim, at), i;
+    for (i = 0; i < n; i++)
+        if (sb_same(at[i].icao, icao))
+            return at[i].aircraft + at[i].waiting > 0;
+    return 0;
+}
+
+static int not_there(ctx *x, const sb_got *g, const char *name)
+{
+    sb_text t;
+    sb_apt_why(x->b, g->icao[0] ? g->icao : name, g->why, g->err, x->lang, &t);
+    return refuse(x, "%s", t.s);
+}
+
 static int loaded_airport(ctx *x, sb_job *j)
 {
     char err[SB_WHY_MAX];
     sb_sess *ss = x->ss;
-    if (busy_airport(x, ss))
-        return REFUSED;
+    const sb_got *g = &j->got[0];
+    const sbx_apt *apt;
+    const sb_place *p;
+    char icao[8];
+    int first;
+    if (g->f == NULL)
+        return not_there(x, g, j->name);
+    apt = sbx_field_apt(g->f->f);
+    v2s_strcpy(icao, sizeof icao, apt->icao);
+    first = is_first(x, apt);
     if (ss == NULL && (ss = open_one(x, j->name, NULL)) == NULL)
         return REFUSED;
-    err[0] = '\0';
-    if (j->made == NULL || sbx_sim_take_airport(ss->sim, j->made->sim, err, sizeof err) != 0) {
-        if (x->ss == NULL)
-            sb_sess_close(x->b, ss, NULL);
-        return refuse(x, "%s", err[0] ? err : TL(x->lang, server_sweatbox_airport_unusable));
+    p = sb_apt_at(ss, icao);
+    if (first || sb_apt_of(p) == NULL || (strcmp(p->f->digest, g->f->digest) != 0 && !has_aircraft(ss, icao))) {
+        err[0] = '\0';
+        if (sb_apt_put(ss, g, first, err, sizeof err) != 0) {
+            if (x->ss == NULL)
+                sb_sess_close(x->b, ss, NULL);
+            return refuse(x, "%s", err[0] ? err : TL(x->lang, server_sweatbox_airport_unusable));
+        }
+    } else if (strcmp(p->f->digest, g->f->digest) != 0 && p == place_here(x)) { /* they are there already: so they want the other layout */
+        return refuse(x, TL(x->lang, server_sweatbox_airport_in_use_there), icao);
     }
     x->ss = ss;
-    sb_sess_airport(ss, j->name, sb_blob_take(j->text, j->n));
-    j->text = NULL;
-    put_airport(x, ss);
-    take_nav(x, ss, j);
-    ss->plans_cid = 0; /* it had no aircraft, and cannot go back to when it had some */
+    (void)sbx_sim_work(ss->sim, icao, 1);
+    sb_works_at(x->c, ss, icao);
+    ss->apt_dirty = ss->more = 1;
+    put_airport(x, ss, place_here(x));
+    if (first || j->navset != NULL)
+        take_nav(x, ss, j);
+    if (first)
+        ss->plans_cid = 0; /* it had no aircraft, and cannot go back to when it had some */
+    else if (x->c->watch && !x->c->airports && x->c->at_apt[0] != '\0') {
+        sb_text t;
+        sbt_init(&t);
+        sbt_put(&t, TL(x->lang, server_sweatbox_airport_map_stays), sbx_sim_airport(ss->sim)->icao);
+        say_text(x->b, &t);
+    }
+    return DONE;
+}
+
+/* The airports of a scenario into its session. *opened: that is a new one. */
+static int scenario_places(ctx *x, sb_job *j, int *opened)
+{
+    sb_sess *ss = x->ss;
+    text_lang lang = x->lang;
+    int have = ss != NULL && sbx_sim_airport(ss->sim) != NULL;
+    int named = j->air.airport[0] != '\0' || j->air.own_airport != NULL; /* got[0] is its own one */
+    const sb_got *own = named && j->ngot > 0 ? &j->got[0] : NULL;
+    char err[SB_WHY_MAX];
+    sb_text t;
+    size_t i;
+    if (!have && own == NULL)
+        return refuse(x, "%s", TL(lang, server_sweatbox_scenario_no_airport));
+    if (!have && own->f == NULL)
+        return own->why == SB_NOT_NOBODY && x->b->source.state == V2_SBX_SOURCE_NONE
+                   ? refuse(x, TL(lang, server_sweatbox_scenario_airport_missing), j->air.airport) : not_there(x, own, j->air.airport);
+    if (ss == NULL) {
+        if ((ss = open_one(x, j->name, NULL)) == NULL)
+            return REFUSED;
+        *opened = 1;
+    }
+    for (i = 0; i < j->ngot; i++) {
+        const sb_got *g = &j->got[i];
+        int first = !have && g == own;
+        const char *what = g->icao[0] ? g->icao : g->file.name;
+        if (sb_apt_of(sb_apt_at(ss, what)) != NULL && !first) /* the session has it: that layout stays */
+            continue;
+        err[0] = '\0';
+        if (g->f == NULL) {
+            sb_apt_why(x->b, what, g->why, g->err, lang, &t);
+            say_text(x->b, &t);
+        } else if (sb_apt_put(ss, g, first, err, sizeof err) != 0) {
+            if (first) {
+                if (*opened)
+                    sb_sess_close(x->b, ss, NULL);
+                return refuse(x, "%s", err[0] ? err : TL(lang, server_sweatbox_airport_unusable_its));
+            }
+            say(x->b, err);
+        } else {
+            if (first && g->from == V2_SBX_FROM_FILE)
+                say(x->b, TL(lang, server_sweatbox_scenario_own_airport));
+            put_airport(x, ss, sb_apt_at(ss, sbx_field_apt(g->f->f)->icao));
+        }
+        if (first)
+            x->ss = ss;
+        if (first || (g == own && j->navset != NULL))
+            take_nav(x, ss, j); /* before its aircraft: their routes are looked up in it */
+    }
+    x->ss = ss;
+    if (have && own != NULL && own->f == NULL && sb_apt_of(sb_apt_at(ss, j->air.airport)) == NULL) {
+        sbt_init(&t);
+        sbt_put(&t, TL(lang, server_sweatbox_scenario_other_airport), j->air.airport, sbx_sim_airport(ss->sim)->icao);
+        say_text(x->b, &t);
+    }
     return DONE;
 }
 
 static int loaded_scenario(ctx *x, sb_job *j)
 {
     sbox *b = x->b;
-    sb_sess *ss = x->ss;
-    int have = ss != NULL && sbx_sim_airport(ss->sim) != NULL, opened = 0, added;
+    sb_sess *ss;
+    int opened = 0, added;
     size_t want = sbx_air_count(&j->air), room = sb_room(b), i, k, first, waiting;
     text_lang lang = x->lang;
-    char err[SB_WHY_MAX];
     sbx_issues issues;
     sb_text t, one;
     int left;
-    if (!have && j->made == NULL) {
-        if (j->air.airport[0] == '\0')
-            return refuse(x, "%s", TL(lang, server_sweatbox_scenario_no_airport));
-        if (sb_lib_read_airport(b, j, j->air.airport, err, sizeof err) == 0)
-            return WAIT;
-        return refuse(x, TL(lang, server_sweatbox_scenario_airport_missing), j->air.airport);
-    }
     if (want == 0)
         return refuse(x, "%s", TL(lang, server_sweatbox_scenario_empty));
     if (want > room)
         return refuse(x, TNL(lang, server_sweatbox_scenario_no_room, want), (unsigned)want, (unsigned)room);
-    if (ss == NULL) {
-        if ((ss = open_one(x, j->name, NULL)) == NULL)
-            return REFUSED;
-        opened = 1;
-    }
-    x->ss = ss;
-    if (!have) {
-        err[0] = '\0';
-        if (sbx_sim_take_airport(ss->sim, j->made->sim, err, sizeof err) != 0) {
-            if (opened) {
-                sb_sess_close(b, ss, NULL);
-                x->ss = NULL;
-            }
-            return refuse(x, "%s", err[0] ? err : TL(lang, server_sweatbox_airport_unusable_its));
-        }
-        sb_sess_airport(ss, j->apt_name[0] ? j->apt_name : sbx_sim_airport(ss->sim)->icao, sb_blob_take(j->apt_text, j->apt_n));
-        j->apt_text = NULL;
-        if (j->apt_name[0] == '\0')
-            say(b, TL(lang, server_sweatbox_scenario_own_airport));
-        put_airport(x, ss);
-        take_nav(x, ss, j); /* before its aircraft: their routes are looked up in it */
-    } else if (j->air.airport[0] && !sb_same(j->air.airport, sbx_sim_airport(ss->sim)->icao)) {
-        sbt_init(&t);
-        sbt_put(&t, TL(lang, server_sweatbox_scenario_other_airport), j->air.airport, sbx_sim_airport(ss->sim)->icao);
-        say_text(b, &t);
-    }
+    if (scenario_places(x, j, &opened) != DONE)
+        return REFUSED;
+    ss = x->ss;
+    ss->apt_dirty = 1;
     sbx_issues_init(&issues);
     issues.lang = lang;
     added = sbx_sim_add_scenario(ss->sim, &j->air, &issues);
@@ -1621,9 +1868,9 @@ static int loaded_saved(ctx *x, sb_job *j)
     if ((ss = open_one(x, j->name, ss)) == NULL)
         return REFUSED;
     x->ss = ss;
+    sb_apt_adopt(ss, j->has, j->nhas);
     if (sbx_sim_airport(ss->sim) != NULL)
-        sb_sess_airport(ss, sbx_sim_airport(ss->sim)->icao, sb_blob_take(j->apt_text, j->apt_n));
-    j->apt_text = NULL;
+        sb_sess_airport(ss, sbx_sim_airport(ss->sim)->icao);
     sbx_sim_set_paused(ss->sim, 1);
     ss->more = 1;
     put_session(b, x, ss);
@@ -1646,8 +1893,76 @@ static int loaded_saved(ctx *x, sb_job *j)
     return DONE;
 }
 
+/* The airports that j needs before it can go on: 1: they are looked for, and it comes again; 0: that is done; -1: refused. */
+static int waits_for_airports(ctx *x, sb_job *j)
+{
+    size_t i;
+    unsigned wanted = 0;
+    if (j->why == SB_FOR_RESUME && j->again) {
+        if (!j->got_all) {
+            sb_apt_hold(x->b, x->c, j);
+        } else {
+            for (i = 0; i < j->ngot; i++) /* without it, aircraft on the ground there would be lost */
+                if (j->got[i].f == NULL && j->got[i].why == SB_NOT_NOW) {
+                    sb_text t;
+                    sb_apt_why(x->b, j->got[i].icao[0] != '\0' ? j->got[i].icao : j->got[i].file.name, SB_NOT_NOW, "", x->lang, &t);
+                    (void)refuse(x, "%s", t.s);
+                    return -1;
+                }
+            j->again = 0;
+            sb_lib_read_again(x->b, j);
+        }
+        return 1;
+    }
+    if (j->got_all || j->why == SB_FOR_RESUME || j->why == SB_FOR_NAVDATA)
+        return 0;
+    if (j->find_step == 2) { /* airports with that name */
+        sb_text t;
+        if (j->nhit == 0)
+            return no_airport_named(x, j->name);
+        if (j->nhit > 1 && !sb_same(j->hit[0].name, j->find)) {
+            sbt_init(&t);
+            for (i = 0; i < j->nhit && i < 8u; i++) {
+                sb_text o;
+                sbt_init(&o);
+                sbt_cat(&o, j->hit[i].icao, " ", j->hit[i].name, (const char *)NULL);
+                item(x->b, &t, TL(x->lang, server_sweatbox_airport_several), o.s);
+            }
+            say_text(x->b, &t);
+            return refuse(x, "%s", TL(x->lang, server_sweatbox_airport_which));
+        }
+        j->find_step = 0;
+        j->got->from = V2_SBX_FROM_SERVER;
+        j->got->wanted = 1;
+        v2s_strcpy(j->got->icao, sizeof j->got->icao, j->hit[0].icao);
+        v2s_strcpy(j->name, sizeof j->name, j->hit[0].icao);
+    }
+    for (i = 0; i < j->ngot && j->why == SB_FOR_SCENARIO; i++) {
+        sb_got *g = &j->got[i];
+        if (g->made != NULL) {
+            (void)sb_apt_got_from(x->b, g, g->digest);
+        } else if (g->wanted && x->ss != NULL && sb_apt_of(sb_apt_at(x->ss, g->file.name)) != NULL) {
+            v2s_strcpy(g->icao, sizeof g->icao, g->file.name);
+            g->wanted = 0; /* the session has it */
+        } else if (g->wanted) {
+            char name[V2_SBX_FILENAME_MAX + 1];
+            memcpy(name, g->file.name, sizeof name);
+            if (want_airport(x, name, x->ss != NULL ? x->ss->owner_cid : x->c->cid, g) != 0)
+                g->why = x->b->source.state == V2_SBX_SOURCE_OFF ? SB_NOT_OFF : SB_NOT_NOBODY;
+        }
+    }
+    for (i = 0; i < j->ngot; i++)
+        wanted += j->got[i].wanted;
+    j->got_all = 1;
+    if (wanted == 0)
+        return 0;
+    sb_apt_hold(x->b, x->c, j);
+    return 1;
+}
+
 void sb_load_done(sbox *b, sb_job *j)
 {
+    int more;
     sb_client *c = sb_client_find(b, j->client);
     uint64_t client = j->client;
     ctx x;
@@ -1670,6 +1985,10 @@ void sb_load_done(sbox *b, sb_job *j)
         rc = refuse(&x, "%s", TL(x.lang, server_sweatbox_power_was_switched_off));
     else if (j->ss != 0 && c->cur != j->ss)
         rc = refuse(&x, "%s", TL(x.lang, server_sweatbox_session_was_closed));
+    else if ((more = waits_for_airports(&x, j)) > 0)
+        return;
+    else if (more < 0)
+        rc = REFUSED;
     else if (waits_for_nav(&x, j))
         return;
     else if (j->why == SB_FOR_NAVDATA)
@@ -1680,8 +1999,6 @@ void sb_load_done(sbox *b, sb_job *j)
         rc = loaded_saved(&x, j);
     else
         rc = loaded_scenario(&x, j);
-    if (rc == WAIT)
-        return; /* the job reads the airport too */
     emit(b, c, x.a, 0);
     if (rc == DONE && x.ss != NULL) {
         sb_text t;
@@ -1712,7 +2029,8 @@ static const struct {
     {"sessions", d_sessions, 0},     {"open", d_open, 0},             {"join", d_join, 0},
     {"leave", d_leave, F_SESSION},   {"close", d_close, F_SESSION},   {"allow", d_allow, F_SESSION | F_ECHO},
     {"who", d_who, F_SESSION},       {"freq", d_freq, F_SESSION},     {"files", d_files, 0},
-    {"airport", d_airport, 0},       {"scenario", d_scenario, 0},     {"save", d_save, F_SESSION},
+    {"airport", d_airport, 0},       {"airports", d_airports, F_SESSION}, {"center", d_center, F_SESSION},
+    {"find", d_find, F_ALL},         {"scenario", d_scenario, 0},     {"save", d_save, F_SESSION},
     {"resume", d_resume, 0},         {"rm", d_rm, 0},                 {"navdata", d_navdata, F_SESSION},
     {"share", d_share, 0},           {"unshare", d_unshare, 0},
 };
@@ -1876,6 +2194,37 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
     return DONE;
 }
 
+/* Does the command need an airport that is not loaded? WAIT: it is done from its beginning when that is there; REFUSED: nobody has it. */
+static int waits_for_place(ctx *x, const sbx_cmd *cmd, const char *line)
+{
+    sb_place *p = NULL;
+    char icao[8];
+    sb_text t;
+    int state;
+    sbx_sim_here(x->ss->sim, x->c->at_apt);
+    x->ss->apt_unknown[0] = '\0';
+    if (sbx_sim_line_wants(x->ss->sim, x->ac, line, icao)) {
+    } else if (x->ss->apt_unknown[0] != '\0') { /* one of the library, and nobody has looked yet where it is */
+        memcpy(icao, x->ss->apt_unknown, sizeof icao);
+    } else {
+        /* One about the airport where they work, while its layout is still on its way. */
+        if (x->ac != 0 || !(cmd->flags & SBX_C_PLACES) || x->c->at_apt[0] == '\0' || sbx_sim_field(x->ss->sim, x->c->at_apt) != NULL)
+            return DONE;
+        memcpy(icao, x->c->at_apt, sizeof icao);
+    }
+    state = x->c->q->redone < 3u ? sb_apt_need(x->ss, icao, 1, x->lang, &p) : V2_SBX_APT_NOBODY;
+    if (state == V2_SBX_APT_HERE) {
+        sbx_sim_here(x->ss->sim, x->c->at_apt);
+        return DONE;
+    }
+    if (state == V2_SBX_APT_COMING) {
+        sb_apt_wait(x->b, x->c, icao);
+        return WAIT;
+    }
+    sb_apt_why(x->b, icao, p != NULL && p->why != 0 ? p->why : SB_NOT_NOW, p != NULL ? p->err : "", x->lang, &t);
+    return refuse(x, "%s", t.s);
+}
+
 /* The line's next command. Afterwards c->q may be another line, or none. */
 static void one(sbox *b, sb_client *c)
 {
@@ -1890,6 +2239,7 @@ static void one(sbox *b, sb_client *c)
     ctx x;
     size_t i = 0;
     int rc;
+    int again = l->redo == l->at && l->redo != NULL; /* it waited for an airport */
     buf_reset(&b->lines);
     memset(&x, 0, sizeof x);
     x.b = b;
@@ -1897,6 +2247,8 @@ static void one(sbox *b, sb_client *c)
     x.lang = c->lang;
     x.a = &l->ask;
     l->ask.own = 0; /* of the command before */
+    l->redo = l->at;
+    l->redone = again ? (uint8_t)(l->redone + 1u) : 0;
     if (!l->begun) {
         l->begun = 1;
         if (l->ask.way == SB_WAY_RADIO) /* on the air: the others with this frequency hear it */
@@ -1990,7 +2342,7 @@ static void one(sbox *b, sb_client *c)
         rc = may_not(&x);
     } else if (x.ss == NULL) {
         rc = no_session(&x);
-    } else {
+    } else if ((rc = waits_for_place(&x, cmd, rest)) == DONE) {
         const sbx_ac *ac = x.ac != 0 ? sbx_sim_get(x.ss->sim, x.ac) : NULL;
         sbt_init(&echo);
         if (ac != NULL)
@@ -2000,6 +2352,7 @@ static void one(sbox *b, sb_client *c)
         if (p != NULL && p->s != NULL)
             plane = p->s->id;
         rc = simulate(&x, cmd, rest, &plane);
+        x.ss->apt_dirty = 1;
         sb_sess_changed(x.ss);
         if (rc != REFUSED && !asks(cmd, x.arg))
             sb_echo(x.ss, c, echo.s);

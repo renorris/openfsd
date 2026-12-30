@@ -352,7 +352,7 @@ s_questions() {
     step "a new server, all questions"
     wipe
     install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' \
-        'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Ready=>enter' -- || fail "install"
+        'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Airports for the sweatbox=>enter' 'Ready=>enter' -- || fail "install"
     grep -q 'Updates  *by hand' "$work/screens" || fail "the list does not show the answers"
     curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"cid":1,"password":"long enough"}' "$WEB/api/v1/auth/login" >/dev/null || fail "the password chosen does not work"
     ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "a new server opened port 6809 and nobody chose that"

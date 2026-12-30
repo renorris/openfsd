@@ -130,7 +130,7 @@ double air_lean(const ac *c)
 
 void air_runway(const sbx_sim *s, const rwview *rv, air_rwy *out)
 {
-    air_runway_at(s, sbx_from_xy(&s->g.pl, rw_at(rv, 0.5 * rv->len, 0.0)), sim_field(s), rv->course, out);
+    air_runway_at(s, sbx_from_xy(&s->f->g.pl, rw_at(rv, 0.5 * rv->len, 0.0)), sim_field(s), rv->course, out);
 }
 
 void air_runway_at(const sbx_sim *s, sbx_pt at, double ft, double course, air_rwy *out)

@@ -95,7 +95,7 @@ static double alt_then(const sbx_sim *s, const ac *c, size_t leg, double run_nm,
         return f->level > 0.0 ? f->level : c->hold_alt;
     if (l->d.alt != SBX_ALT_NONE && l->d.alt != SBX_ALT_ABOVE)
         alt = fmin(alt, (double)l->d.alt1);
-    return run_nm >= 0.0 ? fmin(alt, sim_field(s) + 318.0 * fmax(run_nm - (double)l->nm, 0.0)) : alt; /* 3 degrees */
+    return run_nm >= 0.0 ? fmin(alt, sim_field_of(s, c->slot)->apt.field_ft + 318.0 * fmax(run_nm - (double)l->nm, 0.0)) : alt; /* 3 degrees */
 }
 
 /* How its speed and altitude change while it flies ft feet towards the speed `to` and the altitude `up`, or until it is at the
@@ -104,7 +104,7 @@ static double goes(const sbx_sim *s, const ac *c, double ft, double to, double u
 {
     const sbx_type *t = c->t;
     double gone = 0.0, low = fmin(t->climb_kt, fmax(t->rotate_kt * 1.15 + 5.0, t->final_kt * 1.05));
-    double begins = sim_field(s) + (t->engine == 'J' ? 1200.0 : 500.0); /* after a take-off it gets faster from there */
+    double begins = sim_field_of(s, c->slot)->apt.field_ft + (t->engine == 'J' ? 1200.0 : 500.0); /* after a take-off it gets faster from there */
     while (gone < ft && !(until >= 0.0 && *alt >= until)) {
         double step = fmin(ft - gone, 1500.0), secs = step / fmax((air_true_at(c, *kt, *alt) + air_tail(c)) * KT, 60.0), next = c->pub.st <= SBX_ST_DEPARTING && *alt < begins ? low : to;
         gone += step;
@@ -128,6 +128,7 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
 {
     const fmsstate *f = &c->fms;
     const fplan *p = c->plan;
+    const sbx_field *g = sim_field_of(s, c->slot);
     gpose at = fms_pose(c);
     double kt = air_ias(c), alt = c->pub.alt_ft, run = -1.0;
     size_t i = f->leg > 0 ? (size_t)f->leg : 0;
@@ -136,12 +137,12 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
         return;
     if (c->pub.on_ground) { /* from the end of its runway */
         rwview v;
-        if (!s->have_apt || rw_find(&s->g, p->rwy_dep[0] != '\0' ? p->rwy_dep : c->pub.runway, &v) != 0)
+        if (!sim_have(s) || rw_find(&g->g, p->rwy_dep[0] != '\0' ? p->rwy_dep : c->pub.runway, &v) != 0)
             return;
-        at.p = sbx_from_xy(&s->g.pl, rw_at(&v, v.len, 0.0));
+        at.p = sbx_from_xy(&g->g.pl, rw_at(&v, v.len, 0.0));
         at.h = v.course;
         kt = fmin(c->t->climb_kt, c->t->rotate_kt * 1.15 + 5.0);
-        alt = sim_field(s) + FMS_DRAW_ALT;
+        alt = g->apt.field_ft + FMS_DRAW_ALT;
         while (i + 1u < p->n && fleg_ends_at_fix(&p->v[i]) && !p->v[i].gap && sbx_dist_nm(at.p, p->v[i].fix.pos) < 3.0 &&
                (p->v[i].d.term == SBX_PT_IF || p->v[i].fix.kind == SBX_NV_RUNWAY))
             i++;
@@ -268,6 +269,7 @@ static int put_last(const fmsstate *f, int i) { return f->leg < f->put && i >= f
 static void put_leg(const sbx_sim *s, const ac *c, size_t i, sbx_fms_leg *o)
 {
     const fleg *l = &c->plan->v[i];
+    double var = fms_sec_var(s, c->plan, l->sec);
     memset(o, 0, sizeof *o);
     fleg_name(l, o->name, sizeof o->name);
     copy_str(o->via, sizeof o->via, l->via);
@@ -293,9 +295,9 @@ static void put_leg(const sbx_sim *s, const ac *c, size_t i, sbx_fms_leg *o)
     o->alt2 = l->d.alt2;
     o->spd = l->d.spd;
     o->kt = l->d.kt;
-    o->crs = l->crs_true >= 0.0f && l->d.term != SBX_PT_TF ? sbx_norm360((double)l->crs_true - (c->plan->var != 0.0f ? (double)c->plan->var : -s->apt.magvar)) : -1.0;
+    o->crs = l->crs_true >= 0.0f && l->d.term != SBX_PT_TF ? sbx_norm360((double)l->crs_true - (var != 0.0 ? var : -sim_field_of(s, c->slot)->apt.magvar)) : -1.0;
     if (l->d.term == SBX_PT_TF && i > 0 && fleg_ends_at_fix(&c->plan->v[i - 1u]) && l->fix.kind != 0)
-        o->crs = sbx_norm360(sbx_bearing(c->plan->v[i - 1u].fix.pos, l->fix.pos) - (double)c->plan->var);
+        o->crs = sbx_norm360(sbx_bearing(c->plan->v[i - 1u].fix.pos, l->fix.pos) - var);
     o->nm = (double)l->nm;
 }
 

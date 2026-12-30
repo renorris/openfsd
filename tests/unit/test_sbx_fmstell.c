@@ -263,7 +263,7 @@ static void on_approach(const char *type, const char *name, const char *from)
 static void lands_on(const char *rw, double secs)
 {
     rwview v;
-    T_EQ_INT(rw_find(&s->g, rw, &v), 0);
+    T_EQ_INT(rw_find(&s->f->g, rw, &v), 0);
     while (f.t < secs && !c->pub.on_ground)
         flown_step(&f);
     T_ASSERT(c->pub.on_ground);

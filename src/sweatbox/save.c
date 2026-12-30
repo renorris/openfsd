@@ -16,6 +16,14 @@
  *   later ...            a command that waits for its time
  *   end
  *
+ * That is version 2, for a session where only the first airport is in use. With several it is version 3, which adds:
+ *
+ *   field worked=1 ...   behind the airport: that somebody works there, and what was counted
+ *   field icao=XXDB worked=1 ... bytes=N         one for each other airport, with its file like the first one, or
+ *   field icao=XXDB ... name=TEXT lat= lon= ...  its layout is elsewhere: whoever loads the session gets it by that name
+ *   aircraft ... airport=XXDB, wait ... airport=XXDB, later ... airport=XXDB
+ *                        what belongs to another airport than the first; numbers of surfaces are of that one
+ *
  * A record is one line: its name, then key=value. Numbers that have to come
  * back exactly are the 16 hexadecimal digits of the double; texts have blanks,
  * control characters and '%' as %XX. What is 0 or empty is not written, and
@@ -42,6 +50,7 @@
 
 #define SAVE_HEAD "openfsd sweatbox session "
 #define SAVE_VERSION 2 /* 1 was never in a release */
+#define SAVE_SEVERAL 3 /* with several airports; an older openfsd refuses it */
 #define FAR_OUT 1e9 /* ft: more than all the way round. An airport's file can have a point anywhere */
 #define FELT_MOST 600.0 /* knots: more wind than there is */
 #define ID_MAX 1000000000u /* a session that is loaded goes on from half of it at most */
@@ -996,6 +1005,10 @@ static void f_seg(io *f, const char *key, fseg *g)
     }
 }
 
+/* The surfaces of an airport whose layout is gone: any number is good. */
+static const sbx_apt unknown_apt = {.ns = 1u << 20};
+static const net unknown_net = {.apt = &unknown_apt, .np = 1u << 30};
+
 /* What it keeps while it flies one, or of what it was told without one. */
 static void rec_fms(io *f, ac *c, const net *g, fplan *const *q, size_t nq)
 {
@@ -1057,7 +1070,7 @@ static void rec_fms(io *f, ac *c, const net *g, fplan *const *q, size_t nq)
     f_int(f, "fms.around", &m->around, 0, 1);
     if (f->out == NULL && ((c->nav == NAV_FMS && (c->plan == NULL || c->pub.on_ground)) || (m->join && c->plan == NULL)))
         wrong(f, "fms");
-    if (f->out == NULL && m->circle > 0 && net_runway(g, m->circle - 1) == NULL)
+    if (f->out == NULL && m->circle > 0 && g != &unknown_net && net_runway(g, m->circle - 1) == NULL)
         wrong(f, "fms.circle");
 }
 
@@ -1147,26 +1160,33 @@ static uint32_t new_point(const net *g, const rewritten *r, uint32_t point)
     return (uint32_t)at;
 }
 
-static int write_airport(const sbx_sim *s, buf *out, rewritten *r)
+/* " bytes=N", and the file behind that line. lean: without its pavement. */
+static void put_file(buf *out, slice file, int lean)
+{
+    buf less;
+    buf_init(&less, file.n);
+    if (lean && sbx_airport_lean(file, &less) == 1)
+        file = buf_slice(&less);
+    buf_puts(out, " bytes=");
+    buf_put_u64(out, file.n);
+    buf_putc(out, '\n');
+    buf_put_slice(out, file);
+    buf_free(&less);
+}
+
+static int write_airport(const sbx_field *a, int lean, buf *out, rewritten *r)
 {
     buf text;
     int rc = -1;
-    memset(r, 0, sizeof *r);
-    if (s->apt_text.len > 0) {
-        buf_puts(out, "\nairport bytes=");
-        buf_put_u64(out, s->apt_text.len);
-        buf_putc(out, '\n');
-        buf_put_slice(out, buf_slice(&s->apt_text));
+    if (a->text.len > 0) {
+        put_file(out, buf_slice(&a->text), lean);
         return 0;
     }
     buf_init(&text, SBX_FILE_MAX);
-    if (sbx_airport_write(&s->apt, &text) == 0 && sbx_airport_read(buf_slice(&text), &r->a, NULL, NULL) == 0) {
-        if (net_make(&r->g, &r->a) == 0) {
+    if (sbx_airport_write(&a->apt, &text) == 0 && (r->have || sbx_airport_read(buf_slice(&text), &r->a, NULL, NULL) == 0)) {
+        if (r->have || net_make(&r->g, &r->a) == 0) {
             r->have = 1;
-            buf_puts(out, "\nairport bytes=");
-            buf_put_u64(out, text.len);
-            buf_putc(out, '\n');
-            buf_put_slice(out, buf_slice(&text));
+            put_file(out, buf_slice(&text), lean);
             rc = 0;
         } else
             sbx_apt_free(&r->a);
@@ -1264,20 +1284,132 @@ static int write_plans(buf *out, const sbx_sim *s, plans *q)
     return rc;
 }
 
-int sbx_sim_save(const sbx_sim *s, buf *out)
+/* ---- several airports: writing ------------------------------------------------------- */
+
+/* Is only the first airport in use? Then the session is saved as it always was. What belongs to an airport besides what is in its file:
+ *   for each airport: `worked`, state.ops
+ *   for each aircraft: slot, from (from_rw is a runway there), yours
+ *   for each scenario aircraft to come, and for each command that waits: slot.
+ * The rest has the code of its airport already (state.top, the wind, the plans), or is worked out again. state.ops alone is no reason for
+ * the other format: the sum of all airports is saved. */
+static int is_one(const sbx_sim *s)
+{
+    size_t i;
+    unsigned other = sim_worked_fields(s) | sim_fields_of(&s->st);
+    for (i = 0; i < s->st.n && s->nfield > 1u; i++) {
+        const ac *c = &s->st.a[i];
+        int yours = sim_slot(s, c->yours), from = c->pub.on_ground ? -1 : sim_slot(s, c->from); /* `return` */
+        other |= yours >= 0 ? 1u << yours : 0u;
+        other |= from >= 0 ? 1u << from : 0u;
+    }
+    return (other & ~(1u << s->primary)) == 0;
+}
+
+/* How the layouts are written: all of them in full, or as little as is needed to fit. */
+enum { LAY_FULL = 0, LAY_NAMED /* those that whoever loads it can get, only by name */, LAY_LEAN /* no pavement where nobody works */,
+       LAY_LEANER /* nor anywhere */, LAY_USED /* and no airport that nothing needs now */, LAY_COUNT };
+
+typedef struct {
+    int several;             /* version 3 */
+    int how;                 /* LAY_* */
+    unsigned used;           /* the airports that something needs, a bit for each */
+    char name[SBX_SIM_FIELDS][SBX_LAYOUT_NAME_MAX + 1]; /* "": its layout is in the file */
+    rewritten r[SBX_SIM_FIELDS];
+} layouts;
+
+static void layouts_free(layouts *l)
+{
+    unsigned k;
+    for (k = 0; k < SBX_SIM_FIELDS; k++)
+        if (l->r[k].have) {
+            net_free(&l->r[k].g);
+            sbx_apt_free(&l->r[k].a);
+        }
+    free(l);
+}
+
+static void rec_field(io *f, char *icao, size_t cap, int *worked, unsigned ops[2])
+{
+    f_str(f, "icao", icao, cap);
+    f_int(f, "worked", worked, 0, 1);
+    f_uns(f, "arrivals", &ops[0], UINT32_MAX);
+    f_uns(f, "departures", &ops[1], UINT32_MAX);
+}
+
+/* A layout that is elsewhere, and what is needed to go on without it. */
+static void rec_named(io *f, char *name, sbx_pt *at, double *ft, double *var)
+{
+    f_str(f, "name", name, SBX_LAYOUT_NAME_MAX + 1u);
+    f_pt(f, "lat", "lon", at);
+    f_dbl(f, "ft", ft, -5000.0, 100000.0);
+    f_dbl(f, "var", var, -360.0, 360.0);
+}
+
+/* The airports: the first one, and then the others. 0 or -1. */
+static int write_airports(const sbx_sim *s, buf *out, layouts *l)
+{
+    unsigned i;
+    io f;
+    memset(&f, 0, sizeof f);
+    f.out = out;
+    buf_puts(out, "\nairport");
+    if (write_airport(s->slot[s->primary].f, l->how >= LAY_LEANER, out, &l->r[s->primary]) != 0)
+        return -1;
+    for (i = 0; l->several && i < SBX_SIM_FIELDS; i++) {
+        unsigned k = (s->primary + i) % SBX_SIM_FIELDS, ops[2];
+        const sbx_field *a = s->slot[k].f;
+        char icao[sizeof a->apt.icao];
+        int worked = s->slot[k].worked != 0;
+        if (a == NULL || (l->how >= LAY_USED && !(l->used & 1u << k)))
+            continue;
+        copy_str(icao, sizeof icao, i > 0 ? a->apt.icao : "");
+        memcpy(ops, s->st.ops[k], sizeof ops);
+        buf_puts(out, "\nfield");
+        rec_field(&f, icao, sizeof icao, &worked, ops);
+        if (i == 0)
+            continue;
+        if (l->how >= LAY_NAMED && l->name[k][0] != '\0') {
+            sbx_pt at = a->g.pl.o;
+            double ft = a->apt.field_ft, var = a->apt.magvar;
+            rec_named(&f, l->name[k], &at, &ft, &var);
+        } else if (write_airport(a, l->how >= LAY_LEANER || (l->how >= LAY_LEAN && !worked), out, &l->r[k]) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* Which airport something belongs to, when it is not the first one. */
+static void put_at(io *f, const sbx_sim *s, unsigned slot, const char *icao)
+{
+    if (slot != s->primary)
+        put_text(f, "airport", slot != SLOT_NONE ? sim_field_of(s, slot)->apt.icao : icao);
+}
+
+/* What an aircraft has to do with airports. A runway that it took off from at its own is in rec_ac. */
+static void put_where(io *f, const sbx_sim *s, const ac *c, const layouts *l)
+{
+    int there = sim_slot(s, c->from), rw = 0;
+    put_at(f, s, c->slot, "");
+    put_text(f, "yours", c->yours);
+    put_text(f, "from", c->from);
+    if (there >= 0 && (unsigned)there != c->slot)
+        rw = new_rw(&s->slot[there].f->g, &l->r[there], c->from_rw);
+    f_int(f, "from.there", &rw, 0, INT32_MAX);
+}
+
+/* ---- writing all of it --------------------------------------------------------------- */
+
+static int write_all(const sbx_sim *s, buf *out, layouts *l)
 {
     io f;
     size_t i;
-    rewritten n;
     plans q;
     int rc;
-    if (!s->have_apt)
-        return -1;
     memset(&f, 0, sizeof f);
     f.out = out;
     buf_puts(out, SAVE_HEAD);
-    buf_put_i64(out, SAVE_VERSION);
-    if (write_airport(s, out, &n) != 0)
+    buf_put_i64(out, l->several ? SAVE_SEVERAL : SAVE_VERSION);
+    if (write_airports(s, out, l) != 0 || out->err)
         return -1;
     buf_puts(out, "\nstate");
     {
@@ -1299,10 +1431,13 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
                       : w.def->d.at == SBX_AT_FIX                                                     ? "\nwait.fix"
                                                                                                       : "\nwait");
         rec_wait(&f, &w, &w.def->d);
+        put_at(&f, s, w.slot, w.def->d.at_airport);
     }
     rc = write_plans(out, s, &q);
     for (i = 0; i < s->st.n; i++) {
         ac c = s->st.a[i];
+        const sbx_field *a = sim_field_of(s, c.slot);
+        const rewritten *n = &l->r[c.slot];
         char flies[8];
         wayreq r;
         double len = c.way != NULL ? c.way->len : 0.0;
@@ -1312,40 +1447,66 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         memset(&r, 0, sizeof r);
         if (c.way != NULL)
             r = c.way->req;
-        c.surf = new_surf(&s->g, &n, c.surf);
-        c.at_park = new_surf(&s->g, &n, c.at_park);
-        c.rw_surf = new_surf(&s->g, &n, c.rw_surf);
-        c.from_rw = new_rw(&s->g, &n, c.from_rw);
-        c.land_rw = new_rw(&s->g, &n, c.land_rw);
-        c.lahso = new_surf(&s->g, &n, c.lahso);
-        c.exit_to = new_surf(&s->g, &n, c.exit_to);
-        c.spot = new_surf(&s->g, &n, c.spot);
-        c.fms.circle = c.fms.circle > 0 ? new_surf(&s->g, &n, c.fms.circle - 1) + 1 : 0;
-        r.surf = new_surf(&s->g, &n, r.surf);
-        r.rw_surf = new_surf(&s->g, &n, r.rw_surf);
+        c.surf = new_surf(&a->g, n, c.surf);
+        c.at_park = new_surf(&a->g, n, c.at_park);
+        c.rw_surf = new_surf(&a->g, n, c.rw_surf);
+        c.from_rw = new_rw(&a->g, n, field_from_rw(a, &c));
+        c.land_rw = new_rw(&a->g, n, c.land_rw);
+        c.lahso = new_surf(&a->g, n, c.lahso);
+        c.exit_to = new_surf(&a->g, n, c.exit_to);
+        c.spot = new_surf(&a->g, n, c.spot);
+        c.fms.circle = c.fms.circle > 0 ? new_surf(&a->g, n, c.fms.circle - 1) + 1 : 0;
+        r.surf = new_surf(&a->g, n, r.surf);
+        r.rw_surf = new_surf(&a->g, n, r.rw_surf);
         if (r.kind == W_EXIT)
-            r.point = new_point(&s->g, &n, r.point);
+            r.point = new_point(&a->g, n, r.point);
         copy_str(flies, sizeof flies, c.t->icao);
         buf_puts(out, "\naircraft");
-        rec_ac(&f, &c, &s->g, flies, &len, &holds);
-        rec_way(&f, &r, &s->g);
-        rec_fms(&f, &c, &s->g, q.v, q.n);
+        rec_ac(&f, &c, &a->g, flies, &len, &holds);
+        rec_way(&f, &r, &a->g);
+        rec_fms(&f, &c, &a->g, q.v, q.n);
         rec_law(&f, &c.law);
+        if (l->several)
+            put_where(&f, s, &s->st.a[i], l);
     }
     free(q.v);
     for (i = 0; i < s->st.nl; i++) {
-        later l = s->st.l[i];
+        later o = s->st.l[i];
         buf_puts(out, "\nlater");
-        rec_later(&f, &l);
-        put_text(&f, "line", l.line->text);
+        rec_later(&f, &o);
+        put_text(&f, "line", o.line->text);
+        put_at(&f, s, o.slot, "");
     }
     buf_puts(out, "\nend\n");
-    if (n.have) {
-        net_free(&n.g);
-        sbx_apt_free(&n.a);
-    }
     return out->err || rc != 0 ? -1 : 0;
 }
+
+int sbx_sim_save_with(const sbx_sim *s, buf *out, sbx_layout_name_fn name, void *ctx)
+{
+    const size_t start = out->len;
+    layouts *l = sim_have(s) && !out->err ? calloc(1, sizeof *l) : NULL;
+    unsigned k;
+    int rc;
+    if (l == NULL)
+        return -1;
+    l->several = !is_one(s);
+    l->used = sim_fields_used(s);
+    rc = write_all(s, out, l);
+    while (rc != 0 && out->err && l->several && ++l->how < LAY_COUNT) {
+        for (k = 0; k < SBX_SIM_FIELDS && l->how == LAY_NAMED && name != NULL; k++)
+            if (s->slot[k].f != NULL && k != s->primary && !name(ctx, s->slot[k].f, l->name[k]))
+                l->name[k][0] = '\0';
+        if (l->how == LAY_NAMED && name == NULL)
+            continue;
+        out->len = start;
+        out->err = 0;
+        rc = write_all(s, out, l);
+    }
+    layouts_free(l);
+    return rc;
+}
+
+int sbx_sim_save(const sbx_sim *s, buf *out) { return sbx_sim_save_with(s, out, NULL, NULL); }
 
 /* ---- reading ------------------------------------------------------------------------- */
 
@@ -1362,7 +1523,7 @@ static int rolling(sbx_status st)
 /* Do the parts fit together? NULL, or what does not. */
 static const char *check_ac(const sbx_sim *s, const ac *c)
 {
-    const net *g = &s->g;
+    const net *g = &s->f->g;
     const sbx_ac *p = &c->pub;
     size_t i;
     sbx_pt at = sbx_from_xy(&g->pl, c->p);
@@ -1414,11 +1575,11 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
     long work = WAY_WORK_MAX;
     int ok = 0;
     if (r->kind != 0) {
-        w = way_plan(&s->g, r, &work, s->cfg.lang, err, sizeof err);
+        w = way_plan(&s->f->g, r, &work, s->cfg.lang, err, sizeof err);
         if (w != NULL && c->pub.on_ground && fabs(w->len - len) < 1.0 && w->nhold == holds && c->s <= w->len + 1.0) {
             way_at(w, c->s, &c->wi, &q);
             ok = sbx_xy_dist(q.p, c->p) < 1500.0 && (r->rw_surf < 0 || c->rw_surf >= 0 || c->s > w->s_off) &&
-                 stop_ft(ac_fps(c), 8.0) < w->len - c->s + 20.0;
+                 (stop_ft(ac_fps(c), 8.0) < w->len - c->s + 20.0 || (r->rw_surf >= 0 && c->s >= w->len)); /* on the runway already it brakes there */
         }
         if (ok) {
             c->way = w;
@@ -1446,7 +1607,7 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
         now.v = now.kind == W_PUSH ? 0.0 : now.v;
         copy_str(now.path, sizeof now.path, r->path);
         work = WAY_WORK_MAX;
-        w = way_plan(&s->g, &now, &work, s->cfg.lang, err, sizeof err);
+        w = way_plan(&s->f->g, &now, &work, s->cfg.lang, err, sizeof err);
         if (w != NULL) {
             c->pub.gs_kt = fmin(c->pub.gs_kt, sqrt(2.0 * 8.0 * (w->len + 19.0)) / KT); /* a file can say any speed: it has to stop there, as above */
             ground_drive(s, c, w);
@@ -1463,6 +1624,8 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
         c->pub.turn_dps = 0.0;
     }
 }
+
+static uint32_t small_id(const state *st, uint32_t id);
 
 /* The flight plans of a file. */
 typedef struct {
@@ -1564,35 +1727,226 @@ static void read_plan(sbx_sim *s, io *f, planning *g)
     g->v[g->n++] = p;
 }
 
-static int read_ac(sbx_sim *s, io *f, const planning *g)
+/* ---- several airports: reading ------------------------------------------------------- */
+
+/* An airport of the file whose layout nobody has any more. */
+typedef struct {
+    char icao[8];
+    sbx_plane pl;
+    double magvar;
+    unsigned left;         /* so many aircraft are left out because of that */
+} gone;
+
+typedef struct {
+    int several;           /* version 3 */
+    sbx_layout_fn layout;
+    void *ctx;
+    size_t fields;         /* records of that name so far */
+    size_t ngone;
+    gone gone[SBX_SIM_FIELDS];
+} loading;
+
+/* An airport of the file, and the line end behind it: *text goes on after that. NULL with a reason in err. */
+static sbx_field *read_airport(slice *text, uint64_t bytes, text_lang l, char *err, size_t cap)
 {
-    ac *c = sim_new_ac(s);
+    sbx_apt a;
+    sbx_field *made;
+    buf own;
+    int rc;
+    if (sbx_airport_read(slice_make(text->p, (size_t)bytes), &a, NULL, NULL) != 0) {
+        copy_str(err, cap, TL(l, sweatbox_load_bad_airport));
+        return NULL;
+    }
+    buf_init(&own, SBX_FILE_MAX);
+    buf_put(&own, text->p, (size_t)bytes);
+    if (own.err) {
+        sbx_apt_free(&a);
+        buf_free(&own);
+        copy_str(err, cap, net_error(NET_NO_MEMORY, l));
+        return NULL;
+    }
+    made = field_take(&a, &own, &rc);
+    if (made == NULL)
+        copy_str(err, cap, net_error(rc, l));
+    *text = slice_drop(*text, (size_t)bytes + 1u);
+    return made;
+}
+
+/* Is it the layout that the session was saved with? Numbers of surfaces are of that one. */
+static int is_same(const sbx_field *a, const char *icao, sbx_pt at, double ft, double var)
+{
+    return strcmp(a->apt.icao, icao) == 0 && sbx_dist_nm(a->g.pl.o, at) < 0.001 && fabs(a->apt.field_ft - ft) < 0.5 && fabs(a->apt.magvar - var) < 0.01;
+}
+
+/* 0, or -1 with a reason in err or f->bad set. */
+static int read_field(sbx_sim *t, io *f, loading *l, slice *text, char *err, size_t cap)
+{
+    char icao[8] = "", name[SBX_LAYOUT_NAME_MAX + 1] = "";
+    int worked = 0;
+    unsigned ops[2] = {0, 0}, k = t->primary;
+    slice bytes = field(f, "bytes");
+    uint64_t n = 0;
+    sbx_field *a = NULL;
+    rec_field(f, icao, sizeof icao, &worked, ops);
+    if (t->nfield + l->ngone >= SBX_SIM_FIELDS && l->fields > 0)
+        wrong_record(f, WHY_TOO_MANY);
+    if ((l->fields == 0) != (icao[0] == '\0') || (icao[0] != '\0' && (!sbx_icao_ok(icao) || strcmp(icao, sim_no_field.apt.icao) == 0 || sim_slot(t, icao) >= 0)))
+        wrong(f, "icao");
+    if (l->fields++ > 0 && bytes.n > 0) {
+        if (slice_to_u64(bytes, 10, &n) != 0 || n >= text->n)
+            wrong(f, "bytes");
+        if (f->bad != NULL || (a = read_airport(text, n, t->cfg.lang, err, cap)) == NULL)
+            return -1;
+        if (strcmp(a->apt.icao, icao) != 0)
+            wrong(f, "icao");
+    } else if (icao[0] != '\0') {
+        gone *q = &l->gone[l->ngone < SBX_SIM_FIELDS ? l->ngone : 0];
+        sbx_pt at = {0.0, 0.0};
+        double ft = 0.0, var = 0.0;
+        rec_named(f, name, &at, &ft, &var);
+        if (name[0] == '\0')
+            wrong(f, "name");
+        if (f->bad != NULL)
+            return -1;
+        a = l->layout != NULL ? l->layout(l->ctx, icao, name) : NULL;
+        if (a != NULL && !is_same(a, icao, at, ft, var)) {
+            sbx_field_drop(a);
+            a = NULL;
+        }
+        if (a == NULL) {
+            memset(q, 0, sizeof *q);
+            copy_str(q->icao, sizeof q->icao, icao);
+            sbx_plane_init(&q->pl, at);
+            q->magvar = var;
+            l->ngone++;
+            return 0;
+        }
+    }
+    if (f->bad != NULL) {
+        sbx_field_drop(a);
+        return -1;
+    }
+    if (a != NULL) {
+        for (k = 0; t->slot[k].f != NULL; k++) {
+        }
+        t->slot[k].f = a;
+        t->nfield++;
+    }
+    t->slot[k].worked = worked;
+    memcpy(t->st.ops[k], ops, sizeof ops);
+    return 0;
+}
+
+/* What follows is about that airport: s->f is the one of the record. *q: its layout is gone, and s->f is the first one. */
+static void read_at(sbx_sim *s, io *f, loading *l, char icao[8], gone **q)
+{
+    size_t i;
+    int k;
+    icao[0] = '\0';
+    *q = NULL;
+    if (l->several)
+        f_str(f, "airport", icao, 8);
+    k = sim_slot(s, icao);
+    sim_about_slot(s, k >= 0 ? (unsigned)k : s->primary);
+    for (i = 0; k < 0 && i < l->ngone; i++)
+        if (sbxt_ieq(slice_cstr(icao), l->gone[i].icao))
+            *q = &l->gone[i];
+}
+
+static void read_where(sbx_sim *s, io *f, ac *c)
+{
+    int k, rw = 0;
+    f_str(f, "yours", c->yours, sizeof c->yours);
+    f_str(f, "from", c->from, sizeof c->from);
+    k = sim_slot(s, c->from);
+    f_int(f, "from.there", &rw, 0, k >= 0 ? 2 * (int)s->slot[k].f->apt.ns : INT32_MAX);
+    if (k < 0)
+        c->from_rw = 0;
+    else if ((unsigned)k != c->slot)
+        c->from_rw = rw;
+}
+
+/* It was at an airport whose layout is gone, and is the first one's now. On the ground it is left out. In the air it goes on along its
+ * flight plan, to its fix or on its heading; what it was told about a runway there is not true any more. */
+static void without_layout(sbx_sim *s, ac *c, wayreq *r, gone *q)
+{
+    const double low = sim_field(s);
+    r->kind = 0;
+    c->p = sbx_to_xy(&s->f->g.pl, c->pub.pos);
+    if (c->nav == NAV_DIRECT)
+        c->aim = sbx_to_xy(&s->f->g.pl, sbx_from_xy(&q->pl, c->aim));
+    else if (c->nav == NAV_HEADING)
+        c->want = sbx_norm360(c->want + q->magvar - s->f->apt.magvar);
+    else if (c->nav != NAV_FMS) {
+        pattern_leave(c);
+        fly_free(c);
+        c->hold_alt = fmax(floor(c->pub.alt_ft / 100.0 + 0.5) * 100.0, low + 500.0);
+    }
+    if (c->dep_hdg >= 0.0)
+        c->dep_hdg = sbx_norm360(c->dep_hdg + q->magvar - s->f->apt.magvar);
+    c->surf = c->at_park = c->rw_surf = c->rw_end = c->spot = c->lahso = c->exit_to = -1;
+    c->land_rw = c->from_rw = c->fms.circle = 0;
+    c->expects[0] = '\0';
+    c->man = MAN_NONE;
+    follow_no_more(c);
+    if (c->nav != NAV_FMS || c->pub.st != SBX_ST_DEPARTING)
+        c->pub.st = SBX_ST_FLYING;
+    if (c->pub.on_ground || c->pub.alt_ft < low) {
+        c->pub.on_ground = 1;
+        c->pub.st = SBX_ST_HOLD;
+        c->nav = NAV_HEADING;
+        c->dead = 1;
+        q->left++;
+    }
+}
+
+/* ---- the other records --------------------------------------------------------------- */
+
+static int read_ac(sbx_sim *s, io *f, const planning *g, loading *l)
+{
+    gone *lost;
+    char icao[8];
+    ac *c;
+    const net *there;
     char flies[8] = "";
     wayreq r;
     const char *why;
     double len = 0.0;
     unsigned holds = 0;
+    read_at(s, f, l, icao, &lost);
+    there = lost != NULL ? &unknown_net : &s->f->g;
+    c = sim_new_ac(s);
     if (c == NULL) {
         wrong_record(f, WHY_TOO_MANY);
         return -1;
     }
     memset(&r, 0, sizeof r);
-    rec_ac(f, c, &s->g, flies, &len, &holds);
-    rec_way(f, &r, &s->g);
-    rec_fms(f, c, &s->g, g->v, g->n);
+    if (lost == NULL && icao[0] != '\0' && sim_slot(s, icao) < 0)
+        wrong(f, "airport");
+    rec_ac(f, c, there, flies, &len, &holds);
+    rec_way(f, &r, there);
+    rec_fms(f, c, there, g->v, g->n);
     rec_law(f, &c->law);
     if (f->bad != NULL)
         return -1;
+    if (lost != NULL)
+        without_layout(s, c, &r, lost);
     c->t = sbx_type_like(flies, c->pub.engine, c->pub.weight);
     why = check_ac(s, c);
-    if (why == NULL && r.kind == W_EXIT && (r.step == 0 || net_runway(&s->g, r.rw_surf) == NULL || r.rw_end < 0))
+    if (why == NULL && r.kind == W_EXIT && (r.step == 0 || net_runway(&s->f->g, r.rw_surf) == NULL || r.rw_end < 0))
         why = "way.rw";
-    if (why == NULL && r.kind == W_TAXI && r.rw_surf >= 0 && (net_runway(&s->g, r.rw_surf) == NULL || r.rw_end < 0))
+    if (why == NULL && r.kind == W_TAXI && r.rw_surf >= 0 && (net_runway(&s->f->g, r.rw_surf) == NULL || r.rw_end < 0))
         why = "way.rw";
     if (why != NULL) {
         wrong(f, why);
         return -1;
     }
+    if (c->from_rw > 0)
+        copy_str(c->from, sizeof c->from, s->f->apt.icao);
+    if (l->several)
+        read_where(s, f, c);
+    if (f->bad != NULL || c->dead)
+        return f->bad != NULL ? -1 : 0;
     if (c->pub.on_ground)
         air_land(c);
     if (air_blows(c))
@@ -1608,9 +1962,11 @@ static int read_ac(sbx_sim *s, io *f, const planning *g)
     return 0;
 }
 
-static int read_wait(sbx_sim *s, io *f)
+static int read_wait(sbx_sim *s, io *f, loading *l)
 {
     waiting w;
+    gone *lost;
+    char icao[8];
     waitdef *q = calloc(1, sizeof *q);
     memset(&w, 0, sizeof w);
     if (q == NULL) {
@@ -1618,7 +1974,11 @@ static int read_wait(sbx_sim *s, io *f)
         return -1;
     }
     q->by.refs = 1;
+    read_at(s, f, l, icao, &lost);
+    if (icao[0] != '\0' && !sbx_icao_ok(icao))
+        wrong(f, "airport");
     rec_wait(f, &w, &q->d);
+    copy_str(q->d.at_airport, sizeof q->d.at_airport, icao);
     if (f->bad != NULL) {
         waitdef_drop(q);
         return -1;
@@ -1628,16 +1988,27 @@ static int read_wait(sbx_sim *s, io *f)
         return -1;
     }
     s->st.w[s->st.nw - 1u].told = w.told;
+    if (icao[0] != '\0' && sim_slot(s, icao) < 0) { /* it is not loaded: the aircraft waits for that */
+        s->st.w[s->st.nw - 1u].slot = SLOT_NONE;
+        q->stand = -1;
+    }
     return 0;
 }
 
-static int read_later(sbx_sim *s, io *f)
+static int read_later(sbx_sim *s, io *f, loading *g)
 {
     later l;
+    gone *lost;
+    char icao[8];
     char line[SBX_LINE_MAX + 1];
     memset(&l, 0, sizeof l);
+    read_at(s, f, g, icao, &lost);
+    if (lost == NULL && icao[0] != '\0' && sim_slot(s, icao) < 0)
+        wrong(f, "airport");
     rec_later(f, &l);
     f_str(f, "line", line, sizeof line);
+    if (f->bad == NULL && (l.id == 0 ? lost != NULL : small_id(&s->st, l.id) > 0 && s->st.a[small_id(&s->st, l.id) - 1u].dead))
+        return 0; /* there is nothing any more that it could be about */
     if (f->bad == NULL && l.id != 0 && sim_get(s, l.id) == NULL)
         wrong(f, "id");
     if (f->bad == NULL && sim_later(s, l.id, l.at_ms, line, l.first) != 0)
@@ -1700,14 +2071,13 @@ static void read_top(sbx_sim *t, io *f)
         wrong_record(f, WHY_TOO_MANY);
 }
 
-static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecasts *w, char *err, size_t cap)
+static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecasts *w, loading *n, char *err, size_t cap)
 {
     text_lang l = t->cfg.lang;
     slice line = {"", 0}, rest;
     char name[16];
-    int version = 0, seen_state = 0, records = 1, rc;
-    sbx_apt a;
-    buf own;
+    int version = 0, seen_state = 0, records = 1;
+    sbx_field *field;
     uint64_t bytes = 0;
     io f;
     if (!slice_has_prefix(text, SAVE_HEAD) || !next_record(&text, name, &line)) {
@@ -1719,7 +2089,7 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecas
         return -1;
     }
     rest = slice_drop(line, strlen(SAVE_HEAD) - strlen("openfsd "));
-    if (slice_to_int(rest, 1, 1000000, &version) != 0 || version != SAVE_VERSION) {
+    if (slice_to_int(rest, 1, 1000000, &version) != 0 || version < SAVE_VERSION || version > SAVE_SEVERAL) {
         copy_str(err, cap, version > 0 && version < SAVE_VERSION ? TL(l, sweatbox_load_too_old) : TL(l, sweatbox_load_too_new));
         return -1;
     }
@@ -1728,18 +2098,11 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecas
         copy_str(err, cap, TL(l, sweatbox_load_no_airport));
         return -1;
     }
-    if (sbx_airport_read(slice_make(text.p, (size_t)bytes), &a, NULL, NULL) != 0) {
-        copy_str(err, cap, TL(l, sweatbox_load_bad_airport));
+    field = read_airport(&text, bytes, l, err, cap);
+    if (field == NULL)
         return -1;
-    }
-    buf_init(&own, SBX_FILE_MAX);
-    buf_put(&own, text.p, (size_t)bytes);
-    rc = sim_use_airport(t, &a, &own);
-    if (rc != 0 || t->apt_text.err) {
-        copy_str(err, cap, net_error(rc, l));
-        return -1;
-    }
-    text = slice_drop(text, (size_t)bytes + 1u);
+    sim_use_field(t, field);
+    n->several = version == SAVE_SEVERAL;
     while (next_record(&text, name, &line)) {
         records++;
         if (strcmp(name, "end") == 0) {
@@ -1750,10 +2113,19 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecas
         }
         memset(&f, 0, sizeof f);
         f.rec = line;
-        if (strcmp(name, "state") == 0) {
+        if (strcmp(name, "field") == 0 && n->several) {
+            if (seen_state)
+                wrong(&f, "icao");
+            else if (read_field(t, &f, n, &text, err, cap) != 0 && f.bad == NULL)
+                return -1;
+        } else if (strcmp(name, "state") == 0) {
             rec_state(&f, &t->st, next, t->nav_name, sizeof t->nav_name);
             if (t->st.ms % SBX_STEP_MS != 0)
                 wrong(&f, "ms");
+            if (!n->several) {
+                t->st.ops[t->primary][0] = t->st.arrivals;
+                t->st.ops[t->primary][1] = t->st.departures;
+            }
             seen_state = 1;
         } else if (strcmp(name, "top") == 0) {
             read_top(t, &f);
@@ -1768,9 +2140,9 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecas
         else if (strcmp(name, "wind.map") == 0)
             read_wind_map(&f, w);
         else if (strcmp(name, "wait") == 0 || strcmp(name, "wait.fix") == 0 || strcmp(name, "wait.route") == 0)
-            read_wait(t, &f);
+            read_wait(t, &f, n);
         else if (strcmp(name, "aircraft") == 0)
-            read_ac(t, &f, g);
+            read_ac(t, &f, g, n);
         else if (strcmp(name, "place") == 0)
             read_place(&f, g);
         else if (strcmp(name, "plan") == 0)
@@ -1778,7 +2150,7 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecas
         else if (strcmp(name, "leg") == 0)
             read_leg(&f, g);
         else if (strcmp(name, "later") == 0)
-            read_later(t, &f);
+            read_later(t, &f, n);
         if (f.bad != NULL) {
             say_damaged(&f, name, records, l, err, cap);
             return -1;
@@ -1834,7 +2206,9 @@ static char *mended(slice text)
     return made;
 }
 
-int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
+int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap) { return sbx_sim_load_with(s, text, NULL, NULL, err, cap); }
+
+int sbx_sim_load_with(sbx_sim *s, slice text, sbx_layout_fn layout, void *ctx, char *err, size_t cap)
 {
     sbx_sim_config cfg = s->cfg;
     sbx_sim *t;
@@ -1843,6 +2217,7 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     state st;
     planning g;
     forecasts w;
+    loading n;
     char *whole = sbxt_is_text(text) ? NULL : mended(text);
     int rc;
     if (cap > 0)
@@ -1856,8 +2231,11 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     }
     memset(&g, 0, sizeof g);
     memset(&w, 0, sizeof w);
+    memset(&n, 0, sizeof n);
+    n.layout = layout;
+    n.ctx = ctx;
     t->plans = s->plans; /* a number is not given again either */
-    rc = read_all(t, whole != NULL ? slice_make(whole, text.n) : text, &next, &g, &w, err, cap);
+    rc = read_all(t, whole != NULL ? slice_make(whole, text.n) : text, &next, &g, &w, &n, err, cap);
     free(whole);
     planning_free(&g);
     forecasts_free(&w);
@@ -1865,6 +2243,9 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         sbx_sim_free(t);
         return -1;
     }
+    sim_remove_dead(t); /* those that are left out with their airport */
+    if (sim_worked_fields(t) == 0)
+        t->slot[t->primary].worked = 1;
     /* An id is never given again: with aircraft before these, these get new ones. */
     shift = s->next_id - 1u;
     if (t->st.n > 0)
@@ -1901,20 +2282,28 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     s->plans = t->plans;
     st = t->st;
     memset(&t->st, 0, sizeof t->st);
-    sbx_sim_take_airport(s, t, err, cap);
+    sim_take_fields(s, t);
     s->st = st;
     if (t->nav_name[0] != '\0' && strcmp(t->nav_name, s->nav_name) != 0)
         sbx_sim_set_nav(s, NULL, t->nav_name); /* it was flown with other data: whoever has that gives it */
     sbx_sim_free(t);
     s->next_id = next + shift;
     s->st.paused = 1;
+    for (i = 0; i < n.ngone; i++)
+        if (n.gone[i].left > 0)
+            sim_say(s, SBX_SAY_NOTICE, NULL, TNL(s->cfg.lang, sweatbox_notice_layout_gone_with, n.gone[i].left), n.gone[i].icao, n.gone[i].left);
+        else
+            sim_say(s, SBX_SAY_NOTICE, NULL, TL(s->cfg.lang, sweatbox_notice_layout_gone), n.gone[i].icao);
     for (i = 0; i < s->st.n; i++)
         if (s->st.a[i].dead)
             sim_say(s, SBX_SAY_NOTICE, &s->st.a[i], TL(s->cfg.lang, sweatbox_notice_left_out), s->st.a[i].pub.callsign);
     sim_remove_dead(s);
-    for (i = 0; i < s->st.n; i++)
+    for (i = 0; i < s->st.n; i++) {
+        sim_about(s, &s->st.a[i]);
         ac_refresh(s, &s->st.a[i]); /* with the navigation data that this one has */
+    }
     give_way_loaded(s);
     sim_waits(s);
+    sim_rest(s);
     return 0;
 }

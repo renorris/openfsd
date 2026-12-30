@@ -38,11 +38,11 @@ void fdest_keep_approach(fdraft *d, const fplan *was)
     d->h.rwy = was->rwy;
 }
 
-/* The approach in its plan is one of the session's airport, and still ahead of it. */
+/* The approach in its plan is one of this airport, and still ahead of it. */
 static int approach_ahead(const sbx_sim *s, const ac *c)
 {
     const fplan *p = c->plan;
-    return p != NULL && p->arr[0] != '\0' && !fms_elsewhere(s, p) && p->app_at < p->n && (size_t)c->fms.leg < p->app_at && !c->fms.around;
+    return p != NULL && p->arr[0] != '\0' && !fms_not_here(s, p) && p->app_at < p->n && (size_t)c->fms.leg < p->app_at && !c->fms.around;
 }
 
 static int no_room(sbx_sim *s, const fdraft *d, fms_answer *a)
@@ -59,7 +59,7 @@ int fms_home_over(sbx_sim *s, ac *c, const char *const *fix, size_t n, fms_answe
     int filed = c->fms.filed;
     if (fms_flying(s, c, a) != 0)
         return -1;
-    if (!s->have_apt)
+    if (!sim_have(s))
         return fms_refuse(s, a, "%s", TL(l, sweatbox_refused_no_airport));
     if (n > FDCT_MOST)
         return fms_refuse(s, a, TL(l, sweatbox_fms_too_many_fixes), (unsigned)FDCT_MOST);
@@ -67,7 +67,7 @@ int fms_home_over(sbx_sim *s, ac *c, const char *const *fix, size_t n, fms_answe
     d.h.var = (float)fms_var(s);
     if (c->plan != NULL)
         copy_str(d.h.dep, sizeof d.h.dep, c->plan->dep);
-    fdest_goes_to(s, &d, s->apt.icao);
+    fdest_goes_to(s, &d, s->f->apt.icao);
     for (i = 0; i <= n && !d.err; i++) {
         sbx_nav_pt q = d.h.there;
         fleg *z;
@@ -100,7 +100,7 @@ int fms_home_over(sbx_sim *s, ac *c, const char *const *fix, size_t n, fms_answe
  * down when it is cleared. */
 static double wait_altitude(const sbx_sim *s, const ac *c, const fleg *at)
 {
-    double field = sim_field(s), nm = sbx_dist_nm(at->fix.pos, s->g.pl.o), alt = c->pub.alt_ft;
+    double field = sim_field(s), nm = sbx_dist_nm(at->fix.pos, s->f->g.pl.o), alt = c->pub.alt_ft;
     double low = ceil((field + 3000.0) / 1000.0) * 1000.0, high = ceil((field + 3000.0 + 250.0 * nm) / 1000.0) * 1000.0, own;
     switch (at->d.alt) {
     case SBX_ALT_AT: low = high = (double)at->d.alt1; break;
@@ -154,7 +154,7 @@ int fms_home(sbx_sim *s, ac *c, const char *name, const char *from, fms_answer *
         fplan_drop(c->plan); /* all of the old one: nothing leads from there to here */
         c->plan = NULL;
         c->fms.leg = c->fms.around = 0;
-        if (fapp_load(s, c, name, from, 0, s->apt.icao, a) != 0)
+        if (fapp_load(s, c, name, from, 0, s->f->apt.icao, a) != 0)
             return -1;
         /* It waits where that begins: its first leg is only the way there, and nothing says yet that it goes on. */
         fdraft_init(&d, c->plan);

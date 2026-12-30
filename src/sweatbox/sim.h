@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The sweatbox's simulation: one airport, its aircraft, and the commands that
+/* The sweatbox's simulation: some airports, their aircraft, and the commands that
  * move them (docs/sweatbox.md).
  *
  * PURE and deterministic: no I/O, clock, threads or global state. The owner
@@ -32,6 +32,7 @@
 #define SBX_MAX_HOLDS 10u     /* hold short points of a taxi instruction, the departure runway included */
 
 typedef struct sbx_sim sbx_sim;
+typedef struct sbx_field sbx_field;             /* an airport, its file and its taxi graph. Never changes once made; counted */
 
 /* What an aircraft is doing. */
 typedef enum {
@@ -77,6 +78,7 @@ typedef struct {
     uint32_t plan_rev;       /* +1 with every change of the plan's fields */
     int rerouted;            /* 1: an operator has given it another route since `route` was filed */
     int squawk, xpdr;        /* 1200; SBX_XPDR_* */
+    char at[8];              /* the airport of the session that it belongs to: names of runways and stands are of that one. "" without any */
     /* where and how, now */
     sbx_pt pos;
     double alt_ft;
@@ -151,6 +153,8 @@ typedef struct {
     void *ud;
     /* May the callsign be used (nobody else on the network has it)? NULL: yes. */
     int (*callsign_free)(void *ud, const char *callsign);
+    /* Where is this airport, which its navigation data does not have? 1 and the place, or 0. NULL: nobody knows more than that data. */
+    int (*where)(void *ud, const char *icao, sbx_pt *pos);
     /* id 0: about no aircraft. The aircraft still exists during the call. Must not
      * call back into the simulation. */
     void (*say)(void *ud, int kind, uint32_t id, uint32_t freq_khz, const char *text);
@@ -165,7 +169,17 @@ void sbx_sim_set_lang(sbx_sim *s, text_lang lang);
  * "taxi q: No taxiway Q.", and of "EIN123: ..." what follows the callsign. */
 const char *sbx_sim_alike(const sbx_sim *s, const char *text);
 
-/* Load (or replace, only while there are no aircraft) the airport: copied.
+/* An airport from its file, in either format (native.h), made ready for simulations: takes long for a large one, and any thread can do
+ * it. The file's bytes are kept: a session is saved with them. NULL with a reason in err. The counts belong to the thread that has
+ * the simulations. */
+sbx_field *sbx_field_make(slice file, text_lang lang, char *err, size_t cap);
+sbx_field *sbx_field_keep(sbx_field *f);
+void sbx_field_drop(sbx_field *f);              /* NULL is allowed */
+const sbx_apt *sbx_field_apt(const sbx_field *f);
+slice sbx_field_file(const sbx_field *f);       /* empty when it was not made from one */
+size_t sbx_field_bytes(const sbx_field *f);     /* of memory that it takes, about */
+
+/* Load (or replace, only while there are no aircraft) the airport: copied. It is the only one then.
  * 0, or -1 with a reason in err. */
 int sbx_sim_set_airport(sbx_sim *s, const sbx_apt *a, char *err, size_t cap);
 /* The same from the airport's file, in either format (native.h). Its bytes are
@@ -177,15 +191,72 @@ int sbx_sim_set_airport_file(sbx_sim *s, slice file, char *err, size_t cap);
  * aircraft. s keeps everything else; `from` has no airport and no aircraft
  * afterwards. 0, or -1 with a reason in err, and nothing has changed. */
 int sbx_sim_take_airport(sbx_sim *s, sbx_sim *from, char *err, size_t cap);
-const sbx_apt *sbx_sim_airport(const sbx_sim *s);   /* NULL: none yet */
+/* The same with one that is made already: a count more of it, that of the caller stays the caller's. */
+int sbx_sim_only_field(sbx_sim *s, sbx_field *f, char *err, size_t cap);
+const sbx_apt *sbx_sim_airport(const sbx_sim *s);   /* the first one, "primary". NULL: none yet */
+
+/* ---- several airports ------------------------------------------------------------ */
+
+/* The first airport stays. Others are put in while it runs, when sbx_sim_needs asks for them or somebody wants to work there, and are
+ * taken out again when nothing has to do with them. Every aircraft belongs to one of them (sbx_ac.at). Those without a flight plan
+ * and those that go elsewhere belong to the nearest; one that arrives, to its destination from 40 NM on.
+ *
+ * At an airport that somebody works everything waits for clearances. At any other one aircraft land and leave the session by themselves,
+ * except those that were cleared there by a command.
+ *
+ * A name in a command is one of the airport that the aircraft belongs to, or that sbx_sim_here says. An airport in front of it means
+ * that one: "ksfo/28r", "@ksfo/b12", "ksfo/ils28r".
+ *
+ * What is put in, taken out or worked is not part of the past that sbx_sim_rewind goes back to. */
+typedef struct {
+    const sbx_field *f;      /* valid until it is taken out */
+    char icao[8];
+    uint8_t primary, worked;
+    uint32_t aircraft;       /* belong to it */
+    uint32_t inbound;        /* in the air on their way to it, and nearer than 60 NM */
+    uint32_t waiting;        /* of a scenario, still to come */
+} sbx_sim_place;
+size_t sbx_sim_places(const sbx_sim *s, sbx_sim_place out[SBX_SIM_FIELDS]);
+/* A count more of it: that of the caller stays the caller's. When there are 16 already, the one that nothing has needed for the longest
+ * time makes room. An airport that is there gets another layout, while nothing belongs to it. Without any airport it becomes the first.
+ * 0, or -1 with the reason in err. */
+int sbx_sim_add_field(sbx_sim *s, sbx_field *f, char *err, size_t cap);
+/* The airport with this code ("": the first) was made from the very same file as f: it has f from now on, and its own goes. So that
+ * several simulations have one layout in memory. 1, or 0: it is not there, or not the same. */
+int sbx_sim_share_field(sbx_sim *s, const char *icao, sbx_field *f);
+sbx_field *sbx_sim_field(const sbx_sim *s, const char *icao); /* of that airport, "": the first. NULL: it is not there */
+int sbx_sim_drop_field(sbx_sim *s, const char *icao);   /* 0: it is not there any more. -1: something still needs it, or the past does */
+int sbx_sim_work(sbx_sim *s, const char *icao, int on); /* 0, or -1: it is not loaded, or it is the last one that is worked */
+/* The airport that the next commands are about when they name neither an aircraft nor an airport: where whoever gives them works. Say it
+ * before a command. "", or one that is not loaded: the first one. */
+void sbx_sim_here(sbx_sim *s, const char *icao);
+
+enum { SBX_NEED_INBOUND = 1, /* one comes to it or has left it, and is nearer than 40 NM */
+       SBX_NEED_LOW,         /* one without a flight plan flies low near it: nobody asked for that airport */
+       SBX_NEED_WAITING      /* an aircraft of a scenario is still to come to it: the session was loaded without its layout (sbx_sim_load_with) */ };
+typedef struct {
+    char icao[8];
+    sbx_pt pos;              /* 0 0: not known */
+    uint8_t why;             /* SBX_NEED_* */
+} sbx_need;
+/* The airports that are not loaded and should be, the most urgent first. Ask every 5 s or so. */
+size_t sbx_sim_needs(const sbx_sim *s, sbx_need *out, size_t cap);
+/* Does this command name an airport in front of something, which has to be loaded first? 1 and which one, or 0. Nothing else about the
+ * line is looked at. */
+int sbx_sim_line_wants(const sbx_sim *s, uint32_t id, const char *line, char icao[8]);
+
 /* Add a scenario's aircraft to those there and pause, as TWRTrainer does.
  * Those with a delay come once it has passed. Returns how many were added
  * (waiting ones included); problems go to issues (surface = the entry). What
  * takes long comes afterwards, as work for the step, also while paused: the
  * first commands of its aircraft, and at a large airport some of the aircraft.
- * What goes wrong with those is said (SBX_SAY_NOTICE). */
+ * What goes wrong with those is said (SBX_SAY_NOTICE).
+ * A scenario that spans airports: get and add all of sbx_air_airports first (sbx_sim_add_field), those that travel in it (own_airport,
+ * more[].layout) from there. Somebody works at all of them from then on, but for those that it says run by themselves. Aircraft at an
+ * airport that is not loaded are left out, each with an issue. */
 int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues);
-/* The aircraft now as a scenario (TWRTrainer's "Generate Aircraft File"). */
+/* The aircraft now as a scenario (TWRTrainer's "Generate Aircraft File"). Layouts are not in it: who wants one to travel along puts a copy
+ * into sbx_air.own_airport or sbx_air_more(...)->layout. */
 int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out);
 
 /* SBX_STEP_MS pass. Nothing moves while paused.
@@ -261,9 +332,26 @@ int sbx_sim_rewind(sbx_sim *s, int seconds);
  * when s has given some already; those whose callsign is no longer free are
  * left out, with a notice. Flight plans are in it, the navigation data is not, only
  * its name: when s has data of another name it has none afterwards, and
- * sbx_sim_nav_name says which it wants (sbx_sim_set_nav). */
-int sbx_sim_save(const sbx_sim *s, buf *out);
-int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap);
+ * sbx_sim_nav_name says which it wants (sbx_sim_set_nav).
+ * While only the first airport is in use the text is what it always was, and an openfsd that knows one airport reads it. With several it
+ * is a later version, which that one refuses.
+ * out->limit is the most it may have. With several airports that decides how their layouts are saved: in full when all of it fits. Else
+ * those of further airports only by a name, when `name` gives one; then without pavement at airports that nobody works, then at all; and
+ * then airports that nothing needs are left out. -1: it does not fit even so (out->err), or there is no airport or no memory. */
+#define SBX_LAYOUT_NAME_MAX 79
+/* How whoever loads the session finds exactly this file again (sbx_field_file): one line of text, such as its name and digest in a library.
+ * 1, or 0: it is nowhere else, an edited layout or one that somebody only lent. Asked only when not all of them fit. */
+typedef int (*sbx_layout_name_fn)(void *ctx, const sbx_field *f, char name[SBX_LAYOUT_NAME_MAX + 1]);
+int sbx_sim_save_with(const sbx_sim *s, buf *out, sbx_layout_name_fn name, void *ctx);
+int sbx_sim_save(const sbx_sim *s, buf *out); /* name: NULL */
+/* The layout with that name, made from exactly the same file (compare the digest: surfaces are saved by their numbers). A count of it is
+ * the simulation's then. NULL: it is gone, or another one now.
+ * The session is loaded all the same, with a notice: aircraft on the ground there are left out, those in the air fly on, and those of a
+ * scenario still to come wait until the airport is there (sbx_sim_needs asks for it, sbx_sim_add_field). Called by the thread that
+ * loads; may be called for up to 15 airports. */
+typedef sbx_field *(*sbx_layout_fn)(void *ctx, const char *icao, const char *name);
+int sbx_sim_load_with(sbx_sim *s, slice text, sbx_layout_fn layout, void *ctx, char *err, size_t cap);
+int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap); /* layout: NULL */
 
 /* ---- the wind (wind.h) ---------------------------------------------------------- */
 
@@ -290,11 +378,12 @@ void sbx_sim_wind_report(sbx_sim *s, const char *icao, slice metar, int64_t now)
 void sbx_sim_wind_missing(sbx_sim *s);           /* a forecast it needs cannot be had: said to the operators, once */
 /* What the air does there now: of a sbx_air_now. 1, or 0: nothing blows anywhere. */
 int sbx_sim_wind_at(const sbx_sim *s, sbx_pt p, double alt_ft, struct sbx_air_now *out);
-/* On the ground at the session's airport, magnetic, as `wind` says it: "270/15G25". "": calm, or no airport. */
-void sbx_sim_wind_text(const sbx_sim *s, char *out, size_t cap);
+/* On the ground at that airport of the session, "" or one that is not loaded: the first one. Magnetic, as `wind` says it: "270/15G25".
+ * "": calm, or no airport. */
+void sbx_sim_wind_text(const sbx_sim *s, const char *icao, char *out, size_t cap);
 /* The same for any place and altitude: how many knots it blows there. */
 double sbx_sim_wind_words(const sbx_sim *s, sbx_pt p, double alt_ft, char *out, size_t cap);
-/* All of it at the session's airport, for who shows it. */
+/* All of it at one airport of the session, for who shows it. */
 typedef struct {
     int ft;                  /* the altitude */
     int dir, kt;             /* magnetic, 1 .. 360, or 0: calm; real winds to ten degrees */
@@ -312,7 +401,7 @@ typedef struct {
     sbx_wind_row row[SBX_WIND_ROWS]; /* aloft, from low to high */
     size_t nrow;
 } sbx_wind_view;
-void sbx_sim_wind_view(const sbx_sim *s, sbx_wind_view *out);
+void sbx_sim_wind_view(const sbx_sim *s, const char *icao, sbx_wind_view *out); /* icao: as sbx_sim_wind_text */
 
 /* ---- the way that an aircraft drives along ---------------------------------- */
 

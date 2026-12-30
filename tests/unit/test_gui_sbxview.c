@@ -506,10 +506,80 @@ static void test_bands(void)
     T_ASSERT(sbv_band_meets(120, 106, 120, 106, 1, r)); /* no length */
 }
 
+static sbv_xy on_that(const void *ud, sbx_pt at) { return sbv_to(ud, at); }
+
+/* A plane that goes along with the view: what has another place on it, and what does not move in the window. */
+static void test_moving_plane(void)
+{
+    static const double far_nm[] = {0.0, 0.5, 40.0, 200.0, 600.0};
+    sbv_plane was, is, found;
+    sbv_view v, old;
+    size_t i;
+    int k, on = 0, planes = 0;
+    double most = 0.0, north = 0.0;
+    sbv_plane_at(&was, pt(53.42, -6.27));
+    for (i = 0; i < sizeof far_nm / sizeof far_nm[0]; i++) { /* found by what it does to a place */
+        sbv_plane_of(&found, on_that, &was, sbv_from(&was, xy(far_nm[i] * 0.6 * SBV_FT_PER_NM, far_nm[i] * -0.8 * SBV_FT_PER_NM)));
+        T_ASSERT(hypot(sbv_to(&was, pt(found.lat0, found.lon0)).x, sbv_to(&was, pt(found.lat0, found.lon0)).y) < 0.01);
+    }
+    for (i = 0; i < sizeof far_nm / sizeof far_nm[0]; i++) { /* what is about the one reference, shifted and turned, is where the other plane has it */
+        sbv_turn t;
+        sbv_plane_at(&is, sbv_from(&was, xy(far_nm[i] * 0.8 * SBV_FT_PER_NM, far_nm[i] * 0.6 * SBV_FT_PER_NM)));
+        t = sbv_turn_of(&was, &is);
+        for (k = 0; k < 8; k++) {
+            const sbv_xy p = xy(3.0 * SBV_FT_PER_NM * sin(k * 0.785), 3.0 * SBV_FT_PER_NM * cos(k * 0.785)), a = sbv_turned(&t, p),
+                         b = sbv_to(&is, sbv_from(&was, p));
+            T_ASSERT(hypot(a.x - b.x, a.y - b.y) < 1.0);
+        }
+    }
+    memset(&v, 0, sizeof v);
+    v.w = 1300.0f;
+    v.h = 800.0f;
+    v.ppf = 800.0 / (40.0 * SBV_FT_PER_NM);
+    is = was;
+    for (k = 0; k < 3000; k++) { /* 1500 miles to the north-east, 12 units a frame, by a mouse at one side of the window */
+        const double x = 1250.0, y = 60.0;
+        sbx_pt under, corner;
+        double sx, sy, by;
+        old = v;
+        v.cx += 10.0 / v.ppf;
+        v.cy += (k < 2000 ? 6.0 : -6.0) / v.ppf;
+        under = sbv_from(&is, sbv_world(&v, x, y));
+        corner = sbv_from(&is, sbv_world(&v, 0.0, 800.0));
+        by = sbv_moved(&old, &v);
+        T_ASSERT(near(by, hypot(10.0, 6.0), 1e-6));
+        planes += sbv_follow(&is, &v, by, x, y, &on);
+        sbv_screen(&v, sbv_to(&is, under), &sx, &sy);
+        T_ASSERT(hypot(sx - x, sy - y) < 1e-3);
+        sbv_screen(&v, sbv_to(&is, corner), &sx, &sy);
+        most = fmax(most, hypot(sx, sy - 800.0) / by);
+        by = sbv_heading(&is, sbv_from(&is, xy(v.cx, v.cy)), 0.0);
+        north = fmax(north, by > 180.0 ? 360.0 - by : by);
+    }
+    T_ASSERT(planes > 100 && most <= 0.0501 && north < 0.5);
+    T_ASSERT(hypot(v.cx, v.cy) < 0.4 * 400.0 * SBV_FT_PER_NM); /* it has come along */
+    old = v;
+    T_EQ_INT(sbv_follow(&is, &v, 0.0, 650.0, 400.0, &on), 0); /* a map that is still keeps it */
+    T_ASSERT(v.cx == old.cx && v.cy == old.cy);
+    /* and one that is moved about one airport does too */
+    sbv_plane_at(&is, pt(53.42, -6.27));
+    found = is;
+    v.cx = v.cy = 0.0;
+    v.ppf = 800.0 / (3.0 * SBV_FT_PER_NM);
+    for (on = 0, k = 0; k < 400; k++) {
+        old = v;
+        v.cx += (k / 100 % 2 ? -8.0 : 8.0) / v.ppf;
+        T_EQ_INT(sbv_follow(&is, &v, sbv_moved(&old, &v), 650.0, 400.0, &on), 0);
+    }
+    T_ASSERT(is.lat0 == found.lat0 && is.lon0 == found.lon0);
+}
+
 void suite_gui_sbxview(void)
 {
     T_CASE("sbxview: plane");
     test_plane();
+    T_CASE("sbxview: a plane that moves on");
+    test_moving_plane();
     T_CASE("sbxview: view");
     test_view();
     T_CASE("sbxview: clip");

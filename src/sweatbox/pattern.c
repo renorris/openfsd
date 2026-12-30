@@ -30,7 +30,7 @@ int on_final(const ac *c)
 
 double pattern_alt(const sbx_sim *s, const ac *c)
 {
-    double field = sim_field(s), a = s->apt.pattern_ft;
+    double field = sim_field(s), a = s->f->apt.pattern_ft;
     (void)c;
     return a < field + 300.0 ? field + 1000.0 : a;
 }
@@ -77,7 +77,7 @@ double final_speed(const ac *c, double nm)
 
 static double size_ft(const sbx_sim *s, const ac *c)
 {
-    double p = c->ps_nm > 0.0 ? c->ps_nm : s->apt.pattern_nm;
+    double p = c->ps_nm > 0.0 ? c->ps_nm : s->f->apt.pattern_nm;
     if (!(p >= 0.1))
         p = 1.0;
     return clampd(p, 0.5, 20.0) * NM_FT;
@@ -505,6 +505,7 @@ void pattern_climb_out(sbx_sim *s, ac *c)
     c->short_app = 0;
     c->pub.cleared_takeoff = 0;
     c->counted &= ~1;
+    sim_took_off(s, c);
     if (ground_rolling_view(s, c, &rv) != 0) {
         fly_free(c);
         c->pub.st = SBX_ST_DEPARTING;
@@ -695,8 +696,8 @@ static void final_step(sbx_sim *s, ac *c, const rwview *rv, want *w)
             w->vs = vs_for_alt(c, field + floor_ft);
         w->kt = fmax(w->kt, c->t->final_kt);
         if (u > rv->len * 0.92) {
-            s->st.arrivals++;
-            s->st.departures++;
+            sim_counts(s, 0);
+            sim_counts(s, 1);
             if (c->pub.traffic == 0)
                 c->pub.traffic = -1;
             pattern_climb_out(s, c);
@@ -846,7 +847,7 @@ void pattern_step(sbx_sim *s, ac *c, want *w)
     }
     if (c->leg == SBX_ST_DOWNWIND && !c->midfield && !c->turning && u < rv.len * 0.5 && u > 0.0) {
         c->midfield = 1;
-        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_midfield), rw_name(&s->g, c->rw_surf, c->rw_end));
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_midfield), rw_name(&s->f->g, c->rw_surf, c->rw_end));
     }
     if (c->turning || c->leg == SBX_ST_FINAL)
         return;

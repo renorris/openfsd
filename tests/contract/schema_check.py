@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 
 """The schemas of the sweatbox's files (docs/schemas/) against the files the unit tests read and
-write (tests/fixtures/sweatbox/) and those of the manual (docs/examples/sweatbox/): each is valid, the two every.* files, which have every member the
-reader knows (test_sbx_native.c), have nothing the schemas do not describe and nothing is missing in
+write (tests/fixtures/sweatbox/) and those of the manual (docs/examples/sweatbox/): each is valid, the every.* files and the
+scenario with several airports, which have every member the reader knows (test_sbx_native.c), have nothing the schemas do not describe and nothing is missing in
 them, and files that are wrong are refused.
 
 usage: python3 tests/contract/schema_check.py      (needs: pip install jsonschema)
@@ -108,6 +108,14 @@ WRONG = {
     ],
 }
 
+# In several.scenario.json.
+SEVERAL = [
+    (["version"], 3), (["airports"], "ZZZB"), (["airports", 0], "ZZZ-B"), (["airports", 0], "ZZZZZZZB"), (["airports", 0], {"run": "by itself"}),
+    (["airports", 1, "run"], "alone"), (["airports", 1, "icao"], None), (["airports", 1, "top_altitudes", "LUMI"], 50),
+    (["airports", 2, "layout"], "ZZZ9"), (["airports", 2, "layout", "format"], "openfsd scenario"), (["aircraft", 2, "at", "airport"], "ZZZ 9"),
+    (["aircraft", 2, "at", "airport"], 9), (["airports"], ["ZZZB"] * 16),
+]
+
 for kind in ("airport", "scenario"):
     schema = load(os.path.join(ROOT, f"docs/schemas/{kind}.schema.json"))
     jsonschema.Draft202012Validator.check_schema(schema)
@@ -119,11 +127,17 @@ for kind in ("airport", "scenario"):
             fail(f"{os.path.basename(path)}: {wrong}")
     every = load(os.path.join(FIXTURES, f"every.{kind}.json"))
     described(schema, every, schema, seen)
+    several = load(os.path.join(FIXTURES, "several.scenario.json"))
+    if kind == "scenario":
+        described(schema, several, schema, seen)
     for path, s in properties(schema):
-        if s is not False and id(s) not in seen and "/anyOf" not in path:
+        if s is not False and id(s) not in seen and "/anyOf" not in path and "/layout/" not in path:
             fail(f"every.{kind}.json does not have {path}")
     for path, new in WRONG[kind]:
         if not check(schema, change(every, path, new)):
+            fail(f"{kind}: {path} = {new!r} is taken")
+    for path, new in SEVERAL if kind == "scenario" else []:
+        if not check(schema, change(several, path, new)):
             fail(f"{kind}: {path} = {new!r} is taken")
     if isinstance(every.get("airport"), dict):
         wrong = check(load(os.path.join(ROOT, "docs/schemas/airport.schema.json")), every["airport"])

@@ -118,7 +118,8 @@ static void draw_row(ctl *t, const part *p, struct nk_rect r, struct nk_rect all
     struct nk_style_button b = ctx->style.button;
     struct nk_color col = w->gone ? GW_FAINT : GW_TEXT, dim = w->gone ? nk_rgb(66, 75, 88) : GW_DIM;
     const char *act = t->naming ? "" : p->act.label; /* a click means this aircraft then, wherever on its row it is */
-    float x = r.x + GW_EDGE, right = r.x + r.w - GW_EDGE, y = r.y + 4.0f, second = r.y + 21.0f;
+    float x = r.x + GW_EDGE, right = r.x + r.w - GW_EDGE, y = r.y + 4.0f, second = r.y + 21.0f, taken = waits && s >= 0 ? TIME_W : 0.0f;
+    const int code = !w->gone && spl_several(t->v); /* which airport it is at has to be said */
     char z[24], q[16];
     gm_str o;
     b.normal = nk_style_item_color(sel ? GW_ACCENT_DIM : C_NONE);
@@ -161,6 +162,17 @@ static void draw_row(ctl *t, const part *p, struct nk_rect r, struct nk_rect all
         ctl_num(z, sizeof z, a->alt_ft, 0);
         ctl_text_right(t, right - 34.0f, y + 1.0f, z, f->mono, dim);
         right -= 34.0f + gw_text_w(f->mono, z) + 6.0f;
+        if (code) { /* below that, where it goes */
+            char at[24];
+            gw_copy(at, sizeof at, ctl_airport_of(t, a));
+            if (strcmp(a->arr, at) == 0)
+                (void)text_snprintf(at, sizeof at, T(gui_sweatbox_list_to), a->arr);
+            ctl_text_right(t, r.x + r.w - GW_EDGE - taken, second, at, f->small, GW_DIM);
+            taken += gw_text_w(f->small, at) + 6.0f;
+        }
+    } else if (code) {
+        ctl_text_right(t, right, y + 1.0f, ctl_airport_of(t, a), f->small, GW_DIM);
+        right -= gw_text_w(f->small, ctl_airport_of(t, a)) + 6.0f;
     }
     ctl_text(t, x, y - 1.0f, TYPE_X - GW_EDGE - 4.0f, a->callsign, f->bold, col);
     gm_str_init(&o, z, sizeof z);
@@ -168,7 +180,7 @@ static void draw_row(ctl *t, const part *p, struct nk_rect r, struct nk_rect all
     if (a->rules == 'V') /* the others are IFR */
         gm_str_puts(&o, "  VFR");
     ctl_text(t, r.x + TYPE_X, y + 1.0f, right - r.x - TYPE_X, z, f->small, dim);
-    right = r.x + r.w - GW_EDGE - (waits && s >= 0 ? TIME_W : 0.0f);
+    right = r.x + r.w - GW_EDGE - taken;
     if (t->act->clears && !w->gone && a->clearance == V2_SBX_CLR_WAITS && right - x - gw_text_w(f->small, status_of(a)) > gw_text_w(f->small, T(gui_sweatbox_clearance_none)) + 10.0f)
         ctl_text_right(t, right, second, T(gui_sweatbox_clearance_none), f->small, GW_FAINT);
     ctl_text(t, x, second, right - x, w->gone ? T(gui_sweatbox_list_gone) : status_of(a), f->small, w->gone ? dim : waits ? GW_WARN : GW_DIM);

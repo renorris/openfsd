@@ -344,6 +344,27 @@ static void in_other_cases(void)
     CHECK(sbw_focused(bn_w) == EDIT_WIND + 1);
     bn_close();
 
+    /* another airport has a wind of its own, and what is set in the panel is set there */
+    scene(1360, 800, 0);
+    (void)desk_add("EIZA", desk_apt_no(1), 1);
+    bn_wait(1.2);
+    sbc_look(tab()->c, desk_at_no(1, 0, 0), 4.0);
+    bn_wait(1.2);
+    CHECK(strcmp(ctl_wind_at(tab(), tab()->s->icao), "280/12G24") == 0);
+    CHECK(ctl_wind_at(tab(), "EIZA")[0] != '\0' && strcmp(ctl_wind_at(tab(), "EIZA"), "280/12G24") != 0);
+    CHECK(bn_click_on(ctl_wind_at(tab(), "EIZA")));
+    bn_frames(3);
+    CHECK(tab()->menu == MENU_WIND && strcmp(tab()->wind.icao, "EIZA") == 0 && bn_says(bn_fill(T(gui_sweatbox_wind_only_forecast), 7)));
+    put(T(gui_sweatbox_wind_ground), 0, "90");
+    put(T(gui_sweatbox_wind_ground), 1, "17");
+    n = desk_sent();
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.5);
+    CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "wind EIZA 090/17") == 0);
+    CHECK(strcmp(ctl_wind_at(tab(), "EIZA"), "090/17") == 0 && strcmp(ctl_wind_at(tab(), tab()->s->icao), "280/12G24") == 0);
+    shot("wind-second");
+    bn_close();
+
     scene(1360, 800, 0);
     desk_session[0].mine = 0;
     desk_tell();

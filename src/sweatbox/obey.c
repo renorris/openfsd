@@ -134,7 +134,7 @@ static int rolling(const ac *c)
 
 static const char *runway_of(const call *k)
 {
-    return k->c->rw_surf >= 0 ? rw_name(&k->s->g, k->c->rw_surf, k->c->rw_end) : "";
+    return k->c->rw_surf >= 0 ? rw_name(&k->s->f->g, k->c->rw_surf, k->c->rw_end) : "";
 }
 
 int sim_same_line(const sbx_sim *s, const said_at *w) { return w->line == s->lines + 1u && w->ms == s->st.ms; }
@@ -165,6 +165,16 @@ int obey_no(call *k, text_ref why) { return no(k, why); }
 int obey_no_now(call *k, text_ref why) { return no_now(k, why); }
 void obey_break_off(call *k) { break_off(k); }
 
+int obey_refuse(call *k, const char *fmt, ...)
+{
+    char text[SAY_MAX];
+    va_list ap;
+    va_start(ap, fmt);
+    text_vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    return no_because(k, text);
+}
+
 /* ---- on the ground ------------------------------------------------------------------ */
 
 /* On final, or on its way there. */
@@ -193,7 +203,7 @@ static int do_taxi(call *k)
             const wayhold *h = &c->way->hold[i];
             size_t n = strlen(path);
             if (h->surf >= 0 && !(h->flags & H_DEPARTURE) && !(c->held & (1u << i)) && h->s >= c->s - 1.0 && n + strlen(h->name) + 8u < sizeof path &&
-                k->s->apt.s[h->surf].kind == SBX_RUNWAY)
+                k->s->f->apt.s[h->surf].kind == SBX_RUNWAY)
                 snprintf(path + n, sizeof path - n, " CROSS %s", h->name);
         }
     if (airborne(c)) {
@@ -244,7 +254,7 @@ static const char *behind_words(const call *k, const char *p)
         const char *next = next_word(p, w, sizeof w);
         copy_upper(w, sizeof w, w);
         if ((strcmp(w, "OF") != 0 && strcmp(w, "THE") != 0 && strcmp(w, "RUNWAY") != 0 && strcmp(w, "TAXIWAY") != 0) || *next == '\0' ||
-            sbx_apt_find(&k->s->apt, SBX_TAXIWAY, w, NULL) >= 0)
+            sbx_apt_find(&k->s->f->apt, SBX_TAXIWAY, w, NULL) >= 0)
             return p;
         p = next;
     }
@@ -272,7 +282,7 @@ static int hold_short_next(call *k)
         w = c->then;
         from = 0.0;
     }
-    next = w != NULL ? ground_next_runway(&k->s->g, w, from) : NULL;
+    next = w != NULL ? ground_next_runway(&k->s->f->g, w, from) : NULL;
     if (next != NULL) {
         copy_str(name, sizeof name, next);
         if (hold_short(k, name) != 0)
@@ -299,7 +309,7 @@ static int hold_short(call *k, const char *names)
     if (strlen(k->args) > SBX_LINE_MAX)
         return too_long(k);
     (void)next_word(k->args, w, sizeof w);
-    if (lands && ((!route && sbx_apt_find(&k->s->apt, SBX_TAXIWAY, w, NULL) < 0) || can_lahso(k))) /* "cleared to land, hold short of 34" */
+    if (lands && ((!route && sbx_apt_find(&k->s->f->apt, SBX_TAXIWAY, w, NULL) < 0) || can_lahso(k))) /* "cleared to land, hold short of 34" */
         return do_lahso(k);
     if (!lands && c->way == NULL)
         return no_now(k, TR(sweatbox_refused_not_taxiing));
@@ -390,22 +400,22 @@ static int do_cross(call *k)
         return no(k, TR(sweatbox_refused_cross_what));
     if (airborne(c) && (i = nav_cross(k)) != NAV_NOT)
         return i;
-    surf = sbx_apt_find(&k->s->apt, SBX_RUNWAY, w, NULL);
+    surf = sbx_apt_find(&k->s->f->apt, SBX_RUNWAY, w, NULL);
     if (surf < 0)
-        surf = sbx_apt_find(&k->s->apt, SBX_TAXIWAY, w, NULL);
+        surf = sbx_apt_find(&k->s->f->apt, SBX_TAXIWAY, w, NULL);
     if (surf < 0)
-        surf = sbx_apt_find(&k->s->apt, SBX_HOLD, w, NULL);
+        surf = sbx_apt_find(&k->s->f->apt, SBX_HOLD, w, NULL);
     if (surf < 0) {
         tell(k, TL(lang(k), sweatbox_refused_cross_unknown), w);
         return -1;
     }
-    surf = k->s->g.head[surf];
-    if (c->pub.on_ground && c->pub.st == SBX_ST_STOPPED && c->lahso >= 0 && k->s->g.head[c->lahso] == surf)
+    surf = k->s->f->g.head[surf];
+    if (c->pub.on_ground && c->pub.st == SBX_ST_STOPPED && c->lahso >= 0 && k->s->f->g.head[c->lahso] == surf)
         return do_res(k);
     if (c->pub.on_ground && c->way != NULL)
         for (i = 0; i < (int)c->way->nhold; i++) {
             const wayhold *h = &c->way->hold[i];
-            if (!(c->held & (1u << i)) || h->surf < 0 || k->s->g.head[h->surf] != surf || h->s < c->s - 1.0)
+            if (!(c->held & (1u << i)) || h->surf < 0 || k->s->f->g.head[h->surf] != surf || h->s < c->s - 1.0)
                 continue;
             if (h->flags & H_DEPARTURE) {
                 dep = 1;
@@ -462,7 +472,7 @@ static ac *has_name(sbx_sim *s, const char *w, ac **second)
             ac *a = &s->st.a[i];
             const char *cs = a->pub.callsign;
             size_t l = strlen(cs), at;
-            if (a->dead || l < n)
+            if (a->dead || l < n || a->slot != s->at) /* at another airport it has to be the whole callsign */
                 continue;
             for (at = round == 0 ? l - n : 0; at + n <= l && !sbxt_ieq(slice_make(cs + at, n), w); at++)
                 ;
@@ -554,7 +564,7 @@ static int land_behind(call *k)
         sure = 0;
         for (i = 0; i < s->st.n; i++) {
             ac *a = &s->st.a[i];
-            if (a->dead || a == k->c || (who[0] != '\0' && !is_type(a, who)))
+            if (a->dead || a == k->c || a->slot != s->at || (who[0] != '\0' && !is_type(a, who)))
                 continue;
             one = one == NULL ? a : one; /* of that kind, whatever it does */
             n++;
@@ -715,15 +725,15 @@ const char *lands_at(const sbx_sim *s, const ac *c)
     rwview rv;
     if (c->pub.on_ground) {
         const way *w = c->way;
-        return c->rw_surf >= 0 ? rw_name(&s->g, c->rw_surf, c->rw_end) : w != NULL && w->dep_surf >= 0 ? rw_name(&s->g, w->dep_surf, w->dep_end) : "";
+        return c->rw_surf >= 0 ? rw_name(&s->f->g, c->rw_surf, c->rw_end) : w != NULL && w->dep_surf >= 0 ? rw_name(&s->f->g, w->dep_surf, w->dep_end) : "";
     }
     if (c->nav == NAV_LEG || c->nav == NAV_PATH)
-        return c->rw_surf >= 0 ? rw_name(&s->g, c->rw_surf, c->rw_end) : "";
-    if ((c->nav != NAV_FMS && !c->fms.join) || p == NULL || c->fms.cleared != 1 || c->fms.around || fms_elsewhere(s, p))
+        return c->rw_surf >= 0 ? rw_name(&s->f->g, c->rw_surf, c->rw_end) : "";
+    if ((c->nav != NAV_FMS && !c->fms.join) || p == NULL || c->fms.cleared != 1 || c->fms.around || fms_not_here(s, p))
         return "";
     if (c->fms.circle > 0)
-        return rw_name(&s->g, c->fms.circle - 1, c->fms.circle_end);
-    return rw_find(&s->g, p->rwy_arr, &rv) == 0 ? rw_name(&s->g, rv.surf, rv.end) : "";
+        return rw_name(&s->f->g, c->fms.circle - 1, c->fms.circle_end);
+    return rw_find(&s->f->g, p->rwy_arr, &rv) == 0 ? rw_name(&s->f->g, rv.surf, rv.end) : "";
 }
 
 const char *obey_lands_at(const sbx_sim *s, const ac *c) { return lands_at(s, c); }
@@ -731,7 +741,7 @@ const char *obey_lands_at(const sbx_sim *s, const ac *c) { return lands_at(s, c)
 int obey_cleared_to_land(const sbx_sim *s, const ac *c)
 {
     return c->land_rw > 0 && !c->pub.on_ground && !c->going_around &&
-           strcmp(lands_at(s, c), rw_name(&s->g, (c->land_rw - 1) / 2, (c->land_rw - 1) % 2)) == 0;
+           strcmp(lands_at(s, c), rw_name(&s->f->g, (c->land_rw - 1) / 2, (c->land_rw - 1) % 2)) == 0;
 }
 
 int obey_wants_landing(const sbx_sim *s, const ac *c)
@@ -753,16 +763,16 @@ static int this_runway(call *k)
     if (*p == '\0')
         return 0;
     (void)next_word(p + n, rw, sizeof rw);
-    if (rw_find(&k->s->g, rw, &rv) != 0) {
+    if (rw_find(&k->s->f->g, rw, &rv) != 0) {
         tell(k, TL(lang(k), sweatbox_refused_runway), rw);
         return -1;
     }
     mine = lands_at(k->s, k->c);
-    if (strcmp(mine, rw_name(&k->s->g, rv.surf, rv.end)) != 0) {
+    if (strcmp(mine, rw_name(&k->s->f->g, rv.surf, rv.end)) != 0) {
         if (mine[0] != '\0')
-            tell(k, TL(lang(k), sweatbox_refused_other_runway), mine, rw_name(&k->s->g, rv.surf, rv.end));
+            tell(k, TL(lang(k), sweatbox_refused_other_runway), mine, rw_name(&k->s->f->g, rv.surf, rv.end));
         else
-            tell(k, TL(lang(k), sweatbox_refused_no_runway_yet), rw_name(&k->s->g, rv.surf, rv.end));
+            tell(k, TL(lang(k), sweatbox_refused_no_runway_yet), rw_name(&k->s->f->g, rv.surf, rv.end));
         return -1;
     }
     n = (size_t)(p - k->args);
@@ -939,8 +949,8 @@ static int turn(call *k, int dir)
     next_word(k->args, w, sizeof w);
     if (dir == 0 && sbxt_ieq(slice_cstr(w), "rh")) {
         rwview rv;
-        int rw = before ? 1 + 2 * c->rw_surf + c->rw_end : c->from_rw;
-        if (rw <= 0 || rw_view(&k->s->g, (rw - 1) / 2, (rw - 1) % 2, &rv) != 0)
+        int rw = before ? 1 + 2 * c->rw_surf + c->rw_end : sim_from_rw(k->s, c);
+        if (rw <= 0 || rw_view(&k->s->f->g, (rw - 1) / 2, (rw - 1) % 2, &rv) != 0)
             return no(k, TR(sweatbox_refused_no_runway_heading));
         return obey_turn(k, rv.course, 0);
     }
@@ -1051,12 +1061,12 @@ static int place(call *k, xy *out)
     const char *p = next_word(k->args, a, sizeof a);
     next_word(p, b, sizeof b);
     if (a[0] == '@') {
-        int i = sbx_apt_find(&k->s->apt, SBX_PARKING, a + 1, NULL);
+        int i = sbx_apt_find(&k->s->f->apt, SBX_PARKING, a + 1, NULL);
         if (i < 0) {
             tell(k, TL(lang(k), sweatbox_refused_stand), a + 1);
             return -1;
         }
-        *out = k->s->g.p[k->s->g.first[i]];
+        *out = k->s->f->g.p[k->s->f->g.first[i]];
         return 0;
     }
     if (b[0] != '\0') {
@@ -1068,14 +1078,14 @@ static int place(call *k, xy *out)
             return no(k, TR(sweatbox_refused_coordinates));
         q.lat = lat;
         q.lon = lon;
-        *out = sbx_to_xy(&k->s->g.pl, q);
+        *out = sbx_to_xy(&k->s->f->g.pl, q);
         if (fabs(out->x) > FAR_FT || fabs(out->y) > FAR_FT)
             return no(k, TR(sweatbox_refused_too_far));
         return 0;
     }
     if (a[0] == '\0')
         return no(k, TR(sweatbox_refused_place_which));
-    if (rw_find(&k->s->g, a, &rv) != 0) {
+    if (rw_find(&k->s->f->g, a, &rv) != 0) {
         tell(k, TL(lang(k), sweatbox_refused_runway), a);
         return -1;
     }
@@ -1106,7 +1116,7 @@ static int find_runway(call *k, rwview *rv)
     next_word(k->args, w, sizeof w);
     if (w[0] == '\0')
         return NO_EXAMPLE(k, sweatbox_refused_runway_which);
-    if (rw_find(&k->s->g, w, rv) != 0) {
+    if (rw_find(&k->s->f->g, w, rv) != 0) {
         tell(k, TL(lang(k), sweatbox_refused_runway), w);
         return -1;
     }
@@ -1216,12 +1226,12 @@ static int do_land(call *k)
         return no_now(k, TR(sweatbox_refused_not_airborne));
     next_word(k->args, w, sizeof w);
     if (w[0] != '\0') {
-        park = sbx_apt_find(&k->s->apt, SBX_PARKING, w[0] == '@' ? w + 1 : w, NULL);
+        park = sbx_apt_find(&k->s->f->apt, SBX_PARKING, w[0] == '@' ? w + 1 : w, NULL);
         if (park < 0) {
             tell(k, TL(lang(k), sweatbox_refused_stand), w[0] == '@' ? w + 1 : w);
             return -1;
         }
-        to = k->s->g.p[k->s->g.first[park]];
+        to = k->s->f->g.p[k->s->f->g.first[park]];
     } else {
         double v = ac_fps(c);
         to = xy_go(c->p, c->pub.hdg, v * v / 4.0 + v * 2.0);
@@ -1310,16 +1320,16 @@ static int do_cl(call *k)
     if (!airborne(c) || mine[0] == '\0')
         return no_now(k, TR(sweatbox_refused_not_arriving));
     if (w[0] != '\0') {
-        if (rw_find(&k->s->g, w, &rv) != 0) {
+        if (rw_find(&k->s->f->g, w, &rv) != 0) {
             tell(k, TL(lang(k), sweatbox_refused_runway), w);
             return -1;
         }
-        if (strcmp(mine, rw_name(&k->s->g, rv.surf, rv.end)) != 0) {
-            tell(k, TL(lang(k), sweatbox_refused_other_runway), mine, rw_name(&k->s->g, rv.surf, rv.end));
+        if (strcmp(mine, rw_name(&k->s->f->g, rv.surf, rv.end)) != 0) {
+            tell(k, TL(lang(k), sweatbox_refused_other_runway), mine, rw_name(&k->s->f->g, rv.surf, rv.end));
             return -1;
         }
     }
-    if (rw_find(&k->s->g, mine, &rv) != 0)
+    if (rw_find(&k->s->f->g, mine, &rv) != 0)
         return no(k, TR(sweatbox_refused_unable));
     c->land_rw = 1 + 2 * rv.surf + rv.end;
     return 0;
@@ -1581,15 +1591,15 @@ static int lahso_at(call *k)
     next_word(k->args, w, sizeof w);
     if (w[0] == '\0')
         return no(k, TR(sweatbox_refused_lahso_what));
-    surf = sbx_apt_find(&k->s->apt, SBX_RUNWAY, w, &end);
-    if (surf < 0 || (x = net_runway(&k->s->g, surf)) == NULL) {
+    surf = sbx_apt_find(&k->s->f->apt, SBX_RUNWAY, w, &end);
+    if (surf < 0 || (x = net_runway(&k->s->f->g, surf)) == NULL) {
         tell(k, TL(lang(k), sweatbox_refused_no_runway), w);
         return -1;
     }
     if (!(arriving(c) || (c->pub.on_ground && c->pub.st == SBX_ST_LANDING && c->way == NULL)) || ground_rolling_view(k->s, c, &rv) != 0)
         return no_now(k, TR(sweatbox_refused_not_arriving));
     if (surf == c->rw_surf || !seg_cross(rv.o, rw_at(&rv, rv.len, 0.0), x->a, x->b, &t)) {
-        tell(k, TL(lang(k), sweatbox_refused_lahso_no_crossing), runway_of(k), rw_name(&k->s->g, surf, end));
+        tell(k, TL(lang(k), sweatbox_refused_lahso_no_crossing), runway_of(k), rw_name(&k->s->f->g, surf, end));
         return -1;
     }
     /* room to land and stop before it */
@@ -1597,7 +1607,7 @@ static int lahso_at(call *k)
     room = t * rv.len - HOLD_RUNWAY_FT - c->t->length_ft / 2.0 - (c->pub.on_ground ? rw_u(&rv, c->p) : rv.thr + aim_ft(&rv, c->t));
     need = v * 1.5 + v * v / (2.0 * 0.85 * c->t->brake * KT);
     if (room < need) {
-        tell(k, TL(lang(k), sweatbox_refused_lahso_room), fmax(room, 0.0), rw_name(&k->s->g, surf, end));
+        tell(k, TL(lang(k), sweatbox_refused_lahso_room), fmax(room, 0.0), rw_name(&k->s->f->g, surf, end));
         return -1;
     }
     return surf;
@@ -1668,7 +1678,7 @@ static int do_exit(call *k)
         return no(k, TR(sweatbox_refused_exit_what));
     if (!stood && can_leave(k) != 0)
         return -1;
-    surf = sbx_apt_find(&k->s->apt, SBX_TAXIWAY, w, NULL);
+    surf = sbx_apt_find(&k->s->f->apt, SBX_TAXIWAY, w, NULL);
     if (surf < 0) {
         tell(k, TL(lang(k), sweatbox_refused_exit_unknown), w);
         return -1;
@@ -1679,7 +1689,7 @@ static int do_exit(call *k)
     else if (strcmp(to, "R") == 0 || strcmp(to, "RIGHT") == 0)
         side = SBX_TURNOFF_RIGHT;
     else if (to[0] != '\0') {
-        tell(k, TL(lang(k), sweatbox_refused_exit_side), k->s->apt.s[surf].name, k->s->apt.s[surf].name);
+        tell(k, TL(lang(k), sweatbox_refused_exit_side), k->s->f->apt.s[surf].name, k->s->f->apt.s[surf].name);
         return -1;
     }
     if (ground_exit(k->s, c, surf, side, k->err, sizeof k->err) != 0)
@@ -1962,9 +1972,10 @@ static int too_many_words(call *k, const sbx_cmd *cmd, const char *args)
 int obey_for_later(call *k, const char *line, const sbx_cmd **out)
 {
     const char *p;
-    char w[24];
-    int inner;
+    char w[24], args[SBX_LINE_MAX + 1];
+    int secs;
     const sbx_cmd *cmd;
+    call inner = *k;
     (void)next_word(line, w, sizeof w);
     cmd = sbx_cmd_read(line, k->c != NULL, &p);
     while (cmd != NULL && (strcmp(cmd->name, "in") == 0 || strcmp(cmd->name, "at") == 0)) {
@@ -1972,7 +1983,7 @@ int obey_for_later(call *k, const char *line, const sbx_cmd **out)
             p = sbx_cmd_behind_when(p);
         else {
             p = next_word(p, w, sizeof w);
-            if (slice_to_int(slice_cstr(w), 1, IN_MAX_S, &inner) != 0) {
+            if (slice_to_int(slice_cstr(w), 1, IN_MAX_S, &secs) != 0) {
                 tell(k, TL(lang(k), sweatbox_refused_seconds), IN_MAX_S);
                 return -1;
             }
@@ -1990,8 +2001,14 @@ int obey_for_later(call *k, const char *line, const sbx_cmd **out)
         tell(k, TL(lang(k), sweatbox_refused_needs_aircraft), cmd->name);
         return -1;
     }
-    if (too_many_words(k, cmd, p) != 0)
+    if (strlen(p) > SBX_LINE_MAX)
+        return too_long(k);
+    copy_str(args, sizeof args, p);
+    inner.cmd = cmd;
+    if (prefix_read(&inner, args) != 0 || too_many_words(k, cmd, args) != 0)
         return -1;
+    if (inner.at >= 0) /* that airport is needed until then */
+        sim_about_slot(k->s, (unsigned)inner.at);
     *out = cmd;
     return 0;
 }
@@ -2075,7 +2092,7 @@ static int do_reports(call *k) { return on_off(k, &k->s->st.reports); }
 static int do_ops(call *k)
 {
     const state *st = &k->s->st;
-    unsigned a = st->arrivals, d = st->departures;
+    unsigned a = k->at >= 0 ? st->ops[k->at][0] : st->arrivals, d = k->at >= 0 ? st->ops[k->at][1] : st->departures;
     double min = st->ms / 60000.0;
     if (st->ms < 1000u)
         return no(k, TR(sweatbox_refused_no_time));
@@ -2150,7 +2167,7 @@ static int do_moveto(call *k)
         return -1;
     c->pub.jumps++;
     c->p = to;
-    c->pub.pos = sbx_from_xy(&k->s->g.pl, to);
+    c->pub.pos = sbx_from_xy(&k->s->f->g.pl, to);
     if (!c->pub.on_ground)
         air_there(k->s, c, air_way(c));
     if (c->pub.on_ground) {
@@ -2163,7 +2180,7 @@ static int do_moveto(call *k)
         ground_any_exit(c);
         c->at_park = sim_surface_at(k->s, to, 60.0, SBX_PARKING);
         c->surf = c->at_park >= 0 ? -1 : sim_surface_at(k->s, to, 150.0, 0);
-        if (c->surf >= 0 && k->s->apt.s[c->surf].kind == SBX_PARKING)
+        if (c->surf >= 0 && k->s->f->apt.s[c->surf].kind == SBX_PARKING)
             c->surf = -1;
         c->pub.st = c->at_park >= 0 ? SBX_ST_PARKED : SBX_ST_HOLD;
     } else {
@@ -2204,6 +2221,8 @@ static int do_add(call *k)
     char text[1000] = "", *p, *end;
     int rc = gen_add(k->s, k->args, text, sizeof text);
     k->c = NULL; /* the others have moved in memory */
+    if (rc == 0)
+        sim_work_here(k->s);
     for (p = text; *p != '\0'; p = end) { /* a line can have more behind it */
         end = p + strcspn(p, "\n");
         if (*end != '\0')
@@ -2217,6 +2236,8 @@ static int do_arrivals(call *k)
 {
     int rc = gen_arrivals(k->s, k->args, k->out, k->ctx);
     k->c = NULL;
+    if (rc == 0)
+        sim_work_here(k->s);
     return rc;
 }
 
@@ -2224,6 +2245,8 @@ static int do_departures(call *k)
 {
     int rc = gen_departures(k->s, k->args, k->out, k->ctx);
     k->c = NULL;
+    if (rc == 0)
+        sim_work_here(k->s);
     return rc;
 }
 
@@ -2296,7 +2319,26 @@ static int too_much(call *k, const ac *was)
 
 void sbx_sim_next_line(sbx_sim *s) { s->lines++; }
 
-int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx)
+/* The command is about its aircraft's airport, or the one `here`. */
+static void about(call *k)
+{
+    k->s->named = 0;
+    sim_about(k->s, k->c);
+}
+
+/* Somebody has cleared it: at that airport it is an instructor's business from now on, also when nobody works there. */
+static void now_yours(call *k)
+{
+    static const char *const approach[] = {"app", "ptac", "loc", "visual", "circle", "sidestep", "return", NULL};
+    ac *c = k->c;
+    int at_goal = is_named(k->cmd, approach);
+    if (c == NULL || k->s->nfield < 2u || !(at_goal || strcmp(k->cmd->name, "land") == 0 || k->cmd->group == SBX_G_GROUND ||
+                                            k->cmd->group == SBX_G_TAKEOFF || k->cmd->group == SBX_G_PATTERN)) /* `cl` too */
+        return;
+    sim_yours(k->s, c, at_goal && c->plan != NULL && c->plan->arr[0] != '\0' && (c->nav == NAV_FMS || c->fms.join) ? c->plan->arr : k->s->f->apt.icao);
+}
+
+static int obey(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx)
 {
     call k;
     ac was;
@@ -2307,6 +2349,7 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
     memset(&k, 0, sizeof k);
     k.s = s;
     k.id = id;
+    k.at = -1;
     k.out = out;
     k.ctx = ctx;
     copy_text(clean, sizeof clean, line);
@@ -2339,9 +2382,11 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
         tell(&k, TL(lang(&k), sweatbox_refused_needs_aircraft), k.cmd->name);
         return -1;
     }
+    if (prefix_read(&k, args) != 0)
+        return -1;
     if (!s->queued && too_many_words(&k, k.cmd, args) != 0) /* what a scenario has was always taken */
         return -1;
-    if (!s->have_apt && (k.cmd->group == SBX_G_ADD || k.c != NULL))
+    if (!sim_have(s) && (k.cmd->group == SBX_G_ADD || k.c != NULL))
         return no(&k, TR(sweatbox_refused_no_airport));
     if (s->depth == 0 && !s->queued && k.c != NULL) {
         if (sim_first_lines(s, id) != 0)
@@ -2365,22 +2410,25 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
         surf = k.c->rw_surf;
         end = k.c->rw_end;
     }
+    about(&k);
     s->depth++;
-    for (i = nav_obey(&k, &rc) ? sizeof todo / sizeof todo[0] : 0; i < sizeof todo / sizeof todo[0]; i++)
-        if (strcmp(todo[i].name, k.cmd->name) == 0) {
-            rc = todo[i].fn(&k);
-            break;
-        }
+    if (prefix_obey(&k) == 0)
+        for (i = nav_obey(&k, &rc) ? sizeof todo / sizeof todo[0] : 0; i < sizeof todo / sizeof todo[0]; i++)
+            if (strcmp(todo[i].name, k.cmd->name) == 0) {
+                rc = todo[i].fn(&k);
+                break;
+            }
     if (rc == 0) {
         nav_took(&k);
         nav_return_waits(&k);
+        now_yours(&k);
     }
     s->depth--;
     if (s->depth == 0) {
-        ac *c;
+        ac *c = id != 0 ? sim_get(s, id) : NULL;
         if (s->looks < 0)
             rc = too_much(&k, &was);
-        else if (rc != 0 && k.undo)
+        else if (rc != 0 && (k.undo || (c != NULL && c->slot != was.slot))) /* it does not belong to another airport either */
             as_before(&k, &was);
         else {
             way_drop(was.way);
@@ -2389,6 +2437,7 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
         }
         c = id != 0 ? sim_get(s, id) : NULL;
         if (c != NULL) { /* the answer already says what it does now */
+            sim_about(s, c);
             if (rc == 0) {
                 ground_told(s, c);
                 clr_in_step(&k, c);
@@ -2400,5 +2449,18 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
         sim_remove_dead(s);
         sim_waits(s);
     }
+    return rc;
+}
+
+int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx)
+{
+    const ac *c = sim_get(s, id);
+    int same = c != NULL && c->slot == s->at, named = s->named, rc;
+    unsigned at = s->at;
+    rc = obey(s, id, line, out, ctx);
+    /* a command inside a command: the other one goes on with the airport that it was about */
+    s->named = s->depth > 0 && named;
+    c = s->depth > 0 && same ? sim_get(s, id) : NULL;
+    sim_about_slot(s, c != NULL ? c->slot : s->depth > 0 ? at : s->primary);
     return rc;
 }

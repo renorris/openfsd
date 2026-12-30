@@ -134,7 +134,7 @@ static const ac *taken(const sbx_sim *s, const ac *c, const ac *o)
 int follow_can(sbx_sim *s, const ac *c, const ac *o, char *err, size_t cap)
 {
     text_lang l = s->cfg.lang;
-    const char *cs = o->pub.callsign, *there = lands_at(s, o);
+    const char *cs = o->pub.callsign, *there = sim_same_field(c, o) ? lands_at(s, o) : "";
     rwview me, to;
     double mine, theirs, straight;
     if (c == o)
@@ -143,7 +143,7 @@ int follow_can(sbx_sim *s, const ac *c, const ac *o, char *err, size_t cap)
         copy_str(err, cap, TL(l, sweatbox_refused_not_in_pattern));
     else if (o->pub.on_ground)
         text_snprintf(err, cap, TL(l, sweatbox_refused_after_on_ground), cs);
-    else if (there[0] == '\0' || rw_find(&s->g, there, &to) != 0)
+    else if (there[0] == '\0' || rw_find(&s->f->g, there, &to) != 0)
         text_snprintf(err, cap, TL(l, sweatbox_refused_after_not_landing), cs);
     else if (!meets(&me, &to))
         text_snprintf(err, cap, TL(l, sweatbox_refused_after_other_runway), cs, there);
@@ -184,7 +184,7 @@ void follow_begin(sbx_sim *s, ac *c, const ac *o)
     follow_no_more(c);
     c->after = o->pub.id;
     c->extend = c->short_app = 0;
-    if (rw_find(&s->g, lands_at(s, o), &to) == 0)
+    if (rw_find(&s->f->g, lands_at(s, o), &to) == 0)
         c->after_ft = to_fly(o, &to);
 }
 
@@ -217,8 +217,8 @@ void follow_step(sbx_sim *s, ac *c)
         alone(c, &me);
         return;
     }
-    there = lands_at(s, o);
-    if (there[0] == '\0' || rw_find(&s->g, there, &to) != 0 || !meets(&me, &to)) {
+    there = sim_same_field(c, o) ? lands_at(s, o) : "";
+    if (there[0] == '\0' || rw_find(&s->f->g, there, &to) != 0 || !meets(&me, &to)) {
         alone(c, &me);
         sim_report(s, c, TL(l, sweatbox_report_after_away), o->pub.callsign);
         return;

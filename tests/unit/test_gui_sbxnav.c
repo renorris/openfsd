@@ -61,6 +61,7 @@ static void test_points(void)
     sbv_plane_at(&pl, middle());
     s = sbn_new(n, "XXDB", on_plane, &pl);
     T_ASSERT(s != NULL && sbn_data(s) == n);
+    T_ASSERT(hypot(sbv_to(&pl, middle()).x - sbv_to(sbn_plane(s), middle()).x, sbv_to(&pl, middle()).y - sbv_to(sbn_plane(s), middle()).y) < 0.01);
     look(&v, 200.0);
     T_EQ_INT(sbn_points(s, &v, 0, &p), 0); /* nothing that nobody asked for */
     T_ASSERT(sbn_points(s, &v, SBN_NAVAIDS, &p) > 0);

@@ -274,7 +274,9 @@ static void test_told(void)
 
 static void test_command(void)
 {
-    sbx_sim *s = world(5);
+    sbx_sim *s = world(5), *t;
+    buf saved;
+    char err[200] = "";
     int i;
     T_CASE("topalt: what it says");
     SAYS(0, "topalt", play_text(TE(sweatbox_navcmd_top_none), "topalt lumi 14000"));
@@ -305,6 +307,18 @@ static void test_command(void)
     OK(0, "topalt aaax off");
     OK(0, "topalt more 5000");
     sbx_sim_free(s);
+    T_CASE("topalt: a departure with one letter is saved and loaded too");
+    s = world_at(5, 0);
+    t = world_at(6, 0);
+    buf_init(&saved, 8u << 20);
+    OK(0, "topalt w13 5000");
+    T_EQ_INT(sbx_sim_save(s, &saved), 0);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&saved), err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_EQ_INT(fms_top_set(t, sbx_sim_airport(t)->icao, "W14"), 5000);
+    buf_free(&saved);
+    sbx_sim_free(s);
+    sbx_sim_free(t);
 }
 
 static void test_kept(void)

@@ -119,7 +119,7 @@ speedlaw_limit law_at(sbx_sim *s, const ac *c, sbx_pt at, double alt, int lifted
     h.piston = c->t->engine == 'P';
     h.lifted = lifted;
     if (q == NULL)
-        return speedlaw_at(speedlaw_country(s->have_apt ? s->apt.icao : ""), &h); /* the airport it belongs to */
+        return speedlaw_at(speedlaw_country(sim_have(s) ? s->f->apt.icao : ""), &h); /* the airport it belongs to */
     if (q->n > 0)
         (void)sbx_nav_spaces(s->nav, &a);
     for (i = 0; i < q->n; i++) {
@@ -193,7 +193,7 @@ static void track_begin(const sbx_sim *s, const ac *c, track *t)
         t->bend = NM_FT * G_FT * tan(c->t->bank * RAD) / (v * v) / RAD;
     } else if (c->nav == NAV_DIRECT) {
         t->to = 1;
-        t->next = sbx_from_xy(&s->g.pl, c->aim);
+        t->next = sbx_from_xy(&s->f->g.pl, c->aim);
     }
 }
 

@@ -146,7 +146,7 @@ void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, do
     /* integrated on the globe, so that speed and track stay true far away */
     mid = sbx_norm360(h0 + w * DT * 0.5);
     {
-        double dn = cos(mid * RAD) * f * DT, de = sin(mid * RAD) * f * DT, ky = s->g.pl.ky, cl;
+        double dn = cos(mid * RAD) * f * DT, de = sin(mid * RAD) * f * DT, ky = s->f->g.pl.ky, cl;
         if (wind) { /* and the air takes it along */
             dn += 0.5 * (felt.v + c->felt.v) * KT * DT;
             de += 0.5 * (felt.u + c->felt.u) * KT * DT;
@@ -164,7 +164,7 @@ void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, do
             q.lon += 360.0;
     }
     c->pub.pos = q;
-    c->p = sbx_to_xy(&s->g.pl, q);
+    c->p = sbx_to_xy(&s->f->g.pl, q);
     if (wind)
         air_moves(c, sbx_norm360(h0 + w * DT), v2, nose);
     else {
@@ -230,15 +230,21 @@ void fly_360(sbx_sim *s, ac *c, int dir, int n)
     c->man_alt = c->pub.alt_ft;
 }
 
-double first_climb(const sbx_sim *s, int jet)
+static double climb_from(const sbx_apt *p, int jet)
 {
-    double a = jet ? s->apt.climb_jets_ft : s->apt.climb_props_ft;
-    if (a < sim_field(s) + 300.0)
-        a = sim_field(s) + (jet ? 5000.0 : 3000.0);
+    double a = jet ? p->climb_jets_ft : p->climb_props_ft;
+    if (a < p->field_ft + 300.0)
+        a = p->field_ft + (jet ? 5000.0 : 3000.0);
     return a;
 }
 
-double initial_climb(const sbx_sim *s, const ac *c) { return first_climb(s, c->t->engine == 'J'); }
+double first_climb(const sbx_sim *s, int jet) { return climb_from(&s->f->apt, jet); }
+
+double initial_climb(const sbx_sim *s, const ac *c)
+{ /* of the airport that it departs from, also when it belongs to the next one already */
+    int k = s->nfield > 1u && c->plan != NULL && c->plan->sid[0] != '\0' ? sim_slot(s, c->plan->dep) : -1;
+    return climb_from(k >= 0 ? &sim_field_of(s, (unsigned)k)->apt : &s->f->apt, c->t->engine == 'J');
+}
 
 /* ---- helicopters --------------------------------------------------------------- */
 
@@ -259,8 +265,9 @@ void fly_lift(sbx_sim *s, ac *c, double hdg_true)
     c->rw_surf = c->rw_end = -1;
     c->surf = c->at_park = -1;
     c->counted &= ~1;
+    sim_took_off(s, c);
     if (!(c->counted & 2)) {
-        s->st.departures++;
+        sim_counts(s, 1);
         c->counted |= 2;
     }
 }
@@ -322,7 +329,7 @@ static void spot_step(sbx_sim *s, ac *c)
         c->counted &= ~2;
         c->surf = -1;
         if (!(c->counted & 1)) {
-            s->st.arrivals++;
+            sim_counts(s, 0);
             c->counted |= 1;
         }
         c->spot = -1;

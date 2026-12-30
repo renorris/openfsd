@@ -2331,6 +2331,8 @@ squawk_unknown = "A controller assigned {callsign} the squawk code {code}."
 # A controller sent a private message to an aircraft, which nobody flies. {text}: the message.
 message = "{who} to {callsign}: {text}"
 message_unknown = "A controller to {callsign}: {text}"
+# Aircraft fly to an airport that this server has no layout of. {airport}: its code. Said once.
+no_layout = "This server has no layout of {airport}. Aircraft that fly there land and leave by themselves."
 
 # Answers to any command.
 [server.sweatbox.answer]
@@ -2359,6 +2361,8 @@ unknown_long = "There is no such command."
 not_yet = "This server cannot do this yet: {command}"
 # The command `watch` is one that only programs send.
 watch = "\"watch\" is only for programs. See: help"
+# The same for the command `find`, which looks for airports. People write the name of one behind `airport`.
+find = "\"find\" is only for programs. To go to an airport: airport NAME"
 # The command `skip`: how far to go forward in time.
 skip_how = "How many seconds? 1 to 1800, for example: skip 120"
 skip_again = "The session is still going forward. Try again in a moment."
@@ -2508,9 +2512,8 @@ deleted = "Deleted."
 [server.sweatbox.airport]
 
 none = "No airport is loaded. To see what there is: files airports. To load one: airport NAME"
-# There are aircraft, so there cannot be another airport. "delall" is a command.
-in_use = """
-This session still has aircraft. To delete them: delall. To open another session: open NAME"""
+# The same airport was to be loaded again, with another layout. {airport}: its code, such as EIDW. "delall" is a command.
+in_use_there = "{airport} still has aircraft, so it cannot get another layout now. To delete all aircraft: delall"
 unusable = "This airport cannot be used."
 # About the airport of a scenario.
 unusable_its = "The airport of this scenario cannot be used."
@@ -2520,12 +2523,41 @@ runway = "{runway} {length:d} ft"
 no_runway = "{airport}: no runway"
 # The end of that line. {runways}: all of it so far. {elevation}: of the airport.
 summary = { one = "{runways}; {stands:d} stand; elevation {elevation:d} ft", other = "{runways}; {stands:d} stands; elevation {elevation:d} ft" }
-stands_how = "Write: stands, or: stands free"
+stands_how = "Write: stands, stands free, or for another airport of the session: stands EIDW"
 # In front of a list of stands: "Taken: 101 EIN123, 102 RYR45P", "Free: 103, 104".
 taken = "Taken:"
 free = "Free:"
 no_stands = "This airport has no stands."
 none_free = "No stand is free."
+
+# A session has several airports. Instructors give clearances at those they work at. At the others everything runs by itself.
+center_how = "Which airport? Write: center AIRPORT"
+# {airport}: what was typed.
+not_loaded = "This session has no airport {airport}. To see which it has: airports"
+is_off = "{airport} runs by itself now. To give clearances there again: airport {airport}"
+off_not = "{airport} is the only airport of this session that does not run by itself, so it stays like that."
+# In the list of a session's airports, behind how many aircraft one has: "EGLL, Heathrow: 3 aircraft, runs by itself".
+by_itself = "runs by itself"
+# To somebody whose program can show only one airport. {airport}: the one it shows.
+map_stays = "Your window shows only {airport}. A newer version of it shows all airports of a session."
+# A layout is the map of an airport, with its runways, taxiways and stands. It says "on its way" when that takes a while.
+on_its_way = "The layout of {airport} is on its way."
+# In front of a list, "EIDW Dublin, EIME Casement", when several airports have the name that was typed; and then what to do.
+several = "Airports with this name:"
+which = "Which one? Write its code, for example: airport EIDW"
+
+# Why there is no layout of {airport}: a code, such as EIDW, or what somebody typed. The airports of the world are data that a server can
+# have beside the files of its library. An administrator adds it, and the server fetches it.
+not_here = "There is no airport \"{airport}\" on this server. To see them: files airports"
+not_known = "This server knows no airport {airport}."
+not_off = "This server has no layout of {airport}. An administrator can add the airports of the world in the server's web settings."
+not_coming = "This server has no layout of {airport} yet. It is fetching the airports of the world: {percent:d} %."
+not_failed = "This server has no layout of {airport}, because it could not get the airports of the world. It tries again by itself."
+not_now = "The layout of {airport} could not be loaded. Try again in a moment."
+not_damaged = "The data for {airport} cannot be used, so this server has no layout of it."
+# A heliport, for example.
+not_runway = "{airport} has no runway, so there is no layout of it."
+not_full = "This server has no memory for more airports now. Close a session, or try again later."
 
 # Training sessions: open, join, leave, close, allow, who, freq and sessions.
 [server.sweatbox.session]
@@ -2842,7 +2874,16 @@ kept = "sweatbox: sessions kept: {n:lu}"
 back = "sweatbox: sessions back, paused: {n:lu}"
 back_unreadable = "sweatbox: the sessions kept in the database could not be read"
 back_not = "sweatbox: a kept session stays in the database (setting {key}) and is not running: {reason}"
+# {airport}: four letters. In the server's own airport data.
+layout_not = "sweatbox: the airport data for {airport} cannot be used: {reason}"
 # Reasons for that.
+layout_size = "it is too large"
+layout_no_airport = "there is no airport in it"
+layout_no_runway = "the airport has no runway and no taxiway"
+layout_other_code = "it is another airport"
+layout_other_place = "the airport is somewhere else"
+layouts_full = "sweatbox: no memory for the layout of {airport}: the sessions have {most:u} MB of them already"
+# Reasons for back_not.
 other_version = "it was written by another version"
 bytes_unreadable = "its bytes cannot be read"
 no_memory = "there is no memory for it"
@@ -4185,6 +4226,13 @@ info = "Everything about one aircraft."
 # max 120
 stands = "The stands of the airport and who is on them. With the word free: only the free ones."
 
+# "Work" at an airport: give the clearances there.
+# max 120
+center = "Look at another airport. Commands that name no airport are then about that one."
+
+# max 120
+airports = "The airports of this session, how many aircraft each has, and which run by themselves."
+
 # A training session: one simulated airport with its aircraft and the instructors who use it.
 # max 120
 sessions = "The training sessions on this server."
@@ -4217,12 +4265,15 @@ sweatbox = "Show if the sweatbox is on and who may use it. Administrators can ch
 # max 120
 watch = "For programs: tell this client about the sweatbox from now on."
 
+# The same. max 120
+find = "For programs: airports with this code or name, or near a place."
+
 # max 120
 files = "The airports, scenarios, saved sessions and navigation data on this server."
 
 # NAME is the parameter of the command.
 # max 120
-airport = "Load an airport. Without NAME: which one is loaded, and its runways."
+airport = "Work at an airport: it is loaded into the session. With off: it runs by itself. Without NAME: its runways."
 
 # max 120
 scenario = "Add the aircraft of a scenario, and pause."
@@ -4303,6 +4354,16 @@ needs_aircraft = "\"{command}\" is for one aircraft. Put its callsign in front o
 too_long = "The command is too long: at most {most:u} characters."
 # Also when a scenario is to be added and there is no airport. "airport NAME" is a command.
 no_airport = "No airport is loaded. To load one: airport NAME"
+
+# A session can have several airports. A command names one in front of a runway or stand: ksfo/28r
+# {airport}: XXDC
+airport_not_here = "This session does not have the airport {airport}."
+# It is on the ground there, and was told to taxi to a stand at another airport.
+is_at_airport = "It is at {airport}."
+# It is in the circuit or on final at {airport}, and {other} is the airport that the command names.
+busy_at_airport = "It is busy at {airport}. Give it a heading first, then send it to {other}."
+# The airport {airport} is higher than the aircraft is now.
+too_low_for = "It is too low for {airport}. Tell it to climb first."
 # The commands a scenario has for the aircraft, when they take the simulation long.
 first_commands = "Its first commands are still being carried out. Try again in a moment."
 # It was deleted meanwhile.
@@ -5643,6 +5704,9 @@ return_off = "So it does not come back to the airport by itself. To bring it bac
 no_departure = "It has no departure airport. To give it one, file a flight plan. For example: {example}"
 no_destination = "It has no destination airport. To give it one, file a flight plan. For example: {example}"
 
+# A runway of {airport} was given to an aircraft in the air that goes to {arrival}.
+rwy_elsewhere = "It does not go to {airport}, but to {arrival}. To send it to the other airport, clear it for an approach there."
+
 # {fix}: what was typed after dct
 fix_no_data = "There is no runway \"{fix}\" at this airport, and for fixes the session needs navigation data: navdata NAME"
 no_airway = "There is no airway \"{airway}\" in the navigation data."
@@ -5792,7 +5856,7 @@ clearance_gone = "{callsign} needs a new IFR clearance: the one it has does not 
 # It arrived, and arrivals are deleted then (the switch "autodel").
 deleted_parked = "Deleted: it has parked at {stand}."
 deleted_far = "Deleted: it was more than 600 NM from the airport."
-# {airport}: EGLL, the destination of its flight plan, which is not the airport of the session
+# {airport}: EGLL, the destination of its flight plan. No instructor works at that airport, or the session does not have it
 landed_elsewhere = "Deleted: it has landed at {airport}."
 # Nobody gave it an instruction for 15 minutes.
 left_area = "Deleted: it is far away, and its flight plan does not say how it goes on."
@@ -5802,6 +5866,8 @@ left_area = "Deleted: it is far away, and its flight plan does not say how it go
 later = "{command}: {answer}"
 # An aircraft of a scenario whose time has come, but {other} stands there. It comes later.
 place_taken = "{callsign} cannot appear yet: {other} is in its place."
+# The same, but the airport where it is to appear is not in the session at the moment. {airport}: KSFO
+no_airport_yet = "{callsign} cannot appear yet: this session does not have the airport {airport}."
 # An aircraft of a scenario is there from now on; said about that aircraft.
 joined = "Added by the scenario."
 # An aircraft that could not be added, because its callsign cannot be one, or because it is on the network already. When
@@ -5828,6 +5894,9 @@ not_back = "{callsign} does not come back: somebody else has its callsign now."
 no_forecast = "There is no wind forecast at the moment. Until there is one, the only wind is that of weather reports."
 # After loading a saved session
 left_out = "{callsign} was left out: somebody else has its callsign."
+# The same. The session was at several airports, and the file of one of them has been deleted or changed since. {airport}: XXDB
+layout_gone = "The layout of {airport} is not there any more, so this session goes on without that airport."
+layout_gone_with = { one = "The layout of {airport} is not there any more. {n:u} aircraft on the ground there was left out.", other = "The layout of {airport} is not there any more. {n:u} aircraft on the ground there were left out." }
 
 
 # Why an airport or a saved session cannot be used: the answer to "airport" and "resume", and in the editors.
@@ -5853,6 +5922,12 @@ damaged_no_memory = "There is not enough memory for this saved session: {record}
 not_complete = "This saved session is damaged: its end is missing."
 # Every aircraft gets a number, and they are used up.
 too_many_before = "This session has had too many aircraft. Open a new one."
+# A session can have several airports, and tells them apart by their codes.
+no_code = "A further airport in a session needs a code of 1 to 7 letters and digits. Give this one such a code in the airport editor."
+# {airport}: XXDB
+layout_in_use = "There are aircraft at {airport}, so its layout cannot be changed now."
+# {most}: 16. An airport goes by itself when nothing is there any more.
+many_airports = "This session has {most:d} airports in use, and there is no room for another one."
 
 
 # Problems with an airport's drawing, in the list of the airport editor and in the answer when a file is loaded.
@@ -5891,6 +5966,8 @@ no_stand = "{callsign}: there is no stand \"{stand}\" at this airport."
 no_runway = "{callsign}: there is no runway \"{runway}\" at this airport."
 # A bearing and a distance from the middle of the runways
 no_radial = "{callsign}: the airport has no runway to measure its place from."
+# A scenario can span airports, and its place is at one of them that nobody has. {airport}: KSFO
+no_airport = "{callsign}: the airport {airport} is not there."
 # {other}: another aircraft of the scenario in the same place
 same_place = "{callsign} is in the same place as {other}."
 no_surface = "{callsign} is on the ground, but not on a runway, a taxiway or a stand."
@@ -6319,6 +6396,7 @@ taxiway = "Taxiway"
 hold = "Holding point"
 stand = "Stand"
 aircraft = "Aircraft"
+airport_named = "Airport {name}"
 runway_named = "Runway {name}"
 taxiway_named = "Taxiway {name}"
 hold_named = "Holding point {name}"
@@ -6406,6 +6484,18 @@ too_many = "The scenario has more than {max:u} aircraft and headings. The rest w
 # How high aircraft climb on a departure. {name}: what stands in the file for its name.
 tops_many = "At most {max:u} departures can have a top altitude. The rest was left out."
 top_name = "{name} cannot be the name of a departure. Its top altitude was left out."
+
+# A scenario can span airports: its own, and those in the list "airports" or at an aircraft.
+# {code}: what stands in the file, in quotation marks
+at_airport = "\"airport\" cannot be {code}. The code of an airport has 1 to 7 letters and digits. The aircraft was left out."
+airport_code = "The code of an airport (\"icao\") cannot be {code}. It has 1 to 7 letters and digits. This airport was left out."
+airport_no_code = "\"icao\" is missing. This airport was left out."
+airport_twice = "This is an airport of the scenario already. It was left out here."
+airports_many = "The scenario can have at most {max:d} airports. This one was left out."
+# {word}: by itself. Nobody works at such an airport.
+airport_run = "\"run\" can only be \"{word}\". It was not used."
+# {other}: the code in the layout
+airport_layout = "Its layout is that of another airport, {other}. The layout was not used."
 
 # Navigation data: waypoints, airways and the procedures of airports (departures, arrivals, approaches), which the instructor has
 # from a provider. openfsd cuts out what is around one airport and keeps it as a file of its own.
@@ -7896,22 +7986,25 @@ not_connected = "Not sent: there is no connection to the server."
 not_sent = "Not sent: it is too long, or too much is waiting to be sent."
 airport_unreadable = "This version of the openfsd client cannot read the airport that the server sent."
 
-# At the start, after a crash: unsaved work was kept. "Edit scenario" and "Edit airport" are the names of tabs (gui.sweatbox.tab).
-left_scenario = "This window did not close properly last time. The work that was not saved is in the tab Edit scenario."
-left_airport = "This window did not close properly last time. The work that was not saved is in the tab Edit airport."
-left_both = "This window did not close properly last time. The work that was not saved is in the tabs Edit scenario and Edit airport."
+# At the start, after a crash: unsaved work was kept. "Session" is a button (gui.sweatbox.control), "Edit a scenario" and "Edit an airport"
+# are entries of its menu (gui.sweatbox.tab).
+left_scenario = "This window did not close properly last time. The work that was not saved is under Session, Edit a scenario."
+left_airport = "This window did not close properly last time. The work that was not saved is under Session, Edit an airport."
+left_both = "This window did not close properly last time. The work that was not saved is under Session, Edit a scenario and Edit an airport."
 
 # The last line of a question whose text is too long to show: how many lines are left out.
 question_more = { one = "and {count:d} more", other = "and {count:d} more" }
 
-# The three tabs of the window: steer aircraft; make scenarios (aircraft for an exercise); draw airports.
+# What the window can show: aircraft to steer, which is what it is for; and two editors, for scenarios (aircraft for an exercise) and
+# for airports. The editors are entries of the menu under the button "Session", and stand at the top while they are open. There,
+# `control` is on the button that leads back.
 [gui.sweatbox.tab]
 control = "Control"
 # The two editors.
-scenario = "Edit scenario"
-airport = "Edit airport"
+scenario = "Edit a scenario"
+airport = "Edit an airport"
 
-# At the right of the tabs: the connection, when it is not up.
+# In the row at the top: the connection, when it is not up.
 [gui.sweatbox.net]
 connecting = "Connecting…"
 reconnecting = "Reconnecting…"
@@ -7934,8 +8027,8 @@ read_only = "{file} is read-only, so nothing was saved. Save it as another file.
 unwritable = "Could not write {file}. Check that the disk is not full and that you may write to this folder."
 # A file dropped on the window that is neither.
 unknown = "{file} is neither an airport nor a scenario."
-# A file of the server, for a tab that cannot take it.
-not_here = "This tab cannot open {file}."
+# A file of the server, for an editor that cannot take it.
+not_here = "This editor cannot open {file}."
 drop_again = "Answer the open question first, then drop the file again."
 
 # The question when the window is closed with unsaved work. {name}: of the airport or scenario, "EIDW".
@@ -7955,6 +8048,7 @@ ctrl_1_2_3 = "Ctrl+1 2 3"
 ctrl_o = "Ctrl+O"
 f1 = "F1"
 f2 = "F2"
+f3 = "F3"
 esc = "Esc"
 # Not a key: to type letters.
 type = "Type"
@@ -7977,6 +8071,7 @@ ctrl_d = "Ctrl+D"
 ctrl_e = "Ctrl+E"
 ctrl_f = "Ctrl+F"
 ctrl_g = "Ctrl+G"
+ctrl_k = "Ctrl+K"
 ctrl_l = "Ctrl+L"
 ctrl_n = "Ctrl+N"
 ctrl_s = "Ctrl+S"
@@ -8003,13 +8098,13 @@ button = "F1 help"
 # Of the card.
 title = "Keys"
 
-# In every tab. The names of the tabs are in gui.sweatbox.tab.
-tabs = "Control, Edit scenario, Edit airport"
+# Everywhere in the window. The names are in gui.sweatbox.tab.
+tabs = "Control, edit a scenario, edit an airport"
 open = "Open an airport or scenario file"
 help = "This help"
 esc = "Close, cancel or clear"
 
-# In the tab Control. "List": of the aircraft. CALLSIGN stands for one, such as EIN123. Here and in the next two sections
+# While aircraft are steered. "List": of the aircraft. CALLSIGN stands for one, such as EIN123. Here and in the next two sections
 # there is room for about 55 letters in a line.
 [gui.sweatbox.help.control]
 type = "A command for the selected aircraft, or CALLSIGN, COMMAND"
@@ -8019,6 +8114,8 @@ tab = "Complete the word; Up and Down: choose, or go back"
 esc = "Close what is open, clear the line, select no aircraft"
 next = "Select the aircraft before or after it in the list"
 waits = "Select the next aircraft that waits for you"
+place = "Go to an airport; with Shift and Enter: only look at it"
+next_airport = "Go to the next airport that you work"
 pause = "Pause or continue"
 taxi = "Taxi: click or draw the route; right-click: hold short"
 plan = "Change the flight plan as text; Enter files it"
@@ -8032,7 +8129,7 @@ look = "Show the selected aircraft on the map"
 fit = "Show the airport, or all aircraft"
 zoom = "Map closer, farther: while nothing is typed"
 
-# In the tab Scenario: a table with an aircraft in every row, and a map.
+# In the scenario editor: a table with an aircraft in every row, and a map.
 [gui.sweatbox.help.scenario]
 type = "Change the cell, or add an aircraft in the last row"
 enter = "Change the cell; again: go to the cell below"
@@ -8049,7 +8146,7 @@ save = "Save on the server; with Shift: save as a file"
 double_click = "On the map: add an aircraft there"
 drag = "Move it freely, not onto the nearest stand or final"
 
-# In the tab Airport: a drawing of runways, taxiways, stands and holding points.
+# In the airport editor: a drawing of runways, taxiways, stands and holding points.
 [gui.sweatbox.help.airport]
 select = "Select"
 taxiway = "Draw a taxiway"
@@ -8083,7 +8180,7 @@ name = "Enter a name first."
 bad_name = "A name may have letters, digits, spaces and . _ - ( ). It cannot begin or end with a space or a dot."
 owner = "Only the person who stored it or an administrator can delete it."
 value = "Enter the new value first."
-airport = "Load an airport into the session first."
+airport = "The airport is not here yet."
 runway = "This airport has no runways."
 stand = "No stand is free."
 altitude = "Enter the altitude first."
@@ -8106,7 +8203,7 @@ wind = "The field with the yellow edge is wrong. A direction is 0 to 360, and gu
 clearance = "The field with the red edge is wrong or missing."
 cleared = "Nothing here is new to the aircraft. Change something first."
 
-# The tab Control: the bar at the top and the command line at the bottom.
+# Steering aircraft: the row at the top and the command line at the bottom.
 [gui.sweatbox.control]
 
 # Buttons in the row at the top. Pause stops the exercise's clock, and then the button is `go_on`.
@@ -8119,7 +8216,7 @@ add = "Add"
 # Opens a menu: the pages with sessions, files and settings.
 session = "Session"
 
-# Facts in that row: no airport is loaded yet; how many aircraft have arrived and departed; how many are still to come.
+# Facts about a session: it has no airport yet; how many aircraft have arrived and departed; how many are still to come.
 # {time}: until the next one, "2:05", minutes and seconds.
 no_airport = "no airport"
 arrivals = { one = "{count:d} arr", other = "{count:d} arr" }
@@ -8192,10 +8289,60 @@ by_callsign = "By callsign"
 by_altitude = "By altitude"
 by_speed = "By speed"
 by_type = "By type"
+by_airport = "By airport"
 
-# Under the names of the pages: what the scenario's author wrote for the instructor, and the help.
+# The menu under the button "Session" has the names of the pages (gui.sweatbox.desk.nav) and of the editors (gui.sweatbox.tab), and:
+# the page with saved sessions, ready for a name; what the scenario's author wrote for the instructor; the help.
+save = "Save the session"
 briefing = "Briefing"
 help = "Help"
+
+# The airports of a session, which can be many: the button in the row at the top with the one that the map is at, the list under it, and
+# the field on the page that a session begins with.
+[gui.sweatbox.place]
+# On the button, while the session has no airport.
+choose = "Choose an airport"
+# When the mouse rests on the button. {session}: its name.
+tip = "Session: {session}"
+# The same where the button has no room for the airport's name. {airport}: that name, "Dublin".
+tip_name = "{airport}. Session: {session}"
+# The hint in the empty field over the list.
+find = "Go to: airport code or name"
+# Headings: airports of the session; all others that were found; those that the server has files of.
+here = "In this session"
+all = "All airports"
+library = "On this server"
+# At the right of an airport of the session: how many aircraft it has, and how many of them wait for an instruction.
+waiting = "{count:d}, {waiting:d} waiting"
+# ... of one that nobody works: its aircraft do what they need to by themselves.
+alone = "runs by itself"
+# In place of the name, for four letters while the server has not said that it knows them.
+guess = "Ask the server for it"
+none = "No airport has this code or name."
+# There while the server looks.
+looking = "The server is looking for it."
+empty = "Type the code or the name of an airport."
+# Buttons under the list: the map shows all airports of the session; nobody works this one from now on, or somebody does again.
+# {airport}: "KSFO". There is room for about 24 letters.
+whole = "Whole session"
+let_alone = "Let {airport} run by itself"
+work = "Work {airport}"
+# Beside the airport button, at one that runs by itself.
+work_here = "Work here"
+
+# The first page.
+start_title = "Where do you want to start?"
+start_hint = "Airport code or name"
+start_text = "Any airport of the world."
+# When the server has no more than the airports that somebody stored in its library.
+start_library = "An airport of this server's library."
+
+# There and below the list, when the server has not got the airports of the world. An administrator adds them in the web settings.
+# {percent}: 42.
+[gui.sweatbox.place.source]
+off = "This server has only the airports of its library. An administrator can add all others in the server's web settings."
+coming = "The server is fetching the airports of the world: {percent:d} %. Until then it has those of its library."
+failed = "The server could not get the airports of the world. It tries again by itself. Until then it has those of its library."
 
 # Why a line that was typed is not sent.
 [gui.sweatbox.line]
@@ -8464,7 +8611,7 @@ say_has = "Heading {heading}, {altitude}, {speed} kt"
 # Two instructions in one: {numbers}: "3000 ft, 180 kt"; {instruction}: "On course".
 with_numbers = "{numbers}. {instruction}"
 
-# The map of the tab Control.
+# The map with the aircraft.
 [gui.sweatbox.map]
 
 # Buttons: show the airport, or all aircraft. Beside them is [gui.sweatbox.navigation] layers.
@@ -8477,6 +8624,16 @@ scale_feet = "{feet} ft"
 
 # At the edge: the aircraft selected is not in view. {miles}: how far from the middle.
 away = "{callsign} {miles} NM"
+
+# A session at several airports, seen from far away: below an airport's code, small. How many aircraft it has;
+ring_aircraft = { one = "{count:d} aircraft", other = "{count:d} aircraft" }
+# and behind that, in another colour, how many of them wait for the instructor.
+ring_waiting = { one = "{count:d} waiting", other = "{count:d} waiting" }
+# Or: nobody works there, its traffic lands and leaves without instructions. `ring_alone_inbound`: and so many are on their way to it.
+ring_alone = "runs by itself"
+ring_alone_inbound = { one = "runs by itself, {count:d} inbound", other = "runs by itself, {count:d} inbound" }
+# Beside the mouse, which is on such an airport. {airport}: "KSFO".
+ring_go = "double-click to go to {airport}"
 
 # Second line of the label beside an aircraft on the ground that waits for an instruction, as short as possible.
 # {point}: "28L".
@@ -8577,10 +8734,10 @@ banner_no_route = "Write the route in the form."
 cancel = "Cancel"
 close = "Close"
 # "Session" is a button, "Airports" a page behind it.
-banner_no_airport = "No airport is loaded. Choose one: Session, Airports."
+banner_no_airport = "No airport is loaded. Choose one at the top."
 banner_no_airport_short = "No airport"
 
-# The list of aircraft in the tab Control.
+# The list of aircraft.
 [gui.sweatbox.list]
 
 # How many match the search. {matching}: "3"; {all}: "12".
@@ -8604,6 +8761,9 @@ held = "Held by you"
 
 # In place of the status: the aircraft has just been deleted.
 gone = "deleted"
+
+# At the right of one in the air, when the session has several airports: where it goes. {airport}: "KSFO".
+to = "to {airport}"
 
 # The panel at the right for the aircraft selected.
 [gui.sweatbox.aircraft]
@@ -8673,8 +8833,9 @@ on_final = "On final"
 inbound = "Inbound"
 on_route = "On a route"
 
-# Labels at the left of lists that hang down, about 11 characters: the stand; the runway; the direction it comes from; what kind
+# Labels at the left of lists that hang down, about 11 characters: the airport, when the session has several; the stand; the runway; the direction it comes from; what kind
 # of aircraft; how many; how far the first one is from the runway or the airport; how far they are from each other.
+airport = "Airport"
 stand = "Stand"
 runway = "Runway"
 from = "From"
@@ -8789,7 +8950,7 @@ empty = "No commands, answers or reports yet."
 aircraft = { one = "{count:d} aircraft", other = "{count:d} aircraft" }
 by = "stored by {owner}"
 
-# Buttons of an airport or scenario on the server. "Use" loads it into the session, "Start" begins a session with it.
+# Buttons of a scenario on the server. "Use" loads it into the session, "Start" begins a session with it.
 use = "Use"
 start = "Start"
 edit = "Edit"
@@ -8803,14 +8964,14 @@ all = "Show all {count:d}"
 sending = "Sending {name}… {percent:d} %"
 
 # Why a file was not taken.
-not_airport = "That file is not an airport."
 not_scenario = "That file is not a scenario."
+# In place of the button "Use".
+in_use = "in use"
 no_memory = "There is not enough memory."
 
 # The names of the pages, at the left and over each page. About 18 characters fit.
 [gui.sweatbox.desk.nav]
 sessions = "Sessions"
-airports = "Airports"
 scenarios = "Scenarios"
 navdata = "Navigation data"
 saved = "Saved sessions"
@@ -8820,17 +8981,10 @@ commands = "Commands"
 back = "Back to the map"
 
 [gui.sweatbox.desk.sessions]
-# The page when no session is joined: its title, and a line under it. In its lists are airports, scenarios and saved sessions.
-start_title = "Start a session"
-start_text = "Choose an airport. Then you add the first aircraft."
-no_airport = "This server has no airports yet. Add one first."
-
-# Headings over lists: sessions that run already; the one that is joined; those of others; the last one for a session without
-# an airport, or for another session.
+# Headings over lists: sessions that run already; the one that is joined; those of others.
 running = "Running sessions"
 this = "This session"
 others = "Other sessions"
-empty = "Without an airport"
 
 # The hint in the field for a new one's name, and the button beside it.
 name = "Name (optional)"
@@ -8855,21 +9009,10 @@ delete_text = "Aircraft that are still to come are deleted too. To bring them al
 delete_yes = "Delete all"
 delete_no = "Cancel"
 
-[gui.sweatbox.desk.airports]
-text = "\"Use\" loads an airport into your session."
-text_start = "\"Start\" begins a session at an airport."
-# ".apt" are files of the program TWRTrainer.
-none = "There are no airports on this server yet. Add one from a file: .airport.json, or .apt from TWRTrainer."
-# In place of the button "Use".
-in_use = "in use"
-# The dialog that chooses a file: its title, and what the files are.
-open = "Add an airport from a file"
-files = "Airports"
-
 [gui.sweatbox.desk.scenarios]
 text = "\"Use\" adds the aircraft of a scenario to your session and pauses it."
 text_start = "\"Start\" begins a session with a scenario. It is paused at first."
-none = "There are no scenarios on this server yet. Add one from a file (.scenario.json, .air), or make one in the tab Edit scenario."
+none = "There are no scenarios on this server yet. Add one from a file (.scenario.json, .air), or make one: Session, Edit a scenario."
 # The dialog that chooses a file: its title, and what the files are.
 open = "Add a scenario from a file"
 files = "Scenarios"
@@ -8905,7 +9048,7 @@ no = "Cancel"
 
 [gui.sweatbox.desk.settings]
 
-# Headings of its three parts.
+# Headings of its parts.
 aircraft = "Aircraft"
 instructors = "Instructors"
 server = "This server"
@@ -8953,15 +9096,17 @@ text = "A click puts a command in the command line, for the selected aircraft."
 # {find}: what was typed
 none = "No command has \"{find}\"."
 
-# The page "Navigation data" of the tab Control. Navigation data has the points, airways, departures, arrivals and
+# The page "Navigation data". Navigation data has the points, airways, departures, arrivals and
 # approaches that aircraft fly by. People have it for their flight simulator, or buy it (Navigraph sells it); openfsd has
 # none of its own. The file is made for one airport. It is private: only the account that sent it can get it back.
 [gui.sweatbox.navdata]
-text = "Aircraft need it for routes, departures, arrivals and approaches. You can take it from Navigraph or from X-Plane."
+text = "For routes, departures, arrivals and approaches. It comes from Navigraph or X-Plane."
 
 # About the session. {airport}: "EIDW"; {name}: of the data, "EIDW 2601".
 no_session = "Navigation data is made for the airport of a session. Start or join one first."
-no_airport = "Navigation data is made for the airport of the session. Load one first."
+no_airport = "Navigation data is made for the airport of the session. Choose one first."
+# The button beside that.
+go_to = "Choose an airport"
 session_none = "The session has no navigation data for {airport}"
 session_none_text = "Aircraft can only fly headings and traffic circuits."
 session = "The session at {airport} uses {name}"
@@ -8991,7 +9136,7 @@ drop = "Drop a file or folder here"
 
 # Above the button and the field: which file it is. Navigraph has about 150 zip files, one for each program. Below this stands
 # the name of the right one, xplane12-native-2613-r1.zip, and behind the name what "numbers" says.
-navigraph = "From Navigraph you need the zip file for X-Plane 12, also when you do not have X-Plane. You do not have to unpack it."
+navigraph = "From Navigraph, take the zip file for X-Plane 12 as it is. You do not need X-Plane."
 numbers = "The numbers change with every cycle."
 
 # The dialog for a file: its title, and the kinds of files.
@@ -9040,7 +9185,7 @@ offer = "The session has no navigation data for {airport}. Aircraft need it for 
 offer_kept = "Use {name}"
 offer_page = "Navigation data"
 
-# Navigation on the map of the tab Control. A fix is a point with a name, "LUMIX".
+# Navigation on the map. A fix is a point with a name, "LUMIX".
 [gui.sweatbox.navigation]
 
 # The button that opens the switches for what the map shows, and the switches; about 18 characters fit.
@@ -9237,13 +9382,13 @@ does_free = "Climbs to {altitude}. No restriction of {sid} applies."
 not_now = "This aircraft needs no IFR clearance now."
 old_server = "This server does not know IFR clearances. It needs an update."
 
-# A card in the middle of the tab Control when there is no session to steer: title, one sentence, and a button when there is
+# A card in the middle of the window when there is no session to steer: title, one sentence, and a button when there is
 # something to do. {network}: its name.
 [gui.sweatbox.nothing]
 no_network = "No network"
 # The openfsd client is this program; its main window lists the networks.
 no_network_text = "To train, use the sweatbox button beside a network in the openfsd client."
-# Button: opens the tab "Edit scenario", which works without a network.
+# Button: opens the scenario editor, which works without a network.
 edit = "Edit a scenario"
 
 connecting = "Connecting…"
@@ -9817,8 +9962,14 @@ use = "Use in the session"
 # TWRTrainer is an older program for the same purpose, with files of its own.
 export = "Export for TWRTrainer"
 
+# The file on the server that is open here.
+delete = "Delete on the server"
+
 # At the right of the entries for the server while there is no connection to it.
 no_connection = "no connection"
+# At the right of "Delete on the server": what is open is not stored there, or somebody else stored it.
+not_there = "not stored there"
+not_yours = "not yours"
 
 # At the right of "Open from the server": the library has no such files.
 nothing_there = "no files there"
@@ -10007,6 +10158,12 @@ use = "Use in session"
 loading = "Loading…"
 use_tip = "Save it on the server and load it into the session"
 
+# The question after an airport of the session was saved. {name}: its file on the server; {airport}: "KSFO".
+use_now_title = "Use it in the session now?"
+use_now_text = "{name} is saved on the server. The session still has {airport} as it was before."
+use_now = "Use it now"
+use_later = "Not now"
+
 # Beside the field: such a name cannot be used.
 name_bad = "1 to 48 letters, digits, spaces or . _ - ( ). No space or dot at the beginning or the end."
 
@@ -10021,10 +10178,11 @@ fetching = "Loading {name} from the server…"
 save_refused = "Not saved on the server: {why}"
 use_refused = "Saved on the server, but not loaded into the session: {why}"
 fetch_refused = "Not loaded from the server: {why}"
+delete_refused = "Not deleted on the server: {why}"
+deleted = "{name} is deleted on the server. What is open here stays."
 save_no_answer = "The server did not answer. Check if {name} is in its library before you send it again."
 
-# Control is the name of the window's first tab.
-use_no_answer = "{name} is saved on the server, but the server did not answer after that. The tab Control shows if the session has it."
+use_no_answer = "{name} is saved on the server, but the server did not answer after that. The map shows if the session has it."
 fetch_no_answer = "The server did not send {name}. Open it again."
 
 # The question before a file of the user's own is replaced. "On the server" is the heading gui.edit.server.head.
@@ -10044,8 +10202,7 @@ switched_off = "The sweatbox of this server is turned off."
 forbidden = "Your account may not use the sweatbox of this server."
 no_answer = "The server has not answered yet."
 
-# Control is the name of the window's first tab.
-no_session = "Join a session first, in the tab Control."
+no_session = "Join a session first."
 
 # ---- the airport editor ----
 
@@ -10955,7 +11112,7 @@ changed = "The files have changed. They are being read again."
 # The openfsd client: the scenario editor
 # ======================================================================================================================
 
-# The scenario editor: the tab Scenario of openfsd-client's sweatbox window. A scenario is the aircraft of a training
+# The scenario editor of openfsd-client's sweatbox window. A scenario is the aircraft of a training
 # session for controllers: where each is at the start, its flight plan, when it joins and what it does first. They are
 # on a map, in a table like a spreadsheet, on a time line, and one by one in a panel at the right.
 #
@@ -11611,9 +11768,9 @@ airport = "Airport"
 # Where the airport's stands and runways come from: one of the texts below.
 source = "Taken from"
 
-# ---- where the airport comes from: small print, about 25 characters fit. "Edit airport" is the name of a tab ----
+# ---- where the airport comes from: small print, about 25 characters fit. "Edit an airport" is the airport editor ----
 source_file = "in the scenario's file"
-source_editor = "from Edit airport"
+source_editor = "from the editor"
 source_session = "from the session"
 # {name}: the airport's file on the server, as in EIDW.
 source_server = "{name}, from the server"
@@ -11655,8 +11812,7 @@ take_none = "You are not in a session with aircraft"
 
 # Opens a dialog to choose a file on this computer.
 file = "A file on this computer"
-# "Edit airport" is the name of a tab.
-editor = "The airport in Edit airport"
+editor = "The airport in the airport editor"
 # At its right when there is no airport in that tab.
 editor_none = "no airport is open"
 session = "The airport of the session"
@@ -11736,7 +11892,7 @@ which = "Which airport is this scenario for?"
 needed_about = "Aircraft are placed on the stands (gates and parking positions) and runways of an airport. Choose it to see and move them on this map."
 # Button: opens the menu [gui.scenario.source].
 choose = "Choose airport"
-choose_hint = "From a file, Edit airport, the session or the server"
+choose_hint = "From a file, the airport editor, the session or the server"
 
 # ---- a card after TWRTrainer's file was opened, which has only coordinates ----
 unnamed = { one = "{count:d} aircraft has only coordinates.", other = "{count:d} aircraft have only coordinates." }

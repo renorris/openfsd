@@ -181,7 +181,12 @@ int main(int argc, char **argv)
     shot("sessions");
 
     /* an airport from a file: sent, and a session with it */
-    from_file(T(gui_sweatbox_desk_nav_airports), argv[3]);
+    bn_chord('3', GK_MOD_CMD);
+    sbw_open(bn_w, argv[3]);
+    bn_wait(0.3);
+    CHECK(bn_click_on(T(gui_edit_bar_file)));
+    bn_wait(0.3);
+    CHECK(bn_click_on(T(gui_edit_menu_use)));
     UNTIL(tab()->s != NULL && tab()->s->mine && strcmp(tab()->s->icao, "EIDW") == 0);
     CHECK(files(V2_SBX_F_AIRPORT, "EIDW"));
     from_file(T(gui_sweatbox_desk_nav_scenarios), argv[4]);
@@ -299,18 +304,9 @@ int main(int argc, char **argv)
     line("close");
     UNTIL(tab()->s == NULL);
     shot("closed");
-    /* what was just stored is there for the next click */
-    if (tab()->desk == DESK_SHUT)
-        bn_chord('D', GK_MOD_CMD);
-    {
-        bn_text x;
-        CHECK(bn_find(T(gui_sweatbox_desk_nav_saved), 1, 0, &x)); /* at the left, not the heading on the page */
-        bn_click(x.r.x + 4.0f, x.r.y + 4.0f);
-        CHECK(tab()->desk == DESK_SAVED);
-    }
-    CHECK(bn_sees("exam 4"));
-    CHECK(bn_click_on("exam 4"));
+    /* what was just stored is on the first page, for the next click */
     bn_wait(0.6);
+    CHECK(bn_sees(T(gui_sweatbox_place_start_title)) && bn_sees(T(gui_sweatbox_desk_nav_saved)) && bn_sees("exam 4"));
     shot("saved");
     CHECK(bn_click_on(T(gui_sweatbox_desk_saved_go_on)));
     UNTIL(tab()->s != NULL && ac("EIN123") != NULL && !ac("EIN123")->on_ground);

@@ -121,7 +121,7 @@ int sct_match(const v2_sbx_aircraft *a, const char *f)
                 return 0;
         } else if (!has(a->callsign, f, n) && !has(a->type, f, n) && !has(a->status, f, n) && !has(a->todo, f, n) && !has(sq, f, n) &&
             !has(a->rules == 'I' ? "ifr" : "vfr", f, n) && !has(a->on_ground ? "ground" : "air", f, n) &&
-            !has(a->dep, f, n) && !has(a->arr, f, n))
+            !has(a->dep, f, n) && !has(a->arr, f, n) && !has(a->at, f, n))
             return 0;
         f += n;
     }
@@ -172,6 +172,7 @@ static void sort_key(sortkey *k, const sct_row *r, int by, int down)
     switch (by) {
     case SCT_BY_SITUATION: k->num = r->group == SCT_WAITING ? a->waits_s - 1e9 : r->group; break;
     case SCT_BY_TYPE: k->text = a->type; break;
+    case SCT_BY_AIRPORT: k->text = a->at; break;
     case SCT_BY_ALT: k->num = a->alt_ft; break;
     case SCT_BY_SPEED: k->num = a->gs_kt; break;
     default: k->text = a->callsign; break;
@@ -996,7 +997,8 @@ static int stand_taken(const sct_names *x, const char *name)
 {
     size_t i;
     for (i = 0; x->v != NULL && i < x->v->nac; i++)
-        if (x->v->ac[i].on_ground && text_cmp(x->v->ac[i].on, name) == 0)
+        if (x->v->ac[i].on_ground && text_cmp(x->v->ac[i].on, name) == 0 &&
+            (x->apt == NULL || x->v->ac[i].at[0] == '\0' || strcmp(x->v->ac[i].at, x->apt->icao) == 0)) /* another airport has such a one, too */
             return 1;
     return 0;
 }

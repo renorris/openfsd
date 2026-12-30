@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* X-Plane's airport data for the airport builder: where an installed X-Plane
+/* X-Plane's airport data for the sweatbox window: where an installed X-Plane
  * has its apt.dat, the list of its airports, and one of them read and made
  * into an airport (sweatbox/aptdat.h). The file is 400 MB: all of that is done
  * by a thread of its own, beside the window, which asks what there is with
@@ -42,6 +42,7 @@ int xpd_percent(const xpd *x); /* while it is listing */
 const char *xpd_path(const xpd *x);
 const char *xpd_why(const xpd *x);             /* XPD_FAILED: in words */
 const aptdat_index *xpd_index(const xpd *x);   /* XPD_READY, else NULL */
+unsigned xpd_list(const xpd *x);               /* another number for another list: the entries of the one before are gone */
 
 /* Read one of its airports and convert it. A later call takes the place of an
  * earlier one that is not done. */
@@ -65,7 +66,7 @@ const xpd_result *xpd_made(const xpd *x);
 int xpd_take(xpd *x, sbx_apt *apt, aptdat_airport *raw);
 
 /* What the thread has done since: 1 if something is different now. While
- * xpd_state is XPD_LISTING or xpd_busy, call it a few times a second. */
+ * xpd_state is XPD_LISTING, or xpd_busy, call it a few times a second. */
 int xpd_poll(xpd *x);
 
 /* What is written on a sign's front, without its colours and arrows: "A1 27-9". */

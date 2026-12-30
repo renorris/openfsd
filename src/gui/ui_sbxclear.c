@@ -65,7 +65,7 @@ static void look(const ctl *t, const v2_sbx_aircraft *a, scl_seen *s)
 {
     s->a = a;
     s->f = a->fms != 0 ? sbxc_fms(sbw_box(t->w), a->session) : NULL;
-    s->here = t->s != NULL ? t->s->icao : "";
+    s->here = ctl_airport_of(t, a);
     s->set = t->nav->set;
     s->no_data = t->s != NULL && !sbxc_has_nav(t->s);
     s->trans_ft = t->nav->set != NULL ? sbn_trans_ft(t->nav->set, scl_airport(s)) : sbx_clr_trans_ft(scl_airport(s));

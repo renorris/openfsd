@@ -157,10 +157,12 @@ void give_way_loaded(sbx_sim *s)
         ac *c = &s->st.a[i], *o = c->gives_to != 0 ? sim_get(s, c->gives_to) : NULL;
         if (o == NULL)
             continue; /* reported with the first step */
+        sim_about(s, c);
         ground_ahead(s, c);
         ground_ahead(s, o);
         (void)other_ways(c, o);
     }
+    sim_rest(s);
 }
 
 /* Does o wait for c, or for one that does? */
@@ -181,6 +183,10 @@ int give_way(sbx_sim *s, ac *c, ac *o, int follow, char *err, size_t cap)
     text_lang l = s->cfg.lang;
     ac was = *c;
     int rc;
+    if (!sim_same_field(c, o)) {
+        text_snprintf(err, cap, TL(l, sweatbox_refused_first_apart), o->pub.callsign);
+        return GIVES_WAY_APART;
+    }
     ground_ahead(s, c);
     ground_ahead(s, o);
     if (c == o)
@@ -235,7 +241,7 @@ double give_way_at(sbx_sim *s, ac *c)
         sim_report(s, c, "%s", TL(l, sweatbox_report_first_gone));
         return -1.0;
     }
-    if (!o->pub.on_ground || o->pub.st == SBX_ST_TAKEOFF) { /* on its way, or not here yet: neither is on a taxiway */
+    if (!o->pub.on_ground || o->pub.st == SBX_ST_TAKEOFF || !sim_same_field(c, o)) { /* on its way, or not here yet: neither is on a taxiway */
         give_way_no_more(c);
         return -1.0;
     }

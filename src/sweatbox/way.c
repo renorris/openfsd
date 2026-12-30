@@ -2978,12 +2978,12 @@ static int outline(const net *g, const way *w, double off, sbx_way *o)
     return 0;
 }
 
-static int seen_way(const sbx_sim *s, const way *w, sbx_way *out)
+static int seen_way(const sbx_sim *s, const ac *c, const way *w, sbx_way *out)
 {
     double off = 1.5;
     if (w == NULL || w->n < 2)
         return 0;
-    while (outline(&s->g, w, off, out) != 0)
+    while (outline(&sim_field_of(s, c->slot)->g, w, off, out) != 0)
         off *= 2.0;
     out->no = w->no;
     out->push = w->req.kind == W_PUSH;
@@ -2994,7 +2994,7 @@ static int seen_way(const sbx_sim *s, const way *w, sbx_way *out)
 int sbx_sim_way(const sbx_sim *s, uint32_t id, sbx_way *out)
 {
     const ac *c = (const ac *)(const void *)sbx_sim_get(s, id); /* its first member */
-    return c != NULL && seen_way(s, c->way, out);
+    return c != NULL && seen_way(s, c, c->way, out);
 }
 
 int sbx_sim_then(const sbx_sim *s, uint32_t id, sbx_way *out)
@@ -3002,7 +3002,7 @@ int sbx_sim_then(const sbx_sim *s, uint32_t id, sbx_way *out)
     const ac *c = (const ac *)(const void *)sbx_sim_get(s, id);
     unsigned h;
     size_t n = 0;
-    if (c == NULL || !seen_way(s, c->then, out))
+    if (c == NULL || !seen_way(s, c, c->then, out))
         return 0;
     for (h = 0; h < out->nhold && h < c->then->nhold; h++) /* where it may cross it does not stop */
         if (!(c->then->hold[h].flags & H_LET))

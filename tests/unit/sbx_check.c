@@ -79,7 +79,7 @@ static void leaves(sbx_check *k, const sbx_sim *s, const ac *c)
     double v = c->pub.gs_kt * KT, side = fabs(c->pub.turn_dps) * RAD * v;
     rwview rv;
     if (!c->pub.on_ground || (!landing && (w == NULL || w->req.rw_surf < 0)) ||
-        rw_view(&s->g, landing ? c->rw_surf : w->req.rw_surf, landing ? c->rw_end : w->req.rw_end, &rv) != 0)
+        rw_view(&s->f->g, landing ? c->rw_surf : w->req.rw_surf, landing ? c->rw_end : w->req.rw_end, &rv) != 0)
         return;
     if (fabs(rw_w(&rv, c->p)) > rv.half + 10.0 && c->pub.gs_kt > OFF_KT)
         bad(k, s, c, "leaves the runway at %.0f kt", c->pub.gs_kt);
@@ -197,8 +197,8 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "stands for nothing at %.1f of %.1f", c->s, c->way->len);
         o->still_s = 0.0;
     }
-    /* who stands for long waits for something, and says so (waits.c); who rolls does not */
-    if (a->on_ground && a->st != SBX_ST_PARKED && a->waits == SBX_WAITS_NO && moved < 0.001 && !(a->st == SBX_ST_STOPPED && !c->waiting_go))
+    /* who stands for long waits for something, and says so (waits.c); who rolls does not. Where nobody works nobody is waited for */
+    if (sim_worked(s, c, a->at) && a->on_ground && a->st != SBX_ST_PARKED && a->waits == SBX_WAITS_NO && moved < 0.001 && !(a->st == SBX_ST_STOPPED && !c->waiting_go))
         o->idle_s += DT;
     else
         o->idle_s = 0.0;
@@ -227,6 +227,7 @@ void sbx_check_step(sbx_check *k, sbx_sim *s)
         while (j < k->n && k->v[j].id < c->pub.id)
             j++;
         next = none;
+        sim_about(s, c);
         said(k, s, c);
         if (j < k->n && k->v[j].id == c->pub.id) {
             next = k->v[j++];
@@ -240,5 +241,6 @@ void sbx_check_step(sbx_check *k, sbx_sim *s)
         next.way = c->way; /* only compared, never looked into */
         k->v[n++] = next; /* never past j, both are in order of ids, unless new ones came */
     }
+    sim_rest(s);
     k->n = n;
 }

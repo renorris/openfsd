@@ -96,7 +96,7 @@ static void landing_is(ctl *t, uint64_t ac, const char *line)
     const v2_sbx_aircraft *a = sbxc_aircraft(sbw_box(t->w), ac);
     ctl_landing *l;
     char rw[SBX_NAME_MAX + 1];
-    if (a == NULL || t->s == NULL || !sca_lands_on(line, a, t->apt, t->s->icao, rw))
+    if (a == NULL || t->s == NULL || !sca_lands_on(line, a, t->apt, t->icao, rw))
         return;
     if (p->nlanding == LANDINGS)
         memmove(p->landing, p->landing + 1, (size_t)--p->nlanding * sizeof *p->landing);
@@ -117,7 +117,7 @@ static void runway_in_use(const ctl *t, int small, char out[SBX_NAME_MAX + 1])
             gw_copy(out, SBX_NAME_MAX + 1u, p->landing[i].rw);
             return;
         }
-    sca_in_use(t->v->ac, t->v->nac, sbw_box(t->w), sbxc_fms, t->s != NULL ? t->s->icao : "", 0, small, out);
+    sca_in_use(t->v->ac, t->v->nac, sbw_box(t->w), sbxc_fms, t->icao, 0, small, out);
 }
 
 void ctl_was_told(ctl *t, uint64_t ac, const char *line, uint32_t say)
