@@ -572,10 +572,10 @@ static void test_there_already(void)
     works(a, 1);
     finish(a);
     a = start(AIRPORTS_ASK, "ok", NULL);
-    works(a, 1);
     {
         const aptdat_index *x = NULL;
-        T_EQ_INT(list(a, &x), 1);
+        T_EQ_INT(list(a, &x), 1); /* before the download is over */
+        T_EQ_INT(aptdat_index_count(x), 1);
         quiet(a);
         airports_get(a, &i);
         T_ASSERT(i.state == AIRPORTS_READY && !i.newer);

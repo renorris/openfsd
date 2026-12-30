@@ -25,6 +25,7 @@
 #include "client/sweatbox.h"
 #include "app/migrate.h"
 #include "core/text.h"
+#include "fsd/internal.h"
 #include "gui/sbxpose.h"
 #include "core/thread.h"
 #include "store/backend.h"
@@ -401,16 +402,9 @@ static void on_ev(void *ud, v2c *c, const v2c_event *ev)
 
 /* One turn of the FSD server and the workers' answers. The store's work takes
  * no simulated time, however long it really is, but for a worker that is held (g_gate). */
-/* Is a login's password with a worker? The simulated clock does not wait for the threads: while a check is out it would
+/* Is a login with a worker, or on its way there? The simulated clock does not wait for the threads: meanwhile it would
  * go on for seconds, and by more the busier the machine is. */
-static int checking(const sw *w)
-{
-    jobgate_stats st;
-    if (w->v->gate == NULL)
-        return 0;
-    jobgate_get_stats(w->v->gate, &st);
-    return st.running + st.waiting > 0;
-}
+static int checking(const sw *w) { return w->v->auth_inflight > 0; }
 
 static void turn(sw *w)
 {
@@ -1636,12 +1630,16 @@ out:
 static int chat(sw *w, tclient *c, const char *to, const char *text)
 {
     char line[1024], pre[2][32];
+    session *s = registry_find(w->e.srv->reg, slice_cstr("EIDW_I"));
     uint64_t id = 0;
     int n = 0, i, k;
+    if (s != NULL)
+        fan_init(s->fan, loop_now_ms()); /* a test may type faster than a person can */
     f_sync(w, c);
     c->n = 0;
     ans[0] = '\0';
     f_text(w, c, "EIDW_I", to, text);
+    f_sync(w, c); /* the server has read it */
     T_EQ_INT(fsd_id_of(w->e.srv, slice_cstr("EIDW_I"), &id), 0);
     for (i = 0; i < 280; i++) { /* until it is obeyed */
         const sb_client *b;
