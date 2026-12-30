@@ -5,6 +5,7 @@
  * invented airport of nav_world.h: is the fix crossed at the altitude, the course
  * joined, the hold left? Its variation is 3 degrees west. */
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "nav_world.h"
@@ -1066,6 +1067,143 @@ static void test_visual(void)
 
 /* ---- holds ----------------------------------------------------------------------------------------------- */
 
+/* The legs of its plan that it has not flown, a hold with "*" behind it, as others are shown them. */
+static const char *to_come(const sbx_sim *s, uint32_t id)
+{
+    static char z[200];
+    static sbx_fms f;
+    size_t i, n = 0;
+    z[0] = '\0';
+    T_EQ_INT(sbx_sim_fms(s, id, &f), 1);
+    for (i = 0; i < f.nleg; i++)
+        if (!(f.leg[i].flags & SBX_FL_DONE) && n + 20u < sizeof z)
+            n += (size_t)snprintf(z + n, sizeof z - n, "%s%s%s", n > 0 ? " " : "", f.leg[i].name, f.leg[i].flags & SBX_FL_HOLD ? "*" : "");
+    return z;
+}
+
+/* On its way to KUGAN, which is far, and then on. */
+static uint32_t bound(sbx_sim *s)
+{
+    uint32_t id = play_add(s, "i l j LUMIX 9000 B738");
+    OK(id, "dct kugan");
+    OK(id, "then xdb");
+    OK(id, "then banor");
+    OK(id, "then velbo");
+    play_run(s, 20.0);
+    return id;
+}
+
+static void comes_to_hold(sbx_sim *s, uint32_t id)
+{
+    PLAY_WHILE(play_at(s, id)->lnav != LNAV_HOLD, 2400.0)
+        play_step(s);
+    play_run(s, 60.0);
+}
+
+/* It flies to that fix without having been in a hold. */
+static void flies_on_to(sbx_sim *s, uint32_t id, const char *fix, double secs)
+{
+    int held = 0;
+    PLAY_WHILE(strcmp(play_at(s, id)->next, fix) != 0 && !held, secs) {
+        play_step(s);
+        held = play_at(s, id)->lnav == LNAV_HOLD;
+    }
+    T_EQ_INT(held, 0);
+}
+
+/* A hold goes again, whatever takes it out, and nothing of it stays behind. */
+static void test_no_hold(void)
+{
+    sbx_sim *s = world(15);
+    uint32_t id;
+    T_CASE("skipfix: a hold at the next fix goes with it");
+    id = bound(s);
+    OK(id, "hfix kugan");
+    T_EQ_STR(to_come(s, id), "KUGAN KUGAN* XDB BANOR VELBO");
+    OK(id, "skipfix kugan");
+    T_EQ_STR(to_come(s, id), "XDB BANOR VELBO");
+    T_ASSERT(strstr(play_at(s, id)->todo, play_text(TE(sweatbox_remark_then_hold), "KUGAN")) == NULL);
+    STATUS(id, play_text(TE(sweatbox_status_direct_to), "XDB"));
+    flies_on_to(s, id, "BANOR", 2400.0);
+    sbx_sim_free(s);
+
+    T_CASE("skipfix: one farther on, and the one it is in");
+    s = world(15);
+    id = bound(s);
+    OK(id, "hfix xdb");
+    OK(id, "skipfix xdb");
+    T_EQ_STR(to_come(s, id), "KUGAN BANOR VELBO");
+    OK(id, "hfix velbo"); /* the last fix has to stay: with its hold */
+    NO(id, "skipfix velbo", play_text(TE(sweatbox_fms_cannot_skip), "VELBO"));
+    OK(id, "hfix kugan");
+    comes_to_hold(s, id);
+    OK(id, "skipfix kugan");
+    T_EQ_STR(to_come(s, id), "BANOR VELBO VELBO*");
+    play_run(s, 1.0);
+    T_EQ_INT((int)play_at(s, id)->lnav, LNAV_ON);
+    sbx_sim_free(s);
+
+    T_CASE("xhold: the fix stays, and one hold of several goes");
+    s = world(15);
+    id = bound(s);
+    OK(id, "hfix kugan");
+    OK(id, "hfix banor");
+    NO(id, "xhold xdb", play_text(TE(sweatbox_fms_no_hold_at), "XDB"));
+    NO(id, "xhold banor now", "");
+    OK(id, "xhold banor");
+    T_EQ_STR(to_come(s, id), "KUGAN KUGAN* XDB BANOR VELBO");
+    OK(id, "xhold");
+    T_EQ_STR(to_come(s, id), "KUGAN XDB BANOR VELBO");
+    NO(id, "xhold", TE(sweatbox_fms_no_hold));
+    flies_on_to(s, id, "XDB", 1500.0);
+    sbx_sim_free(s);
+
+    T_CASE("hfix: a second one at a fix takes the place of the first");
+    s = world(15);
+    id = bound(s);
+    OK(id, "hfix kugan 280 l");
+    OK(id, "hfix kugan 100 r");
+    T_EQ_STR(to_come(s, id), "KUGAN KUGAN* XDB BANOR VELBO");
+    comes_to_hold(s, id);
+    STATUS(id, play_text(TE(sweatbox_status_holding_right), "KUGAN", 100));
+
+    T_CASE("hfix: told anew while it holds, it flies to the fix first, and can be let go on the way");
+    PLAY_WHILE(nm_from(s, id, "KUGAN") < 3.0, 600.0)
+        play_step(s);
+    OK(id, "hfix kugan 280 l");
+    STATUS(id, play_text(TE(sweatbox_status_direct_to), "KUGAN"));
+    T_ASSERT(strstr(play_at(s, id)->todo, play_text(TE(sweatbox_remark_then_hold), "KUGAN")) != NULL);
+    play_run(s, 2.0);
+    T_EQ_INT((int)play_at(s, id)->lnav, LNAV_ON);
+    OK(id, "xhold");
+    T_EQ_STR(to_come(s, id), "KUGAN XDB BANOR VELBO");
+    flies_on_to(s, id, "XDB", 400.0);
+    sbx_sim_free(s);
+
+    T_CASE("dct: to the fix that it holds at, out of the hold");
+    s = world(15);
+    id = bound(s);
+    OK(id, "hfix kugan");
+    comes_to_hold(s, id);
+    PLAY_WHILE(nm_from(s, id, "KUGAN") < 3.0, 600.0)
+        play_step(s);
+    OK(id, "dct kugan");
+    T_EQ_STR(to_come(s, id), "KUGAN XDB BANOR VELBO");
+    STATUS(id, play_text(TE(sweatbox_status_direct_to), "KUGAN"));
+    flies_on_to(s, id, "XDB", 400.0);
+
+    T_CASE("efc: was of a hold that it left; the next one lasts");
+    OK(id, "hfix xdb");
+    OK(id, "efc 1");
+    OK(id, "skipfix xdb");
+    play_run(s, 90.0);
+    OK(id, "hfix banor");
+    comes_to_hold(s, id);
+    play_run(s, 600.0);
+    T_EQ_INT((int)play_at(s, id)->lnav, LNAV_HOLD);
+    sbx_sim_free(s);
+}
+
 static void test_holds(void)
 {
     sbx_sim *s = world(15);
@@ -1608,6 +1746,7 @@ void suite_sbx_nav_cmd(void)
     test_around();
     test_visual();
     test_holds();
+    test_no_hold();
     test_altitudes();
     test_speeds();
     test_where();

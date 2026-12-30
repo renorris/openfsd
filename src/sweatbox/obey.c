@@ -1941,7 +1941,7 @@ static int is_named(const sbx_cmd *cmd, const char *const *names)
 static int too_many_words(call *k, const sbx_cmd *cmd, const char *args)
 {
     static const char *const none[] = {
-        "asfiled", "ctomlt", "ctomrt", "ctoc", "fph", "rns", "slowest", "fastest", "fas", "xhold", "fs", "tg", "la", "ext", "msa",
+        "asfiled", "ctomlt", "ctomrt", "ctoc", "fph", "rns", "slowest", "fastest", "fas", "fs", "tg", "la", "ext", "msa",
         "mna", "ml3", "mr3", "el", "er", "mlt", "mrt", "id", "sn", "ss", "where", "getcoords", "p", "un", "del", "delall", "ops",
         "missed", "go", "tc", "td", "tb", "no270", "atx",
         NULL};

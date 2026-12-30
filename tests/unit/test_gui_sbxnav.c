@@ -843,8 +843,37 @@ static void test_signs(void)
     sbx_nav_drop(n);
 }
 
+/* Which hold of a plan a button takes back, and whether that needs the fix's name. */
+static void test_hold(void)
+{
+    static const struct {
+        const char *name;
+        unsigned flags;
+        int sec;
+    } L[] = {{"AAA", V2_SBX_L_DONE | V2_SBX_L_HOLD, 0}, {"BBB", 0, 0}, {"BBB", V2_SBX_L_HOLD, 0}, {"CCC", V2_SBX_L_HOLD, 0}, {"DDD", V2_SBX_L_HOLD, 4}};
+    static v2_sbx_fms f;
+    size_t i;
+    int first;
+    memset(&f, 0, sizeof f);
+    T_EQ_INT(sbn_hold(&f, 0, "", &first), -1);
+    for (i = 0; i < sizeof L / sizeof *L; i++) {
+        memcpy(f.leg[i].name, L[i].name, 4);
+        f.leg[i].flags = L[i].flags;
+        f.leg[i].sec = (uint8_t)L[i].sec;
+    }
+    f.nleg = (uint32_t)i;
+    T_EQ_INT(sbn_hold(&f, 0, "", &first), 2);
+    T_ASSERT(sbn_hold(&f, 0, "BBB", &first) == 2 && first == 1);
+    T_ASSERT(sbn_hold(&f, 0, "CCC", &first) == 3 && first == 0);
+    T_EQ_INT(sbn_hold(&f, 0, "AAA", &first), -1); /* it was there */
+    T_EQ_INT(sbn_hold(&f, 0, "DDD", &first), -1); /* only after a missed approach */
+    T_EQ_INT(sbn_hold(&f, 1, "DDD", &first), 4);
+}
+
 void suite_gui_sbxnav(void)
 {
+    T_CASE("which hold is taken back");
+    test_hold();
     T_CASE("sbxnav: a flight along its line");
     test_course();
     T_CASE("sbxnav: a missed approach");

@@ -323,9 +323,9 @@ static int hold_over(sbx_sim *s, ac *c)
     gpose at = fms_pose(c);
     fcond k = hold_cond(s, c);
     int first = f->hold_n == 0;
+    if (f->hold_out) /* told to leave it, also before it was there */
+        return 1;
     if (!first) {
-        if (f->hold_out)
-            return 1;
         if (l->d.term == SBX_PT_HF) {
             char z[16];
             if (f->hold_n > 1 || l->crs_true < 0.0f || fabs(sbx_angle((double)l->crs_true, at.h)) <= HOLD_OFF_DEG)

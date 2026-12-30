@@ -424,7 +424,7 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
 - **`arc FIX MILES l|r [until RADIAL]`** (*new*): fly a DME arc around a fix, turning left or right, until a radial or
   until told otherwise. Example: `arc dub 12 l until 190`.
 - **`depart FIX HEADING`** (*new*): fly to the fix, and from there a heading, until told otherwise. Example: `depart dub 280`.
-- **`skipfix FIX`** (*new*): leave a fix out of its flight plan. Example: `skipfix lumix`.
+- **`skipfix FIX`** (*new*): leave a fix out of its flight plan, and a hold there with it. Example: `skipfix lumix`.
 - **`sid SID [RUNWAY]`** (*new*): fly this departure. On the ground it is the one that `cto` uses.
   Example: `sid lumix1a.tevka 28l`.
 - **`star STAR [RUNWAY]`** (*new*): fly this arrival. In the air it goes direct to its first fix, or joins it where it is.
@@ -459,8 +459,9 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
   comes back over the fix more than 30 degrees off the course flies one more round and says so (AIM 5-4-9). It holds with 200 knots at
   most up to 6000 feet, 230 up to 14,000 and 265 above, or less if that is published, and slows down three minutes before the fix. Example: `hfix dub 280 l 1`.
 - **`hhere [l|r]`**, also `hpp` (*new*): hold where it is now, to the right if you do not say. Example: `hhere r`.
-- **`xhold`** (*new*): leave the hold: it flies to the fix once more and then on along its route. `dct` and `fh` leave it at
-  once. For a hold that is still ahead: do not hold there. Example: `xhold`.
+- **`xhold [FIX]`** (*new*): leave the hold: it flies to the fix once more and then on along its route. `dct` and `fh` leave it at
+  once. For a hold that is still ahead: do not hold there. It still flies over the fix; `skipfix` leaves out both. Without `FIX` it is
+  the hold that comes first. Example: `xhold`.
 - **`efc TIME|off`** (*new*): leave the hold by itself, in so many minutes, or at a time in UTC (`1435z`). Example: `efc 10`.
 - **`fix FIX`** (*new*): what a fix is, and its bearing and distance from the aircraft or the airport. When the navigation data
   is another account's and not shared, only for [what the flight plans have](sweatbox.md#navigation-data). Example: `fix dub`.

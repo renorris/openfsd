@@ -4003,7 +4003,7 @@ depart = "Fly a HEADING after FIX, until told otherwise."
 
 # FIX is the parameter of the command.
 # max 120
-skipfix = "Leave FIX out of its flight plan."
+skipfix = "Leave FIX out of its flight plan, and a hold there with it."
 
 # SID is the parameter: the name of a published departure. A transition is the way from its end to a fix.
 # max 120
@@ -4055,7 +4055,7 @@ hfix = "Hold at FIX: as published, or with an INBOUND course, left or right turn
 hhere = "Hold where it is now, with left or right turns."
 
 # max 120
-xhold = "Leave the hold and fly on, or take back a hold that is ahead."
+xhold = "Leave the hold and fly on, or cancel a hold that is ahead: the next one, or the one at FIX."
 
 # TIME is the parameter of the command. "efc": expect further clearance.
 # max 120
@@ -5472,6 +5472,7 @@ arc_far = "It is too far from an arc around {fix}: it has to be within 40 NM of 
 cannot_skip = "The fix {fix} has to stay in the flight plan."
 # Leaving a hold, when there is none
 no_hold = "It is not holding, and no hold is ahead in its flight plan."
+no_hold_at = "It has no hold at {fix} in its flight plan."
 # Climb (descend) via: with all altitudes that the procedure has
 no_climb_via = "Its departure has no altitudes ahead. To climb: cm ALTITUDE"
 no_descend_via = "Its arrival has no altitudes ahead. To descend: cm ALTITUDE"
@@ -8572,6 +8573,8 @@ mach = "Mach number"
 
 # Flying by navigation data. {approach}: ILS 28L, {runway}: 28L, {fix}: DUB
 leave_hold = "Leave the hold"
+# A hold that is ahead in its flight plan: it will not hold there. {fix}: "LUMIX"
+cancel_hold = "Cancel the hold at {fix}"
 # Back to its flight plan.
 rejoin = "On course"
 # Everything to the pilot: the route it has filed, with its altitudes and speeds.
@@ -9320,12 +9323,15 @@ hold = "hold"
 
 # Buttons for one fix. About 14 characters fit. The program puts "…" behind those that need more typed: "cross": at an
 # altitude; "intercept": a course to or from the fix; "then heading": the heading to fly after the fix.
-# "Skip": leave this fix out of the flight plan.
+# "Skip": leave this fix out of the flight plan. "Cancel hold" and "Leave hold" take the place of "Hold there" when there is a hold at
+# the fix: it is still ahead, or the aircraft is in it.
 do_direct = "Direct to"
 # For an aircraft with a flight plan, over the full width: afterwards it goes on along the plan, or not.
 do_direct_on = "Direct, then on course"
 do_direct_only = "Direct only"
 do_hold = "Hold there"
+do_cancel_hold = "Cancel hold"
+do_leave_hold = "Leave hold"
 do_cross = "Cross at"
 do_report = "Report there"
 do_intercept = "Intercept"

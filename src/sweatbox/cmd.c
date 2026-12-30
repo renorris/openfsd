@@ -93,7 +93,7 @@ static const sbx_cmd table[] = {
     {"xspd", "", "[FIX]", TR(sweatbox_cmd_xspd), "xspd", SBX_G_NAV, AC | EXT},
     {"hfix", "", "FIX [published|INBOUND] [l|r] [MINUTES|MILESnm]", TR(sweatbox_cmd_hfix), "hfix dub 280 l 1", SBX_G_NAV, AC | EXT},
     {"hhere", "hpp", "[l|r]", TR(sweatbox_cmd_hhere), "hhere r", SBX_G_NAV, AC | EXT},
-    {"xhold", "", "", TR(sweatbox_cmd_xhold), "xhold", SBX_G_NAV, AC | EXT},
+    {"xhold", "", "[FIX]", TR(sweatbox_cmd_xhold), "xhold", SBX_G_NAV, AC | EXT},
     {"efc", "", "TIME|off", TR(sweatbox_cmd_efc), "efc 10", SBX_G_NAV, AC | EXT},
     {"fix", "", "FIX", TR(sweatbox_cmd_fix), "fix dub", SBX_G_NAV, EXT | SBX_C_LOOKS},
     {"where", "", "", TR(sweatbox_cmd_where), "where", SBX_G_NAV, AC | EXT | SBX_C_LOOKS},

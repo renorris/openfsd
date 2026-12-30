@@ -931,6 +931,24 @@ static void clicks(void)
     bn_frames(2);
     CHECK(bn_sees(T(gui_sweatbox_navigation_hold)));
     clean("hold");
+    /* and in the same place it is taken back */
+    b = on_screen(fix("DB702"));
+    bn_move(b.x, b.y);
+    bn_frames(2);
+    bn_press(1, 1);
+    bn_frames(1);
+    bn_press(1, 0);
+    bn_frames(3);
+    CHECK(n->menu && bn_sees(T(gui_sweatbox_navigation_do_cancel_hold)) && !bn_sees(T(gui_sweatbox_navigation_do_hold)));
+    clean("hold-menu");
+    CHECK(press(T(gui_sweatbox_navigation_do_cancel_hold)));
+    bn_wait(1.5);
+    CHECK(sent_like("*: xhold") && !n->menu);
+    away();
+    tab()->side_y = 0;
+    bn_frames(2);
+    CHECK(sbxc_fms(sbw_box(bn_w), tab()->sel) != NULL && sbn_hold(sbxc_fms(sbw_box(bn_w), tab()->sel), 0, "", &sent) < 0);
+    clean("no-hold");
     /* a button that wants a fix: a click puts it into the line, a second one sends it; the map alone does nothing */
     CHECK(press(bn_ask(T(gui_sweatbox_action_direct)))); shot("dbg-direct");
     bn_frames(3);

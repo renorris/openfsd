@@ -459,7 +459,7 @@ NEAR(straight, 60, rounds > 1 ? 5 : 20); /* a minute inbound */
             T_EQ_INT(entry, sector);
             T_ASSERT(play_was_heard(play_text(TE(sweatbox_fmsreport_holding), "HOLDN")));
             /* and out of it again */
-            T_EQ_INT(fms_leave_hold(t.s, t.c, &a), 0);
+            T_EQ_INT(fms_leave_hold(t.s, t.c, NULL, &a), 0);
             T_EQ_INT(flown_until(&t.f, 400, 0), FLY_LEFT);
             T_ASSERT(sbx_dist_nm(fix, t.c->pub.pos) < 0.3);
             trip_end(&t);
@@ -1127,7 +1127,7 @@ static void absurd(void)
             if (k == 2000 && dice(&seed, 2))
                 fms_rejoin(t.s, t.c, NULL, &a);
             if (k == 3000)
-                fms_leave_hold(t.s, t.c, &a);
+                fms_leave_hold(t.s, t.c, NULL, &a);
             if (k == 4000 && dice(&seed, 2) && !t.c->pub.on_ground)
                 pattern_go_around(t.s, t.c, AROUND_TOLD);
         }

@@ -850,13 +850,18 @@ void fpath_leg(const fplan *p, size_t i, int how, double crs, const gpose *from,
     sbx_pt at = l->fix.pos, q;
     double line = 0.0, turn, R, t;
     int dir = l->d.turn == 'R' ? 1 : l->d.turn == 'L' ? -1 : 0, side;
+    const int hold = fleg_is_hold(l), there = hold && l->fix.kind != 0 && sbx_dist_ft(from->p, at) < fmax(0.4 * k->r, 1500.0);
     begin(&m, from, k, out);
+    if (there)
+        how = FHOW_PLAN; /* however it came here: the hold begins */
     if ((how == FHOW_DIRECT || how == FHOW_LEFT || how == FHOW_RIGHT) && l->fix.kind != 0) {
         direct(&m, at, how == FHOW_LEFT ? -2 : how == FHOW_RIGHT ? 2 : 0, &turn);
+        out->before = hold;
         return;
     }
     if (how == FHOW_COURSE && l->fix.kind != 0) {
         to_fix(&m, at, crs, 0, 1, 0.0);
+        out->before = hold;
         return;
     }
     switch (l->d.term) {
@@ -971,7 +976,7 @@ void fpath_leg(const fplan *p, size_t i, int how, double crs, const gpose *from,
             out->skip = 1;
             break;
         }
-        if (sbx_dist_ft(from->p, at) < fmax(0.4 * k->r, 1500.0)) { /* it is there */
+        if (there) {
             h = in_hold(k);
             m.k = &h;
             m.rolled = 1;

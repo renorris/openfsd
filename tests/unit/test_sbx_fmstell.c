@@ -382,7 +382,7 @@ static void small_things(void)
     play_run(s, 3);
     T_ASSERT(play_was_heard(TE(sweatbox_fmsreport_holding_here)));
     OK(c->pub.id, "fh 100");
-    DOES(fms_leave_hold(s, c, &said));
+    DOES(fms_leave_hold(s, c, NULL, &said));
     T_ASSERT(c->plan == NULL && c->nav == NAV_HEADING);
     sbx_sim_free(s);
     /* straight to a fix it is over: no circle back to it, but on */

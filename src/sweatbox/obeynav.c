@@ -2073,7 +2073,13 @@ int nav_hold(call *k)
 static int do_xhold(call *k)
 {
     fms_answer a = nothing();
-    return answered(k, fms_leave_hold(k->s, k->c, &a), &a);
+    words w;
+    const char *fix;
+    split(&w, k->args);
+    skip(&w, "at over");
+    fix = name(&w);
+    w.i++;
+    return no_more(k, &w) != 0 ? -1 : answered(k, fms_leave_hold(k->s, k->c, fix, &a), &a);
 }
 
 /* ---- times --------------------------------------------------------------------------------------------- */

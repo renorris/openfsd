@@ -747,6 +747,21 @@ size_t sbn_over(const v2_sbx_fms *f)
     return i;
 }
 
+int sbn_hold(const v2_sbx_fms *f, int around, const char *fix, int *first)
+{
+    size_t i;
+    *first = 1;
+    for (i = 0; i < f->nleg; i++) {
+        const v2_sbx_leg *l = &f->leg[i];
+        if ((l->flags & (V2_SBX_L_DONE | V2_SBX_L_HOLD)) != V2_SBX_L_HOLD || (l->sec == 4 && !around))
+            continue;
+        if (fix[0] == '\0' || strcmp(l->name, fix) == 0)
+            return (int)i;
+        *first = 0;
+    }
+    return -1;
+}
+
 sbv_xy sbn_on(const sbv_xy *line, size_t n, double at)
 {
     static const sbv_xy none;

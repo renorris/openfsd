@@ -1128,7 +1128,7 @@ static void along_plan(const sbx_sim *s, wording *t, const ac *c)
     g = &p->v[c->fms.leg];
     fleg_name(g, z, sizeof z);
     approach_name(p, app);
-    if (c->fms.hold_n > 0 || (fleg_is_hold(g) && !c->fms.way.before)) {
+    if (fms_at_hold(c)) {
         int in = g->crs_true >= 0.0f ? magnetic(s, &g->fix, (double)g->crs_true) : (int)(g->d.course + 0.5f);
         if (g->fix.id[0] == '\0' && strcmp(z, "PPOS") == 0) /* where it was, not at a fix */
             put(t, g->d.turn == 'L' ? TL(l, sweatbox_status_holding_here_left) : TL(l, sweatbox_status_holding_here_right), in);
@@ -1366,7 +1366,7 @@ static void coming_hold(wording *t, const ac *c)
     char z[16];
     if (c->nav != NAV_FMS || p == NULL)
         return;
-    for (i = c->fms.leg >= 0 ? (size_t)c->fms.leg + 1u : 0; i < p->n; i++) {
+    for (i = c->fms.leg >= 0 ? (size_t)c->fms.leg + (fms_at_hold(c) != 0) : 0; i < p->n; i++) {
         const fleg *g = &p->v[i];
         if (g->sec == FSEC_MISSED && !c->fms.around)
             return;

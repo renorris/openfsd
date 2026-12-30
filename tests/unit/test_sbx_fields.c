@@ -236,11 +236,11 @@ static const struct {
 static const struct {
     const char *names, *why;
 } without[] = {
-    {"res nostop pass tspd pos cto ctomlt ctomrt ctopp ctoc fh fph cm spd orbit tld trd level exp rate pd block mach rns slowest fastest fas hhere xhold efc where atx capp "
+    {"res nostop pass tspd pos cto ctomlt ctomrt ctopp ctoc fh fph cm spd orbit tld trd level exp rate pd block mach rns slowest fastest fas hhere efc where atx capp "
      "missed mlt mrt fs tg sg la go ga ext tc td tb msa mna ps ml3 mr3 m2 no270 mls mrs el er sq sqi id sn ss contact say remarks rename p un del delall back skip spacing "
      "taxispeed autodel reports seed fhn sln getcoords moveto appmode setairline",
      "they name no place"},
-    {"tl tr int radial offset arc depart skipfix rejoin cfix xalt xspd hfix fix cvia dvia report", "a fix, which is the same for all airports"},
+    {"tl tr int radial offset arc depart skipfix rejoin cfix xalt xspd hfix xhold fix cvia dvia report", "a fix, which is the same for all airports"},
     {"rte then via asfiled fp vp sid star", "a route: what has a slash in it is a runway or a limit, and procedures are of the airports of the flight plan"},
     {"clr", "a clearance is of the airport that the aircraft leaves, and what follows \"to\" is where it goes"},
     {"giveway follow", "an aircraft"},

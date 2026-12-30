@@ -426,14 +426,14 @@ static void limits(void)
     DOES(fms_mach(s, c, 0.78, &said));
     DOES(fms_speed(s, c, FSPD_EXACT, 900, NULL, 0, &said));
     T_ASSERT(play_like(said.note, TE(sweatbox_fms_speed_can)));
-    REFUSES(fms_leave_hold(s, c, &said), TE(sweatbox_fms_no_hold));
+    REFUSES(fms_leave_hold(s, c, NULL, &said), TE(sweatbox_fms_no_hold));
     REFUSES(fms_hold_until(s, c, 900000, &said), TE(sweatbox_fms_no_hold));
     /* a hold as published there, and one as told */
     route_of(s, c, "LUMIX KUGAN BANOR");
     DOES(fms_hold(s, c, "KUGAN", NULL, &said));
     T_EQ_INT(c->plan->v[2].d.term, SBX_PT_HM);
     T_ASSERT(fabs((double)c->plan->v[2].crs_true - 182.0) < 0.01 && c->plan->v[2].d.turn == 'R');
-    DOES(fms_leave_hold(s, c, &said)); /* before it is there: not at all */
+    DOES(fms_leave_hold(s, c, NULL, &said)); /* before it is there: not at all */
     T_EQ_STR(legs(c), "LUMIX KUGAN BANOR");
     memset(&h, 0, sizeof h);
     h.inbound = 270;

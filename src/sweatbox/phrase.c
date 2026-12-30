@@ -110,7 +110,8 @@ static const phrase phrases[] = {
     P('L', CLEARED " to <f> hold (<c>) (as) published", "hfix $f published"),
     P('L', CLEARED " to <f> hold <o> (<s> turns|turn) (<m> minute|minutes legs|leg)", "hfix $f $o{ $s}{ $mmin}"),
     P('L', "hold (at|over|in) present|current position (<s> turns|turn)", "hhere{ $s}"),
-    P('L', "leave|exit|cancel hold|holding (pattern) (instructions)", "xhold"),
+    P('L', "leave|exit|cancel|remove hold|holding (pattern) (instructions)", "xhold"),
+    P('L', "leave|exit|cancel|remove hold|holding (pattern) (instructions) at|over <f>", "xhold $f"),
 
     /* ---- how high ---- */
     P('V', "<U> (back) (to) (maintain) (altitude) (of) <a>", "cm $a $U"),

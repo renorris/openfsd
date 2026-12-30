@@ -18,6 +18,7 @@
 
 #include "gui/model.h"
 #include "sweatbox/cmd.h"
+#include "sweatbox/fmstype.h"
 
 #define NM SBV_FT_PER_NM
 #define REACH 14.0f        /* units: so near a fix the mouse is on it */
@@ -1244,13 +1245,14 @@ float ctl_nav_actions(ctl *t, float x, float y, float w, const char *fix, const 
              {TR(gui_sweatbox_navigation_do_hold), "hfix ", "", SEND},       {TR(gui_sweatbox_navigation_do_report), "report ", "", SEND},
              {TR(gui_sweatbox_navigation_do_cross), "cfix ", " ", WRITE},    {TR(gui_sweatbox_navigation_do_intercept), "int ", " ", WRITE},
              {TR(gui_sweatbox_navigation_do_depart), "depart ", " ", WRITE}, {TR(gui_sweatbox_navigation_do_skip), "skipfix ", "", SEND}};
-    enum { DIRECT = 0, ONLY = 1, SKIP = 7, LAST = 8 };
+    enum { DIRECT = 0, ONLY = 1, HOLD = 2, SKIP = 7, LAST = 8 };
     const v2_sbx_fms *f = t->sel != 0 ? sbxc_fms(sbw_box(t->w), t->sel) : NULL;
+    const v2_sbx_aircraft *a = t->sel != 0 ? sbxc_aircraft(sbw_box(t->w), t->sel) : NULL;
     const struct nk_input *in = &t->f->ctx->input;
     char line[V2_SBX_LINE_MAX + 1];
     float half = (w - 6.0f) / 2.0f;
     size_t i, n = 0, row = 0, col = 0;
-    int off = ctl_off(t), planned = leg != NULL, is[LAST + 1];
+    int off = ctl_off(t), planned = leg != NULL, is[LAST + 1], first = 1, hold = f != NULL && a != NULL ? sbn_hold(f, a->missed, fix, &first) : -1;
     for (i = 0; f != NULL && !planned && i < f->nleg; i++)
         planned = !(f->leg[i].flags & V2_SBX_L_DONE) && strcmp(f->leg[i].name, fix) == 0;
     for (i = 0; i <= LAST; i++) /* some only with a plan, and for a fix of it */
@@ -1259,6 +1261,7 @@ float ctl_nav_actions(ctl *t, float x, float y, float w, const char *fix, const 
     for (i = 0; i < n; i++) { /* two in a row; the first ones, and one that has no other beside it, take all of theirs */
         const int what = is[i], wide = what <= ONLY || (col == 0 && i + 1u == n), how = what == LAST ? SEND : A[what].how;
         const char *label = what == LAST ? T(gui_sweatbox_navigation_do_delete_after)
+                            : what == HOLD && hold >= 0 ? (a->lnav == LNAV_HOLD && (f->leg[hold].flags & V2_SBX_L_ACTIVE) ? T(gui_sweatbox_navigation_do_leave_hold) : T(gui_sweatbox_navigation_do_cancel_hold))
                             : what == DIRECT && f != NULL ? T(gui_sweatbox_navigation_do_direct_on) : text_get(text_lang_now, A[what].label);
         const struct nk_rect r = nk_rect(x + (half + 6.0f) * (float)col, y + 32.0f * (float)row, wide ? w : half, 26.0f);
         col = wide || col > 0 ? 0 : 1u;
@@ -1267,6 +1270,8 @@ float ctl_nav_actions(ctl *t, float x, float y, float w, const char *fix, const 
             continue;
         if (what == LAST)
             (void)up_to(f, leg, line, sizeof line);
+        else if (what == HOLD && hold >= 0) /* an older server knows it without a fix only */
+            with_name(first ? "xhold" : "xhold ", first ? "" : fix, "", line, sizeof line);
         else
             with_name(what == ONLY && knows_only() ? "dct " : A[what].cmd, fix, what == ONLY && knows_only() ? " only" : A[what].behind, line, sizeof line);
         if (how == SEND && !off && t->f->live && gw_in_rect(r, in->mouse.pos.x, in->mouse.pos.y))

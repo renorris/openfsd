@@ -78,7 +78,7 @@ static void test_flying(void)
         {"resume own navigation", "rejoin"}, {"proceed on course", "rejoin"}, {"resume the LUMI2R arrival", "rejoin LUMI2R"}, {"rejoin the departure", "rejoin"},
         {"join the localizer", "loc"}, {"intercept the runway 28L localizer", "loc 28L"}, {"intercept the DUB 280 radial", "radial DUB 280"},
         {"hold at lumix", "hfix lumix"}, {"hold north of LUMIX as published", "hfix LUMIX published"}, {"hold at present position", "hhere"},
-        {"hold east of LUMIX, left turns, 2 minute legs", "hfix LUMIX 270 l 2min"}, {"leave the hold", "xhold"},
+        {"hold east of LUMIX, left turns, 2 minute legs", "hfix LUMIX 270 l 2min"}, {"leave the hold", "xhold"}, {"cancel holding instructions", "xhold"}, {"remove the hold at LUMIX", "xhold LUMIX"},
     };
     static const said high[] = {
         {"climb and maintain 5000", "cm 5000 climb"}, {"climb and maintain 5,000 feet", "cm 5000 climb"}, {"descend and maintain FL240", "cm FL240 descend"},

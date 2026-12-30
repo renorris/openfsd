@@ -998,10 +998,15 @@ static int may_sidestep(const facts *k, const char *arg)
     return may_circle(k, arg) && p[0] != '\0';
 }
 static int may_cancel_approach(const facts *k, const char *arg) { return may_data(k, arg) && k->a->app_cleared; }
-static int may_leave_hold(const facts *k, const char *arg)
+static int holds(const facts *k) { return k->a->lnav == LNAV_HOLD && (k->leg == NULL || (k->leg->flags & V2_SBX_L_HOLD)); /* its plan can have changed */ }
+static int may_further(const facts *k, const char *arg) { return may_data(k, arg) && holds(k); }
+/* The next hold of its plan that it is not in yet, NULL: none. */
+static const v2_sbx_leg *hold_ahead(const facts *k)
 {
-    return may_data(k, arg) && k->a->lnav == LNAV_HOLD && (k->leg == NULL || (k->leg->flags & V2_SBX_L_HOLD)); /* its plan can have changed */
+    int first, i = k->f != NULL && !holds(k) ? sbn_hold(k->f, k->a->missed, "", &first) : -1;
+    return i >= 0 ? &k->f->leg[i] : NULL;
 }
+static int may_leave_hold(const facts *k, const char *arg) { return may_data(k, arg) && (holds(k) || hold_ahead(k) != NULL); }
 static int may_offset(const facts *k, const char *arg)
 {
     return may_data(k, arg) && k->a->lnav == LNAV_ON && k->leg != NULL && k->leg->sec < 3 && !k->a->app_cleared && !k->a->missed && ahead(k) &&
@@ -1181,7 +1186,7 @@ static const struct {
     {"radial", may_data}, {"offset", may_offset}, {"arc", may_arc}, {"depart", may_data}, {"skipfix", may_skip}, {"sid", may_departure},
     {"star", may_arrival}, {"rwy", may_change_runway}, {"cvia", may_climb_via}, {"dvia", may_descend_via}, {"cfix", may_plan},
     {"xalt", may_lift_altitudes}, {"xspd", may_lift_speeds}, {"hfix", may_data}, {"hhere", may_data}, {"xhold", may_leave_hold},
-    {"efc", may_leave_hold}, {"where", may_wait_for}, {"at", may_wait_for}, {"atx", may_not_wait}, {"report", may_wait_for},
+    {"efc", may_further}, {"where", may_wait_for}, {"at", may_wait_for}, {"atx", may_not_wait}, {"report", may_wait_for},
     {"app", may_approach}, {"expect", may_expect}, {"ptac", may_expect}, {"loc", may_localizer}, {"visual", may_visual}, {"circle", may_circle},
     {"sidestep", may_sidestep}, {"capp", may_cancel_approach}, {"missed", may_miss}, {"return", may_return}, {"cl", may_land_cleared},
     {"elc", may_join}, {"eld", may_join}, {"elb", may_join}, {"erc", may_join}, {"erd", may_join}, {"erb", may_join}, {"ef", may_join},
@@ -1496,6 +1501,7 @@ static void fill(char *out, size_t cap, const char *text, const char *v)
 static int make(const facts *k, int i, text_ref label, sca_action *out)
 {
     const item *m = &ITEM[i];
+    const v2_sbx_leg *ahead_of;
     char line[24], say[24], dummy[24];
     gm_str s;
     memset(out, 0, sizeof *out);
@@ -1537,6 +1543,10 @@ static int make(const facts *k, int i, text_ref label, sca_action *out)
         label = k->a->st == SBX_ST_DOWNWIND ? L(extend_downwind) : k->a->st == SBX_ST_CROSSWIND ? L(extend_crosswind) : NULL;
     if (label == NULL && i == I_APP && by_runway(k, line))
         label = L(cleared_runway);
+    if (label == NULL && i == I_XHOLD && (ahead_of = hold_ahead(k)) != NULL) {
+        label = L(cancel_hold);
+        copy(say, sizeof say, ahead_of->name);
+    }
     fill(out->label, sizeof out->label, text_get(text_lang_now, label != NULL ? label : m->label), say);
     out->group = m->group;
     out->what = m->what;
@@ -1562,7 +1572,8 @@ static int make(const facts *k, int i, text_ref label, sca_action *out)
 
 enum { NOT_FIRST = 0, FIRST = 1, IF_OFF = 2 /* only when it does not do so already */, IF_FIRST = 4 /* only when nothing is before it */,
        IF_NEAR = 8 /* within 12 miles of the airport: before that it is not this controller's to say */,
-       SIDE = 16 /* the circuit that it flies after a go-around, when it has no missed approach: both sides, and which one is on */ };
+       SIDE = 16 /* the circuit that it flies after a go-around, when it has no missed approach: both sides, and which one is on */,
+       IF_GIVEN = 32 /* a hold that it was told: one that is published belongs to its approach, and is in the menu */ };
 typedef struct {
     int item;
     unsigned how;
@@ -1588,10 +1599,10 @@ static const pick
     LANDED[] = {{I_TAXI, FIRST, L(then_taxi)}, {I_EXIT, 0, NULL}, {I_EXIT_L, 0, NULL}, {I_EXIT_R, 0, NULL}, {-1, 0, NULL}},
     CLEAR[] = {{I_TAXI, FIRST, L(taxi_to_stand)}, {-1, 0, NULL}},
     STOPPED[] = {{I_GO, FIRST, NULL}, {I_TAXI, FIRST | IF_FIRST, L(leave_runway)}, {I_TAXI, 0, L(leave_runway)}, {-1, 0, NULL}},
-    CLIMBS[] = {{I_REJOIN, IF_OFF, NULL}, {I_DIRECT, 0, NULL}, {I_CVIA, IF_OFF, NULL}, {I_RETURN, 0, NULL}, {-1, 0, NULL}},
-    ENROUTE[] = {{I_REJOIN, FIRST | IF_OFF, NULL}, {I_DIRECT, 0, NULL}, {I_DVIA, IF_OFF, NULL}, {I_RETURN, 0, NULL}, {-1, 0, NULL}},
-    ARRIVES[] = {{I_DIRECT, 0, NULL}, {I_DVIA, IF_OFF, NULL}, {I_APP, 0, NULL}, {I_HOLD_FIX, 0, NULL}, {-1, 0, NULL}},
-    FAR_OUT[] = {{I_DIRECT, 0, NULL}, {I_REJOIN, IF_OFF, NULL}, {I_APP, 0, NULL}, {I_HOLD_HERE, 0, NULL}, {-1, 0, NULL}},
+    CLIMBS[] = {{I_REJOIN, IF_OFF, NULL}, {I_DIRECT, 0, NULL}, {I_CVIA, IF_OFF, NULL}, {I_XHOLD, IF_GIVEN, NULL}, {I_RETURN, 0, NULL}, {-1, 0, NULL}},
+    ENROUTE[] = {{I_REJOIN, FIRST | IF_OFF, NULL}, {I_DIRECT, 0, NULL}, {I_DVIA, IF_OFF, NULL}, {I_XHOLD, IF_GIVEN, NULL}, {I_RETURN, 0, NULL}, {-1, 0, NULL}},
+    ARRIVES[] = {{I_DIRECT, 0, NULL}, {I_DVIA, IF_OFF, NULL}, {I_APP, 0, NULL}, {I_XHOLD, IF_GIVEN, NULL}, {I_HOLD_FIX, IF_OFF, NULL}, {-1, 0, NULL}},
+    FAR_OUT[] = {{I_DIRECT, 0, NULL}, {I_REJOIN, IF_OFF, NULL}, {I_APP, 0, NULL}, {I_XHOLD, IF_GIVEN, NULL}, {I_HOLD_HERE, 0, NULL}, {-1, 0, NULL}},
     VECTORS[] = {{I_APP, FIRST, NULL}, {I_LOC, 0, NULL}, {I_DIRECT, 0, NULL}, {I_REJOIN, IF_OFF, NULL}, {-1, 0, NULL}},
     APPROACH[] = {{I_LAND, FIRST | IF_NEAR | IF_OFF, NULL}, {I_CAPP, 0, NULL}, {I_DIRECT, 0, NULL}, {I_CIRCLE, 0, NULL}, {-1, 0, NULL}},
     HOLDS[] = {{I_XHOLD, FIRST, NULL}, {I_EFC, 0, NULL}, {I_DIRECT, 0, NULL}, {I_APP, 0, NULL}, {-1, 0, NULL}},
@@ -1647,7 +1658,9 @@ static const pick *list_of(const facts *k)
 static int already(const facts *k, int i)
 {
     const v2_sbx_aircraft *a = k->a;
+    int first;
     switch (i) {
+    case I_HOLD_FIX: return k->f != NULL && sbn_hold(k->f, a->missed, a->next, &first) >= 0;
     case I_FILED: return a->fms != 0 || told(k, "asfiled", 1e9);
     case I_REJOIN: return !off_plan(k);
     case I_LINE_UP: return a->cleared_takeoff || told(k, "pos", 120.0);
@@ -1673,12 +1686,14 @@ static int wrong_side(const facts *k, int i)
 size_t sca_actions(const sca_seen *s, sca_action out[SCA_BUTTONS])
 {
     const pick *p;
+    const v2_sbx_leg *l;
     facts k;
     size_t n = 0;
     look(s, &k);
     for (p = list_of(&k); p->item >= 0 && n < SCA_BUTTONS; p++) {
         if (((p->how & IF_OFF) && already(&k, p->item)) || ((p->how & IF_FIRST) && n > 0) || ((p->how & IF_NEAR) && from_field(&k) > 12.0) ||
-            ((p->how & SIDE) && k.f != NULL && k.a->missed) || wrong_side(&k, p->item) || !make(&k, p->item, p->label, &out[n]))
+            ((p->how & SIDE) && k.f != NULL && k.a->missed) || ((p->how & IF_GIVEN) && ((l = hold_ahead(&k)) == NULL || !(l->flags & V2_SBX_L_HERE))) ||
+            wrong_side(&k, p->item) || !make(&k, p->item, p->label, &out[n]))
             continue;
         if (n > 0 && strcmp(out[n].line, out[n - 1u].line) == 0)
             continue;

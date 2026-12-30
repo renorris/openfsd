@@ -416,6 +416,16 @@ int fms_lnav(const ac *c)
     return c->fms.hold_n > 0 ? LNAV_HOLD : LNAV_ON;
 }
 
+int fms_at_hold(const ac *c)
+{
+    const fmsstate *f = &c->fms;
+    const fleg *l;
+    if (c->nav != NAV_FMS || c->plan == NULL || f->leg < 0 || (size_t)f->leg >= c->plan->n || !fleg_is_hold(&c->plan->v[f->leg]))
+        return 0;
+    l = &c->plan->v[f->leg];
+    return f->hold_n > 0 || (f->way.n == 0 && (l->fix.kind == 0 || sbx_dist_nm(c->pub.pos, l->fix.pos) < 0.25));
+}
+
 /* ---- saying no --------------------------------------------------------------------------- */
 
 int fms_refuse(sbx_sim *s, fms_answer *a, const char *fmt, ...)
@@ -584,6 +594,59 @@ int fms_place(sbx_sim *s, const ac *c, const char *name, sbx_nav_pt *out, fms_an
     return 0;
 }
 
+/* ---- out of a hold ------------------------------------------------------------------------- */
+
+static int hold_of(const fleg *hold, const fleg *l) { return fleg_is_hold(hold) && fleg_ends_at_fix(l) && fms_same_place(&hold->fix, &l->fix); }
+
+/* The first hold from leg i on that it will fly; plan->n: none. */
+static size_t hold_from(const ac *c, size_t i)
+{
+    const fplan *p = c->plan;
+    for (; i < p->n && !(p->v[i].sec == FSEC_MISSED && !c->fms.around); i++)
+        if (fleg_is_hold(&p->v[i]))
+            return i;
+    return p->n;
+}
+
+/* The hold of leg i goes, and nothing else: behind its fix the plan goes on, or does not, as behind the hold. */
+static void drop_hold(fdraft *d, size_t i)
+{
+    const unsigned char gap = d->v[i].gap;
+    const int of = i > 0 && hold_of(&d->v[i], &d->v[i - 1u]);
+    fdraft_undo(d, i);
+    if (of && gap != FGAP_NONE)
+        d->v[i - 1u].gap = gap;
+}
+
+/* The plan of an aircraft that is in the hold of leg i, or flies straight to it, without that hold: *at is the leg that ends at its fix. */
+static fplan *fix_only(sbx_sim *s, const ac *c, size_t i, int *at, fms_answer *a)
+{
+    fdraft d;
+    fplan *p;
+    fdraft_init(&d, c->plan);
+    *at = (int)i;
+    if (!d.err && i > 0 && hold_of(&d.v[i], &d.v[i - 1u])) {
+        drop_hold(&d, i);
+        *at = (int)i - 1;
+    } else if (!d.err) { /* its fix is in the plan only as that of the hold */
+        fleg *l = &d.v[i];
+        l->d.term = SBX_PT_DF;
+        l->d.turn = '\0';
+        l->d.dist = -1.0f;
+        l->d.flags = (uint16_t)((l->d.flags & ~(unsigned)SBX_NL_MINUTES) | SBX_NL_OVERFLY);
+        l->crs_true = -1.0f;
+        l->put = 0;
+        if (!l->told_spd) { /* how fast one may hold there */
+            l->d.spd = SBX_SPD_NONE;
+            l->d.kt = 0;
+        }
+    }
+    p = fdraft_plan(s, &d);
+    if (p == NULL)
+        no_room(s, &d, a);
+    return p;
+}
+
 /* ---- direct to, joining --------------------------------------------------------------------- */
 
 double fms_course_at(const sbx_sim *s, const sbx_nav_pt *q, double mag)
@@ -632,6 +695,7 @@ int fms_direct(sbx_sim *s, ac *c, const char *fix, double course, fms_answer *a)
 {
     int i = fms_find(c, fix), at;
     double crs;
+    fplan *p;
     char z[16];
     if (fms_flying(s, c, a) != 0)
         return -1;
@@ -639,17 +703,20 @@ int fms_direct(sbx_sim *s, ac *c, const char *fix, double course, fms_answer *a)
         i = -1; /* one behind it that is only part of how it got here */
     if (i < 0)
         return fms_direct_over(s, c, &fix, 1, course, FDCT_ON, a);
-    {
-        crs = course >= 0.0 ? fms_course_at(s, &c->plan->v[i].fix, course) : 0.0;
-        at = course >= 0.0 ? i : fms_beyond(c, c->plan, i);
-        fleg_name(&c->plan->v[at], z, sizeof z);
-        copy_str(a->joins, sizeof a->joins, z);
-        if (at > i) { /* not a circle back to it */
-            fms_take(s, c, c->plan, at, FHOW_PLAN, 0.0, 1);
-            return 0;
-        }
-        fms_take(s, c, c->plan, i, course >= 0.0 ? FHOW_COURSE : FHOW_DIRECT, crs, 1);
+    p = c->plan;
+    if (i == c->fms.leg && fms_at_hold(c)) { /* to the fix that it holds at: out of the hold */
+        if ((p = fix_only(s, c, (size_t)i, &i, a)) == NULL)
+            return -1;
+        c->fms.efc_ms = 0;
     }
+    crs = course >= 0.0 ? fms_course_at(s, &p->v[i].fix, course) : 0.0;
+    at = course >= 0.0 ? i : fms_beyond(c, p, i);
+    fleg_name(&p->v[at], z, sizeof z);
+    copy_str(a->joins, sizeof a->joins, z);
+    if (at > i) /* not a circle back to it */
+        fms_take(s, c, p, at, FHOW_PLAN, 0.0, 1);
+    else
+        fms_take(s, c, p, i, course >= 0.0 ? FHOW_COURSE : FHOW_DIRECT, crs, 1);
     return 0;
 }
 
@@ -824,6 +891,8 @@ int fms_depart(sbx_sim *s, ac *c, const char *fix, double heading, fms_answer *a
 int fms_skip(sbx_sim *s, ac *c, const char *fix, fms_answer *a)
 {
     int i, leg = c->fms.leg, now;
+    size_t end, hold;
+    unsigned stays;
     fdraft d;
     fplan *p;
     if (fms_has_plan(s, c, a) != 0)
@@ -831,18 +900,24 @@ int fms_skip(sbx_sim *s, ac *c, const char *fix, fms_answer *a)
     i = find_ahead(c, fix);
     if (i < 0)
         return fms_refuse(s, a, TL(s->cfg.lang, sweatbox_fms_not_in_plan), fix != NULL ? fix : "");
-    if ((size_t)i + 1u >= c->plan->n || (c->plan->v[i].d.flags & (SBX_NL_FAF | SBX_NL_MAP)))
+    stays = c->plan->v[i].d.flags;
+    for (end = (size_t)i + 1u; end < c->plan->n && hold_of(&c->plan->v[end], &c->plan->v[i]); end++) /* whoever does not fly there does not hold there */
+        stays |= c->plan->v[end].d.flags;
+    if (end >= c->plan->n || (stays & (SBX_NL_FAF | SBX_NL_MAP)))
         return fms_refuse(s, a, TL(s->cfg.lang, sweatbox_fms_cannot_skip), fix);
+    hold = hold_from(c, leg > 0 ? (size_t)leg : 0);
     fdraft_init(&d, c->plan);
     if (!d.err) {
-        d.v[i + 1].gap |= d.v[i].gap && !fleg_ends_at_fix(&d.v[i + 1]);
-        if (d.v[i + 1].d.term == SBX_PT_RF || d.v[i + 1].d.term == SBX_PT_AF) /* the arc began there */
-            d.v[i + 1].d.term = SBX_PT_TF;
-        fdraft_cut(&d, (size_t)i, (size_t)i + 1u);
+        d.v[end].gap |= d.v[end - 1u].gap && !fleg_ends_at_fix(&d.v[end]);
+        if (d.v[end].d.term == SBX_PT_RF || d.v[end].d.term == SBX_PT_AF) /* the arc began there */
+            d.v[end].d.term = SBX_PT_TF;
+        fdraft_cut(&d, (size_t)i, end);
     }
     p = fdraft_plan(s, &d);
     if (p == NULL)
         return no_room(s, &d, a);
+    if (hold >= (size_t)i && hold < end) /* when to leave it was said of that one */
+        c->fms.efc_ms = 0, c->fms.hold_out = 0;
     now = leg == i;
     fms_take(s, c, p, leg, now ? FHOW_DIRECT : -1, 0.0, c->nav == NAV_FMS);
     return 0;
@@ -909,12 +984,13 @@ int fms_hold(sbx_sim *s, ac *c, const char *fix, const fms_holding *h, fms_answe
     fdraft d;
     fplan *p;
     fleg l, *n;
-    int i = -1, leg = c->fms.leg, on = c->nav == NAV_FMS;
+    int i = -1, at, leg = c->fms.leg, on = c->nav == NAV_FMS;
     double comes = air_way(c);
     if (fms_flying(s, c, a) != 0)
         return -1;
+    if (c->plan == NULL || hold_from(c, leg > 0 ? (size_t)leg : 0) >= c->plan->n) /* what was said of one that is over */
+        c->fms.efc_ms = 0, c->fms.hold_out = 0;
     if (fix == NULL || fix[0] == '\0') {
-        int at;
         memset(&q, 0, sizeof q);
         q.kind = SBX_NV_FIX;
         q.pos = c->pub.pos;
@@ -943,14 +1019,17 @@ int fms_hold(sbx_sim *s, ac *c, const char *fix, const fms_holding *h, fms_answe
     copy_str(l.via, sizeof l.via, c->plan->v[i].via);
     l.put = FPUT_HERE;
     fdraft_init(&d, c->plan);
-    if (!d.err && fleg_is_hold(&d.v[i])) { /* another hold there takes its place */
-        l.d.alt = d.v[i].d.alt;
-        l.d.alt1 = d.v[i].d.alt1;
-        l.d.alt2 = d.v[i].d.alt2;
-        l.gap = d.v[i].gap;
-        l.put = d.v[i].put; /* a published one: there is one there anyway */
-        d.v[i] = l;
-        if (i == leg)
+    at = i;
+    if (!d.err && !fleg_is_hold(&d.v[i]) && (size_t)i + 1u < d.n && (d.v[i + 1].put & FPUT_HERE) && hold_of(&d.v[i + 1], &d.v[i]))
+        at = i + 1; /* the one that it was told before */
+    if (!d.err && fleg_is_hold(&d.v[at])) { /* another hold there takes its place */
+        l.d.alt = d.v[at].d.alt;
+        l.d.alt1 = d.v[at].d.alt1;
+        l.d.alt2 = d.v[at].d.alt2;
+        l.gap = d.v[at].gap;
+        l.put = d.v[at].put; /* a published one: there is one there anyway */
+        d.v[at] = l;
+        if (at == leg)
             on = 0; /* begins it anew */
     } else if ((n = fdraft_add(&d, (size_t)i + 1u)) != NULL) {
         *n = l;
@@ -978,39 +1057,50 @@ void fdraft_undo(fdraft *d, size_t i)
     fdraft_cut(d, i, i + 1u);
 }
 
-int fms_leave_hold(sbx_sim *s, ac *c, fms_answer *a)
+int fms_leave_hold(sbx_sim *s, ac *c, const char *fix, fms_answer *a)
 {
-    size_t i;
+    const int on = c->nav == NAV_FMS, leg = c->fms.leg;
+    size_t i, first;
+    int at = leg;
+    fdraft d;
+    fplan *p;
     if (fms_flying(s, c, a) != 0 || fms_has_plan(s, c, a) != 0)
         return -1;
-    c->fms.efc_ms = 0;
-    if (c->nav == NAV_FMS && (size_t)c->fms.leg < c->plan->n && fleg_is_hold(&c->plan->v[c->fms.leg])) {
+    i = first = hold_from(c, leg > 0 ? (size_t)leg : 0);
+    if (fix != NULL && fix[0] != '\0') {
+        while (i < c->plan->n && !named(&c->plan->v[i], fix))
+            i = hold_from(c, i + 1u);
+        if (i >= c->plan->n)
+            return fms_refuse(s, a, TL(s->cfg.lang, sweatbox_fms_no_hold_at), fix);
+    }
+    if (i >= c->plan->n)
+        return fms_refuse(s, a, "%s", TL(s->cfg.lang, sweatbox_fms_no_hold));
+    if ((int)i == leg && fms_at_hold(c)) {
+        c->fms.efc_ms = 0;
         if (c->fms.hold_out == 0)
             c->fms.hold_out = 1;
         return 0;
     }
     /* one that is still ahead: not at all */
-    for (i = (size_t)c->fms.leg; i < c->plan->n; i++)
-        if (fleg_is_hold(&c->plan->v[i])) {
-            fdraft d;
-            fplan *p;
-            if (c->plan->v[i].sec == FSEC_MISSED && !c->fms.around)
-                break;
-            fdraft_init(&d, c->plan);
-            if (!d.err)
-                fdraft_undo(&d, i);
-            if (!d.err && d.n == 0) { /* there was nothing else in it */
-                fdraft_free(&d);
-                fms_forget(s, c);
-                return 0;
-            }
-            p = fdraft_plan(s, &d);
-            if (p == NULL)
-                return no_room(s, &d, a);
-            fms_take(s, c, p, c->fms.leg, -1, 0.0, c->nav == NAV_FMS);
+    if ((int)i == leg && on) {
+        if ((p = fix_only(s, c, i, &at, a)) == NULL)
+            return -1;
+    } else {
+        fdraft_init(&d, c->plan);
+        if (!d.err)
+            drop_hold(&d, i);
+        if (!d.err && d.n == 0) { /* there was nothing else in it */
+            fdraft_free(&d);
+            fms_forget(s, c);
             return 0;
         }
-    return fms_refuse(s, a, "%s", TL(s->cfg.lang, sweatbox_fms_no_hold));
+        if ((p = fdraft_plan(s, &d)) == NULL)
+            return no_room(s, &d, a);
+    }
+    if (i == first)
+        c->fms.efc_ms = 0, c->fms.hold_out = 0;
+    fms_take(s, c, p, at, (int)i == leg && on ? FHOW_DIRECT : -1, 0.0, on);
+    return 0;
 }
 
 int fms_hold_until(sbx_sim *s, ac *c, uint32_t ms, fms_answer *a)

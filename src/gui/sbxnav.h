@@ -121,6 +121,9 @@ int sbn_lands(const v2_sbx_aircraft *a, const v2_sbx_fms *f, const char *icao);
 /* The first leg that is not to come: it was told to fly to a fix and no further, and what the plan had after that is only kept for
  * "on course". The number of legs: there is none. */
 size_t sbn_over(const v2_sbx_fms *f);
+/* The hold that is ahead in its plan at that fix ("": at any), or that it is in: its leg, < 0 none. around: it flies the missed approach,
+ * else the holds of that do not count. *first: no other one comes before it, so `xhold` alone means it. */
+int sbn_hold(const v2_sbx_fms *f, int around, const char *fix, int *first);
 /* The part of a line between two such places: at most cap points. */
 size_t sbn_cut(const sbv_xy *line, size_t n, double from, double to, sbv_xy *out, size_t cap);
 double sbn_ahead(const sbv_xy *line, size_t n, double from, double feet); /* the place so much farther along it */

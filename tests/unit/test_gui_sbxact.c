@@ -467,6 +467,20 @@ static void test_plan(void)
     w.f.leg[w.a.fms_leg].flags |= V2_SBX_L_HOLD;
     T_EQ_INT(sca_state(&w.s), SCA_HOLDS);
     T_ASSERT(button("xhold") == 1 && button("efc ") > 0);
+    T_EQ_STR(label_of("xhold"), T(gui_sweatbox_action_leave_hold));
+
+    arrival(); /* a hold that is still ahead can be taken back: a button for one that it was told, and the menu for any */
+    leg("DB501", 2, V2_SBX_L_HOLD | V2_SBX_L_HERE, NAV_WORLD_LAT, NAV_WORLD_LON + 0.45);
+    T_EQ_INT(sca_state(&w.s), SCA_ARRIVES);
+    T_ASSERT(button("xhold") > 0 && button("efc ") == 0 && button("hfix db501") == 0); /* it holds there already */
+    T_EQ_STR(label_of("xhold"), with(T(gui_sweatbox_action_cancel_hold), "DB501"));
+    w.f.leg[4].flags = V2_SBX_L_HOLD;
+    T_ASSERT(button("xhold") == 0 && in_menu("xhold"));
+    w.f.leg[4].sec = 4; /* where the missed approach ends */
+    T_ASSERT(button("xhold") == 0 && !in_menu("xhold") && button("hfix db501") > 0);
+    w.f.leg[4].sec = 2;
+    w.f.leg[4].flags = V2_SBX_L_HOLD | V2_SBX_L_DONE;
+    T_ASSERT(button("xhold") == 0 && !in_menu("xhold"));
 
     arrival(); /* beside its course: not just before a hold, nor once it has missed the approach */
     T_ASSERT(in_menu("offset "));

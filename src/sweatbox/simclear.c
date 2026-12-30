@@ -740,7 +740,7 @@ static int limit(giving *g)
     if (x->limit[0] == '\0') {
         if ((g->now->has & SBX_CLR_FURTHER) && g->now->efc >= 0)
             return no_part(g->k, SBX_CLR_FURTHER, TL(lang(g->k), sweatbox_clearance_further_what));
-        if (!c->pub.on_ground && c->nav == NAV_FMS && fms_lnav(c) == LNAV_HOLD)
+        if (!c->pub.on_ground && c->nav == NAV_FMS && (size_t)c->fms.leg < c->plan->n && fleg_is_hold(&c->plan->v[c->fms.leg])) /* no_holds() left it */
             return step(g, SBX_CLR_LIMIT, "xhold");
         return 0;
     }

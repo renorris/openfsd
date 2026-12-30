@@ -102,7 +102,7 @@ int fms_offset(sbx_sim *s, ac *c, double nm, fms_answer *a);       /* beside the
 /* An arc around a navaid, dir 1 to the right (clockwise), until a radial (< 0: until told, at most once round). */
 int fms_arc(sbx_sim *s, ac *c, const char *navaid, double nm, int dir, double until, fms_answer *a);
 int fms_depart(sbx_sim *s, ac *c, const char *fix, double heading, fms_answer *a); /* after that fix that heading, until told */
-int fms_skip(sbx_sim *s, ac *c, const char *fix, fms_answer *a);   /* leave it out */
+int fms_skip(sbx_sim *s, ac *c, const char *fix, fms_answer *a);   /* leave it out, and a hold there with it */
 
 /* ---- procedures. Also on the ground --------------------------------------------- */
 
@@ -157,7 +157,10 @@ typedef struct {
 /* At a fix of the plan, or one it goes straight to for it; fix NULL: where it is now. h NULL: as published there (else the way it
  * comes, right turns). It holds until it is told to go on. */
 int fms_hold(sbx_sim *s, ac *c, const char *fix, const fms_holding *h, fms_answer *a);
-int fms_leave_hold(sbx_sim *s, ac *c, fms_answer *a);      /* finishes the round, and on */
+/* Out of the hold that it is in: it finishes the round, and on. One that is still ahead goes from its plan. fix: that of the hold,
+ * NULL or "": the first one. */
+int fms_leave_hold(sbx_sim *s, ac *c, const char *fix, fms_answer *a);
+int fms_at_hold(const ac *c);                             /* it is in a hold, or begins it now: not on its way to one */
 int fms_hold_until(sbx_sim *s, ac *c, uint32_t ms, fms_answer *a); /* leaves it by itself at that time of the session; 0: no longer */
 
 /* ---- altitude and speed --------------------------------------------------------------- */
