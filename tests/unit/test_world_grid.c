@@ -296,7 +296,7 @@ static int pops_differ(const world *w)
 {
     uint32_t s;
     for (s = 0; s < w->used; s++)
-        if (world_grid_pop(w, s) != ref_grid_pop(w, s))
+        if (world_grid_pop(w, s) != ref_grid_pop(w, s) || world_grid_eyes(w, s) != ref_grid_eyes(w, s))
             return 1;
     return 0;
 }
@@ -676,6 +676,9 @@ static void *wg_calloc(size_t n, size_t each) { return alloc_fails() ? NULL : ca
 
 void wg_grid_build(world *w);
 uint32_t wg_grid_pop(const world *w, uint32_t s);
+uint32_t wg_grid_eyes(const world *w, uint32_t s);
+size_t wg_grid_each_eye(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm, void (*fn)(void *ud, uint32_t slot),
+                        void *ud);
 size_t wg_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm, void (*fn)(void *ud, uint32_t slot),
                     void *ud);
 void wg_scopes_build(world *w);
@@ -687,6 +690,8 @@ uint32_t wg_scopes_search(const world *w, world_scopes *it);
 #define world_grid_build wg_grid_build
 #define world_grid_pop wg_grid_pop
 #define world_grid_each wg_grid_each
+#define world_grid_eyes wg_grid_eyes
+#define world_grid_each_eye wg_grid_each_eye
 #define world_scopes_build wg_scopes_build
 #define world_scopes_at wg_scopes_at
 #define world_scopes_search wg_scopes_search
@@ -696,6 +701,8 @@ uint32_t wg_scopes_search(const world *w, world_scopes *it);
 #undef world_grid_build
 #undef world_grid_pop
 #undef world_grid_each
+#undef world_grid_eyes
+#undef world_grid_each_eye
 #undef world_scopes_build
 #undef world_scopes_at
 #undef world_scopes_search
@@ -706,18 +713,20 @@ static void forget(world *w)
     free(w->cells);
     free(w->cell_start);
     free(w->gitems);
+    free(w->eye_start);
+    free(w->eyes);
     free(w->sspans);
     free(w->scell_start);
     free(w->sitems);
     w->cells = NULL;
     w->sspans = NULL;
-    w->cell_start = w->gitems = w->scell_start = w->sitems = NULL;
-    w->cell_cap = w->gitems_cap = w->sspans_cap = w->scell_cap = w->sitems_cap = 0;
-    w->row0 = w->row_end = w->ncells = w->ngitems = w->nsspans = w->nsitems = 0;
+    w->cell_start = w->gitems = w->eye_start = w->eyes = w->scell_start = w->sitems = NULL;
+    w->cell_cap = w->gitems_cap = w->eye_cap = w->eyes_cap = w->sspans_cap = w->scell_cap = w->sitems_cap = 0;
+    w->row0 = w->row_end = w->ncells = w->ngitems = w->neyes = w->nsspans = w->nsitems = 0;
 }
 
 /* As if everything had to grow: the lists of the last round are still there. */
-static void outgrown(world *w) { w->cell_cap = w->gitems_cap = w->sspans_cap = w->scell_cap = w->sitems_cap = 0; }
+static void outgrown(world *w) { w->cell_cap = w->gitems_cap = w->eye_cap = w->eyes_cap = w->sspans_cap = w->scell_cap = w->sitems_cap = 0; }
 
 static void test_no_memory(void)
 {
@@ -727,7 +736,7 @@ static void test_no_memory(void)
     seen all;
     T_CASE("world grid: a build without memory leaves none of an index, and the next one is whole");
     for (again = 0; again < 2; again++)
-        for (fail = 0; fail < 14; fail++) {
+        for (fail = 0; fail < 18; fail++) {
             duo_new(&d, 3000u + (uint32_t)fail, AT_REGION, NULL);
             for (i = 0; i < 200; i++)
                 come(&d);
@@ -756,7 +765,7 @@ static void test_no_memory(void)
                 grids++;
                 bad += d.a->ncells != 0 || all.n != 0 || world_query(d.a, V2_LAT_EQUATOR, 0, 5000u * NM, NULL, 0) != 0;
                 for (s = 0; s < d.a->used; s++)
-                    bad += world_grid_pop(d.a, s) != 0;
+                    bad += world_grid_pop(d.a, s) != 0 || world_grid_eyes(d.a, s) != 0;
             } else {
                 bad += cells_differ(d.a) || pops_differ(d.a);
             }

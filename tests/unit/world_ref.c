@@ -20,7 +20,9 @@
 /* what it uses of grid.c */
 #define world_grid_build ref_grid_build
 #define world_grid_pop ref_grid_pop
+#define world_grid_eyes ref_grid_eyes
 #define world_grid_each ref_grid_each
+#define world_grid_each_eye ref_grid_each_eye
 #define world_scopes_build ref_scopes_build
 #define world_scopes_at ref_scopes_at
 #include "world/interest.c"
@@ -113,6 +115,24 @@ uint32_t ref_grid_pop(const world *w, uint32_t slot)
     if (w->phave[slot])
         (void)ref_cell(world_cell_of(w->plat[slot], w->plon[slot]), &n);
     return n;
+}
+
+uint32_t ref_grid_eyes(const world *w, uint32_t slot)
+{
+    uint32_t n = 0, i, eyes = 0;
+    if (w->phave[slot]) {
+        const uint32_t *p = ref_cell(world_cell_of(w->plat[slot], w->plon[slot]), &n);
+        for (i = 0; i < n; i++)
+            eyes += (w->e[p[i]].flags & (WE_V2 | WE_FSD)) != 0;
+    }
+    return eyes;
+}
+
+/* Everybody, as the search was before there was a list of observers: near_visit leaves the others out itself. */
+size_t ref_grid_each_eye(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
+                         void (*fn)(void *ud, uint32_t slot), void *ud)
+{
+    return ref_grid_each(w, lat, lon, radius_cm, fn, ud);
 }
 
 size_t ref_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,

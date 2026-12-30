@@ -195,7 +195,7 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
         n.ndirect = e->direct ? e->ndirect : 0u;
         n.best_all = UINT32_MAX;
         n.closing_all = 0;
-        world_grid_each(w, w->plat[s], w->plon[s], n.range, near_visit, &n);
+        world_grid_each_eye(w, w->plat[s], w->plon[s], n.range, near_visit, &n);
         /* Scopes that see it: those indexed in its cell. Each counts for as
          * long as it may have it in its table, so a view is kept for all
          * who read it. */
@@ -684,7 +684,7 @@ static void round_costs(world *w)
     }
     w->dcost[0] = 0;
     for (s = 0; s < w->used; s++)
-        w->dcost[s + 1u] = w->dcost[s] + 1u + world_grid_pop(w, s);
+        w->dcost[s + 1u] = w->dcost[s] + 1u + world_grid_eyes(w, s);
     w->ocost[0] = 0;
     for (k = 0; k < w->nobs; k++) {
         uint32_t o = w->obs[k], c = world_grid_pop(w, o), t = w->e[o].obs ? w->e[o].obs->nsorted : 0u;

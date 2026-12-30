@@ -78,6 +78,11 @@ struct world {
     uint32_t *cell_start;     /* [ncells + 1] */
     uint32_t *gitems;
     uint32_t cell_cap, ngitems, gitems_cap;
+    /* those of them who can be an entity's nearest observer (WE_V2, WE_FSD),
+     * the same way: eyes[eye_start[k] .. eye_start[k + 1]) */
+    uint32_t *eye_start;      /* [ncells + 1] */
+    uint32_t *eyes;
+    uint32_t eye_cap, neyes, eyes_cap;
     /* scopes and observers at the last pass */
     uint32_t *atc;
     uint32_t natc, atc_cap;
@@ -183,8 +188,13 @@ uint32_t world_cell_of(uint32_t lat, uint32_t lon);
 /* The grid of the round (grid.c). */
 void world_grid_build(world *w);
 uint32_t world_grid_pop(const world *w, uint32_t slot); /* entities in a slot's cell */
+uint32_t world_grid_eyes(const world *w, uint32_t slot); /* observers in it */
 size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
                        void (*fn)(void *ud, uint32_t slot), void *ud);
+/* The same, only for observers. Simulated aircraft, those of other servers and
+ * demo traffic see nobody, and there can be hundreds of them at one airport. */
+size_t world_grid_each_eye(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
+                           void (*fn)(void *ud, uint32_t slot), void *ud);
 /* The scopes that reach into a cell, as they were when the round began:
  * world_scopes_at, then one for each world_scopes_next, WORLD_NONE after
  * the last. */

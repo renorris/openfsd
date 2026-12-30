@@ -153,6 +153,8 @@ void world_free(world *w)
     free(w->scell_start);
     free(w->sitems);
     free(w->gitems);
+    free(w->eye_start);
+    free(w->eyes);
     free(w->free_slots);
     free(w->atc);
     free(w->obs);

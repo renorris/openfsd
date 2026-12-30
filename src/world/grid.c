@@ -58,13 +58,31 @@ static void grid_clear(world *w)
     if (w->row_end > w->row0)
         memset(w->cells + w->row0 * ROW_WORDS, 0, (size_t)(w->row_end - w->row0) * ROW_WORDS * sizeof *w->cells);
     w->row0 = w->row_end = 0;
-    w->ncells = w->ngitems = 0;
+    w->ncells = w->ngitems = w->neyes = 0;
+}
+
+/* A counting sort of the slots that count into the k cells in use: how many
+ * are in cell c is counted at c + 2, so that the sums leave its start at
+ * c + 1, which moves on to its end, the start of the next, as the slots are
+ * put in, in their order. */
+static void sort_in(const world *w, uint32_t *start, uint32_t *items, uint32_t k, unsigned flags)
+{
+    uint32_t s, i;
+    memset(start, 0, (k + 2u) * sizeof *start);
+    for (s = 0; s < w->used; s++)
+        if (w->phave[s] && (flags == 0 || (w->e[s].flags & flags)))
+            start[w->gcell[s] + 2u]++;
+    for (i = 2; i < k + 2u; i++)
+        start[i] += start[i - 1u];
+    for (s = 0; s < w->used; s++)
+        if (w->phave[s] && (flags == 0 || (w->e[s].flags & flags)))
+            items[start[w->gcell[s] + 1u]++] = s;
 }
 
 /* Without memory the grid is empty until the next round. */
 void world_grid_build(world *w)
 {
-    uint32_t s, n = 0, k, i;
+    uint32_t s, n = 0, eyes = 0, k, i;
     grid_clear(w);
     for (s = 0; s < w->used; s++) {
         uint32_t cell, row;
@@ -81,6 +99,7 @@ void world_grid_build(world *w)
         w->cells[cell / 64u].used |= (uint64_t)1 << (cell % 64u);
         w->gcell[s] = cell;
         n++;
+        eyes += (w->e[s].flags & (WE_V2 | WE_FSD)) != 0;
     }
     if (n == 0)
         return;
@@ -89,25 +108,18 @@ void world_grid_build(world *w)
         if (w->cells[i].used != 0)
             k += bits_set(w->cells[i].used);
     }
-    if (fit(&w->cell_start, &w->cell_cap, k + 2u) != 0 || fit(&w->gitems, &w->gitems_cap, n) != 0)
+    if (fit(&w->cell_start, &w->cell_cap, k + 2u) != 0 || fit(&w->gitems, &w->gitems_cap, n) != 0 ||
+        (eyes > 0 && (fit(&w->eye_start, &w->eye_cap, k + 2u) != 0 || fit(&w->eyes, &w->eyes_cap, eyes) != 0)))
         return; /* the marks stay until the next clear; without numbers nobody looks at them */
     w->ncells = k;
     w->ngitems = n;
-    /* A counting sort: how many are in cell k is counted at k + 2, so that
-     * the sums leave its start at k + 1, which moves on to its end, the
-     * start of the next, as the slots are put in, in their order. */
-    memset(w->cell_start, 0, (k + 2u) * sizeof *w->cell_start);
-    for (s = 0; s < w->used; s++) {
-        if (!w->phave[s])
-            continue;
-        w->gcell[s] = cell_number(w, w->gcell[s]);
-        w->cell_start[w->gcell[s] + 2u]++;
-    }
-    for (i = 2; i < k + 2u; i++)
-        w->cell_start[i] += w->cell_start[i - 1u];
+    w->neyes = eyes;
     for (s = 0; s < w->used; s++)
         if (w->phave[s])
-            w->gitems[w->cell_start[w->gcell[s] + 1u]++] = s;
+            w->gcell[s] = cell_number(w, w->gcell[s]);
+    sort_in(w, w->cell_start, w->gitems, k, 0);
+    if (eyes > 0)
+        sort_in(w, w->eye_start, w->eyes, k, WE_V2 | WE_FSD);
 }
 
 uint32_t world_grid_pop(const world *w, uint32_t s)
@@ -115,6 +127,13 @@ uint32_t world_grid_pop(const world *w, uint32_t s)
     if (w->ngitems == 0 || !w->phave[s])
         return 0;
     return w->cell_start[w->gcell[s] + 1u] - w->cell_start[w->gcell[s]];
+}
+
+uint32_t world_grid_eyes(const world *w, uint32_t s)
+{
+    if (w->neyes == 0 || !w->phave[s])
+        return 0;
+    return w->eye_start[w->gcell[s] + 1u] - w->eye_start[w->gcell[s]];
 }
 
 /* The runs of cells in use that a span covers, row by row: of each row the
@@ -153,23 +172,33 @@ static int span_next(const world *w, span_iter *it, uint32_t *k0, uint32_t *k1)
     return 1;
 }
 
-/* Calls fn for every slot in the cells that cover radius_cm around a point. */
-size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
-                       void (*fn)(void *ud, uint32_t slot), void *ud)
+static size_t each_in(const world *w, const uint32_t *start, const uint32_t *items, uint32_t lat, uint32_t lon, uint32_t radius_cm,
+                      void (*fn)(void *ud, uint32_t slot), void *ud)
 {
     world_span sp;
     span_iter it;
     uint32_t k0, k1, j;
     size_t count = 0;
-    if (w->ngitems == 0)
-        return 0;
     world_grid_span(lat, lon, radius_cm, &sp);
     for (span_first(w, &sp, &it); span_next(w, &it, &k0, &k1);) {
-        for (j = w->cell_start[k0]; j < w->cell_start[k1]; j++)
-            fn(ud, w->gitems[j]);
-        count += w->cell_start[k1] - w->cell_start[k0];
+        for (j = start[k0]; j < start[k1]; j++)
+            fn(ud, items[j]);
+        count += start[k1] - start[k0];
     }
     return count;
+}
+
+/* Calls fn for every slot in the cells that cover radius_cm around a point. */
+size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
+                       void (*fn)(void *ud, uint32_t slot), void *ud)
+{
+    return w->ngitems == 0 ? 0 : each_in(w, w->cell_start, w->gitems, lat, lon, radius_cm, fn, ud);
+}
+
+size_t world_grid_each_eye(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
+                           void (*fn)(void *ud, uint32_t slot), void *ud)
+{
+    return w->neyes == 0 ? 0 : each_in(w, w->eye_start, w->eyes, lat, lon, radius_cm, fn, ud);
 }
 
 /* ---- the scopes ------------------------------------------------------------------------- */

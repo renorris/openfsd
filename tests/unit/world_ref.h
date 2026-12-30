@@ -21,6 +21,7 @@ void ref_scopes_build(world *w);
 const uint32_t *ref_cell(uint32_t cell, uint32_t *n);
 const uint32_t *ref_cell_scopes(uint32_t cell, uint32_t *n);
 uint32_t ref_grid_pop(const world *w, uint32_t slot);
+uint32_t ref_grid_eyes(const world *w, uint32_t slot);
 size_t ref_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
                      void (*fn)(void *ud, uint32_t slot), void *ud);
 void ref_scopes_at(const world *w, uint32_t cell, world_scopes *it);
