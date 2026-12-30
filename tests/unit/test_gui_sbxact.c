@@ -899,6 +899,7 @@ static void test_complete(void)
             taxies(rw, two ? "16" : "");
             memcpy(w.a.hold_short, two ? "16" : rw, two ? 3 : 4);
             w.a.cleared_takeoff = (k & 64u) != 0;
+            w.a.clearance = V2_SBX_CLR_WAITS;
             w.a.traffic = k & 64u ? 0 : -1;
             w.a.landing = (uint8_t)(two ? SBX_LAND_STOP_GO : SBX_LAND_FULL_STOP);
             w.s.told = TOLD[k >> 8 & 3u];
@@ -913,6 +914,8 @@ static void test_complete(void)
                     have[c - sbx_cmd_at(0)] = 1;
                 if (all[i].what == SCA_PLAN) /* the text that it opens is sent as one of these */
                     have[sbx_cmd_find("fp", 2) - sbx_cmd_at(0)] = have[sbx_cmd_find("vp", 2) - sbx_cmd_at(0)] = 1;
+                if (all[i].what == SCA_CLEARANCE) /* so is the form */
+                    have[sbx_cmd_find("clr", 3) - sbx_cmd_at(0)] = 1;
             }
         }
     for (i = 0; i < sbx_cmd_count(); i++) {

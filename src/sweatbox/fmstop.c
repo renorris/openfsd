@@ -71,7 +71,7 @@ static int ends_at(const sbx_nav_leg *d, int open)
     return d->alt == SBX_ALT_AT || d->alt == SBX_ALT_BELOW || d->alt == SBX_ALT_BETWEEN ? (int)d->alt1 : -1;
 }
 
-static int coded_top(const fplan *p)
+static int coded_top(const fplan *p, size_t *leg) /* leg: that has it */
 {
     size_t i = 0;
     int ft = -1;
@@ -79,7 +79,39 @@ static int coded_top(const fplan *p)
         i++;
     while (i > 0 && (ft = ends_at(&p->v[i - 1u].d, fleg_open(&p->v[i - 1u]))) == -2)
         i--;
+    *leg = i > 0 ? i - 1u : 0;
     return ft > 0 ? ft : -1;
+}
+
+void fms_over_top(sbx_sim *s, ac *c, double alt)
+{
+    fplan *p = c->plan;
+    fdraft d;
+    sbx_nav_leg *l;
+    size_t leg;
+    int top, set;
+    if (p == NULL || p->sid[0] == '\0' || (top = coded_top(p, &leg)) < 0 || alt <= top || (int)leg < c->fms.leg || p->v[leg].told_alt)
+        return;
+    set = fms_top_set(s, p->dep[0] != '\0' ? p->dep : s->apt.icao, p->sid);
+    if (set >= 0 && set != top) /* then the end of the path is a restriction like others */
+        return;
+    fdraft_init(&d, p);
+    if (d.err) {
+        fdraft_free(&d);
+        return;
+    }
+    l = &d.v[leg].d;
+    if (l->alt == SBX_ALT_BELOW)
+        l->alt = SBX_ALT_NONE;
+    else {
+        l->alt1 = l->alt == SBX_ALT_BETWEEN ? l->alt2 : l->alt1;
+        l->alt = SBX_ALT_ABOVE;
+    }
+    p = fdraft_plan(s, &d);
+    if (p != NULL)
+        fms_take(s, c, p, c->fms.leg, -1, 0.0, c->nav == NAV_FMS);
+    else
+        fdraft_free(&d);
 }
 
 int fms_sid_paths(sbx_sim *s, const char *apt, const char *sid, int *low, int *high)
@@ -124,6 +156,7 @@ int fms_sid_paths(sbx_sim *s, const char *apt, const char *sid, int *low, int *h
 double fms_sid_top(const sbx_sim *s, const ac *c, int *by)
 {
     const fplan *p = c->plan;
+    size_t leg;
     int ft;
     *by = FTOP_NONE;
     if (p == NULL || p->sid[0] == '\0')
@@ -132,7 +165,7 @@ double fms_sid_top(const sbx_sim *s, const ac *c, int *by)
     if ((ft = fms_top_set(s, p->dep[0] != '\0' ? p->dep : s->apt.icao, p->sid)) >= 0)
         return ft;
     *by = FTOP_PATH;
-    if ((ft = coded_top(p)) >= 0)
+    if ((ft = coded_top(p, &leg)) >= 0)
         return ft;
     *by = FTOP_AIRPORT;
     return initial_climb(s, c);

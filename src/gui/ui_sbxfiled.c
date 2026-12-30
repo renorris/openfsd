@@ -72,6 +72,7 @@ void ctl_filed_begin(ctl *t, uint64_t ac)
         return;
     }
     t->act->folded = 0;
+    ctl_clear_shut(t);
     d = draft_of(t, ac);
     if (d == NULL || d->sent > 0.0) {
         sbf_of(a, sbxc_fms(sbw_box(t->w), ac), &is);

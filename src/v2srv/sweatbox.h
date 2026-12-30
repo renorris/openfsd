@@ -128,6 +128,9 @@ typedef struct {
     uint64_t fms_chg, line_chg; /* the same for those; 0: it has none */
     uint32_t fms_ms;         /* when they were looked at */
     uint32_t spoken_khz;     /* where a controller spoke to it last, 0 */
+    struct {                 /* what a controller entered about it last, 0: nothing */
+        uint32_t squawk, temp_ft, cruise_ft; /* digits as a decimal number; feet */
+    } atc;
 } sb_plane;
 
 #define SB_TOMBS 128u

@@ -169,6 +169,8 @@ static void draw_row(ctl *t, const part *p, struct nk_rect r, struct nk_rect all
         gm_str_puts(&o, "  VFR");
     ctl_text(t, r.x + TYPE_X, y + 1.0f, right - r.x - TYPE_X, z, f->small, dim);
     right = r.x + r.w - GW_EDGE - (waits && s >= 0 ? TIME_W : 0.0f);
+    if (t->act->clears && !w->gone && a->clearance == V2_SBX_CLR_WAITS && right - x - gw_text_w(f->small, status_of(a)) > gw_text_w(f->small, T(gui_sweatbox_clearance_none)) + 10.0f)
+        ctl_text_right(t, right, second, T(gui_sweatbox_clearance_none), f->small, GW_FAINT);
     ctl_text(t, x, second, right - x, w->gone ? T(gui_sweatbox_list_gone) : status_of(a), f->small, w->gone ? dim : waits ? GW_WARN : GW_DIM);
     if (!w->gone && t->list_over && gw_in_rect(r, ctx->input.mouse.pos.x, ctx->input.mouse.pos.y) && gw_text_w(f->small, status_of(a)) > right - x)
         ctl_tip_words(t, nk_rect(r.x + r.w + 14.0f, second - 13.0f, 1.0f, 1.0f), status_of(a)); /* a narrow list: whole beside it, on its line */
@@ -234,6 +236,7 @@ void ctl_list(ctl *t, struct nk_rect r)
         return;
     }
     n = lay_out(t, &total);
+    t->act->clears = scl_used(t->v->ac, t->v->nac);
     /* it stays where it was scrolled to, whatever comes above it */
     if (!t->list_over && t->list_y > 0 && t->list_top != 0)
         for (i = 0; i < n; i++)

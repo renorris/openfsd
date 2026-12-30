@@ -1119,6 +1119,64 @@ static void record_moves(sw *w, ucl *t, uint64_t id, sbp_pose *at, uint32_t *t0,
     T_ASSERT(sbx_dist_ft(at->at, (sbx_pt){now.lat * 360.0 / 4294967296.0 - 90.0, (int32_t)now.lon * 360.0 / 4294967296.0}) < 8.0);
 }
 
+/* A controller enters something about it, for the controllers around. */
+static void enter(sw *w, ucl *t, uint64_t ac, int op, const char *value)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    m.u.atc_data.op = (uint8_t)op;
+    m.u.atc_data.target = ac;
+    m.u.atc_data.argc = 1;
+    m.u.atc_data.argv[0] = slice_cstr(value);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+    run(w, 1200);
+}
+
+static void clearance_told(sw *w, ucl *ins, ucl *stu, tclient *fs, uint64_t id)
+{
+    const v2_sbx_aircraft *a = sbxc_aircraft(ins->s, id);
+    T_ASSERT(a != NULL);
+    if (a == NULL)
+        return;
+    T_EQ_INT(a->clearance, V2_SBX_CLR_WAITS);
+    T_EQ_STR(a->clr, "");
+    T_ASSERT(a->atc_squawk == 0 && a->atc_temp_ft == 0 && a->atc_cruise_ft == 0);
+    enter(w, stu, id, V2_ATC_BEACON, "4321");
+    enter(w, stu, id, V2_ATC_TEMP_ALT, "050"); /* hundreds of feet from one client, feet from another */
+    enter(w, stu, id, V2_ATC_FINAL_ALT, "35000");
+    a = sbxc_aircraft(ins->s, id);
+    T_EQ_INT(a->atc_squawk, 4321);
+    T_EQ_INT(a->atc_temp_ft, 5000);
+    T_EQ_INT(a->atc_cruise_ft, 35000);
+    T_EQ_INT(a->clearance, V2_SBX_CLR_WAITS); /* they are for the others to see: nothing was done */
+    T_ASSERT(a->squawk != 4321 && a->cruise_ft == 28000);
+    f_send(w, fs, "$CQEIDW_TWR:@94835:TA:EIN123:FL60");
+    f_send(w, fs, "#PCEIDW_TWR:@94835:CCP:BC:EIN123:4322");
+    run(w, 1200);
+    a = sbxc_aircraft(ins->s, id);
+    T_EQ_INT(a->atc_squawk, 4322);
+    T_EQ_INT(a->atc_temp_ft, 6000);
+    enter(w, stu, id, V2_ATC_BEACON, "4398"); /* no code */
+    enter(w, stu, id, V2_ATC_TEMP_ALT, "0");
+    enter(w, stu, stu->c != NULL ? id + 1u : 0, V2_ATC_FINAL_ALT, "100"); /* about nobody */
+    a = sbxc_aircraft(ins->s, id);
+    T_ASSERT(a->atc_squawk == 0 && a->atc_temp_ft == 0 && a->atc_cruise_ft == 35000);
+
+    T_EQ_INT(cmd_ac(w, ins, id, "clr cm 5000 expect fl350 10 sq 4321"), V2_SBX_R_OK);
+    run(w, 1200);
+    a = sbxc_aircraft(ins->s, id);
+    T_EQ_INT(a->clearance, V2_SBX_CLR_GIVEN);
+    T_EQ_STR(a->clr, "cm 5000 expect FL350 10 sq 4321");
+    T_EQ_INT(a->squawk, 4321);
+    T_EQ_INT(cmd_ac(w, ins, id, "clr cm 6000 sq 7700"), V2_SBX_R_ERROR);
+    run(w, 1200);
+    T_EQ_STR(sbxc_aircraft(ins->s, id)->clr, "cm 5000 expect FL350 10 sq 4321");
+    T_EQ_INT(cmd_ac(w, ins, id, "clr off"), V2_SBX_R_OK);
+    run(w, 1200);
+    T_EQ_INT(sbxc_aircraft(ins->s, id)->clearance, V2_SBX_CLR_WAITS);
+}
+
 static void test_session(void)
 {
     sw *w = w_new(21);
@@ -1280,6 +1338,9 @@ static void test_session(void)
     T_ASSERT(heard(ins, V2_SBX_R_NOTICE,
                    txt(T(server_sweatbox_notice_message), "EIDW_GND", "EIN123", "request pushback time")));
     T_ASSERT(strstr(stu->texts, "EIN123>") == NULL);
+
+    T_CASE("sweatbox: an IFR clearance, and what the student entered for it in their own client");
+    clearance_told(w, ins, stu, &fs, id);
 
     T_CASE("sweatbox: what it says when it goes and comes");
     T_EQ_INT(cmd(w, ins, "EIN123, del"), V2_SBX_R_OK);

@@ -709,6 +709,7 @@ void st_json_aircraft(buf *b, const v2_sbx_aircraft *a)
     yes(b, "on_ground", a->on_ground);
     str(b, "status", a->status);
     str(b, "instruction", a->todo);
+    str(b, "clearance", a->clr);
     str(b, "runway", a->runway);
     str(b, "hold_short", a->hold_short);
     str(b, "on", a->on);

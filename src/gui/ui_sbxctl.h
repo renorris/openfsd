@@ -8,6 +8,7 @@
  *   ui_sbxmap.c   the map: aircraft, taxi routes and new aircraft by clicking
  *   ui_sbxlist.c  the list of aircraft
  *   ui_sbxpanel.c the aircraft selected; ui_sbxmenu.c every instruction for one (ui_sbxact.h)
+ *   ui_sbxclear.c its IFR clearance (without a window: sbxclear.h)
  *   ui_sbxadd.c   the form for new aircraft (without a window: sbxadd.h)
  *   ui_sbxlog.c   the conversation
  *   ui_sbxside.c  what these share
@@ -28,6 +29,7 @@
 
 /* Text fields (sbw_edit): the keyboard stays where it is by these. */
 enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_ADD_ROUTE, EDIT_ADD_LEVEL, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD,
+       EDIT_CLEARANCE = 60 /* and SCL_FIELDS - 1 more */,
        EDIT_WIND = 150 /* three for each row of the wind */ };
 
 /* What an answer is waited for, beyond showing it. */
@@ -346,7 +348,7 @@ enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIE
  * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
 enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
        OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY, OFF_SENDING,
-       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_WIND, OFF_REASONS };
+       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_WIND, OFF_CLEARANCE, OFF_CLEARED, OFF_REASONS };
 #define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
 int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
 int ctl_off_net(const ctl *t); /* 0, or why the server takes none */

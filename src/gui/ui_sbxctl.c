@@ -94,6 +94,7 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_off_plan_same),
     TR(gui_sweatbox_off_add_wrong),
     TR(gui_sweatbox_off_wind),
+    TR(gui_sweatbox_off_clearance), TR(gui_sweatbox_off_cleared),
 };
 
 int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }
@@ -488,7 +489,7 @@ static void refused(ctl *t, uint64_t ac, uint64_t from, const char *who, const c
     gw_copy(e.who, sizeof e.who, who);
     gw_copy(e.text, sizeof e.text, text);
     gw_copy(e.line, sizeof e.line, line);
-    if (!ctl_filed_refused(t, ac != 0 ? ac : from, line))
+    if (!ctl_filed_refused(t, ac != 0 ? ac : from, line) && !ctl_clear_refused(t, ac != 0 ? ac : from, line))
         give_back(t, ac, ac != 0 ? ac : from, line);
     if (first) {
         t->toast = e;
@@ -1209,7 +1210,7 @@ static void shortcuts(ctl *t)
                 ctl_wind_esc(t);
             t->menu = MENU_SHUT;
         }
-        else if (ctl_desk_esc(t) || ctl_filed_esc(t) || ctl_act_esc(t) || ctl_nav_esc(t)) {
+        else if (ctl_desk_esc(t) || ctl_filed_esc(t) || ctl_clear_esc(t) || ctl_act_esc(t) || ctl_nav_esc(t)) {
         } else if (offers_open(t))
             t->offer_shut = 1;
         else if (sbw_focused(t->w) > EDIT_CMD)
@@ -1238,6 +1239,10 @@ static void shortcuts(ctl *t)
     case 'E':
         if (cmd && ctl_sel(t) != NULL && !t->desk)
             ctl_filed_begin(t, t->sel);
+        break;
+    case 'L':
+        if (cmd && ctl_sel(t) != NULL && !t->desk)
+            ctl_clear_begin(t, t->sel);
         break;
     case 'G':
         if (cmd)
@@ -1612,6 +1617,7 @@ static const text_ref help[] = {
     TR(gui_sweatbox_key_f2), TR(gui_sweatbox_help_control_waits),
     TR(gui_sweatbox_key_ctrl_p), TR(gui_sweatbox_help_control_pause),
     TR(gui_sweatbox_key_ctrl_t), TR(gui_sweatbox_help_control_taxi),
+    TR(gui_sweatbox_key_ctrl_l), TR(gui_sweatbox_help_control_clearance),
     TR(gui_sweatbox_key_ctrl_e), TR(gui_sweatbox_help_control_plan),
     TR(gui_sweatbox_key_backspace), TR(gui_sweatbox_help_control_back),
     TR(gui_sweatbox_key_shift_click), TR(gui_sweatbox_help_control_point),

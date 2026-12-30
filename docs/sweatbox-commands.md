@@ -313,6 +313,56 @@ To send it back:
 `resume` alone belongs to [saved sessions](#files). `resume nav` and the like are for an aircraft only when one is selected or
 named in front: `EIN123, resume own navigation`.
 
+### The IFR clearance
+
+One command gives the whole clearance, on the stand, while it taxis or later in the air. In the window it is
+[a form](client.md#the-ifr-clearance). All parts can be left out, and may stand in any order; what is left out stays as it is filed or
+published, or as it was cleared before.
+
+- **`clr [sid SID] [cvia|cm ALTITUDE] [sq CODE] [MORE]`**, also `clearance` (*new*): give the IFR clearance. All of it is checked first:
+  when one part cannot be, nothing is changed, and the answer says which part and why. Else it answers with what the pilot reads back.
+  Given again, it changes only the parts that it names: `clr cm 5000`. `clr` alone shows the clearance, `clr off` takes it back.
+  Example: `clr sid lumix1a cvia 10000 sq 4321`.
+
+| Part | What it is |
+|---|---|
+| `sid lumix1a`, `sid lumix1a.banor` | the departure, with a transition. It has to be one for the runway that the clearance names, or that the aircraft taxies to. While nobody has named one, it plans to depart from a runway of this SID |
+| `vectors`, `rh`, `hdg 270 [left\|right]` | radar vectors, runway heading or a heading, instead of a SID: it flies that until you give it another heading |
+| `direct lumix`, `own` | without a SID straight to a fix of its route, or on its own along the route |
+| `rwy 28r` | the departure runway |
+| `rte lumix x7 banor filed` | another route up to BANOR, then as filed. Without `filed` it is all of the route, and has to be the last part |
+| `filed` | the route as filed |
+| `cvia` | climb via SID, to its top altitude |
+| `cvia 10000` | climb via SID except maintain 10000, or via SID to 10000 |
+| `cm 5000` | climb and maintain 5000 |
+| `unr 10000` | climb unrestricted to 10000 |
+| `xalt [FIX ...]`, `xspd [FIX ...]` | the altitude or the speed restrictions of the SID are cancelled, all of them or at these fixes |
+| `expect fl350 10` | expect FL350 ten minutes after departure |
+| `sq 4321` | the squawk code, which it sets at once. `4321` alone will do |
+| `freq 124.3` | the departure frequency: `contact` without a frequency changes to it |
+| `to lumix [efc 1432]` | cleared as far as LUMIX: it holds there, until 1432 UTC when a time is given. `to eidw` or `to off`: to its destination |
+
+What it does with the altitude, from the take-off on or at once when it is in the air:
+
+| Clearance | Altitude restrictions of the SID | Speed restrictions of the SID | It climbs to |
+|---|---|---|---|
+| `cvia` | hold | hold | the top altitude of the SID, see `topalt` |
+| `cvia 10000`, above the top altitude | hold on the way. The altitude at which the path of the SID ends is its top altitude, and does not | hold | 10000, without a stop at the top altitude |
+| `cvia 4000`, below it | hold up to 4000. Those above wait until it is cleared higher | hold | 4000 |
+| `cm 5000` | cancelled | hold | 5000, straight |
+| `unr 10000` | cancelled | cancelled | 10000, straight |
+
+It follows the track of the SID with all of them. What the law says about speeds holds always. "Expect" changes nothing: it is for a
+pilot whose radio fails.
+
+Altitudes are read as people write them everywhere: `5000`, `050`, `A050`, `FL80`, and in metres `900m` or `S0900`, which are flown to the
+next hundred feet.
+
+It can also be said as on the radio, in the words and the order of the FAA or of ICAO: `EIN123, cleared to Shannon airport, LUMIX one
+alfa departure, flight planned route, climb via SID to flight level eight zero, squawk 4321`. "Climb to 5000" cancels the altitudes of
+a SID in the United States, Canada and the United Kingdom, and leaves them elsewhere. A city's name needs "airport" behind it when it could be a fix.
+`cm`, `cvia`, `sq`, `sid`, `rte` and `rwy` keep the clearance in step, and `asfiled` on the ground is one, too.
+
 ### Commands for the route
 
 - **`rte [ROUTE]`**, also `route`, `reroute` (*new*): fly another route from here on: fixes, airways, a departure and an

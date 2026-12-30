@@ -2807,6 +2807,7 @@ static void part_manual(void)
 static void part_draw(void) { draw_routes(shots); }
 static void part_frame(void) { control_frame(shots); }
 static void part_wind(void) { the_wind(shots); }
+static void part_clear(void) { the_clearance(shots); }
 static void part_panel(void) { panel_of_one(shots); }
 
 static void part_map(void) { the_map(shots); }
@@ -2818,7 +2819,7 @@ static const struct {
     void (*run)(void);
 } part[] = {{"control", control_tab}, {"ways", control_ways}, {"more", control_more}, {"apt", part_apt}, {"air", part_air},
             {"lost", part_lost}, {"xp", part_xp}, {"nav", navigation_data}, {"fms", part_fms}, {"manual", part_manual},
-            {"draw", part_draw}, {"any", anything}, {"frame", part_frame}, {"wind", part_wind}, {"panel", part_panel},
+            {"draw", part_draw}, {"any", anything}, {"frame", part_frame}, {"wind", part_wind}, {"clear", part_clear}, {"panel", part_panel},
             {"moment", at_the_wrong_moment}, {"map", part_map}, {"press", presses},
             {"along", part_along}, {"page", part_page}};
 #define PARTS (int)(sizeof part / sizeof part[0])

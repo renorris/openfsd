@@ -186,6 +186,7 @@ typedef struct {
 static const hole AC_TEXT[] = {
     {offsetof(ac, pub) + offsetof(sbx_ac, route), SBX_ROUTE_MAX + 1u, 0},
     {offsetof(ac, pub) + offsetof(sbx_ac, remarks), SBX_REMARKS_MAX + 1u, 0},
+    {offsetof(ac, pub) + offsetof(sbx_ac, clr), SBX_CLR_MAX + 1u, 0},
     {offsetof(ac, pend), SBX_LINE_MAX + 1u, 0},
     {offsetof(ac, fms), sizeof(fmsstate), 1},
 };
@@ -955,6 +956,10 @@ int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, co
     }
     if (n > 0)
         c->pub.plan_rev++;
+    if (filed > 0 && s->depth == 0) {
+        clr_filed_again(s, c);
+        ac_refresh(s, c);
+    }
     return 0;
 }
 
@@ -1616,6 +1621,7 @@ void ac_refresh(sbx_sim *s, ac *c)
     c->pub.cleared_land = obey_cleared_to_land(s, c);
     if (!c->pub.cleared_land)
         c->land_rw = 0; /* it has gone around, or was told something else */
+    clr_refresh(s, c);
     write_config(s, c);
     write_status(s, c);
     write_todo(s, c);

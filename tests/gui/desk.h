@@ -29,7 +29,7 @@ extern int desk_supported;     /* the server knows of sweatboxes (1) */
 extern int desk_full;          /* the connection takes no pieces of files now (0) */
 extern int desk_slow;          /* after a reset the aircraft come that many frames later (0) */
 extern int desk_silent;        /* it does not answer (0) */
-extern int desk_old;           /* it does not say where an aircraft goes after the way that it is on, as older servers (0) */
+extern int desk_old;           /* it does not say where an aircraft goes after the way that it is on, nor knows clearances, as older servers (0) */
 extern int desk_flood;         /* so many lines come after the next answers, at once */
 extern int desk_hold;          /* everything takes its time: what was asked is answered once this is 0 */
 
@@ -48,6 +48,8 @@ extern int64_t desk_unix;      /* that is now, for its weather */
 /* That simulation gets real weather from now on: a forecast, 45 kt from the west and more above, and a report of its airport.
  * lack: V2_SBX_WIND_*, why it gets none instead. */
 void desk_weather(int lack);
+/* A controller has entered these about an aircraft of that simulation in the program that they control with, 0 none. */
+void desk_entered(const char *callsign, int squawk, int temp_ft);
 v2c *desk_client(void);
 uint32_t desk_net_ms(void); /* the network's time, for what moves */
 void desk_step(sbw *w, int first); /* the bench calls it each frame */

@@ -305,6 +305,18 @@ Select an aircraft in the air. Its flight plan is at the right, below the button
 - **Amber dots** are a gap: the arrival ends there, and it waits for your heading or **Direct to...**.
 - **Under a name** are its limits. A line under the number is *at or above*, a line over it is *at or below*.
 
+### Give the IFR clearance
+
+When your student clears an aircraft on a stand, you write down what they say, and it flies that.
+
+1. Select the aircraft and press **IFR clearance...**, or Ctrl+L. The departure of its flight plan is filled in, and so is the squawk code when the student has
+   assigned one in their client.
+2. Write what else you hear: **Tab** goes to the next field. "Climb via SID except maintain 10000" is `10000` under **Altitude**.
+3. Read the line **Read back** to your student, or make a mistake in it on purpose.
+4. Press Enter. The panel now says **Cleared**, and what for. Click that to change it.
+
+It taxis and takes off without a clearance too. [What each field does](client.md#the-ifr-clearance).
+
 ### Change the route
 
 1. Click the text under **Flight plan**, or press Ctrl+E.
@@ -468,6 +480,7 @@ too: `turn left heading 200, descend and maintain 4000`.
 | `giveway 45p`, `follow 45p` | let RYR45P go first where their ways meet, and stay behind it as well |
 | `behind 45p taxi e1 28l` | taxi, but let RYR45P go first |
 | `tspd 15`, `tspd normal` | taxi at 15 knots at most, at its usual speed |
+| `clr sid lumi1a cvia 10000 sq 4321` | the IFR clearance: this departure, climb via SID except maintain 10000, squawk 4321 |
 | `pos` | line up and wait |
 | `cto`, `cto 280` | cleared for takeoff, and then heading 280 |
 | `ctoc` | cancel that |
@@ -510,6 +523,7 @@ too: `turn left heading 200, descend and maintain 4000`.
 | F2 | the next aircraft that waits for you |
 | Ctrl+P | pause, go on |
 | Ctrl+T | taxi |
+| Ctrl+L | the IFR clearance |
 | Ctrl+E | change the flight plan as text |
 | Ctrl+N | add aircraft |
 | Esc | close, clear, let go |

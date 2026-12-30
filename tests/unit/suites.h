@@ -85,6 +85,7 @@
     X(gui_sbxgo)    \
     X(gui_sbxnav)   \
     X(gui_sbxfiled) \
+    X(gui_sbxclear) \
     X(gui_filelist) \
     X(gui_zip)      \
     X(gui_sbxterm) \
@@ -116,6 +117,7 @@
     X(sbx_waits)         \
     X(sbx_holds)         \
     X(sbx_top)           \
+    X(sbx_clearance)     \
     X(sbx_push)          \
     X(sbx_yield)         \
     X(sbx_number)        \

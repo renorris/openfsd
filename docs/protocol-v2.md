@@ -501,11 +501,16 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 72 | `sid_top` | vu | With a departure in its flight plan, until it has flown that: the altitude its climb on it ends at, feet. 0: no departure ahead. |
 | 73 | `sid_top_by` | u8 | Where `sid_top` is from. 0: there is none, or an older server. 1: the altitude that this aircraft was given. 2: the top altitude an operator or the scenario set for that departure. 3: the path of the departure ends at it. 4: the airport's initial climb altitude. |
 | 74 | `ias_kt` | vu | Its indicated airspeed, knots, which is what `want_kt` is about; `gs_kt` is its speed over the ground. 0: on the ground, or an older server. |
+| 75 | `clearance` | u8 | Its IFR clearance. 0: an older server, which has none. 1: it needs none, or none any more. 2: it is under IFR, before its departure and has none yet. 3: it has the one in `clr`. |
+| 76 | `clr` | str TEXT, 0..319 bytes | What it is cleared for, as the command `clr` of the sweatbox takes it ([sweatbox commands](sweatbox-commands.md#the-ifr-clearance)), or empty. |
+| 77 | `atc_squawk` | vu | The squawk code that a controller entered for it last, digits as a decimal number; 0: none. |
+| 78 | `atc_temp_ft` | vu | The temporary altitude that a controller entered for it last, feet; 0: none. |
+| 79 | `atc_cruise_ft` | vu | The final altitude that a controller entered for it last, feet; 0: none. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 
 ```text
-hex 05 cc 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
+hex 05 d1 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
 hex 32 2f 4c 4a 48 49 04 45 49 44 57 04 4b 4a 46 4b b8 91 02 11 53 55 52 4f
 hex 58 20 44 43 54 20 35 34 4e 30 31 35 57 03 2f 56 2f d9 10 01 1f d7 71 88
 hex fc 43 42 38 00 00 00 f2 00 00 00 00 00 67 65 01 04 14 48 6f 6c 64 69 6e
@@ -513,7 +518,7 @@ hex 67 20 73 68 6f 72 74 20 6f 66 20 32 38 4c 13 54 61 78 69 20 74 6f 20 32
 hex 38 4c 20 76 69 61 20 41 20 42 03 32 38 4c 03 32 38 4c 01 42 ff ff ff ff
 hex ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 07 86 12 02 00 01 00 00 00
 hex 01 01 00 00 00 01 01 80 b8 99 29 a0 73 d2 8f 01 00 00 00 00 00 00 00 00
-hex 00 00 00 00 02 94 0b 00 00 00 00 00 00 00 00
+hex 00 00 00 00 02 94 0b 00 00 00 00 00 00 00 00 02 00 00 00 00
 ```
 
 #### Record 6 GONE

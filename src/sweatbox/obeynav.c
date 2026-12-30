@@ -186,6 +186,7 @@ static int altitude(call *k, words *w, double *alt)
 {
     double v, field = sim_field(k->s);
     const char *z = now(w), *unit;
+    sbx_clr_alt other;
     if (strcmp(z, "fl") == 0 && plain_number(after(w, 1), &v) == 0 && v >= 1.0 && v <= 600.0) {
         w->i += 2;
         *alt = v * 100.0;
@@ -194,6 +195,11 @@ static int altitude(call *k, words *w, double *alt)
     if (z[0] == 'f' && plain_number(z + (z[1] == 'l' ? 2 : 1), &v) == 0 && v >= 1.0 && v <= 600.0) {
         w->i++;
         *alt = v * 100.0;
+        return 1;
+    }
+    if (sbx_clr_altitude(z, 0, &other) == SBX_CLR_OK && (other.as == SBX_CLR_METRES || z[0] == 'a')) { /* "900m", "a050" */
+        w->i++;
+        *alt = other.ft;
         return 1;
     }
     if (number(z, &v, &unit) != 0 || z[0] == '+' || z[0] == '-' || (*unit != '\0' && !is_one(unit, FEET)) || v > 60000.0)
@@ -354,17 +360,17 @@ static void plan_filed(call *k, int quiet, fms_answer *told)
 }
 
 /* The departure for the runway it takes off from. */
-static void fit_departure(call *k)
+static void fit_departure(call *k, const char *runway)
 {
     ac *c = k->c;
     const fplan *p = c->plan;
     fms_answer a = nothing();
     char rw[4], was[8], tr[6], to[8] = "";
     const char *id;
-    if (p == NULL || p->n == 0 || k->s->nav == NULL || c->pub.runway[0] == '\0' ||
+    if (p == NULL || p->n == 0 || k->s->nav == NULL || runway[0] == '\0' ||
         !sbxt_ieq(slice_cstr(p->dep[0] != '\0' ? p->dep : k->s->apt.icao), k->s->apt.icao))
         return;
-    fms_rwy(rw, c->pub.runway);
+    fms_rwy(rw, runway);
     copy_str(was, sizeof was, p->sid);
     if (was[0] == '\0') { /* none in the route: one that leads to its first fix */
         fleg_name(&p->v[0], to, sizeof to);
@@ -394,18 +400,31 @@ void nav_departs(call *k, int runway_heading)
 {
     ac *c = k->c;
     rwview rv;
+    int how;
     if (c->pub.traffic != 0 || c->t->engine == 'H')
         return;
     plan_filed(k, 1, NULL);
+    how = runway_heading || c->dep_hdg >= 0.0 ? CLR_DEP_ANY : clr_departs(k->s, c);
     if (c->plan == NULL)
         return;
-    if (runway_heading) { /* that, and not its departure */
+    if (runway_heading || how == CLR_DEP_RUNWAY_HEADING) { /* that, and not its departure */
         const way *w = c->way;
         int surf = c->rw_surf >= 0 ? c->rw_surf : w != NULL ? w->dep_surf : -1, end = c->rw_surf >= 0 ? c->rw_end : w != NULL ? w->dep_end : -1;
         if (surf >= 0 && rw_view(&k->s->g, surf, end, &rv) == 0)
             c->dep_hdg = rv.course;
-    } else if (c->dep_hdg < 0.0)
-        fit_departure(k);
+    } else if (c->dep_hdg < 0.0 && how == CLR_DEP_ANY)
+        fit_departure(k, c->pub.runway);
+}
+
+void nav_fit_departure(call *k, const char *runway, sbx_out_fn out, void *ctx)
+{
+    const sbx_out_fn was = k->out;
+    void *const its = k->ctx;
+    k->out = out;
+    k->ctx = ctx;
+    fit_departure(k, runway);
+    k->out = was;
+    k->ctx = its;
 }
 
 /* The airport it is to go to. */
@@ -440,6 +459,7 @@ void nav_filed(call *k)
         plan_filed(k, 0, NULL);
         if (c->plan != NULL)
             tell(k, "%s", TL(lang(k), sweatbox_navcmd_filed_ground));
+        clr_filed_again(k->s, c);
         return;
     }
     if (!filed_here(k))
@@ -883,7 +903,7 @@ static int do_asfiled(call *k)
     was = remember(c);
     rc = filed_plan(k);
     if (rc == 0 && c->pub.on_ground)
-        fit_departure(k);
+        fit_departure(k, k->c->pub.runway);
     if (rc == 0)
         rc = answered(k, fms_as_filed(k->s, c, &a), &a);
     return settle(c, &was, rc);
@@ -3615,6 +3635,11 @@ int nav_obey(call *k, int *rc)
     size_t i;
     if (strcmp(k->cmd->name, "wind") == 0) { /* of the air, not of the way through it: also without an airport */
         *rc = wind_obey(k);
+        return 1;
+    }
+    if (strcmp(k->cmd->name, "clr") == 0) { /* the commands it is made of say what else changes */
+        *rc = clr_obey(k);
+        k->args = said;
         return 1;
     }
     for (i = 0; i < sizeof todo / sizeof *todo; i++) {

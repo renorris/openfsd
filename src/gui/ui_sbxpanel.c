@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The Control tab's panel: the aircraft selected. From the top: what it is; what
- * it does and what it was told; its three numbers, to be changed; the few
+ * it does and what it was told; its IFR clearance (ui_sbxclear.c); its three numbers, to be changed; the few
  * instructions that matter now; its flight plan (ui_sbxplan.c); and at the bottom,
  * always at the same place, "Go around" and the menu with everything else
  * (ui_sbxmenu.c). What can be said is not decided here: sbxact.h. */
@@ -194,6 +194,10 @@ void ctl_do(ctl *t, uint64_t ac, const sca_action *a)
         ctl_filed_begin(t, ac);
         return;
     }
+    if (a->what == SCA_CLEARANCE) {
+        ctl_clear_begin(t, ac);
+        return;
+    }
     if (a->what == SCA_ENTERS || asks(a->line)) {
         if (ac != t->sel)
             ctl_select(t, ac, 1);
@@ -251,7 +255,7 @@ int ctl_say_button(ctl *t, struct nk_rect r, const sca_action *a, int look)
     ctl_count(t, 1);
     if (!off)
         show_on_map(t, r, a->line);
-    return ctl_button(t, r, a->label, a->line, a->kind | look | LOOK_QUIET | (a->what == SCA_ENTERS || a->what == SCA_PLAN ? LOOK_ASK : 0) | off);
+    return ctl_button(t, r, a->label, a->line, a->kind | look | LOOK_QUIET | (a->what == SCA_ENTERS || a->what == SCA_PLAN || a->what == SCA_CLEARANCE ? LOOK_ASK : 0) | off);
 }
 
 /* ---- what it is, what it does ------------------------------------------------------------------------- */
@@ -822,7 +826,7 @@ void ctl_side(ctl *t, struct nk_rect r)
     sca_numbers num;
     sca_seen s;
     size_t n;
-    int goes, choosing;
+    int goes, choosing, clearing;
     p->controls = p->singles = p->words = p->take_off = 0;
     nk_fill_rect(cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(cv, r.x + 0.5f, r.y, r.x + 0.5f, r.y + r.h, 1.0f, GW_LINE);
@@ -838,7 +842,17 @@ void ctl_side(ctl *t, struct nk_rect r)
     if (p->form && p->form_ac != 0 && p->form_ac != a->session) /* it was opened for another one */
         p->form = 0;
     y += head(t, a, x, y, w);
-    y += doing(t, a, x, y, w, r.h < 460.0f ? 1 : 2);
+    clearing = ctl_clear_open(t, a->session);
+    if (!clearing || r.h >= 640.0f)
+        y += doing(t, a, x, y, w, r.h < 460.0f ? 1 : 2);
+    if (clearing) { /* the form has the place of the numbers and buttons; and in a low window that of what it does and of the flight plan */
+        p->choosing = 1;
+        y += ctl_clear_form(t, a, x, y, w, bottom - y) + 10.0f;
+        if (bottom - y > 120.0f)
+            ctl_plan_part(t, a, &s, nk_rect(r.x, y, r.w, bottom - y));
+        return;
+    }
+    y += ctl_clear_row(t, a, x, y, w);
     foot = bottom - (goes ? 2.0f * ACT_H + CTL_GAP : ACT_H);
     /* in a low window the list of approaches, and the flight plan while it is being changed, has the place of the numbers and buttons until one is chosen: those with numbers in them need more */
     ctl_numbers(t, &num);

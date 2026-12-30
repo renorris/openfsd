@@ -27,6 +27,7 @@ v2_sbx_aircraft desk_ac[DESK_AC];
 int desk_nac;
 v2_sbx_file desk_file[32];
 int desk_files;
+static struct { char callsign[16]; int squawk, temp_ft; } entered; /* by a controller, in a program of their own */
 int desk_retries, desk_supported, desk_silent, desk_slow, desk_old, desk_hold, desk_flood, desk_full;
 static int aircraft_in;       /* frames until they are sent */
 
@@ -577,7 +578,22 @@ static void from_sim(void)
         o->sid_top = (uint32_t)whole(a->sid_top);
         o->sid_top_by = (uint8_t)a->sid_top_by;
         gw_copy(o->contact, sizeof o->contact, a->contact);
+        if (desk_old) /* V2_SBX_CLR_OLD */
+            continue;
+        o->clearance = a->clearance == SBX_CLR_NEEDS_NONE ? V2_SBX_CLR_NONE : a->clearance == SBX_CLR_WAITS ? V2_SBX_CLR_WAITS : V2_SBX_CLR_GIVEN;
+        gw_copy(o->clr, sizeof o->clr, a->clr);
+        if (strcmp(entered.callsign, a->callsign) == 0) {
+            o->atc_squawk = (uint32_t)entered.squawk;
+            o->atc_temp_ft = (uint32_t)entered.temp_ft;
+        }
     }
+}
+
+void desk_entered(const char *callsign, int squawk, int temp_ft)
+{
+    gw_copy(entered.callsign, sizeof entered.callsign, callsign);
+    entered.squawk = squawk;
+    entered.temp_ft = temp_ft;
 }
 
 /* Its flight plan and the line it will fly, as the server puts them into records. */
@@ -965,6 +981,7 @@ void desk_reset(void)
     ninbox = noutbox = nsent = ngone = nfile_gone = 0;
     refuse_why[0] = '\0';
     tell = reset_ac = 1;
+    memset(&entered, 0, sizeof entered);
     nwanted = desk_slow = desk_old = desk_hold = desk_flood = desk_full = aircraft_in = 0;
     sbx_sim_free(sim);
     sim = NULL;

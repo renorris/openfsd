@@ -186,6 +186,11 @@ static void test_golden(void)
     r = rec_of("aircraft-behind");
     T_ASSERT(r.u.ac.waits == V2_SBX_WAITS_BEHIND && r.u.ac.waits_s == 0);
     T_EQ_STR(r.u.ac.behind, "AAL123");
+    T_EQ_INT(r.u.ac.clearance, V2_SBX_CLR_GIVEN);
+    T_EQ_STR(r.u.ac.clr, "sid ALPHO1X cvia 10000 expect FL240 10 sq 2141");
+    T_EQ_INT(r.u.ac.atc_squawk, 2141);
+    T_EQ_INT(r.u.ac.atc_temp_ft, 10000);
+    T_EQ_INT(r.u.ac.atc_cruise_ft, 24000);
     r = rec_of("fms");
     T_ASSERT(r.u.fms.session == v2fx_session("AAL365"));
     T_EQ_INT(r.u.fms.fms, 12);
@@ -344,13 +349,13 @@ static void test_lenient(void)
 
     T_CASE("sweatbox records: an aircraft of an older server, which says nothing of what is at the end");
     for (k = 0; k < 5; k++) {
-        /* From the end: how high its departure leads, 2 bytes; the rest of the route and whether it is another one, 2; "TOWER 118.6" and the clearance to land, 13;
+        /* From the end: its IFR clearance and what controllers entered, 5 bytes; how high its departure leads, 2; the rest of the route and whether it is another one, 2; "TOWER 118.6" and the clearance to land, 13;
          * whether it waits, 3; "S6" and the side, 4. And of one that waits: 2, 2 and 4. */
         static const struct {
             const char *of;
             size_t less;
             int exit;
-        } old[5] = {{"aircraft-arrival", 19, 1}, {"aircraft-arrival", 22, 1}, {"aircraft-arrival", 26, 0}, {"aircraft-holding", 7, 0}, {"aircraft-holding", 11, 0}};
+        } old[5] = {{"aircraft-arrival", 24, 1}, {"aircraft-arrival", 27, 1}, {"aircraft-arrival", 31, 0}, {"aircraft-holding", 12, 0}, {"aircraft-holding", 16, 0}};
         size_t less = old[k].less;
         g = gold_of(old[k].of);
         T_ASSERT(g.n > 130 && ((unsigned char)g.p[1] & 0x7Fu) >= less && (unsigned char)g.p[1] > 0x80); /* two bytes of length */
@@ -368,6 +373,7 @@ static void test_lenient(void)
         T_EQ_INT(r.u.ac.waits, k == 3 ? V2_SBX_WAITS_YOU : 0);
         T_EQ_INT(r.u.ac.waits_s, k == 0 ? -1 : k == 3 ? 714 : 0);
         T_EQ_INT(r.u.ac.ias_kt, 0);
+        T_EQ_INT(r.u.ac.clearance, V2_SBX_CLR_OLD);
     }
 
     g = gold_of("aircraft-departure"); /* 14000 is two bytes */
@@ -377,8 +383,9 @@ static void test_lenient(void)
     T_EQ_INT(r.u.ac.sid_top_by, V2_SBX_TOP_SET);
     buf_reset(&b);
     buf_putc(&b, g.p[0]);
-    buf_putc(&b, (char)(g.p[1] - 4));
-    buf_put(&b, g.p + 2, g.n - 6);
+    T_EQ_INT(r.u.ac.clearance, V2_SBX_CLR_NONE);
+    buf_putc(&b, (char)(g.p[1] - 9));
+    buf_put(&b, g.p + 2, g.n - 11);
     at = 0;
     T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
     T_EQ_INT(r.u.ac.want_alt, 14000);

@@ -14,6 +14,7 @@
  *   law.c      keeps everybody in the air to the legal speeds: speedlaw.h
  *   fms*.c     flying by a flight plan and navigation data: fms.h
  *   obey.c     the commands; obeynav.c those of navigation and approaches: obey.h
+ *   simclear.c the IFR clearance: the command `clr`, and what it means for the climb
  *   gen.c      new aircraft: add, arrivals, departures, scenarios
  *   save.c     a session as text
  *   sim.c      the step, the rewind ring, what others read
@@ -646,6 +647,16 @@ double law_fly(sbx_sim *s, ac *c, double kt, double *vs);
 speedlaw_limit law_at(sbx_sim *s, const ac *c, sbx_pt at, double alt, int lifted); /* what holds for it there */
 double law_most(sbx_sim *s, const ac *c);             /* the same as knots; without a limit, and on the ground, more than any flies */
 void law_forget(sbx_sim *s);                          /* the navigation data is another one */
+
+/* ---- simclear.c ----------------------------------------------------------- */
+
+void clr_refresh(const sbx_sim *s, ac *c); /* pub.clearance; and it is forgotten when the flight is over */
+void clr_airborne(sbx_sim *s, ac *c);    /* it has just left the ground along its flight plan: which altitudes and speeds hold */
+enum { CLR_DEP_ANY = 0, CLR_DEP_RUNWAY_HEADING, CLR_DEP_NO_SID };
+int clr_departs(const sbx_sim *s, ac *c); /* `cto` that says nothing else: how it leaves the runway. Sets dep_hdg when that is a heading */
+int clr_frequency(const ac *c);          /* the departure frequency in kHz, 0 */
+void clr_loaded(ac *c);                  /* the text comes from a file */
+void clr_filed_again(sbx_sim *s, ac *c); /* on the ground: its flight plan is another one, and its clearance holds for that too */
 
 /* ---- simwind.c ------------------------------------------------------------ */
 

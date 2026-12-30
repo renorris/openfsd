@@ -100,6 +100,8 @@ src/gui/ui_sbxnavdata\.c	share navdata 	a command that goes to the server, and u
 src/gui/sbxterm\.c	upload send	names of a command
 src/client/sweatbox\.c	watch navdata	a command that goes to the server
 src/v2srv/sweatbox_cmd\.c	navdata off	a command, as the other instructors of the session see it
+src/sweatbox/clearance\.c	*	words that people type in a clearance, with blanks between them; how it is read back and what is wrong is in the locale
+src/sweatbox/simclear\.c	rte filed	a clearance as the command `clr` writes it
 src/sweatbox/obeynav\.c	*	words that people type in a command, with blanks between them; what is answered is in the locale
 adapters/native/sweatbox_view\.c	own nav navigation	words that people type behind "resume", with blanks between them
 src/v2srv/sweatbox_hint\.c	*	words that people type, with blanks between them; what is said about them is in the locale

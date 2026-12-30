@@ -297,11 +297,41 @@ static int cannot_know(const char *cs, const char *line)
     return strcmp(line, "via ") == 0; /* an airway is right for the fix that the plan ends at, or for none there is */
 }
 
-static void offered(const char *name, const char *cs, const sca_action *a)
+/* The form for the IFR clearance, as it opens there: what it sends when nothing is typed. */
+static const char *as_it_opens(const char *cs)
 {
-    const sbx_cmd *c = sbx_cmd_find(a->line, strcspn(a->line, " ;"));
+    static char line[400];
+    const v2_sbx_aircraft *a = rec(cs);
+    scl_seen s;
+    scl_form f;
+    sbx_clearance says;
+    sbx_clr_bad bad;
+    int field, rc;
+    s.a = a;
+    s.f = a->fms != 0 ? sbxc_fms(sbw_box(bn_w), a->session) : NULL;
+    s.here = "XXDB";
+    s.set = nav;
+    s.no_data = nav == NULL;
+    s.trans_ft = 5000;
+    CHECK(scl_may(a));
+    scl_of(&s, &f);
+    rc = scl_line(&f, &f, &s, line, sizeof line, &says, &bad, &field);
+    CHECK(rc != SCL_WRONG || bad.why == SBX_CLR_SID_RUNWAY); /* it filed another one, and the form says so */
+    return rc == SCL_OK ? line : "";
+}
+
+static void offered(const char *name, const char *cs, const sca_action *form)
+{
+    sca_action filled = *form;
+    const sca_action *a = &filled;
+    const sbx_cmd *c;
     char why[400] = "";
-    int ok = a->what == SCA_ENTERS || a->what == SCA_PLAN || strcmp(a->line, "info") == 0 || obeyed(cs, a->line, 0, why); /* `info` is the desk's */
+    int ok;
+    if (a->what == SCA_CLEARANCE)
+        gw_copy(filled.line, sizeof filled.line, as_it_opens(cs));
+    c = sbx_cmd_find(a->line, strcspn(a->line, " ;"));
+    ok = a->what == SCA_ENTERS || a->what == SCA_PLAN || (a->what == SCA_CLEARANCE && a->line[0] == '\0') || strcmp(a->line, "info") == 0 ||
+         obeyed(cs, a->line, 0, why); /* `info` is the desk's */
     CHECK(ok || cannot_know(cs, a->line));
     if (!ok && !cannot_know(cs, a->line))
         printf("%s: \"%s\" (%s) is offered, and refused: %s\n", name, a->label, a->line, why);
@@ -501,7 +531,7 @@ static void by_chance(int data, uint32_t seed, int steps)
         ctl_seen(tab(), rec(cs[k]), &s);
         n = sca_all(&s, all, SCA_ALL);
         j = throw_(n);
-        if (n > 0 && strcmp(all[j].line, "del") != 0 && all[j].what != SCA_ENTERS && all[j].what != SCA_PLAN && strncmp(all[j].line, "rename", 6) != 0 && says_all(all[j].line)) {
+        if (n > 0 && strcmp(all[j].line, "del") != 0 && all[j].what != SCA_ENTERS && all[j].what != SCA_PLAN && all[j].what != SCA_CLEARANCE && strncmp(all[j].line, "rename", 6) != 0 && says_all(all[j].line)) {
             size_t open = asks_more(all[j].line) ? completions(cs[k], all[j].line, w) : 0;
             snprintf(line, sizeof line, "%s%s", all[j].line, open > 0 ? w[throw_(open)] : "");
             if (obeyed(cs[k], line, 0, why))

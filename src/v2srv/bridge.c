@@ -470,6 +470,22 @@ static void on_peer_plan(void *ud, void *user, uint64_t by, slice fields)
     }
 }
 
+/* What a plaintext controller entered about a v2 pilot. Only the sweatbox has a use for it here. */
+static void on_peer_entry(void *ud, void *user, uint64_t by, char what, slice value)
+{
+    v2s_sess *s = user;
+    v2_msg m;
+    if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE)
+        return;
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.from = by;
+    m.u.atc_data.target = s->id;
+    m.u.atc_data.op = what == 'B' ? V2_ATC_BEACON : what == 'T' ? V2_ATC_TEMP_ALT : V2_ATC_FINAL_ALT;
+    m.u.atc_data.argc = 1;
+    m.u.atc_data.argv[0] = value;
+    v2s_sbx_entered(ud, &m);
+}
+
 /* "@99997", "@22800&@99997": the frequencies. How many, 0: none. */
 static size_t freqs_of(slice to, uint32_t *khz, size_t cap)
 {
@@ -539,6 +555,7 @@ void v2s_bridge_init(v2srv *v)
     h.client_position = on_client_position;
     h.client_config = on_client_config;
     h.plan = on_peer_plan;
+    h.entry = on_peer_entry;
     h.client_text = on_client_text;
     fsd_set_peer_hooks(v->fsd, &h);
     /* Plaintext clients already online (the v2 server started late). */

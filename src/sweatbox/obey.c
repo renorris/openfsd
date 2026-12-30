@@ -1004,14 +1004,18 @@ static int do_cm(call *k)
     ac *c = k->c;
     char w[16];
     double alt;
+    sbx_clr_alt other;
     int rc;
     if (c->pub.on_ground && c->pub.st != SBX_ST_TAKEOFF)
         return no_now(k, TR(sweatbox_refused_not_flying));
     if ((rc = nav_cm(k)) != NAV_NOT)
         return rc;
     next_word(k->args, w, sizeof w);
-    if (word_num(w, -2000.0, 60000.0, &alt) != 0)
-        return no(k, TR(sweatbox_refused_altitude));
+    if (word_num(w, -2000.0, 60000.0, &alt) != 0) {
+        if (sbx_clr_altitude(w, 0, &other) != SBX_CLR_OK) /* "fl80", "900m" */
+            return no(k, TR(sweatbox_refused_altitude));
+        alt = other.ft;
+    }
     return obey_altitude(k, alt);
 }
 
@@ -1329,6 +1333,12 @@ static int do_contact(call *k)
     char w[SBX_LINE_MAX + 1];
     double mhz;
     uint32_t khz = 0;
+    if (*p == '\0' && clr_frequency(c) > 0) { /* "contact departure": it was cleared with the frequency */
+        khz = (uint32_t)clr_frequency(c);
+        text_snprintf(c->pub.contact, sizeof c->pub.contact, "%u.%03u", khz / 1000u, khz % 1000u);
+        c->pub.contact_khz = khz;
+        return 0;
+    }
     if (*p == '\0')
         return NO_EXAMPLE(k, sweatbox_refused_contact);
     while (*p != '\0') {
@@ -2379,8 +2389,10 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
         }
         c = id != 0 ? sim_get(s, id) : NULL;
         if (c != NULL) { /* the answer already says what it does now */
-            if (rc == 0)
+            if (rc == 0) {
                 ground_told(s, c);
+                clr_in_step(&k, c);
+            }
             if (ground_forgets_taxi(c, surf, end))
                 tell(&k, "%s", TL(lang(&k), sweatbox_answer_taxi_forgotten));
             ac_refresh(s, c);

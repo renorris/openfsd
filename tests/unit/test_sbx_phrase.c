@@ -113,6 +113,42 @@ static void test_flying(void)
     ALL(fast);
 }
 
+/* A whole IFR clearance is one command. */
+static void test_clearance(void)
+{
+    static const said v[] = {
+        {"cleared to Shannon airport, LUMIX THREE departure, then as filed, climb via SID except maintain one zero thousand, expect flight level three five zero "
+         "one zero minutes after departure, squawk 4321",
+         "clr to off sid LUMIX3 filed cvia 10000 expect fl350 10 sq 4321"},
+        {"cleared to the Chicago O'Hare international airport, LUMI2 departure, TEVKA transition, then as filed, maintain five thousand, expect flight level three seven zero, "
+         "five minutes after departure, departure frequency one two four point three, squawk one zero four two",
+         "clr to off sid LUMI2.TEVKA filed cm 5000 expect fl370 5 freq 124.3 sq 1042"},
+        {"cleared to Frankfurt via LUMIX one alfa departure, flight planned route, runway two eight right, climb via SID to flight level eight zero, squawk 4321",
+         "clr to off sid LUMIX1a filed rwy 28r cvia fl80 sq 4321"},
+        {"cleared to KSFO airport, fly runway heading, radar vectors LUMIX, then as filed, climb and maintain 4000, squawk 4321", "clr to off rh rte LUMIX filed cm 4000 sq 4321"},
+        {"cleared to Shannon via A1, WICKEN 3 delta departure, squawk 5501", "clr to off sid WICKEN3d sq 5501 rte A1"},
+        {"cleared to destination, LUMI1A departure, climb to altitude 5000 feet, QNH 1013, squawk 4321, when airborne contact Dublin radar on 121.1",
+         "clr to off sid LUMI1A climb 5000 sq 4321 freq 121.1"},
+        {"cleared to EINN, radar vectors, maintain 3000, squawk 4321", "clr to EINN vectors cm 3000 sq 4321"},
+        {"cleared to LUMIX, LUMI1A departure, hold as published, expect further clearance 1432, climb via SID, squawk 4321", "clr to LUMIX sid LUMI1A efc 1432 cvia sq 4321"},
+        {"cleared to LUMIX, LUMI1A departure, climb via SID", "clr to LUMIX sid LUMI1A cvia"},
+        {"cleared as filed, squawk 4321", "clr filed sq 4321"},
+        {"cleared to Shannon airport, after departure turn left heading 090, radar vectors, climb unrestricted to 6000, squawk 4321", "clr to off hdg 090 l unr 6000 sq 4321"},
+        {"cleared to Shannon airport, LUMI1A departure, climb via SID to 9000, cancel speed restrictions at DB402, cancel level restrictions, squawk 4321",
+         "clr to off sid LUMI1A cvia 9000 xspd DB402 xalt sq 4321"},
+        {"cleared to Shannon airport, LUMI1A departure, climb via SID to 9000, cancel level and speed restrictions at DB402 DB403, squawk 4321",
+         "clr to off sid LUMI1A cvia 9000 xalt DB402 DB403 xspd DB402 DB403 sq 4321"},
+        {"cleared to Shannon airport via LUMIX UX14 BANOR then as filed, climb via SID", "clr to off rte LUMIX UX14 BANOR filed cvia"},
+        {"cleared to Shannon airport direct LUMIX then as filed, maintain 5000", "clr to off direct LUMIX filed cm 5000"},
+        /* and what was no clearance before is none now */
+        {"cleared to LUMIX, hold east of LUMIX as published", "?"}, {"cleared to land", "cl"}, {"cleared to LUMIX, hold as published", "hfix LUMIX published"},
+        {"cleared LUMI1A departure, climb via SID", "sid LUMI1A | cvia"}, {"cleared as filed", "asfiled"}, {"cleared direct LUMIX, then as filed", "dct LUMIX onc"},
+        {"cleared to Shannon airport, make it quick, squawk 4321", "?"}, {"expect FL350 10 minutes after departure", ""},
+    };
+    T_CASE("spoken: an IFR clearance");
+    ALL(v);
+}
+
 static void test_airport(void)
 {
     static const said v[] = {
@@ -259,7 +295,7 @@ static void test_meant(void)
 /* What docs/sweatbox-commands.md shows as said, in quotes, is understood. */
 static void test_page(void)
 {
-    static char doc[60000];
+    static char doc[90000];
     FILE *f = fopen("docs/sweatbox-commands.md", "rb");
     char one[SBX_LINE_MAX + 1], got[900];
     const char *p, *q, *end;
@@ -532,6 +568,7 @@ static void test_departure(void)
 void suite_sbx_phrase(void)
 {
     test_flying();
+    test_clearance();
     test_airport();
     test_together();
     test_news();

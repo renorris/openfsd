@@ -136,6 +136,22 @@ static void server_query(fsd_server *srv, session *s, const fsd_packet *p)
     /* Other SERVER queries (INF, SV, RN) are not sent by supported clients. */
 }
 
+/* A controller tells the others about an aircraft: BC, TA or FA. Beacon codes are remembered so $CQ SERVER:FP can report them,
+ * and the v2 side reads along. */
+static void entered(fsd_server *srv, session *s, slice type, slice target, slice value)
+{
+    char what = (char)(slice_eq_cstr(type, "BC") ? 'B' : slice_eq_cstr(type, "TA") ? 'T' : slice_eq_cstr(type, "FA") ? 'F' : 0);
+    session *t = what != 0 ? registry_find(srv->reg, target) : NULL;
+    if (t == NULL)
+        return;
+    if (what == 'B' && value.n < sizeof t->beacon_code) {
+        memcpy(t->beacon_code, value.p, value.n);
+        t->beacon_code[value.n] = '\0';
+    }
+    if (t->is_peer && !s->is_peer && srv->hooks.entry)
+        srv->hooks.entry(srv->hooks.ud, t->peer_user, s->id, what, value);
+}
+
 void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p)
 {
     static const char *const atc_open[] = {"BY", "HI", "HLP", "NOHLP", "WH", "NEWATIS", "NEWINFO", NULL};
@@ -165,15 +181,8 @@ void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p)
             sess_error(s, FSD_ERR_INVALID_CONTROL, "", TL(s->lang, server_fsd_error_not_allowed));
             return;
         }
-        /* Remember beacon codes so $CQ SERVER:FP can report them. */
-        if (slice_eq_cstr(type, "BC") && p->type == FSD_CLIENT_QUERY) {
-            session *t = registry_find(srv->reg, fsd_field(p, 3));
-            slice code = fsd_field(p, 4);
-            if (t && code.n < sizeof t->beacon_code) {
-                memcpy(t->beacon_code, code.p, code.n);
-                t->beacon_code[code.n] = '\0';
-            }
-        }
+        if (p->type == FSD_CLIENT_QUERY)
+            entered(srv, s, type, fsd_field(p, 3), fsd_field(p, 4));
         forward_query(srv, s, p);
     } else if (in_list(type, anyone)) {
         forward_query(srv, s, p);
@@ -216,14 +225,7 @@ void handle_pro_controller(fsd_server *srv, session *s, const fsd_packet *p)
             sess_error(s, FSD_ERR_INVALID_CONTROL, "", TL(s->lang, server_fsd_error_not_allowed));
             return;
         }
-        if (slice_eq_cstr(type, "BC")) {
-            session *t = registry_find(srv->reg, fsd_field(p, 4));
-            slice code = fsd_field(p, 5);
-            if (t && code.n < sizeof t->beacon_code) {
-                memcpy(t->beacon_code, code.p, code.n);
-                t->beacon_code[code.n] = '\0';
-            }
-        }
+        entered(srv, s, type, fsd_field(p, 4), fsd_field(p, 5));
         b = fwd(srv, p);
         if (to.p[0] == '@')
             route_ranged(srv, s, TO_ATC, b->p, b->len);
