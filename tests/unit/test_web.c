@@ -1865,6 +1865,7 @@ static struct {
     const store_ops *real;
     store_ops mine;
     int at_session, at_token; /* the account is changed right before its web session, or token, is made */
+    int cid, reads, at_read;  /* it is suspended, and has another password, right before its at_read-th read */
 } between;
 
 static void change_now(store *s, int cid)
@@ -1897,16 +1898,109 @@ static int token_create_late(store *s, int cid, const char *name, const unsigned
     return between.real->token_create(s, cid, name, hash, created_at, expires_at, id);
 }
 
+#define SUSPENDED_HASH "$2a$12$their own"
+
+static int user_get_late(store *s, int cid, store_user *out)
+{
+    if (cid == between.cid && ++between.reads == between.at_read) {
+        store_user u;
+        T_EQ_INT(between.real->user_get(s, cid, &u), 0);
+        u.network_rating = 0;
+        u.token_epoch++;
+        snprintf(u.password_hash, sizeof u.password_hash, "%s", SUSPENDED_HASH);
+        snprintf(u.last_name, sizeof u.last_name, "%s", "Theirs");
+        T_EQ_INT(between.real->user_update(s, &u), 0);
+    }
+    return between.real->user_get(s, cid, out);
+}
+
 static void between_begin(stack *st)
 {
+    memset(&between, 0, sizeof between);
     between.real = st->d->ops;
     between.mine = *st->d->ops;
     between.mine.session_create = session_create_late;
     between.mine.token_create = token_create_late;
+    between.mine.user_get = user_get_late;
     st->d->ops = &between.mine;
 }
 
+/* The account as it was, and who suspends it at its at-th read from now. */
+static void suspend_at(stack *st, const store_user *was, int at)
+{
+    store_user now;
+    between.cid = 0;
+    T_EQ_INT(store_user_get(st->d, was->cid, &now), 0);
+    now.network_rating = was->network_rating;
+    memcpy(now.password_hash, was->password_hash, sizeof now.password_hash);
+    T_EQ_INT(store_user_update(st->d, &now), 0);
+    between.cid = was->cid;
+    between.reads = 0;
+    between.at_read = at;
+}
+
 /* Sign in: the Cookie header, and the token of its forms. */
+static void sign_in_as(stack *st, const char *form, char cookie[200], char csrf[65]);
+
+/* An account is suspended and gets another password while a request that
+ * changes it hashes one: nothing of that is undone. */
+static void edited_meanwhile(stack *st, const char *adm, const char *adm_csrf, const char *bearer)
+{
+    static char r[262144];
+    store_user was, now;
+    char cookie[200], csrf[65], hdr[300], body[400];
+    int k;
+    T_CASE("web accounts: a suspension that comes while an account is edited holds");
+    memset(&was, 0, sizeof was);
+    was.cid = 20;
+    was.network_rating = 5;
+    T_EQ_INT(auth_hash_password(slice_cstr("thirdpass"), was.password_hash), 0);
+    T_EQ_INT(store_user_create(st->d, &was), 0);
+    between_begin(st);
+
+    suspend_at(st, &was, 2);
+    req(st, "PATCH", "/api/v1/user/update", bearer, "{\"cid\":20,\"password\":\"anotherpass\",\"first_name\":\"Ada\"}",
+        r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    T_EQ_INT(store_user_get(st->d, 20, &now), 0);
+    T_ASSERT(between.reads >= 2);
+    T_EQ_INT(now.network_rating, 0);
+    T_EQ_STR(now.first_name, "Ada");
+    T_EQ_STR(now.last_name, "Theirs");
+    T_ASSERT(strcmp(now.password_hash, SUSPENDED_HASH) != 0); /* what was asked for is done */
+
+    snprintf(hdr, sizeof hdr, "%sContent-Type: application/" FORM "\r\n", adm);
+    snprintf(body, sizeof body, "csrf=%s&network_rating=5&first_name=Eve&last_name=Theirs", adm_csrf);
+    suspend_at(st, &was, 2);
+    req(st, "POST", "/users/20", hdr, body, r, sizeof r);
+    T_EQ_INT(status_of(r), 303);
+    T_EQ_INT(store_user_get(st->d, 20, &now), 0);
+    T_EQ_INT(now.network_rating, 0);
+    T_EQ_STR(now.first_name, "Eve");
+    T_EQ_STR(now.password_hash, SUSPENDED_HASH);
+
+    T_CASE("web accounts: nor does the account's own new password undo it, whenever it comes");
+    snprintf(body, sizeof body, "%s", "cid=20&password=thirdpass");
+    for (k = 1; k < 9; k++) {
+        suspend_at(st, &was, 0);
+        sign_in_as(st, body, cookie, csrf);
+        snprintf(hdr, sizeof hdr, "%sContent-Type: application/" FORM "\r\n", cookie);
+        {
+            char form[200];
+            snprintf(form, sizeof form, "csrf=%s&current=thirdpass&password=anotherpass", csrf);
+            suspend_at(st, &was, k);
+            req(st, "POST", "/account/password", hdr, form, r, sizeof r);
+        }
+        if (between.reads < k)
+            break; /* it reads the account fewer times */
+        T_EQ_INT(store_user_get(st->d, 20, &now), 0);
+        T_EQ_INT(now.network_rating, 0);
+        T_EQ_STR(now.password_hash, SUSPENDED_HASH);
+    }
+    T_EQ_INT(k, 5); /* four looks, the last of them after the password is hashed */
+    st->d->ops = between.real;
+}
+
 static void sign_in_as(stack *st, const char *form, char cookie[200], char csrf[65])
 {
     static char r[262144];
@@ -1999,6 +2093,7 @@ static void account_cases(void)
         req(&st, "DELETE", "/api/v1/user/6", bearer, NULL, r, sizeof r);
         T_EQ_INT(status_of(r), 200);
         T_EQ_INT(v2_told(&st, 6, was[6]), V2SRV_ACCOUNT_DELETED);
+        edited_meanwhile(&st, adm, adm_csrf, bearer);
     }
 
     T_CASE("web accounts: and by the pages");

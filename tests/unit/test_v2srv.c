@@ -1044,6 +1044,50 @@ static void test_plan_relink(void)
     h_free(&h);
 }
 
+static int config_mute(store *s, const char *key, char *out, size_t cap)
+{
+    (void)s, (void)key, (void)out, (void)cap;
+    return -1;
+}
+
+static int user_mute(store *s, int cid, store_user *out)
+{
+    (void)s, (void)cid, (void)out;
+    return -1;
+}
+
+/* A store that does not answer says nothing about a key. */
+static void test_devkey_answers(void)
+{
+    h2 h;
+    uint8_t seed[32], pub[32], key[64], hash[64], sig[64];
+    const store_ops *real;
+    store_ops mute;
+    fsd_auth_result res;
+    T_CASE("v2srv device keys: right, wrong, or nobody can say now");
+    h_init(&h, 16);
+    memset(seed, 5, sizeof seed);
+    memset(hash, 6, sizeof hash);
+    ed25519_keypair(pub, key, seed);
+    ed25519_sign(sig, key, hash, sizeof hash);
+    T_ASSERT(v2srv_devkey_check(h.db, 1004, pub, hash, sig, &res) != 0 && !res.ok && !res.unavailable); /* unknown */
+    T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "pc", 100), V2_EC_OK);
+    T_ASSERT(v2srv_devkey_check(h.db, 1004, pub, hash, sig, &res) == 0 && res.ok && !res.unavailable);
+    T_ASSERT(v2srv_devkey_check(h.db, 1005, pub, hash, sig, &res) != 0 && !res.unavailable); /* another's */
+    real = h.db->ops;
+    mute = *real;
+    mute.config_get = config_mute;
+    h.db->ops = &mute;
+    T_ASSERT(v2srv_devkey_check(h.db, 1004, pub, hash, sig, &res) != 0 && !res.ok && res.unavailable);
+    mute.config_get = real->config_get;
+    mute.user_get = user_mute;
+    T_ASSERT(v2srv_devkey_check(h.db, 1004, pub, hash, sig, &res) != 0 && !res.ok && res.unavailable);
+    sig[3] ^= 1;
+    T_ASSERT(v2srv_devkey_check(h.db, 1004, pub, hash, sig, &res) != 0 && !res.unavailable); /* no proof: wrong for good */
+    h.db->ops = real;
+    h_free(&h);
+}
+
 static void test_devkeys_per_account(void)
 {
     h2 h;
@@ -5365,6 +5409,7 @@ void suite_v2srv(void)
     run_case("kill", test_kill_rate);
     run_case("writes", test_write_rate);
     run_case("relink", test_plan_relink);
+    run_case("devkey_answers", test_devkey_answers);
     run_case("devkeys", test_devkeys_per_account);
     run_case("busy", test_busy);
     run_case("checks", test_checks);

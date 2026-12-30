@@ -64,13 +64,16 @@ int v2s_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t ha
 {
     char key[DEVKEY_ROW_MAX], val[DEVKEY_ROW_MAX];
     store_user u;
+    int rc;
     memset(res, 0, sizeof *res);
     if (db == NULL || cid < 1 || ed25519_verify(sig, pub, hash, 64) != 0)
         return -1;
-    if (row_key(key, sizeof key, cid, pub) == 0 || store_config_get(db, key, val, sizeof val) != 0)
+    if (row_key(key, sizeof key, cid, pub) == 0)
         return -1;
-    if (store_user_get(db, cid, &u) != 0)
+    if ((rc = store_config_get(db, key, val, sizeof val)) != 0 || (rc = store_user_get(db, cid, &u)) != 0) {
+        res->unavailable = rc != STORE_NOT_FOUND; /* the key may well be good: its client asks again */
         return -1;
+    }
     if (leading_number(val) != (long long)u.token_epoch)
         return -1; /* registered before the account's credentials changed */
     res->ok = 1;

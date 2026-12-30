@@ -229,6 +229,14 @@ void language_tag(text_lang l, char *out); /* STORE_LANGUAGE_MAX bytes */
  * they do, on every server of the network, and no resume token from before
  * counts. Loop thread. */
 void account_gone(wreq *q);
+/* Saves q->user, which was `was` when this request read it. A password takes a
+ * while to hash, and somebody else may have changed the account meanwhile: what
+ * this request leaves alone is as they left it, so nobody's suspension is
+ * undone. Whoever has the account then goes (q->gone_*) if its password was
+ * changed or its rating is lower. 0, -1, or ACCOUNT_REFUSED: by now the viewer
+ * may not change it. Worker thread. */
+#define ACCOUNT_REFUSED 1
+int account_save(wreq *q, const store_user *was, int pw_changed);
 /* May the viewer edit/delete target? Admins: anyone. Others: themselves or
  * users rated strictly below them. */
 int viewer_can_manage(const viewer *v, const store_user *target);

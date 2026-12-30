@@ -767,6 +767,43 @@ void account_gone(wreq *q)
     v2srv_account_changed(d->v2, q->gone_cid, q->gone_epoch, q->gone_why);
 }
 
+static void kept(char *mine, const char *was, const char *now, size_t cap)
+{
+    if (strcmp(mine, was) == 0)
+        memcpy(mine, now, cap);
+}
+
+int account_save(wreq *q, const store_user *was, int pw_changed)
+{
+    store_user now, *u = &q->user;
+    if (store_user_get(q->w->dep.d, was->cid, &now) != 0)
+        return -1;
+    if (!viewer_can_manage(&q->v, &now))
+        return ACCOUNT_REFUSED;
+    if (!pw_changed)
+        memcpy(u->password_hash, now.password_hash, sizeof u->password_hash);
+    kept(u->first_name, was->first_name, now.first_name, sizeof u->first_name);
+    kept(u->last_name, was->last_name, now.last_name, sizeof u->last_name);
+    kept(u->email, was->email, now.email, sizeof u->email);
+    if (u->network_rating == was->network_rating)
+        u->network_rating = now.network_rating;
+    if (u->pilot_rating == was->pilot_rating)
+        u->pilot_rating = now.pilot_rating;
+    u->token_epoch = now.token_epoch;
+    if (!pw_changed && u->network_rating >= now.network_rating)
+        return store_user_update(q->w->dep.d, u) == 0 ? 0 : -1;
+    u->token_epoch++; /* invalidates the user's JWTs */
+    if (store_user_update(q->w->dep.d, u) != 0)
+        return -1;
+    /* Keep the editor's own session when they edit themselves on the website. */
+    auth_revoke_sessions(q->w->dep.a, u->cid,
+                         u->cid == q->v.u.cid && q->v.via_session && !is_api(q->r) ? q->v.sid_hash : NULL, pw_changed);
+    q->gone_cid = u->cid;
+    q->gone_epoch = (unsigned)u->token_epoch;
+    q->gone_why = V2SRV_ACCOUNT_CHANGED;
+    return 0;
+}
+
 static void job_run(job *j)
 {
     wreq *q = (wreq *)j;

@@ -1089,7 +1089,8 @@ static int read_user_form(wreq *q, store_user *u, int is_new, int *pw_changed)
 
 static void user_post_work(wreq *q)
 {
-    int pw_changed, old_rating;
+    int pw_changed, rc;
+    store_user was;
     if (!viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
         return;
     q->status = 0;
@@ -1113,22 +1114,12 @@ static void user_post_work(wreq *q)
         q->status = 2;
         return;
     }
-    old_rating = q->user.network_rating;
+    was = q->user;
     if (read_user_form(q, &q->user, 0, &pw_changed) != 0)
         return;
-    if (pw_changed || q->user.network_rating < old_rating)
-        q->user.token_epoch++; /* invalidates the user's JWTs */
-    if (store_user_update(q->w->dep.d, &q->user) != 0) {
-        q->why = TR(web_user_save_failed);
+    if ((rc = account_save(q, &was, pw_changed)) != 0) {
+        q->why = rc == ACCOUNT_REFUSED ? TR(web_user_edit_refused) : TR(web_user_save_failed);
         return;
-    }
-    if (pw_changed || q->user.network_rating < old_rating) {
-        /* Keep the editor's own session when they edit themselves. */
-        auth_revoke_sessions(q->w->dep.a, q->user.cid,
-                             q->user.cid == q->v.u.cid && q->v.via_session ? q->v.sid_hash : NULL, pw_changed);
-        q->gone_cid = q->user.cid;
-        q->gone_epoch = (unsigned)q->user.token_epoch;
-        q->gone_why = V2SRV_ACCOUNT_CHANGED;
     }
     q->status = 1;
 }
@@ -1772,8 +1763,8 @@ static void language_finish(wreq *q)
 
 static void password_work(wreq *q)
 {
-    char cur[256], pw[256];
-    store_user u;
+    char cur[256], pw[256], hash[STORE_HASH_MAX];
+    store_user u, now;
     int rc;
     if (!q->v.authed)
         return;
@@ -1785,9 +1776,15 @@ static void password_work(wreq *q)
     } else if ((rc = web_password(q, q->v.u.cid, cur, 0, &u)) != 0) {
         q->why = rc == AUTH_NO_ANSWER || store_unavailable(q->w->dep.d) != NULL ? TR(web_flash_password_not_saved)
                                                                                 : TR(web_flash_password_wrong);
-    } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0) {
+    } else if (auth_hash_password(slice_cstr(pw), hash) != 0) {
         q->why = TR(web_flash_password_not_saved);
-    } else if (u.token_epoch++, store_user_update(q->w->dep.d, &u) != 0) {
+    } else if (store_user_get(q->w->dep.d, u.cid, &now) != 0 || now.token_epoch != u.token_epoch ||
+               strcmp(now.password_hash, u.password_hash) != 0) {
+        /* An administrator suspended the account or gave it another password
+         * while this one was hashed: theirs holds. */
+        q->why = TR(web_flash_password_not_saved);
+    } else if (memcpy(now.password_hash, hash, sizeof hash), u = now, u.token_epoch++,
+               store_user_update(q->w->dep.d, &u) != 0) {
         q->why = TR(web_flash_password_not_saved);
     } else {
         /* Sign out everywhere else; API tokens go too. */

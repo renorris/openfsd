@@ -368,7 +368,8 @@ static void user_update_work(wreq *q)
 {
     json_tok t[MAX_TOKS];
     int64_t cid;
-    int pw_changed, old_rating;
+    int pw_changed, rc;
+    store_user was;
     if (!require(q, FSD_RATING_SUPERVISOR) || parse_body(q, t) != 0)
         return;
     if (get_int(t, "cid", 1, 2147483647, &cid) != 0) {
@@ -383,20 +384,12 @@ static void user_update_work(wreq *q)
         fail(q, 403, TR(web_api_update_refused));
         return;
     }
-    old_rating = q->user.network_rating;
+    was = q->user;
     if (apply_user_fields(q, t, &q->user, &pw_changed) != 0)
         return;
-    if (pw_changed || q->user.network_rating < old_rating)
-        q->user.token_epoch++; /* invalidates the user's JWTs */
-    if (store_user_update(q->w->dep.d, &q->user) != 0) {
-        fail(q, 500, TR(web_api_internal));
+    if ((rc = account_save(q, &was, pw_changed)) != 0) {
+        fail(q, rc == ACCOUNT_REFUSED ? 403 : 500, rc == ACCOUNT_REFUSED ? TR(web_api_update_refused) : TR(web_api_internal));
         return;
-    }
-    if (pw_changed || q->user.network_rating < old_rating) {
-        auth_revoke_sessions(q->w->dep.a, q->user.cid, NULL, pw_changed);
-        q->gone_cid = q->user.cid;
-        q->gone_epoch = (unsigned)q->user.token_epoch;
-        q->gone_why = V2SRV_ACCOUNT_CHANGED;
     }
     put_user(&q->out, &q->user, 0);
     q->status = 200;
