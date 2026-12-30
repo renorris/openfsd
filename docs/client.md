@@ -693,7 +693,7 @@ full stop, on the landing roll and while it leaves the runway. The route begins 
 has not chosen one and you have not told it one, the route is drawn from the part of the runway where it will be slow enough to turn off.
 It can then still leave the runway somewhere else. The route is drawn again from there, to the same places.
 
-**To fly by fixes and procedures**, the session needs [navigation data](sweatbox.md#navigation-data) for its first airport. See
+**To fly by fixes and procedures**, the server needs [navigation data](sweatbox.md#navigation-data). See
 [navigation data](#navigation-data) and [routes on the map](#routes-on-the-map) below.
 
 **To add aircraft**, press *Add*. Choose where it begins: *On a stand*, *On final*, *Inbound*, which is anywhere in the air, or
@@ -856,14 +856,15 @@ The wheel, or + and - while nothing is typed, zooms. Dragging moves the map. At 
 
 #### Navigation data
 
-Press *Session*, then *Navigation data*. Where the session has none for its airport, *Layers* on the map leads there, too. If this
-computer has a set for it already, that is one click there.
+One instructor does this once, and the server has it: for every airport, for all instructors, until somebody imports a newer cycle.
+Press *Session*, then *Navigation data*. No session has to be open for it. Where a session has none, *Layers* on the map leads there, too.
 
 **From Navigraph** you need one file: **`xplane12-native-2613-r1.zip`**, the zip file for X-Plane 12. The numbers in its name are the cycle and
 change with it. You do not need X-Plane for this, and you do not have to unpack the file.
 
 1. Press *Choose file...*. The dialog begins in your folder *Downloads*. The right file is at the top, marked *choose this one*: press Enter.
-2. That is all. The data is imported at once, and the session uses it.
+2. That is all. The data of the whole world is imported at once and goes to the server, and the sessions use it. That takes one to two
+   minutes, and the page shows how far it is.
 
 - **You have the zip files for all programs in one folder?** Drop that folder on the window. It finds the right one.
 - **You chose another one of them?** The page says so, and has a button to import the right one if it is in the same folder.
@@ -872,24 +873,22 @@ change with it. You do not need X-Plane for this, and you do not have to unpack 
 - `xplane11-native-2613-r1.zip` works, too. The files for other programs do not.
 
 **From X-Plane on this computer:** the page lists its installations of version 11 and 12, with the data that you added to them first. Press
-*Import for* and the airport's code beside the one to use. A click on its row only reads it, and says what is in it.
+*Import* beside the one to use. A click on its row only reads it, and says what is in it.
 
 **From another source:** *Choose file...* also takes a zip or a file in ARINC 424 format, such as the free one of the FAA. You can drop any of these
-files and folders on the window, too. It says what it found, and you press *Import for* beside it.
+files and folders on the window, too. It says what it found, and you press *Import* beside it.
 
-The window takes out what is around the airport, keeps that on this computer, sends it to the server, and the session uses it. It says until when
-the data is valid. Expired data works too.
+The page says until when the data is valid. Expired data works too. For the next cycle, download the new file and choose it in the same way.
+It takes the place of the one on the server.
 
-The window remembers where the data was. For the next airport or cycle, one click on *Import for* is enough.
-
-- **It is private.** No other account can download the file. Others in the session see the flight plans of the aircraft
-  ([who can see what](sweatbox.md#navigation-data)).
-- **Share** is there only for ARINC 424 files that [name no provider](sweatbox.md#navigation-data), such as the FAA's. Read the licence before you share.
+- **All instructors on the server can use it.** Whether you may pass your data on to them is for you to check
+  ([the licence](sweatbox.md#navigation-data)).
 - **On this computer** the sets are in the folder `navdata` beside `sweatbox.conf`, readable by you alone. There are at most 24 of them and
-  32 MB: the one that was used longest ago goes first. *Remove* deletes one here, and *Delete* deletes the file on the server. Administrators see
-  the files of all accounts there and can delete them.
-- **What your map shows** is your own set for the session's airport and cycle. Without one it is the file that the server sends, if that is yours or
-  shared. Without either you still see the names and the line of each aircraft's flight plan.
+  64 MB: the one that was used longest ago goes first. *Remove* deletes one here. *Use* sends it to the server, if that does not have it. *Delete*
+  deletes the file on the server, for all: whoever imported it and administrators can do that.
+- **What your map shows** is your own set, if it is of the session's cycle. Otherwise the window gets the file from the server, once, and has it until it
+  is closed.
+- **A server of an older release** cannot take it: the page says that it needs an update.
 
 #### Routes on the ground
 
@@ -975,7 +974,7 @@ A few words are the terminal's own:
 
 | Word | Does |
 |---|---|
-| `put FILE [as NAME]` | sends an airport, a scenario or navigation data to the server (also `upload` and `send`). An X-Plane folder, a zip or an ARINC 424 file is read, and what is around the session's airport is sent |
+| `put FILE [as NAME]` | sends an airport, a scenario or navigation data to the server (also `upload` and `send`). An X-Plane folder, a zip or an ARINC 424 file is read, and the server gets the [navigation data](#navigation-data) in it, for all instructors |
 | `use FILE [as NAME]` | sends it and loads it into the session (also `load`) |
 | `get airport\|scenario\|saved\|navdata NAME [as FILE]` | fetches a file from the server (also `download`). It is written as `.apt` or `.air` when `FILE` ends so |
 | `watch [WORD\|off]` | shows the aircraft live, all of them or those with this word. Who waits for you is on top, the longest first |

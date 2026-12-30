@@ -10,9 +10,9 @@ hand, with a program, or want to know what a window does with them.
 | `NAME.scenario.json` | the aircraft of a session | the same |
 | `NAME.apt`, `NAME.air` | an airport, its aircraft | [TWRTrainer's files](#twrtrainers-files), read and written as well |
 | `apt.dat` | every airport of X-Plane | [airports can be made from it](#airports-from-x-planes-data) |
-| `NAME.navdata` | fixes, navaids, airways and procedures around one airport | [openfsd's own binary format](#navigation-data) |
+| `NAME.navdata` | fixes, navaids, airways and procedures of the whole world | [openfsd's own binary format](#navigation-data) |
 
-What a file is, openfsd sees by what is in it, not by its name. It may be 1 MB, and navigation data 4 MB.
+What a file is, openfsd sees by what is in it, not by its name. It may be 1 MB, and navigation data 32 MB.
 
 - [Airports](#airports)
 - [Where taxiways meet](#where-taxiways-meet)
@@ -492,13 +492,10 @@ sweatbox](operations.md#airports-for-the-sweatbox).
 ## Navigation data
 
 Navigation data is made by importing it from files that you have. openfsd has none of its own, and never downloads any.
-What is kept is not the world, but what is needed around one airport:
+One file has all of it: the points and airways of the whole world, and the departures, arrivals and approaches of every airport. It is
+named by its cycle, such as `AIRAC 2601`, and has some 20 MB; 32 MB are allowed.
 
-- the points and airways within 600 NM of it,
-- the departures, arrivals and approaches of the airports within 600 NM of it, so that a flight has its arrival and approach where it goes,
-- every point that one of those needs, even when it is farther away.
-
-A file may be 4 MB. When that is not enough, both distances are made smaller until it fits, and the import says so.
+Earlier builds of openfsd made a file for each airport, with what is around it. Servers and clients still read those.
 
 A procedure that uses a point the data does not have is left out, and the import names it. When only the navaid that a
 leg recommends is missing, and the leg can be flown without it, the procedure stays.
@@ -511,10 +508,10 @@ leg recommends is missing, and the leg can be flown without it, the procedure st
 | The data that X-Plane comes with | the folder `Resources/default data` of X-Plane 11 or 12. It is older, and complete enough for training |
 | ARINC 424 records, 132 characters a line | the FAA's [Coded Instrument Flight Procedures](https://www.faa.gov/air_traffic/flight_info/aeronav/digital_products/cifp/download/): free of charge, new every 28 days, for the United States. The file is called `FAACIFP18` |
 
-The data belongs to whoever publishes it, and is licensed to you, the person who has it. An imported file holds a part of
-it. Read the licence before you give the data or an imported file to anybody. openfsd comes with none of it.
+The data belongs to whoever publishes it, and is licensed to you, the person who has it. An imported file has most of
+it, and [all instructors of the server](sweatbox.md#navigation-data) that you send it to can use it. Read the licence before that. openfsd comes with none of it.
 An imported file says where it is from: `X-Plane 12`, `ARINC 424`, or with the name of a provider that the files mention, such as
-`Navigraph (X-Plane 12)`. Only `ARINC 424` alone [can be shared](sweatbox.md#navigation-data) with the instructors of a server.
+`Navigraph (X-Plane 12)`.
 
 Choose any of these:
 
@@ -534,7 +531,7 @@ What is read of X-Plane's files:
 | `earth_awy.dat`, `earth_hold.dat` | airways with their lowest and highest altitudes and directions; published holds |
 | `earth_mora.dat` | minimum altitudes by square degree |
 | `earth_aptmeta.dat` | where airports are, their elevation, transition altitude and transition level (X-Plane 12 only) |
-| `CIFP/ICAO.dat` | the runways and procedures of one airport. Only the files of the airports within 600 NM are read |
+| `CIFP/ICAO.dat` | the runways and procedures of one airport, in a file for each |
 | `airspaces/airspace.txt` | airspaces of class A to D and control zones, for [the speed limits](sweatbox.md#speed-limits) that depend on them: only those that a limit of their country asks about, up to 10,000 ft |
 | `cycle_info.txt`, `cycle.json` | the cycle, when no other file has it |
 
@@ -569,7 +566,7 @@ hundredths unless it says otherwise.
 
 | Section | Holds |
 |---|---|
-| `ABOU` | texts: the airport, the cycle, its first and its last day, the source; then the two distances in NM, and how many points, airways, routes, legs, holds and airports with procedures there are |
+| `ABOU` | texts: the airport (empty: the whole world), the cycle, its first and its last day, the source; then the two distances in NM around that airport (0 for the world), and how many points, airways, routes, legs, holds and airports with procedures there are |
 | `CODE` | how many, then as many texts: the codes of regions and airports, sorted. Elsewhere one is its number here, from 1; 0 is none |
 | `POIN` | how many, then the points |
 | `AIRW` | how many airways, how many points all of them have, then the airways |

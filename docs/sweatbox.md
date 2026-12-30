@@ -323,9 +323,9 @@ to turn it off: [Winds aloft](operations.md#winds-aloft).
 
 ## Files
 
-Airports, scenarios, saved sessions and navigation data are kept in the server's database. Everybody who may use the sweatbox
-sees the first three. [Navigation data](#navigation-data) is for the account that uploaded it, unless that account shares it.
-Whoever stored a file, or an administrator, can replace or delete it.
+Airports, scenarios, saved sessions and [navigation data](#navigation-data) are kept in the server's database. Everybody who may
+use the sweatbox can use all of them. Whoever stored a file, or an administrator, can replace or delete it. The navigation data of the
+world can be replaced by every instructor who has a newer cycle.
 
 - Files may be openfsd's own (`NAME.airport.json`, `NAME.scenario.json`) or TWRTrainer's (`.apt`, `.air`). The server tells
   them apart by what is in them, checks them, and keeps openfsd's format. The answer says what a file was read as and what
@@ -344,61 +344,29 @@ Whoever stored a file, or an administrator, can replace or delete it.
 
 ### Navigation data
 
-Navigation data is the waypoints, airways, departures, arrivals and approaches around an airport. openfsd has none of its own and
-never downloads any: you import it from files that you have, and upload the result, one file for each airport. The
-[sweatbox window](client.md#navigation-data) does both in one step, and so does `put` in [the terminal](client.md#the-sweatbox-in-a-terminal).
+Navigation data is the waypoints, airways, departures, arrivals and approaches of the whole world. openfsd has none of its own and
+never downloads any: one instructor imports it from files that they have, once, and it is on the server for all. The
+[sweatbox window](client.md#navigation-data) does that in one step, and so does `put` in [the terminal](client.md#the-sweatbox-in-a-terminal).
 [Sweatbox files](sweatbox-files.md#navigation-data) says what is in it.
 
-- **Loading an airport takes the newest** navigation data for it, of yours and of what others share, and the answer names it.
-  `navdata` shows what the session uses and what else there is, `navdata NAME` takes another file, and `navdata off` goes
-  on without.
-- **It has dates.** Navigation data is published every four weeks. When the dates of a file are over, lists and answers say
-  so, and you can use it all the same.
-- **The session keeps it** when the server restarts, and when its file is deleted or replaced meanwhile. Only the name goes
-  into a saved session: whoever resumes it gets the navigation data if they may use that file, and goes on without
-  otherwise. The answer says so.
+- **It is for every instructor and every airport.** Who may use the sweatbox on this server uses it, in all sessions, at any airport,
+  also in those that others open. Nobody has to upload it again, and it stays when the server restarts.
+- **Sessions get it by themselves.** Loading an airport takes it, and the answer names it. A session that had none when somebody
+  uploaded it gets it at once. `navdata` shows what the session uses, and `navdata off` goes on without, until you
+  give `navdata AIRAC 2601`.
+- **It stays until somebody uploads another one**, which takes its place. Navigation data is published every four weeks. When its dates
+  are over, lists and answers say so, and you can use it all the same. An open session keeps the one it has: *Use* on the
+  page *Navigation data* or `navdata AIRAC 2602` gives it the new one, and so does a restart of the server.
+- **An older cycle does not replace a newer one** by mistake: only an administrator, or whoever uploaded the newer one, can do that.
+- **Saved sessions** have only the name of the navigation data. Whoever resumes one gets what the server has by then.
 
-**Who can see it.** Most providers do not allow passing their data on. So a file with navigation data is private:
+**The licence is your responsibility.** What you upload is there for everybody who may use the sweatbox on this server, and their windows get
+a copy of it. Read the licence of your data before that. Navigraph's does not allow passing the data on to people who have no
+subscription. That of the FAA's data for the United States allows it.
 
-| | A private file | A shared one |
-|---|---|---|
-| The account that uploaded it | uses it, fetches it, deletes it | the same, and `unshare` |
-| Other instructors | cannot see that it is there, also when they watch a session that uses it | use it and fetch it |
-| Administrators | see its name, its size and whose it is, and can delete it; cannot use or fetch it | as other instructors, and can delete it |
-| Instructors in a session that uses it | see its cycle and last day, not its name, and what the next list says | their window gets the file |
-
-What the other instructors in a session get of private navigation data:
-
-- **The flight plan of each aircraft**: its points with their places and limits, the names of its procedures, and the line that it flies.
-- **`fix NAME`** answers for a point in the flight plan of an aircraft of the session, for the session's airport and its runways, and
-  for coordinates that they type. For anything else the answer is that the data is not shared, also when there is no such point.
-- **`where`** names the nearest point of the flight plans, or else the airport.
-- **`procs` and `chart`** are refused.
-- **Commands with a name work**, such as `dct LUMIX` or `star LUMI2R`. The points that an aircraft gets by that are in its flight plan
-  from then on, so everybody in the session sees them.
-- Their window does not get the file, so it has no other points or procedures, on the map or while they type.
-
-What the owner asks with `fix`, `where`, `procs` or `chart` as text on the session's frequency is answered to the owner alone.
-
-`share navdata NAME` shares a file with everybody who may use the sweatbox on this server, and `unshare navdata NAME` ends that.
-Only data that was imported from ARINC 424 records can be shared, and only if their header does not name Navigraph, Jeppesen, Lido,
-Lufthansa Systems or Honeywell. What comes from X-Plane's files can never be shared. The server goes by what the file says about
-its source, and somebody can make a file that says something else. So **the licence is your responsibility**: read that of
-your data before you share it. The FAA's data for the United States may be passed on. Navigraph's may not.
-
-Each account has names of its own for navigation data: two instructors can both have `EIDW 2601`. If you have one of that
-name and somebody shares another, the name means yours. There is only one shared file of a name.
-
-**Saved sessions.** The flight plans of the aircraft are saved with their points. So when a session flies by private navigation
-data, or did so before, only the account that the data belongs to can download the saved session. Others see it in the list and
-can `resume` it: the aircraft keep their flight plans, and the session goes on without the navigation data. What they save of
-it is only for that account to download, too. If the session used private data of more than one account, nobody can download
-it. An administrator, or whoever saved it, can delete it. If the data was shared when the session was saved, everybody can
-download it. Sharing or `unshare` later does not change a session that is saved already.
-
-In a group with servers of an older release, those do not list such a saved session, and say that there is none of that name.
-So somebody can save another one by its name there. Both stay: each account gets its own, and everybody else one of the two until
-the other is deleted.
+**Files for one airport** are from clients of an older release. The server still takes them, and a session uses one for its airport when
+its cycle is later than that of the world. An older client says that the server needs an update, or the client does, when it gets or sends
+the world's: update it.
 
 ## What students see
 
@@ -430,10 +398,11 @@ The aircraft are also on the website's map and in the lists of who is online, un
 | `--winds-url URL` | `OPENFSD_WINDS_URL` | NOAA's GFS forecast | where the [winds aloft](operations.md#winds-aloft) come from; `off`: no real [wind](#wind) |
 | `--airports SETTING` | `OPENFSD_AIRPORTS` | `ask` | the [airports of the whole world](operations.md#airports-for-the-sweatbox), from X-Plane: once an administrator has accepted their licence. Also `--airports-file` and `--airports-url` |
 
-A file may be 1 MB, and navigation data 4 MB; most of it is 1 to 2.5 MB. An account may use an eighth of the library, and a
-quarter of its 1000 places; an administrator's may use all of it. Navigation data has 200 places of its own, shared out in the
-same way, and counts a third more than its size, because that is what it takes in the database. Saved sessions with private
-navigation data in them have another 200. An account may store 8 MB at once and 64 KB a second after that, and send 120
+A file may be 1 MB, and navigation data 32 MB: that of the whole world has 20. An account may use an eighth of the library, and a
+quarter of its 1000 places; an administrator's may use all of it. The navigation data of the world counts for no account. It takes a
+third more in the database than its size, so a library of less than 28 MB has no room for it. Files with
+navigation data for one airport have 200 places of their own. An account may store 8 MB at once and 64 KB a second after that, where the
+navigation data of the world counts as 2 MB, and send 120
 commands at once and 30 a second after that. This is for all its clients together. The other limits are in [abuse limits](abuse-limits.md#sweatbox).
 
 `sudo openfsdctl` has these settings under **Configuration**.
@@ -450,9 +419,9 @@ commands at once and 30 a second after that. This is for all its clients togethe
   scenario: its time stands still until they are done, and the other sessions go on. 200 flying aircraft took 0.3 % of one
   core of an Apple M4 Pro, with an instructor and a student watching.
 - Files are rows of the settings table, and so are the sessions kept over a restart. So backups, copies to another database
-  and [clusters](clustering.md) have them, private navigation data included: whoever has the database or a backup can read it.
-  A file with navigation data is stored in parts of 6000 bytes, and on a cluster each part is a write of its own: 4 MB are
-  about 700. When the server stops during that, it gives the file up and keeps the sessions first. What is there of the file
+  and [clusters](clustering.md) have them, navigation data included.
+  A file with navigation data is stored in parts of 6000 bytes, and on a cluster each part is a write of its own: that of the world is
+  about 4500. When the server stops during that, it gives the file up and keeps the sessions first. What is there of the file
   is deleted at the next start of the same server, also after a crash. On a cluster the servers share the files, and each
   runs and keeps its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.
