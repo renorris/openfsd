@@ -18,7 +18,7 @@ a = socket.socket(); a.bind(("127.0.0.1", 0))
 b = socket.socket(type=socket.SOCK_DGRAM); b.bind(("127.0.0.1", 0))
 print(a.getsockname()[1], b.getsockname()[1])')
 "$here/openfsd" --db "$t/openfsd.db" --http "127.0.0.1:$http" --v2-listen "127.0.0.1:$udp" --v2-public-host 127.0.0.1 \
-    --fsd-legacy off --sweatbox on >"$t/log" 2>&1 &
+    --fsd-legacy off --sweatbox on --winds-url off >"$t/log" 2>&1 &
 pid=$!
 for _ in $(seq 1 100); do
     grep -q 'v2 join link: ' "$t/log" && break

@@ -242,7 +242,7 @@ static int gate_off(store *s)
 
 /* What this thread, the loop's, has worked so far. Not the time on the clock:
  * that would count what else the machine does. */
-static double w_worked(void)
+static double w_cpu(void)
 {
 #ifdef _WIN32
     FILETIME began, ended, kernel, user; /* in steps of 16 ms */
@@ -256,6 +256,9 @@ static double w_worked(void)
 #endif
     return (double)clock() * 1e3 / (double)CLOCKS_PER_SEC;
 }
+
+static double w_aside; /* what stand-ins did on this thread, and a real server's workers do */
+static double w_worked(void) { return w_cpu() - w_aside; }
 
 static void w_busy(sw *w, double since)
 {
@@ -5089,7 +5092,11 @@ static int src_text(void *ctx, const char *id, char **text, size_t *n)
         *n = src.nbad;
         return 1;
     }
-    *text = rows_at(&lands[i], n);
+    {
+        const double since = w_worked();
+        *text = rows_at(&lands[i], n);
+        w_aside += w_worked() - since;
+    }
     return 1;
 }
 

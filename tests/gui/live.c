@@ -236,9 +236,13 @@ int main(int argc, char **argv)
     line("skip 300");
     UNTIL(is("EIN123", SBX_ST_HOLD_SHORT));
     bn_wait(0.6); /* a press right after the buttons have changed is not taken */
-    /* the server says that it waits, and since when; so it is on top of the list */
+    /* the server says that it waits, and since when; so it is under the first heading of the list */
     CHECK(ac("EIN123")->waits == V2_SBX_WAITS_YOU && ac("EIN123")->waits_s > 0 && ac("EIN123")->waits_s <= (int32_t)tab()->s->elapsed_s);
-    CHECK(bn_sees(T(gui_sweatbox_list_waiting)) && strcmp(tab()->list.row[0].ac.callsign, "EIN123") == 0);
+    {
+        const int i = sct_list_find(&tab()->list, ac("EIN123")->session); /* an arrival without a clearance can wait longer */
+        CHECK(bn_sees(T(gui_sweatbox_list_waiting)) && i >= 0 && tab()->list.row[i].group == SCT_WAITING &&
+              tab()->list.row[0].group == SCT_WAITING);
+    }
     shot("holding");
 
     /* onto it, and up */

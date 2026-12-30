@@ -54,7 +54,7 @@ class Server:
         with open(self.log, "ab") as log:
             at = log.tell()
             self.p = subprocess.Popen([SERVER, "--db", self.db, "--http", f"127.0.0.1:{self.http}", "--v2-listen",
-                                       f"127.0.0.1:{self.udp}", "--v2-public-host", "127.0.0.1", "--fsd-legacy", "off",
+                                       f"127.0.0.1:{self.udp}", "--v2-public-host", "127.0.0.1", "--fsd-legacy", "off", "--winds-url", "off",
                                        "--v2-logins-per-min", self.logins],
                                       stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         for _ in range(100):
@@ -536,7 +536,8 @@ def person():
     ok("and the line is given", p.until(lambda: re.search(r"^EIN77 \w+(, \w+)?: ", p.s.text(), re.M) is not None, 20), p.s.text())
     ok("nothing odd was written", p.s.odd == [], str(p.s.odd))
     p.do("EIN77, del", "")
-    ok("deleted: none is chosen", p.until(lambda: p.s.here() in ("XXDB>", text("gui.terminal.prompt_paused", place="XXDB") + ">")), p.s.here())  # a server that starts again knows the session's first airport
+    # the session's first airport, after the server began anew: XXDB, or EIDW if nobody else was still there when that was loaded
+    ok("deleted: none is chosen", p.until(lambda: p.s.here() in [z + ">" for c in ("XXDB", "EIDW") for z in (c, text("gui.terminal.prompt_paused", place=c))]), p.s.here())
     p.type("quit\r")
     ok("quit: 0", p.end() == 0)
 
