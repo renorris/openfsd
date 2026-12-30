@@ -1107,6 +1107,7 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--metar-url") == 0) {
             metar_url = val;
+            i++;
         } else if (val && strcmp(arg, "--winds-url") == 0) {
             winds_url = val;
             i++;
