@@ -1396,6 +1396,26 @@ static void test_amplification(void)
     T_EQ_INT(st.versions_sent, 500);
     T_EQ_INT(st.aead_opens, 0);
     T_EQ_INT(st.handshakes_started, 0); /* no Noise work without a valid cookie */
+    /* Every first byte there is, in every kind of size, with our version, none and another one. */
+    for (i = 0; i < 256 * 9 * 3; i++) {
+        static const size_t sizes[] = {1, 9, 21, 22, 60, 300, 1199, 1200, 1201};
+        static const uint32_t versions[] = {V2_VERSION, 0, 0x7a7a7a7a};
+        size_t len = sizes[i / 256 % 9];
+        uint32_t ver = versions[i / (256 * 9)];
+        memset(pkt, 0, sizeof pkt);
+        sim_random_cb(&s, pkt, 60);
+        pkt[0] = (uint8_t)i;
+        pkt[1] = (uint8_t)(ver >> 24);
+        pkt[2] = (uint8_t)(ver >> 16);
+        pkt[3] = (uint8_t)(ver >> 8);
+        pkt[4] = (uint8_t)ver;
+        tp_endpoint_receive(ep, now, &victim, pkt, len < sizeof pkt ? len : sizeof pkt);
+        for (out_bytes = 0; (n = tp_endpoint_send(ep, now, out, sizeof out, &to)) > 0;)
+            out_bytes += n;
+        T_ASSERT(out_bytes < len);
+        T_ASSERT(out_bytes == 0 || len >= V2_INITIAL_SIZE || out_bytes == V2_UNKNOWN_LEN);
+        now += 100;
+    }
     tp_endpoint_free(ep);
     sim_free(&s);
 }
@@ -2744,6 +2764,386 @@ static void test_limits(void)
     pair_free(&p);
 }
 
+/* ---- a server under attack ------------------------------------------------------------------------------- */
+
+/* A client that goes as far as its second INITIAL: the server has a half-open
+ * connection for it, and its HANDSHAKE is on the way. */
+typedef struct {
+    app a;
+    tp_endpoint *ep;
+    tp_conn *c;
+    tp_addr from;
+} knocker;
+
+static tp_addr people_from; /* on_known: their address */
+
+static int on_known(void *ud, const tp_addr *from)
+{
+    (void)ud;
+    return from->ip[0] == people_from.ip[0] && from->ip[1] == people_from.ip[1];
+}
+
+static void knock(pair *p, knocker *k, tp_addr from)
+{
+    tp_config cfg = p->ccfg;
+    memset(k, 0, sizeof *k);
+    k->from = from;
+    k->a.s = &p->s;
+    cfg.ud = &k->a;
+    cfg.max_conns = 1;
+    k->ep = tp_endpoint_new(&cfg, p->s.now);
+    k->c = tp_endpoint_connect(k->ep, p->s.now, &p->peer, 1, NULL, 0, NULL, 0, &k->a);
+    T_ASSERT(k->c != NULL);
+}
+
+/* n round trips between it and the server at this moment. Its last packets
+ * went to the server, and what that has to say is not fetched. */
+static void knock_on(pair *p, knocker *k, int n)
+{
+    uint8_t out[V2_MAX_PACKET];
+    tp_addr to;
+    size_t len;
+    for (;;) {
+        while ((len = tp_endpoint_send(k->ep, p->s.now, out, sizeof out, &to)) > 0)
+            tp_endpoint_receive(p->srv, p->s.now, &k->from, out, len);
+        if (n-- == 0)
+            return;
+        while ((len = tp_endpoint_send(p->srv, p->s.now, out, sizeof out, &to)) > 0)
+            if (tp_addr_eq(&to, &k->from))
+                tp_endpoint_receive(k->ep, p->s.now, &p->saddr, out, len);
+    }
+}
+
+/* So many of n new connections from this address began (each has a port of its own). */
+static int begun(pair *p, tp_addr from, int n)
+{
+    tp_endpoint_stats was, is;
+    int i;
+    tp_endpoint_get_stats(p->srv, &was);
+    for (i = 0; i < n; i++) {
+        knocker k;
+        from.port = (uint16_t)(1000 + i);
+        knock(p, &k, from);
+        knock_on(p, &k, 1);
+        tp_endpoint_free(k.ep);
+    }
+    tp_endpoint_get_stats(p->srv, &is);
+    return (int)(is.handshakes_started - was.handshakes_started);
+}
+
+/* The same with an address for each, from this one on. */
+static int begun_each(pair *p, tp_addr from, int n)
+{
+    int i, k = 0;
+    for (i = 0; i < n; i++, from.ip[3]++)
+        k += begun(p, from, 1);
+    return k;
+}
+
+static tp_addr net48(unsigned net, unsigned sub)
+{
+    tp_addr a;
+    memset(&a, 0, sizeof a);
+    a.family = 6;
+    a.ip[0] = 0x20;
+    a.ip[1] = 0x01;
+    a.ip[5] = (uint8_t)net;
+    a.ip[6] = (uint8_t)(sub >> 8);
+    a.ip[7] = (uint8_t)sub;
+    a.ip[15] = 1;
+    a.port = 1000;
+    return a;
+}
+
+static int jobs_kept_fn(void *ud, tp_hs_job *j)
+{
+    tp_hs_job **kept = ud;
+    while (*kept != NULL)
+        kept++;
+    *kept = j;
+    return 0;
+}
+
+static void test_flooded(void)
+{
+    pair p;
+    tp_endpoint_stats st;
+    knocker k[6];
+    tp_hs_job *jobs[16];
+    int i, n;
+
+    T_CASE("flood: of the half-open connections the oldest makes room, and the new one gets in");
+    pair_init(&p, 161);
+    p.scfg.max_half_open = 4;
+    pair_start(&p, 0);
+    for (i = 0; i < 6; i++) {
+        knock(&p, &k[i], sim_addr4(10, 7, 0, (uint8_t)i, 1000));
+        knock_on(&p, &k[i], 1);
+        p.s.now += 10 * MS;
+    }
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT((long long)st.half_open, 4);
+    T_EQ_INT((long long)st.conns, 4);
+    T_EQ_INT((long long)st.half_open_ended, 2);
+    T_EQ_INT((long long)st.rx_refused, 0);
+    knock_on(&p, &k[5], 2);
+    T_EQ_INT(k[5].a.established, 1);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT((long long)st.half_open, 3);
+    T_EQ_INT(p.sa.established, 1);
+    for (i = 0; i < 6; i++)
+        tp_endpoint_free(k[i].ep);
+    pair_free(&p);
+
+    T_CASE("flood: whoever is likely to be a person still finds room when all others have used theirs up");
+    pair_init(&p, 162);
+    p.scfg.handshakes_per_s = p.scfg.handshakes_burst = 16.0;
+    p.scfg.handshake_rate = p.scfg.handshake_burst = 100.0;
+    p.scfg.known = on_known;
+    people_from = sim_addr4(10, 8, 0, 0, 0);
+    pair_start(&p, 0);
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 20), 8); /* half */
+    T_EQ_INT(begun_each(&p, sim_addr4(10, 7, 1, 0, 0), 10), 2); /* new addresses: what is left of their quarter */
+    T_EQ_INT(begun_each(&p, sim_addr4(10, 8, 0, 0, 0), 10), 6); /* and the rest */
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT((long long)st.rx_shed, 12 + 8 + 4);
+    /* It goes on like that: what comes back is for the people first. */
+    p.s.now += 250 * MS;
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 10), 0);
+    T_EQ_INT(begun_each(&p, sim_addr4(10, 7, 1, 20, 0), 2), 1);
+    T_EQ_INT(begun_each(&p, sim_addr4(10, 8, 0, 20, 0), 10), 3);
+    /* A new address is one for its first two, and again after a minute. */
+    p.s.now += 60 * SEC;
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 3), 3);
+    pair_free(&p);
+
+    T_CASE("flood: addresses that people log in from leave new ones their quarter, and each other something too");
+    pair_init(&p, 166);
+    p.scfg.handshakes_per_s = p.scfg.handshakes_burst = 64.0;
+    p.scfg.handshake_rate = p.scfg.handshake_burst = 1000.0;
+    p.scfg.known = on_known;
+    pair_start(&p, 0);
+    T_EQ_INT(begun(&p, sim_addr4(10, 8, 0, 1, 0), 100), 12 + 24); /* of 16 and 32 */
+    T_EQ_INT(begun_each(&p, sim_addr4(10, 7, 1, 0, 0), 30), 16);
+    T_EQ_INT(begun_each(&p, sim_addr4(10, 8, 0, 10, 0), 30), 4 + 8);
+    for (i = 0, n = 0; i < 100; i++) { /* ten seconds of it: ten times as many as there are */
+        p.s.now += 100 * MS;
+        (void)begun(&p, sim_addr4(10, 8, 0, 1, 0), 64);
+        n += begun_each(&p, sim_addr4(10, 7, 2, (uint8_t)i, 0), 1);
+        n += begun_each(&p, sim_addr4(10, 8, 2, (uint8_t)i, 0), 1);
+    }
+    T_EQ_INT(n, 200);
+    pair_free(&p);
+
+    T_CASE("flood: an address that has more than its share comes last, and is not shut out");
+    pair_init(&p, 167);
+    p.scfg.handshakes_per_s = p.scfg.handshakes_burst = 64.0;
+    p.scfg.handshake_rate = 1.0;
+    p.scfg.handshake_burst = 4.0;
+    pair_start(&p, 0);
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 100), 16); /* until three quarters of all are left */
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT((long long)st.rx_rate_limited, 84);
+    T_EQ_INT(begun_each(&p, sim_addr4(10, 7, 1, 0, 0), 100), 14 + 10); /* theirs, and of what is for all */
+    p.s.now += 2 * SEC;
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 1), 1);
+    pair_free(&p);
+
+    T_CASE("flood: a port that has most of an address's handshakes is not everybody there");
+    pair_init(&p, 168);
+    p.scfg.handshakes_per_s = p.scfg.handshakes_burst = 64.0;
+    p.scfg.handshake_rate = 1.0;
+    p.scfg.handshake_burst = 4.0;
+    pair_start(&p, 0);
+    for (i = 0; i < 40; i++)
+        (void)begun(&p, sim_addr4(10, 7, 0, 1, 0), 1); /* always the same one */
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 1), 0);
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 9), 8); /* that one, and eight others */
+    pair_free(&p);
+
+    T_CASE("flood: an overloaded server still answers those people, and keeps them a place for the key work");
+    pair_init(&p, 163);
+    p.scfg.known = on_known;
+    pair_start(&p, 0);
+    tp_endpoint_set_busy(p.srv, p.s.now + 1 * SEC);
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 3), 0);
+    T_EQ_INT(begun(&p, sim_addr4(10, 8, 0, 1, 0), 3), 3);
+    p.s.now += 2 * SEC;
+    memset(jobs, 0, sizeof jobs);
+    tp_endpoint_set_offload(p.srv, jobs_kept_fn, jobs, 8);
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 10), 6);
+    T_EQ_INT(begun(&p, sim_addr4(10, 8, 0, 1, 0), 10), 2);
+    for (i = 0; i < 8; i++)
+        tp_hs_job_discard(jobs[i]);
+    pair_free(&p);
+
+    T_CASE("flood: all of an IPv6 /48 together have a limit too, 16 times an address's");
+    pair_init(&p, 164);
+    p.scfg.handshake_rate = 1.0;
+    p.scfg.handshake_burst = 2.0;
+    pair_start(&p, 0);
+    T_EQ_INT(begun(&p, net48(1, 0), 5), 2);
+    n = 0;
+    for (i = 1; i <= 100; i++)
+        n += begun(&p, net48(1, (unsigned)i), 1);
+    T_EQ_INT(n, 2 * (int)TP_NET_TIMES - 2);
+    T_EQ_INT(begun(&p, net48(2, 0), 5), 2);
+    p.s.now += 1 * SEC;
+    n = 0;
+    for (i = 1; i <= 100; i++)
+        n += begun(&p, net48(1, 200u + (unsigned)i), 1);
+    T_EQ_INT(n, (int)TP_NET_TIMES);
+    pair_free(&p);
+
+    T_CASE("flood: the table of addresses grows with them, and is small again when they are gone");
+    pair_init(&p, 165);
+    p.scfg.max_half_open = 16;
+    p.scfg.handshake_rate = 0.01;
+    pair_start(&p, 0);
+    T_EQ_INT((long long)p.srv->ipslots, TP_IPSLOTS);
+    for (i = 0; i < 3000 && p.srv->ipslots == TP_IPSLOTS; i++) {
+        p.s.now += 1 * MS;
+        T_EQ_INT(begun(&p, sim_addr4(10, 9, (uint8_t)(i >> 8), (uint8_t)i, 0), 1), 1);
+    }
+    T_EQ_INT((long long)p.srv->ipslots, 2 * TP_IPSLOTS);
+    T_ASSERT(i > 500);
+    p.s.now += 1 * MS;
+    T_EQ_INT(begun(&p, sim_addr4(10, 9, 0, 1, 0), 30), 19); /* what it had done is still known */
+    p.s.now += TP_IPSLOTS_KEEP_US + 1 * SEC;
+    T_EQ_INT(begun(&p, sim_addr4(10, 7, 0, 1, 0), 1), 1);
+    T_EQ_INT((long long)p.srv->ipslots, TP_IPSLOTS);
+    pair_free(&p);
+}
+
+/* A packet that looks like one of the connection's and is not: who sent it knows
+ * its ID, no more. */
+static void junk(forger *f, const tp_addr *from)
+{
+    uint8_t out[80];
+    size_t h = v2_write_short_header(out, sizeof out, f->c->local_cid, f->pn + 1000u, 4);
+    memset(out + h, (int)(f->now & 0xffu), sizeof out - h);
+    tp_endpoint_receive(f->ep, f->now, from, out, sizeof out);
+}
+
+/* What somebody else sends in a connected peer's name. */
+static void test_rx_junk(void)
+{
+    pair p;
+    forger f;
+    tp_endpoint_stats st, was;
+    tp_addr other = sim_addr4(10, 9, 9, 9, 999), moved = sim_addr4(10, 0, 0, 3, 7000);
+    int i, k, mine;
+
+    T_CASE("one connection: 6,000 forged packets a second do not close it, and cost little");
+    due_pair(&p, 173);
+    tp_conn_set_rx_limits(p.sa.conn, 5000, 0);
+    forger_init(&f, &p, 1);
+    tp_endpoint_get_stats(p.srv, &was);
+    for (i = 0, mine = 0; i < 30000 && !p.sa.closed; i++) { /* 30 s; and 50 of its own a second */
+        uint64_t had = f.c->rx_paid;
+        f.now += 1 * MS;
+        for (k = 0; k < 6; k++)
+            junk(&f, &other);
+        if (i % 20 == 0) {
+            forge_ping(&f, 0);
+            mine += f.c->rx_paid != had;
+        }
+    }
+    T_EQ_INT(p.sa.closed, 0);
+    T_EQ_INT(mine, 1500);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_ASSERT(st.aead_opens - was.aead_opens <= 1500 + 31 * TP_RX_JUNK_PER_S + 1);
+    T_ASSERT(st.rx_conn_limited - was.rx_conn_limited >= 145000);
+
+    T_CASE("one connection: ... and it can move to another address meanwhile");
+    f.addr = moved;
+    for (i = 0; i < 2000 && !tp_addr_eq(&f.c->addr, &moved); i++) {
+        f.now += 1 * MS;
+        for (k = 0; k < 6; k++) {
+            if (i % 20 == 0 && k == i / 20 * 5 % 6) /* somewhere among them */
+                forge_ping(&f, 0);
+            junk(&f, &other);
+        }
+    }
+    T_ASSERT(i < 2000);
+
+    T_CASE("one connection: forged packets from the peer's own address do not close it either");
+    for (i = 0, mine = 0; i < 20000 && !p.sa.closed; i++) {
+        uint64_t had = f.c->rx_paid;
+        f.now += 1 * MS;
+        for (k = 0; k < 6; k++)
+            junk(&f, &moved);
+        if (i % 20 == 0) {
+            forge_ping(&f, 0);
+            mine += f.c->rx_paid != had;
+        }
+    }
+    T_EQ_INT(p.sa.closed, 0);
+    T_EQ_INT(mine, 1000);
+    pair_free(&p);
+}
+
+/* What a connected peer may send. */
+static void test_rx_limits(void)
+{
+    pair p;
+    forger f;
+    tp_endpoint_stats st, was;
+    int i, k;
+    uint8_t m[600];
+
+    T_CASE("one connection: more packets than any client sends are dropped before they are decrypted");
+    due_pair(&p, 171);
+    tp_conn_set_rx_limits(p.sa.conn, 100, 0);
+    forger_init(&f, &p, 1);
+    tp_endpoint_get_stats(p.srv, &was);
+    for (i = 0; i < 250; i++)
+        forge_ping(&f, 0);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT((long long)(st.aead_opens - was.aead_opens), 100); /* a second's worth at once */
+    T_EQ_INT((long long)st.rx_conn_limited, 150);
+    T_EQ_INT(p.sa.closed, 0);
+    /* As many as it may send, for a minute: none is dropped. */
+    f.now += 1 * SEC;
+    for (i = 0; i < 6000; i++) {
+        f.now += 10 * MS;
+        forge_ping(&f, 0);
+    }
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT((long long)st.rx_conn_limited, 150);
+    T_EQ_INT(p.sa.closed, 0);
+    /* Twice as many: closed after ten seconds of it. */
+    for (i = 0; i < 3000 && !p.sa.closed; i++) {
+        f.now += 5 * MS;
+        forge_ping(&f, 0);
+    }
+    T_EQ_INT(p.sa.closed, 1);
+    T_ASSERT(i >= 2000 && i <= 2300);
+    /* And what still comes is not decrypted for long. */
+    tp_endpoint_get_stats(p.srv, &was);
+    for (k = 0; k < 50 && !gone(&f); k++)
+        forge_ping(&f, 0);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_ASSERT(st.aead_opens - was.aead_opens <= 3);
+    pair_free(&p);
+
+    test_rx_junk();
+
+    T_CASE("one connection: more of the stream than it may send waits, and comes when it may");
+    due_pair(&p, 172);
+    tp_conn_set_rx_limits(p.sa.conn, 0, 1300);
+    for (i = 0; i < 3; i++)
+        T_EQ_INT(tp_conn_send_message(p.cc, m, make_message(m, (uint32_t)i, sizeof m)), 0);
+    sim_run(&p.s, p.s.now + 2 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.msgs, 1);
+    T_EQ_INT(p.sa.closed + p.ca.closed, 0);
+    tp_conn_set_rx_limits(p.sa.conn, 0, 0);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.msgs, 3);
+    T_EQ_INT(p.sa.msg_errors, 0);
+    pair_free(&p);
+}
+
 /* ---- many clients, random plaintext ------------------------------------------------------------------ */
 
 /* The connection tables start small and grow (rehashing) as connections come. */
@@ -2968,6 +3368,10 @@ static uint64_t pump_mt(sim *s, sim_node *n, uint64_t now)
     if (now < st->next_at)
         return st->next_at;
     mb->now = now;
+    if (st->rounds % 10 == 0) /* threads come and go between rounds */
+        fj_rest(st->pool);
+    else if (st->rounds % 10 == 2)
+        fj_fill(st->pool);
     fj_run(st->pool, mt_build_task, mb, (size_t)mb->ms->nconn, 1);
     for (i = 0; i < mb->ms->nconn; i++) {
         tp_conn_packet_settle(mb->ms->conn[i]);
@@ -4278,6 +4682,7 @@ static void test_voice_threads(void)
     uint64_t packets = 0;
     int i, r;
     T_CASE("voice: fan-out on several threads, each with a batch and listeners of its own");
+    fj_fill(pool);
     T_ASSERT(f != NULL);
     if (f == NULL)
         return;
@@ -4472,6 +4877,8 @@ void suite_transport(void)
     test_close();
     test_version();
     test_limits();
+    test_flooded();
+    test_rx_limits();
     test_table_growth();
     test_many_clients();
     test_random_frames();

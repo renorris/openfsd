@@ -247,6 +247,12 @@ struct tp_conn {
     unsigned unacked_eliciting;
     unsigned ack_threshold; /* acknowledge at once after this many eliciting packets (peer's ACK_FREQUENCY) */
     uint64_t ack_deadline;
+    /* tp_conn_set_rx_limits */
+    uint32_t rx_each;       /* us a packet; 0: no limit */
+    uint64_t rx_paid;       /* the packets so far take until then */
+    uint64_t rx_over;       /* dropping them since then; 0: not now */
+    uint64_t rx_junk;       /* the same as rx_paid for packets that were not the peer's */
+    uint64_t rx_stream_max; /* 0: no limit */
 
     /* liveness */
     uint64_t last_rx, last_tx, last_probe;
@@ -259,7 +265,8 @@ struct tp_conn {
     int in_wheel;
     tp_conn *rnext, *rprev;
     int in_ready;
-    int half_open;  /* counted in the endpoint's nhalf */
+    int half_open;  /* counted in the endpoint's nhalf, and in its list: */
+    tp_conn *hnext, *hprev;
     tp_conn *gnext; /* graveyard */
     tp_conn *tnext; /* expired-timer batch */
 
@@ -400,10 +407,20 @@ typedef struct {
 #define TP_WHEEL_SLOTS (1u << TP_WHEEL_BITS)
 #define TP_WHEEL_US 1000u
 
+/* Addresses that had handshakes lately, in sets of TP_IPSET: 32 bytes each. The
+ * table grows while more of them come than it holds, up to TP_IPSLOTS_MAX, and
+ * shrinks when they are gone (looked at every TP_IPSLOTS_KEEP_US at most). */
+#define TP_IPSLOTS 4096u
+#define TP_IPSLOTS_MAX 32768u
+#define TP_IPSLOTS_KEEP_US (120u * TP_US)
+#define TP_IPSET 8u
 typedef struct {
     uint64_t key; /* keyed hash of the address group; 0 = empty */
-    double tokens;
     uint64_t stamp;
+    float tokens;
+    float first;  /* handshakes with which it is a new address still (TP_FIRST_HS) */
+    uint16_t port;  /* when it has more than it may: most of them come from this port, */
+    uint16_t votes; /* by so many more than from all others (port_is_it) */
 } tp_ipslot;
 
 /* A server handshake's key work (see transport.h), built and finished on the
@@ -434,6 +451,7 @@ struct tp_endpoint {
     tp_conn **cid_tab, **eph_tab;
     size_t tab_cap;
     size_t nconns, nhalf;
+    tp_conn *half_head, *half_tail; /* half-open connections, the oldest first */
     /* timers: connections by deadline millisecond, O(1) to set or move */
     tp_conn **tw_slot;                          /* TP_WHEEL_SLOTS lists */
     uint64_t tw_bits[TP_WHEEL_SLOTS / 64u];     /* non-empty slots */
@@ -444,7 +462,7 @@ struct tp_endpoint {
     tp_conn *graveyard;
     tp_stateless stl[TP_STATELESS_Q];
     size_t stl_head, stl_n;
-    double hs_tokens;     /* handshakes_per_s bucket */
+    double hs_known, hs_new, hs_any; /* handshakes_per_s: who may have how many now (hs_fill) */
     uint64_t hs_refill;
     double unk_tokens;    /* unknown_per_s bucket */
     uint64_t unk_refill;
@@ -452,7 +470,8 @@ struct tp_endpoint {
     uint8_t ck_kid[2];
     uint64_t ck_rotated;
     tp_ipslot *iptab;
-    size_t ipcap;
+    size_t ipslots;
+    uint64_t ip_grown; /* when it grew last */
     uint64_t hash_key[2];
     uint64_t *retired; /* keyed hashes of retired client ephemerals (server role) */
     size_t retired_pos;
@@ -481,6 +500,7 @@ void ep_emit(tp_conn *c, tp_event *ev);
 void ep_update(tp_conn *c);
 void ep_ready(tp_conn *c);
 void ep_kill(tp_conn *c); /* CS_DEAD and queue for freeing */
+void ep_not_half_open(tp_conn *c);
 int ep_rekey_cid(tp_conn *c, uint64_t new_cid);
 
 /* conn.c */

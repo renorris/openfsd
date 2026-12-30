@@ -10,7 +10,8 @@
  *     tp_driver_service(d);
  *
  * (with several drivers or other deadlines, wait for the smallest). The
- * driver reads datagrams when the socket is readable, runs due timers, and
+ * driver reads datagrams when the socket is readable (a group of sockets:
+ * those that are, together, in tp_driver_service), runs due timers, and
  * sends whatever the endpoint has ready, keeping a small batch for when the
  * socket buffer is full (the socket is then watched for writing and the
  * endpoint is not asked for more until it drains: congestion control sees
@@ -33,6 +34,7 @@ typedef struct tp_driver tp_driver;
 
 typedef struct {
     uint64_t rx_datagrams, rx_batches, tx_datagrams, tx_batches, tx_blocked;
+    uint64_t rx_reads;        /* system calls that read, those that found nothing too */
     uint64_t rx_busy;         /* receive passes that found the loop overloaded (handshakes shed) */
     uint64_t rx_kernel_drops; /* datagrams the kernel dropped, its queue full (Linux; else 0) */
     size_t rx_queued, rx_queue_cap; /* the sockets' receive queues now, in kernel bytes (Linux) */
@@ -65,20 +67,28 @@ void tp_driver_offload(tp_driver *d, workers *pool, size_t max_pending);
  * with it too), so the kernel spreads clients over the group by address.
  * The system calls are most of what a datagram costs, so they run as
  * fork-join tasks on `pool`, one per socket: each receive round reads every
- * socket into its own buffers, and the calling loop thread then hands every
- * datagram to the endpoint itself (the endpoint stays loop-thread state); a
+ * socket that is ready into its own buffers, and the loop thread then hands
+ * every datagram to the endpoint itself (the endpoint stays loop-thread
+ * state); the pool may have no helpers for a time, then it does all alone. A
  * flush with more than one batch builds the datagrams here and sends each
  * address's share from one socket (so its order holds). Takes ownership of
  * the sockets (also on failure, -1). Once, before traffic; not with AF_XDP.
- * The pool must not be running anything else when the loop dispatches
- * socket events or flushes. */
+ * The pool must not be running anything else when the driver receives or
+ * flushes. */
 int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n);
 
 /* Milliseconds until the driver needs tp_driver_service: 0..1000 (it wakes
  * at least once a second), rounded up so the loop never wakes early. */
 int tp_driver_timeout_ms(const tp_driver *d);
-/* Run due timers and send what is ready. */
+/* The same for a loop that may sleep for long, and that knows the time
+ * (tp_driver_now): as long as nothing is due, at most max_ms. */
+int tp_driver_wait_ms(const tp_driver *d, uint64_t now, int max_ms);
+/* Read the sockets of a group that the loop reported, run due timers and send
+ * what is ready. */
 void tp_driver_service(tp_driver *d);
+/* The same if the loop reported any, else nothing: for an owner that runs the
+ * loop in the middle of its work. */
+void tp_driver_receive(tp_driver *d);
 /* Send what is ready (no timers). */
 void tp_driver_flush(tp_driver *d);
 /* The last thing before tp_driver_free: sends what is ready, the CLOSE of

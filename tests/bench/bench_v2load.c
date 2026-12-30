@@ -183,8 +183,10 @@ static int serve(int argc, char **argv)
     cpu0 = cpu_s();
     t0 = now_s();
     while (!stop_flag) {
-        loop_run_once(l, v2srv_timeout_ms(v, 100));
+        loop_run_once(l, workers_wait_ms(w, loop_now_ms(), v2srv_timeout_ms(v, 100)));
         v2srv_service(v);
+        workers_tick(w, loop_now_ms()); /* threads come and go, as in the server */
+        v2srv_threads_tick(v, loop_now_ms(), loop_busy_pct(l));
         if (now_s() >= next) {
             v2srv_stats s;
             double cpu = cpu_s(), t = now_s();

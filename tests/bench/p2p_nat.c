@@ -119,6 +119,8 @@ static int serve(int argc, char **argv)
     for (;;) {
         loop_run_once(l, v2srv_timeout_ms(v, 100));
         v2srv_service(v);
+        workers_tick(w, loop_time_ms(l));
+        v2srv_threads_tick(v, loop_time_ms(l), loop_busy_pct(l));
         if (loop_now_us() >= next) {
             v2srv_stats s;
             v2srv_get_stats(v, &s);

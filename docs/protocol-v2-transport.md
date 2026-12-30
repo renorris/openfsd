@@ -225,9 +225,11 @@ and message 2's is the server's CID (8 bytes) followed by up to 600 bytes of app
 3. A message 1 whose ephemeral key belongs to a live connection: if that connection is still waiting
    for the client's first short packet and the address matches, resend the HANDSHAKE; otherwise
    drop it (replay). A message 1 whose ephemeral belongs to a recently ended connection is dropped.
-4. Connection, half-open or per-address handshake-rate limits exceeded, or the application's
+4. The limit of connections, of handshakes per address or of handshakes in all exceeded, or the application's
    cheap check of the (now validated) source address refuses it (openfsd: twice the sessions per
-   address already there): drop it (the client will time out and try its next server).
+   address already there): drop it (the client will time out and try its next server). With too many
+   half-open connections the oldest of them is ended instead. Which addresses come first when there
+   are too many handshakes in all: [abuse limits](abuse-limits.md#who-comes-first-in-a-flood).
 5. Noise processing; if it fails, drop it.
 6. The application decides from the client's static key, address and hello whether to accept, and
    writes its reply. It MUST NOT act on the hello yet (for example log a user in): the client has not
@@ -620,4 +622,4 @@ handshake cannot be downgraded.
 | ACK ranges | 32 per frame |
 | ACK_FREQUENCY threshold | 1–64 |
 | CLOSE reason | 256 bytes |
-| Server defaults | 4096 connections, 1024 half-open, 10 new handshakes per second per address (burst 20; IPv6 per /64) |
+| Server defaults | 4096 connections, 1024 half-open, 10 new handshakes per second per address (burst 20; IPv6 per /64, and 16 times as many per /48). openfsd's server sets others: [abuse limits](abuse-limits.md#v2-transport-udp-default-port-6810) |

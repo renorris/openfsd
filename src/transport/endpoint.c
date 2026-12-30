@@ -371,6 +371,52 @@ void ep_update(tp_conn *c)
         ep_ready(c);
 }
 
+static void half_open_add(tp_endpoint *ep, tp_conn *c)
+{
+    c->half_open = 1;
+    c->hnext = NULL;
+    c->hprev = ep->half_tail;
+    if (ep->half_tail != NULL)
+        ep->half_tail->hnext = c;
+    else
+        ep->half_head = c;
+    ep->half_tail = c;
+    ep->nhalf++;
+}
+
+void ep_not_half_open(tp_conn *c)
+{
+    tp_endpoint *ep = c->ep;
+    if (!c->half_open)
+        return;
+    c->half_open = 0;
+    if (c->hprev != NULL)
+        c->hprev->hnext = c->hnext;
+    else
+        ep->half_head = c->hnext;
+    if (c->hnext != NULL)
+        c->hnext->hprev = c->hprev;
+    else
+        ep->half_tail = c->hprev;
+    c->hnext = c->hprev = NULL;
+    ep->nhalf--;
+}
+
+/* Room for one more half-open connection. A person's is half open for one
+ * round trip; those that never answer would fill the table and keep everybody
+ * else out for handshake_timeout_us, so the oldest goes. -1: its key work is
+ * still out, and so is that of all others. */
+static int half_open_room(tp_endpoint *ep, uint64_t now)
+{
+    if (ep->nhalf < ep->cfg.max_half_open)
+        return 0;
+    if (ep->half_head == NULL || ep->half_head->state != CS_SERVER_HANDSHAKE)
+        return -1;
+    ep->st.half_open_ended++;
+    conn_close_why(ep->half_head, now, TP_CLOSE_HANDSHAKE_TIMEOUT, TR(common_transport_handshake_timeout));
+    return 0;
+}
+
 void ep_kill(tp_conn *c)
 {
     tp_endpoint *ep = c->ep;
@@ -395,10 +441,7 @@ void ep_kill(tp_conn *c)
             ep->retired_pos = (ep->retired_pos + 1u) % TP_RETIRED;
         }
     }
-    if (c->half_open) {
-        c->half_open = 0;
-        ep->nhalf--;
-    }
+    ep_not_half_open(c);
     ep->nconns--;
     c->gnext = ep->graveyard;
     if (c->gnext == NULL)
@@ -497,34 +540,241 @@ static int cookie_valid(const tp_endpoint *ep, uint64_t now, const tp_addr *a, c
     return crypto_ct_equal(mac, tok + 5, 16);
 }
 
-/* ---- per-address handshake rate -------------------------------------------------------- */
+/* ---- how many handshakes, and whose ---------------------------------------------------- */
 
-static int rate_ok(tp_endpoint *ep, uint64_t now, const tp_addr *a)
+static void slot_fill(const tp_endpoint *ep, uint64_t now, tp_ipslot *s)
 {
-    uint64_t k = ep->hash_key[1] ^ a->family;
-    size_t i, n = a->family == 6 ? 8u : 4u; /* IPv6: per /64 */
-    tp_ipslot *s;
-    double dt;
+    float burst = (float)ep->cfg.handshake_burst, dt = now > s->stamp ? (float)(now - s->stamp) / (float)TP_US : 0.0f;
+    s->tokens += dt * (float)ep->cfg.handshake_rate;
+    if (s->tokens > burst)
+        s->tokens = burst;
+    s->first += dt * (float)TP_FIRST_HS / 60.0f;
+    if (s->first > (float)TP_FIRST_HS)
+        s->first = (float)TP_FIRST_HS;
+    s->stamp = now;
+}
+
+/* Who did less goes first when a set is full. */
+static int slot_less(const tp_ipslot *a, const tp_ipslot *b)
+{
+    return a->first > b->first || (a->first >= b->first && a->tokens > b->tokens);
+}
+
+/* It owes nothing: as good as none. */
+static int slot_idle(const tp_endpoint *ep, const tp_ipslot *s)
+{
+    return s->key == 0 || (s->first >= (float)TP_FIRST_HS && s->tokens >= (float)ep->cfg.handshake_burst);
+}
+
+/* The table with n slots; it stays as it is without memory for that. */
+static void slots_resize(tp_endpoint *ep, uint64_t now, size_t n)
+{
+    tp_ipslot *t = calloc(n, sizeof *t);
+    size_t i, k;
+    ep->ip_grown = now;
+    if (t == NULL)
+        return;
+    for (i = 0; i < ep->ipslots; i++) {
+        tp_ipslot *o = &ep->iptab[i], *set = &t[(o->key & (n / TP_IPSET - 1u)) * TP_IPSET], *s = &set[0];
+        slot_fill(ep, now, o);
+        if (slot_idle(ep, o))
+            continue;
+        for (k = 0; k < TP_IPSET && s->key != 0; k++)
+            if (set[k].key == 0 || slot_less(&set[k], s))
+                s = &set[k];
+        if (s->key == 0 || slot_less(s, o))
+            *s = *o;
+    }
+    free(ep->iptab);
+    ep->iptab = t;
+    ep->ipslots = n;
+}
+
+/* Give back what a flood made the table grow to. */
+static void slots_trim(tp_endpoint *ep, uint64_t now)
+{
+    size_t i, used = 0, n = ep->ipslots;
+    if (n == TP_IPSLOTS || now - ep->ip_grown <= TP_IPSLOTS_KEEP_US)
+        return;
+    ep->ip_grown = now;
+    for (i = 0; i < ep->ipslots; i++) {
+        slot_fill(ep, now, &ep->iptab[i]);
+        used += !slot_idle(ep, &ep->iptab[i]);
+    }
+    while (n > TP_IPSLOTS && used * 8u <= n)
+        n /= 2u;
+    if (n != ep->ipslots)
+        slots_resize(ep, now, n);
+}
+
+/* The slot of the first n bytes of an address, filled up to now. A new one takes
+ * the place of whoever did the least: otherwise a crowd of people who come
+ * back would make the server forget who floods it. NULL without a limit. */
+static tp_ipslot *rate_slot(tp_endpoint *ep, uint64_t now, const tp_addr *a, size_t n)
+{
+    uint64_t k = ep->hash_key[1] ^ a->family ^ ((uint64_t)n << 8);
+    size_t i;
+    tp_ipslot *set, *s = NULL;
     if (ep->cfg.handshake_rate <= 0.0 || ep->iptab == NULL)
-        return 1;
+        return NULL;
     for (i = 0; i < n; i++)
         k = mix64(k ^ a->ip[i]);
     if (k == 0)
         k = 1;
-    s = &ep->iptab[k & (ep->ipcap - 1u)];
-    if (s->key != k) { /* new or evicted: start with a full bucket */
-        s->key = k;
-        s->tokens = ep->cfg.handshake_burst;
-        s->stamp = now;
+    set = &ep->iptab[(k & (ep->ipslots / TP_IPSET - 1u)) * TP_IPSET];
+    for (i = 0; i < TP_IPSET; i++) {
+        if (set[i].key == 0) {
+            if (s == NULL || s->key != 0)
+                s = &set[i];
+            continue;
+        }
+        slot_fill(ep, now, &set[i]);
+        if (set[i].key == k)
+            return &set[i];
+        if (s == NULL || (s->key != 0 && slot_less(&set[i], s)))
+            s = &set[i];
     }
-    dt = (double)(now - s->stamp) / (double)TP_US;
-    s->tokens += dt * ep->cfg.handshake_rate;
-    if (s->tokens > ep->cfg.handshake_burst)
-        s->tokens = ep->cfg.handshake_burst;
+    if (s->key != 0 && s->first < (float)TP_FIRST_HS && ep->ipslots < TP_IPSLOTS_MAX && now != ep->ip_grown) {
+        slots_resize(ep, now, ep->ipslots * 2u);
+        return rate_slot(ep, now, a, n);
+    }
+    s->key = k;
+    s->tokens = (float)ep->cfg.handshake_burst;
+    s->first = (float)TP_FIRST_HS;
     s->stamp = now;
-    if (s->tokens < 1.0)
+    s->port = s->votes = 0;
+    return s;
+}
+
+static void slot_take(tp_ipslot *s, float n)
+{
+    if (s == NULL)
+        return;
+    s->tokens = s->tokens > n ? s->tokens - n : 0.0f;
+    s->first = s->first > n ? s->first - n : 0.0f;
+}
+
+/* Whose handshake it is, the last to be served first. */
+enum {
+    RANK_LAST,   /* its address has more than handshake_rate allows */
+    RANK_ANYONE,
+    RANK_NEW,    /* its address has not had one lately */
+    RANK_OFTEN,  /* people log in from there, but it had some just now */
+    RANK_KNOWN   /* people log in from there */
+};
+
+/* What a part of the handshakes cannot hold goes to another. */
+static void hs_spill(double *part, double most, double *to)
+{
+    if (*part > most) {
+        *to += *part - most;
+        *part = most;
+    }
+}
+
+/* The handshakes there are for everybody (handshakes_per_s), filled up to now: a
+ * quarter only for addresses that people log in from, a quarter only for new
+ * ones, and half for both. Whoever floods from one kind leaves the other kind's.
+ * All others have what these do not need. */
+static void hs_fill(tp_endpoint *ep, uint64_t now, double burst)
+{
+    double part = burst < 8.0 ? 0.0 : burst / 4.0, add = burst, none = 0.0;
+    if (ep->hs_refill != 0)
+        add = now > ep->hs_refill ? (double)(now - ep->hs_refill) / 1e6 * ep->cfg.handshakes_per_s : 0.0;
+    ep->hs_refill = now;
+    ep->hs_known += add / 4.0;
+    ep->hs_new += add / 4.0;
+    ep->hs_any += add / 2.0;
+    hs_spill(&ep->hs_known, part, &ep->hs_any);
+    hs_spill(&ep->hs_new, part, &ep->hs_any);
+    hs_spill(&ep->hs_any, burst - 2.0 * part, &ep->hs_known);
+    hs_spill(&ep->hs_known, part, &ep->hs_new);
+    hs_spill(&ep->hs_new, part, &none);
+}
+
+/* The part that has one for somebody of this rank; NULL: none now. */
+static double *hs_part(tp_endpoint *ep, uint64_t now, int rank)
+{
+    double burst = ep->cfg.handshakes_burst > 1.0 ? ep->cfg.handshakes_burst : 1.0, all;
+    hs_fill(ep, now, burst);
+    if (burst < 8.0)
+        return ep->hs_any >= 1.0 ? &ep->hs_any : NULL;
+    if (rank >= RANK_OFTEN && ep->hs_known >= 1.0 + (rank == RANK_OFTEN ? burst / 16.0 : 0.0))
+        return &ep->hs_known;
+    if (rank == RANK_NEW && ep->hs_new >= 1.0)
+        return &ep->hs_new;
+    all = ep->hs_known + ep->hs_new + ep->hs_any;
+    if (rank <= RANK_ANYONE && all < 1.0 + burst * (rank == RANK_LAST ? 0.75 : 0.5))
+        return NULL;
+    return ep->hs_any >= 1.0 + (rank == RANK_NEW || rank == RANK_OFTEN ? burst / 8.0 : 0.0) ? &ep->hs_any : NULL;
+}
+
+static int people_come_from(const tp_endpoint *ep, const tp_addr *from)
+{
+    return ep->cfg.known != NULL && ep->cfg.known(ep->cfg.ud, from);
+}
+
+/* An address has more handshakes than it may. Is it whoever has this port? If
+ * most come from one, all others behind the address are somebody else. */
+static int port_is_it(tp_ipslot *s, uint16_t port)
+{
+    if (s->votes == 0)
+        s->port = port;
+    if (s->port != port)
+        s->votes--;
+    else if (s->votes < 64u)
+        s->votes++;
+    return s->port == port || s->votes < 8u;
+}
+
+/* One more handshake from this address, or none now: the client tries again,
+ * and what was refused costs its address nothing. Without handshakes_per_s
+ * nobody can be put last: then an address simply has a limit. */
+static int handshake_ok(tp_endpoint *ep, uint64_t now, const tp_addr *from)
+{
+    int v6 = from->family == 6, fresh, rank, much;
+    int all = ep->cfg.handshakes_per_s > 0.0;
+    float share = 1.0f / (float)TP_NET_TIMES; /* of a /48's, for one of its addresses */
+    tp_ipslot *net, *a;
+    double *part = NULL;
+    size_t jobs = ep->max_hs_jobs;
+    slots_trim(ep, now);
+    a = rate_slot(ep, now, from, v6 ? 8u : 4u);
+    net = v6 ? rate_slot(ep, now, from, 6u) : NULL;
+    if (v6)
+        a = rate_slot(ep, now, from, 8u); /* the table may have grown for the other */
+    if (net == a)
+        net = NULL; /* the address took its slot, in a full set */
+    much = (a != NULL && a->tokens < 1.0f) || (net != NULL && net->tokens < share);
+    if (much && (!all || ep->cfg.handshakes_burst < 8.0)) {
+        ep->st.rx_rate_limited++;
         return 0;
-    s->tokens -= 1.0;
+    }
+    fresh = (a == NULL || a->first >= 1.0f) && (net == NULL || net->first >= share);
+    if (much)
+        rank = net == NULL && !port_is_it(a, from->port) ? RANK_ANYONE : RANK_LAST;
+    else if (people_come_from(ep, from))
+        rank = fresh ? RANK_KNOWN : RANK_OFTEN;
+    else
+        rank = fresh ? RANK_NEW : RANK_ANYONE;
+    if (rank < RANK_OFTEN)
+        jobs -= jobs / (rank == RANK_LAST ? 2u : 4u);
+    if ((all && (part = hs_part(ep, now, rank)) == NULL) ||
+        (ep->offload != NULL && ep->hs_jobs >= jobs)) { /* the handshake threads are behind */
+        if (much)
+            ep->st.rx_rate_limited++;
+        else
+            ep->st.rx_shed++;
+        return 0;
+    }
+    if (half_open_room(ep, now) != 0) {
+        ep->st.rx_refused++;
+        return 0;
+    }
+    if (part != NULL)
+        *part -= 1.0;
+    slot_take(a, 1.0f);
+    slot_take(net, share);
     return 1;
 }
 
@@ -547,12 +797,12 @@ tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
     ep->tab_cap = cap;
     ep->cid_tab = calloc(cap, sizeof *ep->cid_tab);
     ep->eph_tab = calloc(cap, sizeof *ep->eph_tab);
-    ep->ipcap = cfg->accept_incoming ? 4096u : 0u;
-    ep->iptab = ep->ipcap ? calloc(ep->ipcap, sizeof *ep->iptab) : NULL;
+    ep->ipslots = TP_IPSLOTS;
+    ep->iptab = cfg->accept_incoming ? calloc(ep->ipslots, sizeof *ep->iptab) : NULL;
     ep->retired = cfg->accept_incoming ? calloc(TP_RETIRED, sizeof *ep->retired) : NULL;
     ep->tw_slot = calloc(TP_WHEEL_SLOTS, sizeof *ep->tw_slot);
-    if (ep->cid_tab == NULL || ep->eph_tab == NULL || ep->tw_slot == NULL || (ep->ipcap && ep->iptab == NULL) ||
-        (cfg->accept_incoming && ep->retired == NULL)) {
+    if (ep->cid_tab == NULL || ep->eph_tab == NULL || ep->tw_slot == NULL ||
+        (cfg->accept_incoming && (ep->iptab == NULL || ep->retired == NULL))) {
         tp_endpoint_free(ep);
         return NULL;
     }
@@ -593,6 +843,19 @@ void tp_endpoint_get_stats(const tp_endpoint *ep, tp_endpoint_stats *st)
     st->conns = ep->nconns;
     st->half_open = ep->nhalf;
     st->hs_pending = ep->hs_jobs;
+}
+
+int tp_endpoint_any(const tp_endpoint *ep, int (*is)(const void *user))
+{
+    size_t i, left = ep->nconns;
+    for (i = 0; left > 0 && i < ep->tab_cap; i++) {
+        if (ep->cid_tab[i] == NULL)
+            continue;
+        if (ep->cid_tab[i]->user != NULL && is(ep->cid_tab[i]->user))
+            return 1;
+        left--;
+    }
+    return 0;
 }
 
 /* ---- client handshake ---------------------------------------------------------------- */
@@ -843,26 +1106,6 @@ static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
 
 /* ---- server handshake ------------------------------------------------------------------- */
 
-/* The endpoint-wide handshake bucket (handshakes_per_s). */
-static int global_rate_ok(tp_endpoint *ep, uint64_t now)
-{
-    double burst = ep->cfg.handshakes_burst > 1.0 ? ep->cfg.handshakes_burst : 1.0;
-    if (ep->cfg.handshakes_per_s <= 0.0)
-        return 1;
-    if (ep->hs_refill == 0) {
-        ep->hs_tokens = burst;
-    } else if (now > ep->hs_refill) {
-        ep->hs_tokens += (double)(now - ep->hs_refill) / 1e6 * ep->cfg.handshakes_per_s;
-        if (ep->hs_tokens > burst)
-            ep->hs_tokens = burst;
-    }
-    ep->hs_refill = now;
-    if (ep->hs_tokens < 1.0)
-        return 0;
-    ep->hs_tokens -= 1.0;
-    return 1;
-}
-
 static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
 {
     uint8_t tok[COOKIE_LEN], pkt[TP_STATELESS_MAX];
@@ -1060,7 +1303,7 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
 
     if (!ep->cfg.accept_incoming)
         return;
-    if (now < ep->busy_until) {
+    if (now < ep->busy_until && !people_come_from(ep, from)) {
         /* Overloaded: not even a RETRY. The client backs off and retries. */
         ep->st.rx_shed++;
         return;
@@ -1094,26 +1337,16 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         ep->st.rx_replayed++;
         return;
     }
-    if (ep->nconns >= ep->cfg.max_conns || ep->nhalf >= ep->cfg.max_half_open || tab_fit(ep) != 0) {
+    if (ep->nconns >= ep->cfg.max_conns || tab_fit(ep) != 0) {
         ep->st.rx_refused++;
-        return;
-    }
-    if (ep->offload != NULL && ep->hs_jobs >= ep->max_hs_jobs) {
-        ep->st.rx_shed++; /* the handshake threads are behind */
         return;
     }
     if (ep->cfg.admit != NULL && ep->cfg.admit(ep->cfg.ud, from) != 0) {
         ep->st.rx_admit_refused++;
         return;
     }
-    if (!rate_ok(ep, now, from)) {
-        ep->st.rx_rate_limited++;
+    if (!handshake_ok(ep, now, from))
         return;
-    }
-    if (!global_rate_ok(ep, now)) {
-        ep->st.rx_shed++;
-        return;
-    }
     j = malloc(sizeof *j);
     c = j != NULL ? conn_new(ep, 0, now) : NULL;
     if (c == NULL) {
@@ -1128,12 +1361,11 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
     c->addr = *from;
     memcpy(c->eph, h->body, 32);
     c->state = CS_SERVER_PENDING;
-    c->half_open = 1;
+    half_open_add(ep, c);
     tab_insert(ep, ep->cid_tab, key_cid, c);
     tab_insert(ep, ep->eph_tab, key_eph, c);
     c->in_eph_tab = 1;
     ep->nconns++;
-    ep->nhalf++;
 
     j->conn = c;
     j->static_key = ep->cfg.static_key;

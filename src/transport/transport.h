@@ -171,13 +171,16 @@ typedef struct {
     int accept_incoming;          /* server role */
     uint32_t version;             /* V2_VERSION; tests may change it */
     size_t max_conns;             /* all connections, half-open included */
-    size_t max_half_open;
-    double handshake_rate;        /* new connections per second per address (IPv6: per /64) */
+    size_t max_half_open;         /* past it the oldest one goes (server) */
+    double handshake_rate;        /* new connections per second per address (IPv6: per /64, and all of a
+                                     /48 together TP_NET_TIMES as many); 0: no limit. What is beyond
+                                     comes last (known); without handshakes_per_s it is dropped */
     double handshake_burst;
     /* Server: new handshakes per second from everyone together (0: no
      * limit). Each costs several X25519 operations on the loop thread; past
      * this rate INITIALs are dropped (clients retry), so a reconnect storm
-     * cannot starve the connections already up. */
+     * cannot starve the connections already up. Under a flood parts of
+     * them are kept for whoever is likely to be a person: see known. */
     double handshakes_per_s;
     double handshakes_burst;
     /* Server: UNKNOWN replies per second to packets of connections it does
@@ -223,6 +226,16 @@ typedef struct {
      * (rx_admit_refused); the client retries with backoff. For cheap limits
      * by address, e.g. sessions per address. */
     int (*admit)(void *ud, const tp_addr *from);
+    /* Server, optional: do people come from this address (somebody is logged
+     * in from there, or was lately)? When there are more handshakes than
+     * handshakes_per_s a quarter of them is only for these, a quarter only
+     * for addresses that had no more than TP_FIRST_HS lately, and half for
+     * both; all others get what those leave, and an address over its own
+     * handshake_rate comes after everybody. The last quarter of the key work
+     * that may wait (tp_endpoint_set_offload) is for these too, and an
+     * overloaded endpoint (tp_endpoint_set_busy) still answers them.
+     * Asked for unproven addresses too: cheap, and no more than an order. */
+    int (*known)(void *ud, const tp_addr *from);
     /* Optional, for debugging only: told each connection's packet keys once
      * they are derived, as "packets whose destination CID is dcid are
      * protected with key" (twice: our CID with our receive key, the peer's
@@ -235,6 +248,9 @@ typedef struct {
 
 void tp_config_default(tp_config *c);
 
+#define TP_NET_TIMES 16u    /* an IPv6 /48 may do this many times what a /64 may */
+#define TP_FIRST_HS 2u      /* handshakes with which an address is a new one, in a minute (see known) */
+
 /* ---- endpoint -------------------------------------------------------------- */
 
 typedef struct {
@@ -245,6 +261,8 @@ typedef struct {
     uint64_t rx_bad_cookie, rx_rate_limited, rx_refused, aead_opens;
     uint64_t rx_shed;             /* INITIALs dropped: handshakes_per_s, offload queue full, or busy */
     uint64_t rx_admit_refused;    /* INITIALs the admit callback dropped */
+    uint64_t rx_conn_limited;     /* packets over a connection's own limit (tp_conn_set_rx_limits), not decrypted */
+    uint64_t half_open_ended;     /* half-open connections that made room for newer ones */
     size_t hs_pending;            /* handshakes out on other threads (offload) */
     uint64_t retries_sent, versions_sent, stateless_dropped;
     uint64_t handshakes_started, handshakes_completed, conns_closed;
@@ -300,6 +318,8 @@ void tp_conn_kick(tp_conn *c, uint64_t now);
 /* ---- connection -------------------------------------------------------------- */
 
 void tp_conn_set_user(tp_conn *c, void *user);
+/* Is there a connection with a user that `is` says yes to? It may look at all. */
+int tp_endpoint_any(const tp_endpoint *ep, int (*is)(const void *user));
 void *tp_conn_user(const tp_conn *c);
 int tp_conn_established(const tp_conn *c);
 
@@ -432,6 +452,17 @@ int tp_conn_can_voice(const tp_conn *c);
  * a link between two servers carries what many users say. Until the
  * connection closes or fails over. */
 void tp_conn_set_budget(tp_conn *c, uint64_t bytes_per_s);
+
+/* Server: what a peer may send on this connection. packets_per_s: on average,
+ * and one second's worth at once; more is dropped before it is decrypted, and
+ * the connection is closed when that goes on for TP_RX_OVER_US. Packets that
+ * somebody else forged do not count there: from another address than the peer's
+ * TP_RX_JUNK_PER_S of them are looked at, and they close nothing. stream_bytes:
+ * of the reliable stream, since it began; a packet with more waits, that is, it
+ * is not acknowledged and the peer sends it again. 0: no limit (as at first). */
+#define TP_RX_OVER_US 10000000u
+#define TP_RX_JUNK_PER_S 1000u
+void tp_conn_set_rx_limits(tp_conn *c, unsigned packets_per_s, uint64_t stream_bytes);
 
 /* One frame on one connection (a client's microphone), on the endpoint's
  * thread: builds the packet into out (cap >= V2_MAX_PACKET) and its

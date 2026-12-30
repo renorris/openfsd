@@ -35,8 +35,8 @@
 #define RX_FIRST_US 20000u
 
 /* Sharded receive (tp_driver_shard_rx): each round, every socket of the
- * group is read by one fork-join task into its own slab of SHARD_BATCHES
- * receive batches. */
+ * group that has something is read by one fork-join task into its own slab of
+ * SHARD_BATCHES receive batches. */
 #define SHARD_BATCHES 4
 #define SHARD_MSGS (SHARD_BATCHES * UDP_BATCH)
 
@@ -48,8 +48,9 @@
 
 typedef struct {
     udp_sock sock;
-    int got;  /* datagrams in the slab after a round */
-    int full; /* the slab filled: more may be waiting */
+    int got;   /* datagrams in the slab after a round */
+    int full;  /* the slab filled: more may be waiting */
+    int reads; /* system calls of the round */
     udp_msg m[SHARD_MSGS];
     uint8_t buf[SHARD_MSGS][V2_MAX_PACKET + 1];
     /* this socket's share of a send round, and what became of it */
@@ -93,6 +94,10 @@ struct tp_driver {
     /* Sharded receive: shard 0 reads d->sock, the others their own sockets. */
     rx_shard **shards;
     unsigned nshards;
+    /* Those to read, first come first: the loop said that they have something
+     * (level-triggered: it says so again while they have). */
+    rx_shard **ready;
+    unsigned nready;
     int rx_last; /* datagrams the last receive pass found: few, and the loop reads alone */
     fjpool *rxpool;
     tp_driver_stats st;
@@ -203,21 +208,23 @@ static void group_by_addr(udp_msg *m, int n)
     }
 }
 
-static void flush_sharded(tp_driver *d);
+static int flush_sharded(tp_driver *d, uint64_t now);
 
-static void flush_now(tp_driver *d)
+/* now: just read, or 0. Returns 0 if there was nothing to send. */
+static int flush_now(tp_driver *d, uint64_t now)
 {
-    if (d->nshards > 1 && d->bigbuf != NULL) {
-        flush_sharded(d);
-        return;
-    }
+    int sent = d->out_n > 0;
+    if (d->nshards > 1 && d->bigbuf != NULL)
+        return flush_sharded(d, sent ? 0 : now);
+    if (sent)
+        now = 0;
     for (;;) {
-        uint64_t now;
         if (!push_pending(d)) {
             set_write_interest(d, 1);
-            return;
+            return 1;
         }
-        now = tp_driver_now();
+        if (now == 0)
+            now = tp_driver_now();
         while (d->out_n < UDP_BATCH) {
             tp_addr to;
             udp_msg *m = &d->out[d->out_n];
@@ -226,6 +233,7 @@ static void flush_now(tp_driver *d)
                 break;
             if (to.via != 0) {
                 send_more(d, &to, d->txbuf[d->out_n], n);
+                sent = 1;
                 continue;
             }
             m->buf = d->txbuf[d->out_n];
@@ -236,18 +244,33 @@ static void flush_now(tp_driver *d)
         }
         if (d->out_n == 0) {
             set_write_interest(d, 0);
-            return;
+            return sent;
         }
         if (d->sock.feat & UDP_FEAT_GSO)
             group_by_addr(d->out, d->out_n);
+        sent = 1;
+        now = 0;
     }
+}
+
+/* The time now, straight after the change to LOOP_T_SEND from was. */
+static uint64_t part_now(const tp_driver *d, unsigned was)
+{
+    return was == LOOP_T_SEND ? tp_driver_now() : (uint64_t)loop_last_us(d->l);
+}
+
+static void part_done(tp_driver *d, unsigned was, int worked)
+{
+    if (worked)
+        (void)loop_part(d->l, was);
+    else
+        loop_part_none(d->l, was);
 }
 
 void tp_driver_flush(tp_driver *d)
 {
     unsigned was = loop_part(d->l, LOOP_T_SEND);
-    flush_now(d);
-    (void)loop_part(d->l, was);
+    part_done(d, was, flush_now(d, part_now(d, was)));
 }
 
 int tp_driver_goodbye(tp_driver *d, unsigned max_ms)
@@ -419,14 +442,28 @@ static void round_done(tp_driver *d, uint64_t now, int got, int more)
     tp_driver_flush(d);
 }
 
+static void receive_sharded(tp_driver *d);
+
 void tp_driver_service(tp_driver *d)
 {
-    uint64_t now = tp_driver_now(), due = tp_endpoint_next_timeout(d->ep);
-    unsigned was = loop_part(d->l, LOOP_T_SEND);
-    if (due <= now && !(d->rx_backlog && now - due < RX_FIRST_US))
+    unsigned was = loop_part(d->l, d->nready > 0 ? LOOP_T_RECEIVE : LOOP_T_SEND);
+    uint64_t now, due;
+    int worked = d->nready > 0;
+    if (worked) {
+        receive_sharded(d);
+        (void)loop_part(d->l, LOOP_T_SEND);
+        now = tp_driver_now();
+    } else {
+        now = part_now(d, was);
+    }
+    due = tp_endpoint_next_timeout(d->ep);
+    if (due <= now && !(d->rx_backlog && now - due < RX_FIRST_US)) {
         tp_endpoint_on_timeout(d->ep, now);
-    flush_now(d);
-    (void)loop_part(d->l, was);
+        worked = 1;
+        now = 0; /* that took some time */
+    }
+    worked |= flush_now(d, now);
+    part_done(d, was, worked);
 }
 
 /* The receive queue of the fullest socket, as a share of its buffer (in
@@ -474,9 +511,10 @@ static void shard_task(void *ctx, size_t begin, size_t end, unsigned worker)
     size_t i;
     (void)worker;
     for (i = begin; i < end; i++) {
-        rx_shard *sh = d->shards[i];
+        rx_shard *sh = d->ready[i];
         int k, total = 0;
         sh->full = 0;
+        sh->reads = 0;
         for (k = 0; k < SHARD_BATCHES; k++) {
             int j, got;
             for (j = 0; j < UDP_BATCH; j++) {
@@ -484,6 +522,7 @@ static void shard_task(void *ctx, size_t begin, size_t end, unsigned worker)
                 sh->m[total + j].cap = sizeof sh->buf[0];
             }
             got = udp_recv_batch(&sh->sock, sh->m + total, UDP_BATCH);
+            sh->reads++;
             if (got <= 0)
                 break;
             total += got;
@@ -535,17 +574,18 @@ static void send_task(void *ctx, size_t begin, size_t end, unsigned worker)
  * endpoint is loop-thread state), send them from every socket in parallel.
  * What a full socket did not take waits in the pending batch, in order, for
  * the driver's own socket to become writable. */
-static void flush_sharded(tp_driver *d)
+static int flush_sharded(tp_driver *d, uint64_t now)
 {
-    for (;;) {
-        uint64_t now;
+    int sent = d->out_n > 0;
+    for (;; now = 0, sent = 1) {
         int n = 0, k;
         unsigned i;
         if (!push_pending(d)) {
             set_write_interest(d, 1);
-            return;
+            return 1;
         }
-        now = tp_driver_now();
+        if (now == 0)
+            now = tp_driver_now();
         while (n < TX_BIG) {
             tp_addr to;
             size_t len = tp_endpoint_send(d->ep, now, d->bigbuf[n], V2_MAX_PACKET, &to);
@@ -559,7 +599,7 @@ static void flush_sharded(tp_driver *d)
         }
         if (n == 0) {
             set_write_interest(d, 0);
-            return;
+            return sent;
         }
         if (n <= TX_INLINE) {
             /* A few: not worth waking anyone. */
@@ -592,29 +632,32 @@ static void flush_sharded(tp_driver *d)
     }
 }
 
-/* Receive with the group: the sockets are read in parallel, then every
- * datagram goes through the endpoint here, shard by shard (one client's
- * datagrams arrive on one socket, so they keep their order). */
+/* Receive with the group: the sockets that are ready are read in parallel,
+ * then every datagram goes through the endpoint here, shard by shard (one
+ * client's datagrams arrive on one socket, so they keep their order). A
+ * socket that gave less than it was asked for is empty; the others are read
+ * again, in turns, until the budget is used up. What is left then the loop
+ * reports in its next pass. */
 #define RX_LIGHT 32
 
 static void receive_sharded(tp_driver *d)
 {
-    int total = 0, more = 1;
-    while (more && total < RX_PER_CALLBACK) {
+    int total = 0;
+    while (d->nready > 0 && total < RX_PER_CALLBACK) {
         uint64_t now;
-        int before = total;
-        unsigned i;
+        int got = 0;
+        unsigned i, n = d->nready, more = 0;
         /* Light load (a few datagrams last time): waking the helpers costs
          * more than the reads. */
         if (d->rx_last < RX_LIGHT)
-            shard_task(d, 0, d->nshards, 0);
+            shard_task(d, 0, n, 0);
         else
-            fj_run(d->rxpool, shard_task, d, d->nshards, 1);
+            fj_run(d->rxpool, shard_task, d, n, 1);
         now = tp_driver_now();
-        more = 0;
-        for (i = 0; i < d->nshards; i++) {
-            rx_shard *sh = d->shards[i];
+        for (i = 0; i < n; i++) {
+            rx_shard *sh = d->ready[i];
             int j;
+            d->st.rx_reads += (uint64_t)sh->reads;
             if (sh->got > 0)
                 d->st.rx_batches++;
             for (j = 0; j < sh->got; j++) {
@@ -624,23 +667,49 @@ static void receive_sharded(tp_driver *d)
                 if (sh->m[j].len <= V2_MAX_PACKET)
                     tp_endpoint_receive(d->ep, now, &from, sh->m[j].buf, sh->m[j].len);
             }
-            total += sh->got;
-            more |= sh->full;
+            got += sh->got;
+            if (sh->full)
+                d->ready[more++] = sh;
         }
-        round_done(d, now, total - before, more);
+        d->nready = more;
+        total += got;
+        round_done(d, now, got, more > 0);
     }
     d->rx_last = total;
-    rx_pressure(d, more);
+    rx_pressure(d, d->nready > 0);
+    d->nready = 0;
+}
+
+void tp_driver_receive(tp_driver *d)
+{
+    if (d->nready > 0)
+        tp_driver_service(d);
+}
+
+/* Which sockets of the group have something is known when the loop has told of
+ * every one: they are read together after the pass (tp_driver_receive). */
+static void shard_ready(tp_driver *d, sock_t s)
+{
+    unsigned i, k;
+    for (i = 0; i < d->nshards && d->shards[i]->sock.fd != s; i++)
+        ;
+    for (k = 0; k < d->nready && d->ready[k]->sock.fd != s; k++)
+        ;
+    if (i < d->nshards && k == d->nready)
+        d->ready[d->nready++] = d->shards[i];
 }
 
 static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
 {
     tp_driver *d = ud;
-    unsigned was = loop_part(l, LOOP_T_RECEIVE);
-    (void)s;
-    if ((events & (LOOP_READ | LOOP_ERROR)) && d->nshards > 1) {
-        receive_sharded(d);
-    } else if (events & (LOOP_READ | LOOP_ERROR)) {
+    unsigned was;
+    if (d->nshards > 1) { /* written to by the owner's tp_driver_service too */
+        if (events & (LOOP_READ | LOOP_ERROR))
+            shard_ready(d, s);
+        return;
+    }
+    was = loop_part(l, LOOP_T_RECEIVE);
+    if (events & (LOOP_READ | LOOP_ERROR)) {
         int total = 0;
         while (total < RX_PER_CALLBACK) {
             udp_msg m[UDP_BATCH];
@@ -659,6 +728,7 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
                 }
             }
             got = udp_recv_batch(&d->sock, m, want);
+            d->st.rx_reads++;
             if (got <= 0)
                 break;
             d->st.rx_batches++;
@@ -714,6 +784,7 @@ static void on_more(loop *l, sock_t s, unsigned events, void *ud)
             m[i].cap = sizeof d->rxbuf[i];
         }
         got = udp_recv_batch(&ms->sock, m, UDP_BATCH);
+        d->st.rx_reads++;
         if (got <= 0)
             break;
         d->st.rx_batches++;
@@ -839,6 +910,7 @@ static int hs_offload(void *ud, tp_hs_job *hj)
         return -1;
     w->base.run = hs_run;
     w->base.done = hs_done;
+    w->base.no_grow = 0;
     w->hj = hj;
     w->d = d;
     w->prev = NULL;
@@ -873,6 +945,8 @@ static void shards_free(tp_driver *d)
     free(d->shards);
     d->shards = NULL;
     d->nshards = 0;
+    d->ready = NULL;
+    d->nready = 0;
     d->rxpool = NULL;
     free(d->bigbuf);
     free(d->bigmsg);
@@ -888,7 +962,7 @@ int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n)
             udp_close(&socks[i]);
         return n == 0 ? 0 : -1;
     }
-    d->shards = calloc(n + 1u, sizeof *d->shards);
+    d->shards = calloc((size_t)(n + 1u) * 2u, sizeof *d->shards); /* and ready */
     if (d->shards == NULL) {
         for (i = 0; i < n; i++)
             udp_close(&socks[i]);
@@ -908,6 +982,7 @@ int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n)
         return -1;
     }
     d->rxpool = pool;
+    d->ready = d->shards + n + 1u;
     d->nshards = 1;
     d->shards[0] = malloc(sizeof *d->shards[0]);
     if (d->shards[0] == NULL)
@@ -958,14 +1033,18 @@ void tp_driver_free(tp_driver *d)
     free(d);
 }
 
-int tp_driver_timeout_ms(const tp_driver *d)
+int tp_driver_wait_ms(const tp_driver *d, uint64_t now, int max_ms)
 {
-    uint64_t next = tp_endpoint_next_timeout(d->ep), now = tp_driver_now(), ms;
-    if (next <= now)
+    uint64_t next = tp_endpoint_next_timeout(d->ep), ms;
+    if (next <= now || d->nready > 0)
         return 0;
+    if (next == UINT64_MAX)
+        return max_ms;
     ms = (next - now + 999u) / 1000u;
-    return ms > 1000u ? 1000 : (int)ms;
+    return ms > (uint64_t)max_ms ? max_ms : (int)ms;
 }
+
+int tp_driver_timeout_ms(const tp_driver *d) { return tp_driver_wait_ms(d, tp_driver_now(), 1000); }
 
 void tp_driver_set_filter(tp_driver *d, tp_filter_fn admit, void *ud)
 {

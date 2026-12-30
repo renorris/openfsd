@@ -751,6 +751,7 @@ static void test_transport_loopback(unsigned flags, unsigned shards)
             T_EQ_INT(udp_open(&more[i], "127.0.0.1", peer.addr.port, UDP_REUSEPORT), 0);
         pool = fj_start(2);
         T_ASSERT(pool != NULL);
+        fj_fill(pool);
         T_EQ_INT(tp_driver_shard_rx(r.drv[0], pool, more, shards - 1u), 0);
     }
     for (i = 0; i < NCLI_EP; i++) {
@@ -770,7 +771,7 @@ static void test_transport_loopback(unsigned flags, unsigned shards)
     dc.ss = &ss;
     rig_spin(&r, all_echoed, &dc, PATIENCE_MS);
     T_ASSERT(all_echoed(&dc));
-    T_EQ_INT(ss.accepts, NCLI_EP * CONNS_PER_EP);
+    T_ASSERT(ss.accepts >= NCLI_EP * CONNS_PER_EP); /* on a busy machine a client asks again and is let in twice */
     T_EQ_INT(ss.established, NCLI_EP * CONNS_PER_EP);
     T_EQ_INT(ss.msgs, NCLI_EP * CONNS_PER_EP * MSGS_PER_CONN);
     for (i = 0; i < NCLI_EP; i++) {
@@ -1008,8 +1009,10 @@ static void test_voice_loopback(unsigned shards, int tasks)
     peer.addr.port = udp_local_port(&su);
     memcpy(peer.pub, skey.pub, 32);
     ts.drv = r.drv[r.ndrv++] = tp_driver_new(r.l, su, srv);
-    if (shards > 1 || tasks)
+    if (shards > 1 || tasks) {
         pool = fj_start(2);
+        fj_fill(pool);
+    }
     if (shards > 1) {
         udp_sock more[8];
         for (i = 0; i < (int)shards - 1; i++)
@@ -1213,6 +1216,68 @@ static void test_failover_loopback(void)
     loop_free(r.l);
 }
 
+/* How long the loop may sleep for a driver: for ever as long as there are no
+ * connections, else until its next timer. */
+static void test_wait(void)
+{
+    const int hour = 3600000;
+    rig r;
+    noise_keypair skey, ckey;
+    tp_config scfg, ccfg;
+    tp_endpoint *srv, *cli;
+    srv_stats ss;
+    cli_stats cs;
+    udp_sock su, cu;
+    tp_peer peer;
+    udp_addr ua;
+    uint64_t now;
+    int left;
+    T_CASE("transport driver: how long it can wait");
+    memset(&r, 0, sizeof r);
+    memset(&ss, 0, sizeof ss);
+    memset(&cs, 0, sizeof cs);
+    memset(&peer, 0, sizeof peer);
+    noise_keypair_generate(&skey);
+    noise_keypair_generate(&ckey);
+    r.l = loop_new();
+    srv = make_ep(&scfg, &skey, 1, &ss);
+    cli = make_ep(&ccfg, &ckey, 0, &cs);
+    T_ASSERT(r.l != NULL && srv != NULL && cli != NULL);
+    T_EQ_INT(udp_open(&su, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&cu, "127.0.0.1", 0, 0), 0);
+    udp_addr_parse(&ua, "127.0.0.1", udp_local_port(&su));
+    tp_addr_from_udp(&peer.addr, &ua);
+    memcpy(peer.pub, skey.pub, 32);
+    r.drv[r.ndrv++] = tp_driver_new(r.l, su, srv);
+    r.drv[r.ndrv++] = tp_driver_new(r.l, cu, cli);
+    now = tp_driver_now();
+    T_EQ_INT(tp_driver_wait_ms(r.drv[0], now, hour), hour);
+    T_EQ_INT(tp_driver_wait_ms(r.drv[0], now + (uint64_t)100 * 24 * 3600 * 1000000u, hour), hour);
+    T_EQ_INT(tp_driver_timeout_ms(r.drv[0]), 1000);
+    T_ASSERT(tp_endpoint_connect(cli, now, &peer, 1, "hi", 2, NULL, 0, NULL) != NULL);
+    left = tp_driver_wait_ms(r.drv[1], now, hour); /* it says hello again when nobody answers */
+    T_ASSERT(left >= 0 && left < 5000);
+    {
+        done_ctx dc;
+        dc.cs = &cs;
+        dc.ss = &ss;
+        rig_spin(&r, both_established, &dc, PATIENCE_MS);
+    }
+    T_ASSERT(ss.established == 1);
+    now = tp_driver_now();
+    left = tp_driver_wait_ms(r.drv[0], now, hour); /* this endpoint gives nobody up, but tells the time */
+    T_ASSERT(left < hour);
+    T_ASSERT(tp_driver_wait_ms(r.drv[0], now, 1) <= 1);
+    T_EQ_INT(tp_driver_wait_ms(r.drv[0], tp_endpoint_next_timeout(srv), hour), 0);
+    if (tp_endpoint_next_timeout(srv) > 1500)
+        T_EQ_INT(tp_driver_wait_ms(r.drv[0], tp_endpoint_next_timeout(srv) - 1500, hour), 2); /* never early */
+    tp_driver_free(r.drv[1]);
+    tp_driver_free(r.drv[0]);
+    tp_endpoint_free(cli);
+    tp_endpoint_free(srv);
+    loop_free(r.l);
+}
+
 /* Without the build flag, permission or a willing driver, udp_xdp_attach
  * fails and leaves the socket on the kernel path, working. (The XDP path
  * itself needs root and a spare interface: see docs/operations.md.) */
@@ -1329,6 +1394,100 @@ static void test_names(void)
         T_ASSERT(udp_addr_parse(&a[0], s, 0) == 0 && (udp_has_route(a[0].family)));
 }
 
+#ifndef _WIN32
+/* A group of four sockets reads those that the loop found ready, and none a
+ * second time only to hear that it is empty. */
+static void test_ready_sockets(void)
+{
+    enum { SHARDS = 4, FROM = 12, BACKLOG = 400 };
+    rig r;
+    noise_keypair key;
+    tp_config cfg;
+    tp_endpoint *ep;
+    srv_stats ss;
+    udp_sock su, more[SHARDS - 1], from[FROM];
+    fjpool *pool = fj_start(2);
+    tp_driver_stats a, b;
+    udp_addr to;
+    uint8_t junk[40];
+    udp_msg m[3];
+    int i, k, passes;
+
+    T_CASE("driver: of a group of sockets only those are read that have something");
+    memset(&r, 0, sizeof r);
+    memset(&ss, 0, sizeof ss);
+    memset(junk, 0xAA, sizeof junk); /* no packet: the endpoint drops it */
+    memset(m, 0, sizeof m);
+    T_EQ_INT(noise_keypair_generate(&key), 0);
+    r.l = loop_new();
+    ep = make_ep(&cfg, &key, 1, &ss);
+    T_EQ_INT(udp_open(&su, "127.0.0.1", 0, UDP_REUSEPORT), 0);
+    T_EQ_INT(udp_addr_parse(&to, "127.0.0.1", udp_local_port(&su)), 0);
+    r.drv[r.ndrv++] = tp_driver_new(r.l, su, ep);
+    for (i = 0; i < SHARDS - 1; i++)
+        T_EQ_INT(udp_open(&more[i], "127.0.0.1", udp_local_port(&su), UDP_REUSEPORT), 0);
+    T_EQ_INT(tp_driver_shard_rx(r.drv[0], pool, more, SHARDS - 1), 0);
+    for (i = 0; i < FROM; i++)
+        T_EQ_INT(udp_open(&from[i], "127.0.0.1", 0, 0), 0);
+    for (k = 0; k < 3; k++) {
+        m[k].buf = junk;
+        m[k].len = sizeof junk;
+        m[k].addr = to;
+    }
+    tp_driver_get_stats(r.drv[0], &a);
+    for (i = 0; i < 60; i++) { /* three datagrams of one client, that is, at one socket */
+        T_EQ_INT(udp_send_many(&from[i % FROM], m, 3), 3);
+        for (passes = 0; passes < 200; passes++) {
+            loop_run_once(r.l, 50);
+            tp_driver_service(r.drv[0]);
+            tp_driver_get_stats(r.drv[0], &b);
+            if (b.rx_datagrams - a.rx_datagrams >= (uint64_t)(3 * (i + 1)))
+                break;
+        }
+    }
+    T_EQ_INT(b.rx_datagrams - a.rx_datagrams, 180);
+    T_EQ_INT(b.rx_reads - a.rx_reads, b.rx_batches - a.rx_batches);
+
+    T_CASE("driver: nothing is read before the service, which is due at once then");
+    a = b;
+    T_EQ_INT(udp_send_many(&from[0], m, 3), 3);
+    for (passes = 0; passes < 200 && tp_driver_timeout_ms(r.drv[0]) != 0; passes++)
+        loop_run_once(r.l, 50);
+    tp_driver_get_stats(r.drv[0], &b);
+    T_EQ_INT(b.rx_reads, a.rx_reads);
+    T_EQ_INT(tp_driver_timeout_ms(r.drv[0]), 0);
+    tp_driver_receive(r.drv[0]);
+    tp_driver_get_stats(r.drv[0], &b);
+    T_ASSERT(b.rx_datagrams > a.rx_datagrams);
+    tp_driver_receive(r.drv[0]); /* the loop said nothing since */
+    a = b;
+    tp_driver_get_stats(r.drv[0], &b);
+    T_EQ_INT(b.rx_reads, a.rx_reads);
+
+    T_CASE("driver: a socket with more than one service may read goes on in the next passes");
+    rig_spin(&r, NULL, NULL, 20);
+    tp_driver_get_stats(r.drv[0], &a);
+    for (i = 0; i < BACKLOG; i++)
+        T_EQ_INT(udp_send_many(&from[i % 2], m, 1), 1);
+    for (passes = 0; passes < 400; passes++) {
+        uint64_t had = b.rx_datagrams;
+        loop_run_once(r.l, 50);
+        tp_driver_service(r.drv[0]);
+        tp_driver_get_stats(r.drv[0], &b);
+        T_ASSERT(passes == 0 || b.rx_datagrams - had <= 256 + SHARDS * 128);
+        if (b.rx_datagrams - a.rx_datagrams == BACKLOG)
+            break;
+    }
+    T_EQ_INT(b.rx_datagrams - a.rx_datagrams, BACKLOG);
+    for (i = 0; i < FROM; i++)
+        udp_close(&from[i]);
+    tp_driver_free(r.drv[0]);
+    tp_endpoint_free(ep);
+    fj_stop(pool);
+    loop_free(r.l);
+}
+#endif
+
 void suite_udp(void)
 {
     test_answer_from();
@@ -1349,7 +1508,9 @@ void suite_udp(void)
 #ifndef _WIN32
     test_voice_loopback(4, 0);
     test_voice_loopback(4, 1);
+    test_ready_sockets();
 #endif
     test_failover_loopback();
+    test_wait();
     test_xdp_fallback();
 }

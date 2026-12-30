@@ -989,6 +989,7 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
     v2_frame f;
     int rc, eliciting = 0, is_largest;
     unsigned nstream = 0;
+    int early = 0;
     uint64_t prev_largest = c->largest_rx;
 
     /* Pass 1: validate everything before acting on anything. */
@@ -998,6 +999,8 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
         if (f.type == V2_FRAME_STREAM) {
             if (stream_check(c, f.offset, f.len) != 0)
                 rc = -1;
+            else if (c->rx_stream_max != 0 && f.offset + f.len > c->rx_stream_max)
+                early = 1;
             nstream++;
         } else if (f.type == V2_FRAME_RESUME_TOKEN && !c->initiator) {
             rc = -1;
@@ -1013,8 +1016,8 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
         conn_close_why(c, now, TP_CLOSE_PROTOCOL, TR(common_transport_malformed_frame));
         return;
     }
-    if (nstream && c->rhave.n + nstream > TP_RECV_RANGES)
-        return; /* too fragmented to buffer: drop unacknowledged, the peer resends */
+    if (early || (nstream && c->rhave.n + nstream > TP_RECV_RANGES))
+        return; /* over its limit, or too fragmented to buffer: drop unacknowledged, the peer resends */
 
     /* Remember the packet number (replay protection and ACK ranges). */
     while (rset_add(&c->rx_pns, pn, pn + 1u) != 0) {
@@ -1063,6 +1066,41 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
         handle_frame(c, now, pn, &f);
 }
 
+void tp_conn_set_rx_limits(tp_conn *c, unsigned packets_per_s, uint64_t stream_bytes)
+{
+    if (c == NULL)
+        return;
+    c->rx_each = packets_per_s ? (uint32_t)(TP_US / packets_per_s) : 0u;
+    c->rx_paid = c->rx_over = c->rx_junk = 0;
+    c->rx_stream_max = stream_bytes;
+}
+
+static uint64_t rx_owes(uint64_t paid, uint64_t now) { return paid > now ? paid - now : 0; }
+
+/* One more packet within the connection's limits? A second's worth may come at
+ * once: after an outage, or when this side was away. Only the peer's own packets
+ * count for the first (conn_receive_short), so nobody else can have it closed.
+ * When many come that are not the peer's, those from other addresses than its
+ * present one are mostly dropped; one who just moved gets through within a second or two. */
+static int rx_rate_ok(tp_conn *c, uint64_t now, const tp_addr *from)
+{
+    uint64_t owes = rx_owes(c->rx_paid, now);
+    if (owes < TP_US) {
+        if (owes < TP_US / 2u)
+            c->rx_over = 0;
+        if (rx_owes(c->rx_junk, now) < TP_US || tp_addr_eq(from, &c->addr))
+            return 1;
+        c->ep->st.rx_conn_limited++;
+        return 0;
+    }
+    c->ep->st.rx_conn_limited++;
+    if (c->rx_over == 0)
+        c->rx_over = now;
+    else if (now - c->rx_over >= TP_RX_OVER_US)
+        conn_close_why(c, now, TP_CLOSE_PROTOCOL, TR(common_transport_too_many_packets));
+    return 0;
+}
+
 void conn_receive_short(tp_conn *c, uint64_t now, const tp_addr *from, const uint8_t *pkt, size_t len,
                         const v2_header *h)
 {
@@ -1070,19 +1108,26 @@ void conn_receive_short(tp_conn *c, uint64_t now, const tp_addr *from, const uin
     uint8_t pt[V2_MAX_PACKET];
     uint64_t pn;
     size_t ct_len;
-    if (c->state != CS_ESTABLISHED && c->state != CS_SERVER_HANDSHAKE && c->state != CS_CLOSING)
+    if (c->state != CS_ESTABLISHED && c->state != CS_SERVER_HANDSHAKE &&
+        (c->state != CS_CLOSING || (c->close_resends >= 3 && !c->path_validating)))
         return;
     pn = v2_pn_decode(c->largest_rx, h->pn_truncated, h->pn_len);
     if (pn < c->replay_floor || rset_contains(&c->rx_pns, pn)) {
         ep->st.rx_replayed++;
         return;
     }
+    if (c->rx_each != 0 && !rx_rate_ok(c, now, from))
+        return;
     ct_len = len - h->header_len - V2_TAG_LEN;
     ep->st.aead_opens++;
     if (aead_open(c->rx_key, pn, pkt, h->header_len, pkt + h->header_len, ct_len, pkt + len - V2_TAG_LEN, pt) != 0) {
         ep->st.rx_auth_failed++;
+        if (c->rx_each != 0 && rx_owes(c->rx_junk, now) < TP_US)
+            c->rx_junk = now + rx_owes(c->rx_junk, now) + TP_US / TP_RX_JUNK_PER_S;
         return;
     }
+    if (c->rx_each != 0)
+        c->rx_paid = now + rx_owes(c->rx_paid, now) + c->rx_each;
     if (c->state == CS_CLOSING) {
         if (c->path_validating && tp_addr_eq(from, &c->addr))
             c->path_rx += len;
@@ -1119,10 +1164,7 @@ void conn_set_established(tp_conn *c, uint64_t now)
     tp_event ev;
     tp_endpoint *ep = c->ep;
     c->state = CS_ESTABLISHED;
-    if (c->half_open) {
-        c->half_open = 0;
-        ep->nhalf--;
-    }
+    ep_not_half_open(c);
     free(c->hs_blob);
     c->hs_blob = NULL;
     c->hs_blob_len = 0;

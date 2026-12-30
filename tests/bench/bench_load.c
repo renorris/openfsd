@@ -340,8 +340,10 @@ static int run_server(int base_port, int nports, int seconds)
         if (loop_run_once(l, 250) < 0)
             break;
 #else
-        if (loop_run_once(l, fsd_server_wait_ms(srv, 250)) < 0)
+        if (loop_run_once(l, workers_wait_ms(w, loop_now_ms(), fsd_server_wait_ms(srv, 250))) < 0)
             break;
+        workers_tick(w, loop_now_ms()); /* threads come and go, as in the server */
+        fsd_server_threads_tick(srv, loop_now_ms(), loop_busy_pct(l));
 #endif
         fsd_server_flush(srv);
         passes++;

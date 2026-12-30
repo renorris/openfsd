@@ -196,7 +196,6 @@ int v2_parse_header(const uint8_t *p, size_t n, v2_header *h)
     case V2_PKT_INITIAL: {
         uint8_t tl;
         const uint8_t *len2;
-        size_t i;
         if (n != V2_INITIAL_SIZE || get_u8(&r, &tl) != 0 || tl > V2_MAX_TOKEN ||
             get_bytes(&r, tl, &h->token) != 0 || get_bytes(&r, 2, &len2) != 0)
             return -1;
@@ -204,9 +203,9 @@ int v2_parse_header(const uint8_t *p, size_t n, v2_header *h)
         h->body_len = (size_t)get_be(len2, 2);
         if (get_bytes(&r, h->body_len, &h->body) != 0)
             return -1;
-        for (i = r.off; i < n; i++) /* padding must be zero */
-            if (p[i] != 0)
-                return -1;
+        /* The padding must be zero: the first byte is, and each is like the next. */
+        if (r.off < n && (p[r.off] != 0 || memcmp(p + r.off, p + r.off + 1u, n - r.off - 1u) != 0))
+            return -1;
         return 0;
     }
     case V2_PKT_RETRY: {
