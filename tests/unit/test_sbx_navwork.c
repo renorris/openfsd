@@ -132,10 +132,10 @@ static const sbx_nav *airways(size_t each)
     return as_file(&w);
 }
 
-/* 200 names, and each of them that often, beside each other. */
+/* 120 names, and each of them that often, beside each other. */
 static const sbx_nav *names(size_t each)
 {
-    enum { NAMES = 200 };
+    enum { NAMES = 120 };
     world w = world_new(NAMES * each + 1u, 0, 0, 1, 1);
     size_t i, k;
     for (k = 0; k < NAMES; k++)

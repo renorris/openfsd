@@ -531,14 +531,6 @@ const sbx_nav *sbx_sim_nav(const sbx_sim *s) { return s->nav; }
 
 const char *sbx_sim_nav_name(const sbx_sim *s) { return s->nav_name; }
 
-void sbx_sim_nav_private(sbx_sim *s, int asker, int others)
-{
-    s->nav_shut[0] = asker != 0;
-    s->nav_shut[1] = others != 0;
-}
-
-int sim_nav_shut(const sbx_sim *s) { return s->nav != NULL && s->nav_shut[s->queued != 0]; }
-
 static int no_aircraft(const sbx_sim *s, char *err, size_t cap)
 {
     if (s->st.n == 0 && s->st.nw == 0)

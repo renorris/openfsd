@@ -530,7 +530,7 @@ static int get_about(in *r, sbx_nav_about *a)
     a->legs = (size_t)get_v(r, NAV_LEGS_MAX);
     a->holds = (size_t)get_v(r, NAV_HOLDS_MAX);
     a->airports = (size_t)get_v(r, NAV_ROUTES_MAX);
-    return !r->bad && nav_name_ok(a->icao, 0) && nav_text_ok(a->cycle) && nav_text_ok(a->from) && nav_text_ok(a->to) &&
+    return !r->bad && nav_name_ok(a->icao, 1) && nav_text_ok(a->cycle) && nav_text_ok(a->from) && nav_text_ok(a->to) &&
                    nav_text_ok(a->source) ? 0 : -1;
 }
 
@@ -918,7 +918,7 @@ static const char *read_all(in *r, sbx_nav *n, text_lang lang)
     nav_count(n);
     if (said.points != n->about.points || said.airways != n->about.airways || said.routes != n->about.routes ||
         said.legs != n->about.legs || said.holds != n->about.holds || said.airports != n->about.airports ||
-        nav_airport(n, n->about.icao) == SBX_NAV_NONE)
+        (n->about.icao[0] != '\0' && nav_airport(n, n->about.icao) == SBX_NAV_NONE))
         return wrong(-1, lang);
     return NULL;
 }

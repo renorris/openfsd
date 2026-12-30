@@ -350,25 +350,25 @@ def scripts():
     ok("what was just saved can be fetched, and removed", p.returncode == 0 and os.path.getsize(os.path.join(T, "s11.json")) > 50, p.stdout + p.stderr)
     p = run("-c", f"put {FIX}/EIDW.airport.json as fresh; get airport fresh; airport fresh; airport EIDW; rm airport fresh; put {FIX}/EIDW.airport.json as fresh; rm airport fresh")
     ok("and what was just sent", p.returncode == 0 and os.path.exists(os.path.join(T, "fresh.airport.json")), p.stdout + p.stderr)
-    # navigation data of the invented airport, as other programs have it: read, cut for the session's airport, and sent
+    # navigation data as other programs have it: read, made one file of, and sent. There is one of it for the whole server
     nav = os.path.join(FIX, "nav")
     here = json.load(open(f"{FIX}/EIDW.airport.json", encoding="utf-8"))
     here["icao"] = "XXDB"
     with open(os.path.join(T, "XXDB.airport.json"), "w", encoding="utf-8") as f:
         json.dump(here, f)
     p = run("-c", "use XXDB.airport.json", "-c", f"use {nav}/xplane; navdata")
-    ok("use: X-Plane's folder becomes navigation data for the session's airport",
-       p.returncode == 0 and re.search(pattern("gui.terminal.file.navdata_cycle", airport="XXDB", cycle="2601"), p.stdout + p.stderr) is not None
-       and text("gui.terminal.file.navdata_private") in p.stdout + p.stderr and "XXDB 2601" in p.stdout, p.stdout + p.stderr)
+    ok("use: X-Plane's folder becomes navigation data for the session",
+       p.returncode == 0 and re.search(pattern("gui.terminal.file.navdata_cycle", cycle="2601"), p.stdout + p.stderr) is not None
+       and "AIRAC 2601" in p.stdout, p.stdout + p.stderr)
     p = run("-c", "add i l j NOLDA 8000 A320", "-c", "navdata")
     ok("and aircraft can be put at its fixes", p.returncode == 0, p.stdout + p.stderr)
-    p = run("-c", f"put {nav}/arinc424.txt as mine; files navdata; rm navdata mine")
-    ok("put: an ARINC 424 file, under another name", p.returncode == 0 and "mine" in p.stdout, p.stdout + p.stderr)
+    p = run("-c", f"put {nav}/arinc424.txt as mine; files navdata")
+    ok("put: an ARINC 424 file, under another name, in the place of the one before", p.returncode == 0 and "mine" in p.stdout and "AIRAC" not in p.stdout, p.stdout + p.stderr)
     p = run("-c", f"put {nav}/gen.py")
     ok("put: what is none", p.returncode == 1 and p.stderr != "", p.stdout + p.stderr)
     p = run("-c", "delall; airport EIDW", "-c", f"put {nav}/xplane as other")
-    ok("put: data that does not have the session's airport", p.returncode == 1 and p.stderr != "", p.stdout + p.stderr)
-    p = run("-c", "rm navdata XXDB 2601; rm airport XXDB; delall")
+    ok("put: wherever the session's airport is", p.returncode == 0, p.stdout + p.stderr)
+    p = run("-c", "rm navdata other; rm airport XXDB; delall")
     ok("and all of it goes again", p.returncode == 0, p.stdout + p.stderr)
     p = run("-c", "get airport fresh as z.json")
     ok("what was removed is not there", p.returncode == 1 and text("server.sweatbox.file.no_airport", name="fresh") in p.stderr, p.stderr)

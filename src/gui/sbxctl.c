@@ -1072,7 +1072,7 @@ static sbx_pt middle(const sct_names *x)
     uint32_t i;
     if (x->apt != NULL && sbx_apt_centre(x->apt, &p) == 0)
         return p;
-    sbx_nav_get_about(x->nav, &about);
+    sbx_nav_get_about(x->nav, &about); /* that of the whole world is about none */
     i = sbx_nav_find(x->nav, about.icao, p, NULL, 1u << SBX_NV_AIRPORT);
     return i != SBX_NAV_NONE ? sbx_nav_point(x->nav, i)->pos : p;
 }
@@ -1096,7 +1096,7 @@ static void offer_fixes(sct_hint *h, const sct_names *x, const char *word, size_
     memcpy(z, word, n);
     z[n] = '\0';
     here = middle(x);
-    k = sbx_nav_complete(x->nav, z, here, n == 0 ? aids : aids | 1u << SBX_NV_FIX, at, SCT_OFFERS + 1);
+    k = sbx_nav_complete(x->nav, z, here, x->apt != NULL ? x->apt->icao : "", n == 0 ? aids : aids | 1u << SBX_NV_FIX, at, SCT_OFFERS + 1);
     for (i = 0; i < k; i++) {
         const sbx_nav_pt *p = sbx_nav_point(x->nav, at[i]);
         (void)text_snprintf(note, sizeof note,
@@ -1257,8 +1257,7 @@ static void offer_value(sct_hint *h, const sct_names *x, const sbx_cmd *c, const
                    : same("resume", c->name, strlen(c->name)) ? V2_SBX_F_SAVED
                    : same("navdata", c->name, strlen(c->name)) ? V2_SBX_F_NAVDATA : 0;
         size_t i;
-        if (same("rm", c->name, strlen(c->name)) || same("share", c->name, strlen(c->name)) ||
-            same("unshare", c->name, strlen(c->name)))
+        if (same("rm", c->name, strlen(c->name)))
             kind = same("airport", first, nfirst) ? V2_SBX_F_AIRPORT : same("scenario", first, nfirst) ? V2_SBX_F_SCENARIO
                    : same("navdata", first, nfirst) ? V2_SBX_F_NAVDATA : V2_SBX_F_SAVED;
         if (kind != 0)

@@ -444,7 +444,7 @@ static void test_complete(const sbx_nav *n)
     size_t k, i;
     double last = 0;
     T_CASE("completing names");
-    k = sbx_nav_complete(n, "db4", here(), 0, v, 100);
+    k = sbx_nav_complete(n, "db4", here(), "XXDB", 0, v, 100);
     T_EQ_INT(k, 6); /* those of XXDB, not XXDK's DB401 */
     for (i = 0; i < k; i++) {
         const sbx_nav_pt *p = sbx_nav_point(n, v[i]);
@@ -452,14 +452,19 @@ static void test_complete(const sbx_nav *n)
         T_ASSERT(sbx_dist_nm(here(), p->pos) >= last);
         last = sbx_dist_nm(here(), p->pos);
     }
-    T_EQ_INT(sbx_nav_complete(n, "ROSDI", here(), 0, v, 100), 1); /* a name once, and the nearest */
+    T_EQ_INT(sbx_nav_complete(n, "ROSDI", here(), "XXDB", 0, v, 100), 1); /* a name once, and the nearest */
     T_EQ_STR(sbx_nav_point(n, v[0])->region, "XX");
-    T_EQ_INT(sbx_nav_complete(n, "", here(), 0, v, 5), 5);
+    T_EQ_INT(sbx_nav_complete(n, "", here(), "XXDB", 0, v, 5), 5);
     T_EQ_STR(id_of(n, v[0]), "XDB");
-    T_EQ_INT(sbx_nav_complete(n, "", here(), 0, v, 0), 0);
-    T_EQ_INT(sbx_nav_complete(n, "2", here(), 1u << SBX_NV_RUNWAY, v, 9), 2);
-    T_EQ_INT(sbx_nav_complete(n, "ZZZZ", here(), 0, v, 9), 0);
-    T_EQ_INT(sbx_nav_complete(n, "DB4011", here(), 0, v, 9), 0);
+    T_EQ_INT(sbx_nav_complete(n, "", here(), "XXDB", 0, v, 0), 0);
+    T_EQ_INT(sbx_nav_complete(n, "2", here(), "XXDB", 1u << SBX_NV_RUNWAY, v, 9), 2);
+    T_EQ_INT(sbx_nav_complete(n, "ZZZZ", here(), "XXDB", 0, v, 9), 0);
+    T_EQ_INT(sbx_nav_complete(n, "DB4011", here(), "XXDB", 0, v, 9), 0);
+    k = sbx_nav_complete(n, "db4", here(), "XXDK", 0, v, 100); /* those of another airport */
+    T_ASSERT(k > 0 && strcmp(sbx_nav_point(n, v[0])->apt, "XXDK") == 0);
+    T_EQ_INT(sbx_nav_complete(n, "db4", here(), "", 0, v, 100), 0); /* of none */
+    T_EQ_INT(sbx_nav_complete(n, "db4", here(), NULL, 0, v, 100), 0);
+    T_EQ_INT(sbx_nav_complete(n, "ROSDI", here(), NULL, 0, v, 100), 1);
 }
 
 /* ---- airways ---------------------------------------------------------------------------------- */
@@ -1035,16 +1040,14 @@ static void test_odd(void)
     sbx_issues_free(&is);
     /* no such airport */
     memset(&cut, 0, sizeof cut);
-    for (i = 0; i < 4; i++) {
-        static const char *const no[] = {"NOPE", "", "ODD", "MUCHTOOLONG"};
+    for (i = 0; i < 3; i++) {
+        static const char *const no[] = {"NOPE", "ODD", "MUCHTOOLONG"};
         cut.icao = no[i];
         T_EQ_INT(sbx_navb_make(b, &cut, &n, NULL, TEXT_ENGLISH, err, sizeof err), -1);
         T_ASSERT(n == NULL);
         snprintf(want, sizeof want, TE(sweatbox_nav_no_airport), no[i]);
         T_EQ_STR(err, want);
     }
-    cut.icao = NULL;
-    T_EQ_INT(sbx_navb_make(b, &cut, &n, NULL, TEXT_ENGLISH, err, sizeof err), -1);
     sbx_navb_free(b);
     sbx_navb_free(NULL);
 }
@@ -1100,6 +1103,51 @@ static void test_cut(void)
     sbx_navb_free(b);
 }
 
+/* Not around an airport: everything. */
+static void test_whole(void)
+{
+    sbx_navb *b = sbx_navb_new();
+    const sbx_nav *n, *m, *back = NULL;
+    const sbx_nav_route *r;
+    sbx_nav_about a;
+    buf x, y;
+    char err[300] = "";
+    T_CASE("the whole world");
+    T_EQ_INT(nav_world_fill(b), 0);
+    n = make(b, "", 0, 0, NULL);
+    check_set(n);
+    sbx_nav_get_about(n, &a);
+    T_EQ_STR(a.icao, "");
+    m = make(b, "XXDB", 0, 0, NULL);
+    T_ASSERT(sbx_nav_points(n) > sbx_nav_points(m));
+    T_ASSERT(sbx_nav_find(m, "YYLO", here(), NULL, 1u << SBX_NV_AIRPORT) == SBX_NAV_NONE);
+    T_ASSERT(sbx_nav_find(n, "YYLO", here(), NULL, 1u << SBX_NV_AIRPORT) != SBX_NAV_NONE);
+    T_ASSERT(sbx_nav_find(n, "LUMIX", here(), NULL, 0) != SBX_NAV_NONE && sbx_nav_find(n, "ZORIN", here(), NULL, 0) != SBX_NAV_NONE);
+    T_ASSERT(sbx_nav_routes(n, "XXDB", &r) == sbx_nav_routes(m, "XXDB", &r) && sbx_nav_routes(n, "XXDK", &r) > 0 && sbx_nav_routes(n, "XXFA", &r) > 0);
+    T_ASSERT(n->naw >= m->naw && n->nhold >= m->nhold && n->nhold > 0);
+    T_ASSERT(sbx_nav_mora_ft(n, here()) != 0 && sbx_nav_mora_ft(n, here()) == sbx_nav_mora_ft(m, here()));
+    sbx_nav_drop(m);
+    m = make(b, NULL, 50, 20, NULL); /* no miles are asked for here */
+    write_set(n, &x);
+    write_set(m, &y);
+    T_ASSERT(same_file(&x, &y));
+    T_EQ_INT(sbx_nav_read(buf_slice(&x), &back, TEXT_ENGLISH, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    if (back != NULL) {
+        buf_free(&y);
+        write_set(back, &y);
+        T_ASSERT(same_file(&x, &y));
+        sbx_nav_get_about(back, &a);
+        T_EQ_STR(a.icao, "");
+    }
+    buf_free(&x);
+    buf_free(&y);
+    sbx_nav_drop(back);
+    sbx_nav_drop(m);
+    sbx_nav_drop(n);
+    sbx_navb_free(b);
+}
+
 /* The same things in any order are the same set. */
 static void test_order(void)
 {
@@ -1130,18 +1178,19 @@ static void test_order(void)
         buf_free(&f[k]);
 }
 
-/* More than a file can have: it is cut smaller, and says so. */
+/* More than a file can have: it is cut smaller, and says so. All of it cannot be cut smaller. */
 static void test_large(void)
 {
-    enum { POINTS = 260000 };
+    enum { POINTS = 900000 };
     sbx_navb *b = sbx_navb_new();
     sbx_issues is;
     const sbx_nav *n;
     sbx_nav_about a;
-    char id[8], want[300];
+    sbx_navb_cut cut;
+    char id[8], want[300], err[300] = "";
     size_t i;
     unsigned x = 1;
-    T_CASE("the world");
+    T_CASE("too much");
     add_pt(b, SBX_NV_AIRPORT, "ZZAA", "ZZ", "", pt(50, 10));
     for (i = 0; i < POINTS; i++) {
         sbx_nav_pt p;
@@ -1172,6 +1221,10 @@ static void test_large(void)
     T_ASSERT(was_said(&is, want));
     sbx_issues_free(&is);
     sbx_nav_drop(n);
+    memset(&cut, 0, sizeof cut);
+    T_EQ_INT(sbx_navb_make(b, &cut, &n, NULL, TEXT_ENGLISH, err, sizeof err), -1);
+    T_EQ_STR(err, TE(sweatbox_nav_too_much));
+    T_ASSERT(n == NULL);
     sbx_navb_free(b);
 }
 
@@ -1478,6 +1531,7 @@ void suite_sbx_nav(void)
     test_odd();
     test_cut();
     test_order();
+    test_whole();
     test_large();
     test_keep();
     test_file();

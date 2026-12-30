@@ -1002,7 +1002,7 @@ int sbxc_pending(const sbxc *s, uint32_t cmd)
 /* The words in this order: older servers know the first one or two of them, and only there. */
 static void watch(sbxc *s, v2c *c, long long now)
 {
-    const char *word[3];
+    const char *word[4];
     char z[64] = "watch";
     size_t n = 5, k, i = 0;
     if (s->nav != SBXC_NAV_NONE)
@@ -1011,6 +1011,8 @@ static void watch(sbxc *s, v2c *c, long long now)
         word[i++] = " live";
     if (s->airports)
         word[i++] = " airports";
+    if (s->nav != SBXC_NAV_NONE)
+        word[i++] = " world"; /* navigation data larger than V2_SBX_NAVDATA_SMALL, too */
     for (k = 0; k < i; k++) {
         size_t len = strlen(word[k]);
         memcpy(z + n, word[k], len);

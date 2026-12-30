@@ -17,15 +17,15 @@
 
 #include "sweatbox/navdata.h"
 
-/* The most a set can have, whatever the bytes of a file say. */
-#define NAV_POINTS_MAX 200000u
-#define NAV_WAYPTS_MAX 200000u  /* of all airways together */
-#define NAV_ROUTES_MAX 60000u
-#define NAV_LEGS_MAX 400000u
+/* The most a set can have, whatever the bytes of a file say: twice the whole world, or more. */
+#define NAV_POINTS_MAX 700000u
+#define NAV_WAYPTS_MAX 250000u  /* of all airways together */
+#define NAV_ROUTES_MAX 400000u
+#define NAV_LEGS_MAX 1600000u
 #define NAV_HOLDS_MAX 60000u
 #define NAV_ROUTE_LEGS_MAX 250u /* of one route */
-/* What a command looks through from one end to the other, for each of its words. The whole world has less than a fifth of any. */
-#define NAV_NAMED_MAX 800u      /* points of one name; some 140 is the most there are */
+/* What a command looks through from one end to the other, for each of its words. */
+#define NAV_NAMED_MAX 5000u     /* points of one name: a runway's, such as "18", is there for every airport that has one */
 #define NAV_AIRWAY_MAX 2000u    /* points of one airway; some 220 pieces */
 #define NAV_APT_ROUTES_MAX 4000u /* routes of one airport; some 700 */
 #define NAV_PROC_ROUTES_MAX 150u /* of one procedure; some 20 */

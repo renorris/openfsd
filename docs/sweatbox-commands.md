@@ -432,8 +432,7 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
 - **`rwy RUNWAY`** (*new*): another runway for the landing, or for the takeoff while it is on the ground. The part of the
   procedures that is for the runway changes with it. Example: `rwy 28r`.
 - **`procs [sid|star|app] [RUNWAY]`**, also `procedures` (*new*): the procedures of the airport, with their transitions.
-  This and `chart` show what is in the navigation data: only to those who may see that, and only at once, not with `in` or
-  `at`. Example: `procs star 28l`.
+  This and `chart` answer at once, not with `in` or `at`. Example: `procs star 28l`.
 - **`chart SID|STAR|APPROACH`** (*new*): the legs of one of them, with courses, altitudes and speeds. A transition behind the name
   shows that part alone, as `procs` lists them: `chart i28l lumix`. Example: `chart ils28l`.
 - **`cvia [ALTITUDE]`** (*new*): climb via its departure, with all the altitudes and speeds of it. `ALTITUDE` is where the
@@ -463,12 +462,10 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
   once. For a hold that is still ahead: do not hold there. It still flies over the fix; `skipfix` leaves out both. Without `FIX` it is
   the hold that comes first. Example: `xhold`.
 - **`efc TIME|off`** (*new*): leave the hold by itself, in so many minutes, or at a time in UTC (`1435z`). Example: `efc 10`.
-- **`fix FIX`** (*new*): what a fix is, and its bearing and distance from the aircraft or the airport. When the navigation data
-  is another account's and not shared, only for [what the flight plans have](sweatbox.md#navigation-data). Example: `fix dub`.
+- **`fix FIX`** (*new*): what a fix is, and its bearing and distance from the aircraft or the airport. Example: `fix dub`.
 - **`where`** (*new*): where the aircraft is, by miles and radial from the nearest navigation aid, its next fix, and how far it is to its
   [top of descent](sweatbox.md#top-of-descent). This one
-  works without navigation data as well. With another account's that is not shared, it goes by the points of the flight plans.
-  Example: `where`.
+  works without navigation data as well. Example: `where`.
 - **`at FIX|ALTITUDE|MILESnm|TIME COMMAND`** (*new*): give a command later. `at dub fh 120` when it passes DUB, `at 5000 spd 210`
   when it passes 5000 feet, `at 10nm cm 3000` 10 miles from the airport, `at 10nm from dub cm 3000` from a fix, `at 5min fh 90`
   or `at 1435z fh 90` at a time, `at established spd 160` once it is on final. Up to 20 can wait for one aircraft. All but
@@ -690,28 +687,21 @@ More about sessions is in [the guide](sweatbox.md#sessions).
 
 More about files is in [the guide](sweatbox.md#files).
 
-- **`files [airports|scenarios|saved|navdata]`** (*new*): the files on the server. Of navigation data it shows yours, and what
-  others share. Example: `files airports`.
+- **`files [airports|scenarios|saved|navdata]`** (*new*): the files on the server. Example: `files airports`.
 - **`airport [NAME [off]]`** (*new*): work at an airport: it is loaded into the session if it is not there, and its aircraft wait for your
   clearances. `NAME` is its code, the name of a file on the server, or the airport's own name. `airport EICK off` lets it run by itself. The same
   airport again takes the layout that the server has now, if that is another one and no aircraft is there. Without `NAME`: its runways.
   More in [the guide](sweatbox.md#airports). Example: `airport EIDW`.
 - **`scenario NAME`** (*new*): add the aircraft of a scenario, and pause. Example: `scenario morning departures`.
-- **`navdata [NAME|off]`** (*new*): show which navigation data the session flies by, change it, or go on without. An airport
-  brings the newest there is for it, of yours and of what others share. Instead of a file's name, `navdata EIDW` takes the
-  newest for that airport. When its dates are over, the answer says so, and it is used all the same.
-  Example: `navdata EIDW 2601`.
+- **`navdata [NAME|off]`** (*new*): show which [navigation data](sweatbox.md#navigation-data) the session flies by, change it, or go on without.
+  A session takes the newest on the server by itself, so you need this only after `navdata off`, or when there is a newer one by now. Instead
+  of a file's name, `navdata EIDW` takes the newest for that airport. When its dates are over, the answer says so, and it is used all the same.
+  Example: `navdata AIRAC 2601`.
 - **`save NAME`** (*new*): save the whole session as it is now. Example: `save exam 3`.
 - **`resume NAME`** (*new*): go on with a saved session. It begins paused, and `back` cannot go behind that moment.
   Example: `resume exam 3`.
-- **`share navdata NAME`** (*new*): let everybody who may use the sweatbox on this server use your navigation data, and get
-  a copy of it. Without this it is [yours alone](sweatbox.md#navigation-data). Share only data whose licence allows passing it
-  on. The licence of the FAA's data does. Navigraph's does not. The server refuses to share what comes from X-Plane's files,
-  and ARINC 424 data that [names a provider](sweatbox.md#navigation-data). Example: `share navdata KMIA 2601`.
-- **`unshare navdata NAME`** (*new*): keep it to yourself again. Sessions that use it go on with it, and copies that others
-  have stay with them. Example: `unshare navdata KMIA 2601`.
-- **`rm airport|scenario|saved|navdata NAME`** (*new*): delete a file on the server. For the navigation data of somebody else,
-  an administrator adds the number of the account: `rm navdata EIDW 2601 @1000001`. Example: `rm saved exam 3`.
+- **`rm airport|scenario|saved|navdata NAME`** (*new*): delete a file on the server. When accounts have navigation data of the same name,
+  which older clients made, an administrator adds the number of the account: `rm navdata EIDW 2601 @1000001`. Example: `rm saved exam 3`.
 
 ## Debugging
 

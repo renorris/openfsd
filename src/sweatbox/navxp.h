@@ -12,15 +12,13 @@
  *   x = sbx_navxp_new(builder);
  *   for each file, SBX_NAVXP_FIX first:
  *       sbx_navxp_feed(x, file, piece, n) ...; sbx_navxp_end(x, file);
- *   sbx_navxp_airport(x, "XXDB", CIFP/XXDB.dat);
- *   n = sbx_navxp_near(x, "XXDB", 100, names, max);
+ *   n = sbx_navxp_airports(x, names, max);
  *   for each of names:
  *       if (!sbx_navxp_has(x, name)) sbx_navxp_airport(x, name, CIFP/name.dat);
  *   sbx_navxp_done(x);
  *   sbx_navb_make(builder, ...);
  *
- * and for the next airport the same from sbx_navxp_airport on. All but earth_fix.dat
- * and earth_nav.dat may be missing.
+ * All but earth_fix.dat and earth_nav.dat may be missing.
  */
 #ifndef OPENFSD_SWEATBOX_NAVXP_H
 #define OPENFSD_SWEATBOX_NAVXP_H
@@ -55,11 +53,9 @@ typedef struct {
 } sbx_navxp_about;
 void sbx_navxp_get_about(const sbx_navxp *x, sbx_navxp_about *out);
 
-/* The airports with procedures, as far as the files know, within nm of one: up
- * to max names, the nearest first, itself not among them. Without
- * SBX_NAVXP_APTMETA an airport is only known to be near its fixes, and some that
- * are farther are there, too. 0 also when the airport itself is not known. */
-size_t sbx_navxp_near(const sbx_navxp *x, const char *icao, double nm, char (*names)[5], size_t max);
+/* The airports with procedures, as far as the files know: up to max names, in
+ * the order of the alphabet. */
+size_t sbx_navxp_airports(const sbx_navxp *x, char (*names)[5], size_t max);
 /* What the caller knows of a runway itself (its own airport file): where one lands,
  * how far that is from the end, feet, and how high. Used when the data names the runway and does not
  * say where it is. Before sbx_navxp_airport. 0, or SBX_NAVXP_MEMORY. */

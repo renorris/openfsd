@@ -29,13 +29,12 @@
  * Navigation data is a file like the others, but not text: a store keeps only
  * that, so it is in there as base64, and counts as such in all limits. Its slots
  * are behind those of the other files (SB_NAV_SLOTS): a server of the group from
- * before there was navigation data takes a row it cannot read for a free one. Behind
- * those are the ones for saved sessions with private navigation data in them
- * (SB_OWN_SLOTS), which such a server would give to everybody: it does not look
- * there either, so for it there is no such file.
- * It belongs to the account that stored it, because most providers do not allow
- * passing it on: for others it is not there, unless its owner shares it. Every
- * way to such a file goes by an account: sb_lib_find, sb_lib_nav_for, sb_lib_nav_ok.
+ * before there was navigation data takes a row it cannot read for a free one.
+ * Everybody who may use the sweatbox has all of it, whoever stored it.
+ * That of the whole world is there once, in slots of its own (SB_WORLD_SLOTS), and
+ * counts for no account: whoever stores another one puts it in the place of the one
+ * before. The clients of openfsd make nothing else of the user's files. What has the
+ * surroundings of one airport is from older ones, and is used as long as it is the latest.
  *
  * A session put away stays in its row when it is brought back: a crash finds it
  * there. The row goes when its session is put away again (the new bytes are
@@ -68,7 +67,7 @@
 
 #define SB_META_MAX 400u     /* the row about a file */
 #define UNFINISHED 3         /* sb_file.used in an index: the parts of something are there that this server did not finish */
-enum { J_INDEX = 1, J_READ, J_CHECK, J_WRITE, J_REMOVE, J_CONFIG, J_PUT_AWAY, J_BRING_BACK, J_FORGET, J_SHARE, J_CLEAN };
+enum { J_INDEX = 1, J_READ, J_CHECK, J_WRITE, J_REMOVE, J_CONFIG, J_PUT_AWAY, J_BRING_BACK, J_FORGET, J_CLEAN };
 
 void sb_job_free(sb_job *j)
 {
@@ -170,7 +169,8 @@ int sb_lib_name(slice s, char out[V2_SBX_FILENAME_MAX + 1])
     return 0;
 }
 
-static int may_use(const sb_file *f, int cid) { return f->kind != V2_SBX_F_NAVDATA || f->shared || (cid > 0 && f->cid == cid); }
+static int is_nav(const sb_file *f) { return f->used == 1 && f->kind == V2_SBX_F_NAVDATA; }
+static int is_world(const sb_file *f) { return f->kind == V2_SBX_F_NAVDATA && f->icao[0] == '\0'; }
 
 sb_file *sb_lib_find(sbox *b, int kind, const char *name, int cid)
 {
@@ -178,7 +178,7 @@ sb_file *sb_lib_find(sbox *b, int kind, const char *name, int cid)
     size_t i;
     for (i = 0; i < SB_ALL_SLOTS; i++) {
         sb_file *f = &b->files[i];
-        if (f->used != 1 || f->kind != kind || !sb_same(f->name, name) || !may_use(f, cid))
+        if (f->used != 1 || f->kind != kind || !sb_same(f->name, name))
             continue;
         if (f->cid == cid)
             return f;
@@ -202,56 +202,17 @@ sb_file *sb_lib_find_of(sbox *b, const char *name, int owner)
 {
     size_t i;
     for (i = 0; i < SB_ALL_SLOTS; i++)
-        if (b->files[i].used == 1 && b->files[i].kind == V2_SBX_F_NAVDATA && b->files[i].cid == owner &&
-            sb_same(b->files[i].name, name))
+        if (is_nav(&b->files[i]) && b->files[i].cid == owner && sb_same(b->files[i].name, name))
             return &b->files[i];
     return NULL;
 }
 
-sb_file *sb_lib_find_other(sbox *b, const char *name)
-{
-    size_t i;
-    for (i = 0; i < SB_ALL_SLOTS; i++)
-        if (b->files[i].used == 1 && b->files[i].kind == V2_SBX_F_NAVDATA && sb_same(b->files[i].name, name))
-            return &b->files[i];
-    return NULL;
-}
-
-/* The file as it was: not another one of that name. */
-static const sb_file *nav_still(const sbox *b, const char *name, int owner, const char *digest)
-{
-    size_t i;
-    for (i = 0; i < SB_ALL_SLOTS; i++) {
-        const sb_file *f = &b->files[i];
-        if (f->used == 1 && f->kind == V2_SBX_F_NAVDATA && f->cid == owner && strcmp(f->name, name) == 0 &&
-            strcmp(f->digest, digest) == 0)
-            return f;
-    }
-    return NULL;
-}
-
-int sb_lib_nav_ok(const sbox *b, const sb_file *was, int cid)
-{
-    const sb_file *f = nav_still(b, was->name, was->cid, was->digest);
-    return f != NULL && may_use(f, cid);
-}
-
-int sb_lib_nav_shared(const sbox *b, const sb_sess *ss)
-{
-    const sb_file *f = ss->nav != NULL ? nav_still(b, ss->navdata, ss->nav_cid, ss->nav->digest) : NULL;
-    return f != NULL && f->shared;
-}
-
-int sb_nav_open(const sb_sess *ss, int cid) { return ss->nav != NULL && (ss->nav_shared || (cid > 0 && ss->nav_cid == cid)); }
-
-void sb_nav_ref(const char *name, int cid, int without, char out[64])
+void sb_nav_ref(const char *name, int cid, char out[64])
 {
     sb_text t;
     sbt_init(&t);
     sbt_cat(&t, name, "@", (const char *)NULL); /* no file's name has one */
     sbt_num(&t, cid);
-    if (without)
-        sbt_cat(&t, "?", (const char *)NULL);
     v2s_strcpy(out, 64, t.s);
 }
 
@@ -263,52 +224,54 @@ void sb_nav_called(const char *ref, char out[V2_SBX_FILENAME_MAX + 1])
     out[n] = '\0';
 }
 
-int sb_nav_ref_cid(const char *ref)
-{
-    const char *at = strchr(ref, '@');
-    int cid;
-    return at != NULL && slice_to_int(slice_make(at + 1, strcspn(at + 1, "?")), 1, 0x7fffffff, &cid) == 0 ? cid : 0;
-}
-
-const sb_file *sb_nav_ref_file(sbox *b, const char *ref)
+const sb_file *sb_nav_ref_file(sbox *b, const char *ref, const char *icao)
 {
     char name[V2_SBX_FILENAME_MAX + 1];
-    int cid = sb_nav_ref_cid(ref);
-    if (cid == 0)
-        return NULL;
-    sb_nav_called(ref, name);
-    return sb_lib_find_of(b, name, cid);
+    const char *at = strchr(ref, '@');
+    const sb_file *f = NULL;
+    int cid;
+    if (at != NULL && slice_to_int(slice_make(at + 1, strcspn(at + 1, "?")), 1, 0x7fffffff, &cid) == 0) {
+        sb_nav_called(ref, name);
+        f = sb_lib_find_of(b, name, cid);
+    }
+    return f != NULL ? f : sb_lib_nav_for(b, icao);
 }
 
-int sb_sess_plans(const sb_sess *ss)
+/* Which of two files with navigation data has the later cycle: > 0 the first, 0 it is the same. */
+static int later(const sb_file *a, const sb_file *b)
 {
-    const char *ref = sbx_sim_nav_name(ss->sim);
-    int was = ss->plans_cid, now;
-    if (ss->nav != NULL)
-        now = ss->nav_shared ? 0 : ss->nav_cid;
-    else /* what it had and could not get (yet) counts as private; with a '?' it was resumed without, and plans_cid says it */
-        now = strchr(ref, '?') == NULL ? sb_nav_ref_cid(ref) : 0;
-    return was == 0 || was == now ? now : now == 0 ? was : SB_SEVERAL;
+    return a->from[0] != '\0' && b->from[0] != '\0' ? strcmp(a->from, b->from) : strcmp(a->cycle, b->cycle);
 }
 
-/* Which of two files with navigation data has the later cycle; of the same one, which was stored later. */
-static int is_newer(const sb_file *a, const sb_file *b)
+static int better(const sb_file *a, const sb_file *b)
 {
-    int k = a->from[0] != '\0' && b->from[0] != '\0' ? strcmp(a->from, b->from) : strcmp(a->cycle, b->cycle);
-    return k != 0 ? k > 0 : a->changed > b->changed;
+    int k = later(a, b);
+    return k != 0 ? k > 0 : is_world(a) != is_world(b) ? is_world(a) : a->changed > b->changed;
 }
 
-const sb_file *sb_lib_nav_for(const sbox *b, const char *icao, int cid)
+/* whole: that of the whole world, too. */
+static const sb_file *nav_of(const sbox *b, const char *icao, int whole)
 {
     const sb_file *best = NULL;
     size_t i;
-    for (i = 0; i < SB_ALL_SLOTS && icao[0] != '\0'; i++) {
+    for (i = 0; i < SB_ALL_SLOTS; i++) {
         const sb_file *f = &b->files[i];
-        if (f->used == 1 && f->kind == V2_SBX_F_NAVDATA && may_use(f, cid) && sb_same(f->icao, icao) &&
-            (best == NULL || is_newer(f, best)))
+        if (is_nav(f) && (is_world(f) ? whole : sb_same(f->icao, icao)) && (best == NULL || better(f, best)))
             best = f;
     }
     return best;
+}
+
+const sb_file *sb_lib_nav_for(const sbox *b, const char *icao) { return nav_of(b, icao, 1); }
+
+/* The navigation data of the whole world, of which there is one. */
+static sb_file *world_file(sbox *b)
+{
+    size_t i;
+    for (i = 0; i < SB_ALL_SLOTS; i++)
+        if (is_nav(&b->files[i]) && is_world(&b->files[i]))
+            return &b->files[i];
+    return NULL;
 }
 
 int sb_nav_over(const sbox *b, const char *to)
@@ -484,8 +447,9 @@ static int is_text(const char *p, size_t n)
     return 1;
 }
 
-/* About a file: "1 kind name icao cid owner size aircraft changed parts digest", of navigation data "cycle from to shared source"
- * too, and of a saved session with private data in it the account that may have it. */
+/* About a file: "1 kind name icao cid owner size aircraft changed parts digest", and of navigation data "cycle from to 1 source",
+ * too. (That 1 says that it is for everybody. Older servers had others with 0, for the one who stored them, and saved sessions
+ * with the number of an account at the end: those are for everybody now.) */
 static void meta_write(const sb_file *f, char *out, size_t cap)
 {
     sb_text t;
@@ -504,11 +468,7 @@ static void meta_write(const sb_file *f, char *out, size_t cap)
     sbt_num(&t, (long long)f->chunks);
     sbt_cat(&t, "\t", f->digest, (const char *)NULL);
     if (f->kind == V2_SBX_F_NAVDATA)
-        sbt_cat(&t, "\t", f->cycle, "\t", f->from, "\t", f->to, f->shared ? "\t1\t" : "\t0\t", f->source, (const char *)NULL);
-    if (f->kind == V2_SBX_F_SAVED && f->plans_cid != 0) {
-        sbt_cat(&t, "\t", (const char *)NULL);
-        sbt_num(&t, f->plans_cid);
-    }
+        sbt_cat(&t, "\t", f->cycle, "\t", f->from, "\t", f->to, "\t1\t", f->source, (const char *)NULL);
     v2s_strcpy(out, cap, t.s);
 }
 
@@ -552,15 +512,14 @@ static int meta_read(const char *value, sb_file *f)
     }
     if (slice_to_int(next_field(&r), 1, 10000, &chunks) != 0 || copy_field(f->digest, sizeof f->digest, next_field(&r)) != 0)
         return -1;
-    if (kind == V2_SBX_F_SAVED && r.n > 0 && slice_to_int(next_field(&r), SB_SEVERAL, 0x7fffffff, &f->plans_cid) != 0)
-        return -1;
+    if (kind != V2_SBX_F_NAVDATA)
+        r.n = 0;
     if (copy_field(f->cycle, sizeof f->cycle, next_field(&r)) != 0 ||
         copy_field(f->from, sizeof f->from, next_field(&r)) != 0 || copy_field(f->to, sizeof f->to, next_field(&r)) != 0)
         return -1;
-    f->shared = slice_eq_cstr(next_field(&r), "1") ? 1 : 0;
+    (void)next_field(&r);
     if (copy_field(f->source, sizeof f->source, next_field(&r)) != 0)
         return -1;
-    f->shared &= sbx_nav_may_share(f->source) != 0; /* whatever the row says */
     f->kind = (uint8_t)kind;
     f->cid = cid;
     f->size = (uint32_t)size;
@@ -1129,25 +1088,6 @@ static void run_clean(sb_job *j, store *db)
     (void)store_config_set(db, row, "");
 }
 
-/* What everybody may have, or not any more: only the row about the file says so. */
-static void run_share(sb_job *j, store *db)
-{
-    char key[64], meta[SB_META_MAX], there[SB_META_MAX];
-    sb_file was = j->f;
-    int rc;
-    was.shared = !j->f.shared;
-    meta_write(&was, meta, sizeof meta);
-    slot_key(key, sizeof key, j->f.slot);
-    rc = store_config_get(db, key, there, sizeof there);
-    if (rc == STORE_NOT_FOUND || (rc == 0 && strcmp(there, meta) != 0)) { /* deleted or replaced before this: nothing may come back */
-        fail(j, TL(j->lang, server_sweatbox_file_no_navdata), j->f.name);
-        return;
-    }
-    meta_write(&j->f, meta, sizeof meta);
-    if (rc != 0 || store_config_set(db, key, meta) != 0)
-        fail(j, "%s", TL(j->lang, server_sweatbox_file_share_failed));
-}
-
 /* The rows of sessions put away. */
 typedef struct {
     uint8_t area[RUN_SLOTS]; /* 0 free, 1 or 2: where its bytes are, 3 something else */
@@ -1288,8 +1228,8 @@ static int head_read(const char *head, sb_sess *ss)
     ss->khz = sb_channel_khz((uint32_t)khz);
     while (r.n > 0) {
         f = next_field(&r);
-        if (slice_has_prefix(f, "p"))
-            return slice_to_int(slice_drop(f, 1), SB_SEVERAL, 0x7fffffff, &ss->plans_cid);
+        if (slice_has_prefix(f, "p")) /* the last one, of an older server: whose navigation data its aircraft had plans from */
+            break;
         if (ss->nallowed < SB_MAX_ALLOWED && slice_to_int(f, 1, 0x7fffffff, &cid) == 0)
             ss->allowed[ss->nallowed++] = cid;
     }
@@ -1365,7 +1305,6 @@ static void job_run(v2s_job *vj)
     switch (j->what) {
     case J_INDEX: run_index(j, db); break;
     case J_READ: run_read(j, db); break;
-    case J_SHARE: run_share(j, db); break;
     case J_CHECK: run_check(j, db); break;
     case J_WRITE: run_write(j, db); break;
     case J_REMOVE: slot_empty(db, &j->old, j->edge, j->quit); break;
@@ -1447,11 +1386,10 @@ static void next_write(sbox *b) { next_of(b, &b->writes); }
 static int same_file(const sb_file *a, const sb_file *b)
 {
     return a->kind == b->kind && strcmp(a->name, b->name) == 0 && strcmp(a->digest, b->digest) == 0 &&
-           a->changed == b->changed && a->cid == b->cid && a->chunks == b->chunks && strcmp(a->icao, b->icao) == 0 &&
-           a->shared == b->shared && a->plans_cid == b->plans_cid;
+           a->changed == b->changed && a->cid == b->cid && a->chunks == b->chunks && strcmp(a->icao, b->icao) == 0;
 }
 
-/* Those who knew of it hear that it is gone. */
+/* Those who knew of it hear that it is gone. Navigation data is known by its name and who stored it, the others by their name. */
 static void file_gone(sbox *b, sb_file *f)
 {
     const sb_file was = *f;
@@ -1465,45 +1403,46 @@ static void file_gone(sbox *b, sb_file *f)
     }
     t = sb_gone(&b->gone, ++b->seq, V2_SBX_K_FILE_GONE, 0, was.kind, was.name);
     t->cid = was.cid;
-    t->closed = was.kind == V2_SBX_F_NAVDATA && !was.shared;
     if (was.kind == V2_SBX_F_NAVDATA && (other = sb_lib_find_of(b, was.name, was.cid)) != NULL)
-        other->chg = ++b->seq; /* the one in its place, for those who may know of that: after it */
+        other->chg = ++b->seq; /* the one in its place: after it */
 }
 
-/* Files with navigation data came, went, or are shared now or not: what is on its way to those who may not have it any
- * more ends, and the sessions with it say so. */
-static void nav_moved(sbox *b)
+static void nav_get(sbox *b, sb_sess *ss, const sb_file *f);
+
+/* There is other navigation data now. Sessions that have none get it by themselves, unless somebody turned it off; the others
+ * go on with what they have. */
+static void nav_came(sbox *b)
 {
     sb_sess *ss;
-    size_t i;
     for (ss = b->ss; ss; ss = ss->next) {
-        uint8_t shared = (uint8_t)sb_lib_nav_shared(b, ss);
-        if (shared != ss->nav_shared) {
-            ss->nav_shared = shared;
-            sb_sess_changed(ss);
-        }
+        const sbx_apt *a = sbx_sim_airport(ss->sim);
+        const sb_file *f = a != NULL && ss->nav == NULL && !ss->nav_wait && !ss->nav_off ? sb_lib_nav_for(b, a->icao) : NULL;
+        if (f != NULL)
+            nav_get(b, ss, f);
     }
-    for (i = 0; i < b->ncl; i++)
-        sb_send_check(b, b->cl[i]);
 }
 
 /* Is it the same one, for whoever knows the first? */
 static int in_place(const sb_file *was, const sb_file *now)
 {
     return now->used && now->kind == was->kind && strcmp(now->name, was->name) == 0 &&
-           (now->kind != V2_SBX_F_NAVDATA || (now->cid == was->cid && now->shared >= was->shared));
+           (now->kind != V2_SBX_F_NAVDATA || now->cid == was->cid);
 }
 
 /* Two files of which there can be only one. */
 static int twins(const sb_file *a, const sb_file *b)
 {
-    if (a->used != 1 || b->used != 1 || a->kind != b->kind || !sb_same(a->name, b->name))
+    if (a->used != 1 || b->used != 1 || a->kind != b->kind)
+        return 0;
+    if (is_world(a) || is_world(b))
+        return is_world(a) && is_world(b);
+    if (!sb_same(a->name, b->name))
         return 0;
     if (a->kind == V2_SBX_F_NAVDATA)
         return a->cid == b->cid;
-    /* An older server of the group does not see a saved session with private data in it, and lets somebody else have its name:
+    /* An older server of the group does not see the saved sessions in SB_OWN_SLOTS, and lets somebody else have such a name:
      * neither is thrown away for the other. */
-    return a->cid == b->cid || (a->plans_cid == 0) == (b->plans_cid == 0);
+    return a->cid == b->cid || (a->slot < SB_SLOTS) == (b->slot < SB_SLOTS);
 }
 
 /* Slots with something in them that this server did not finish. */
@@ -1523,7 +1462,7 @@ static void clean_up(sbox *b, const sb_file *there)
 
 static void index_done(sbox *b, sb_job *j)
 {
-    int first = !b->ready, clean = 0, airports = 0;
+    int first = !b->ready, clean = 0, airports = 0, nav = 0;
     size_t i, k;
     b->index_job = 0;
     if (j->rc != 0) {
@@ -1555,9 +1494,11 @@ static void index_done(sbox *b, sb_job *j)
                 *f = j->files[i];
                 f->chg = ++b->seq;
                 airports |= f->kind == V2_SBX_F_AIRPORT;
+                nav |= f->kind == V2_SBX_F_NAVDATA;
             }
         }
-        nav_moved(b);
+        if (nav)
+            nav_came(b);
         if (airports)
             sb_apt_library_changed(b);
         clean = first; /* later there is nothing: what this server writes now is on its way, and not from before */
@@ -1608,8 +1549,11 @@ static void report(sbox *b, sb_client *c, const sb_job *j)
     size_t i, shown = 0;
     sbt_init(&t);
     if (j->kind == V2_SBX_F_NAVDATA) {
-        sbt_put(&t, TL(lang, server_sweatbox_upload_read_navdata), j->about.icao, (int)j->about.points, (int)j->about.airways,
-                (int)j->about.airports);
+        if (j->about.icao[0] != '\0')
+            sbt_put(&t, TL(lang, server_sweatbox_upload_read_navdata_near), j->about.icao, (int)j->about.points, (int)j->about.airways,
+                    (int)j->about.airports);
+        else
+            sbt_put(&t, TL(lang, server_sweatbox_upload_read_navdata), (int)j->about.points, (int)j->about.airways, (int)j->about.airports);
         up_line(b, c, j->id, V2_SBX_R_LINE, t.s);
         if (sb_nav_over(b, j->f.to)) {
             sbt_init(&t);
@@ -1642,14 +1586,14 @@ static void report(sbox *b, sb_client *c, const sb_job *j)
     }
 }
 
-/* Room for a file of a kind with n bytes in the store in place of old: 0 and a slot, or why not. own_slot: a saved session that
- * is not for everybody. */
-static int make_room(sbox *b, int cid, int admin, const sb_file *old, int kind, int own_slot, size_t n, unsigned *slot,
+/* Room for a file of a kind with n bytes in the store in place of old: 0 and a slot, or why not. whole: navigation data of the
+ * whole world. */
+static int make_room(sbox *b, int cid, int admin, const sb_file *old, int kind, int whole, size_t n, unsigned *slot,
                      text_lang lang, char *err, size_t cap)
 {
     size_t total = 0, own = 0, files = 0, max = (size_t)b->v->cfg.sweatbox_lib_mb * 1024u * 1024u, i;
-    size_t first = kind == V2_SBX_F_NAVDATA ? SB_SLOTS : own_slot ? SB_SLOTS + SB_NAV_SLOTS : 0;
-    size_t end = first + (kind == V2_SBX_F_NAVDATA ? SB_NAV_SLOTS : own_slot ? SB_OWN_SLOTS : SB_SLOTS);
+    size_t first = whole ? SB_ALL_SLOTS - SB_WORLD_SLOTS : kind == V2_SBX_F_NAVDATA ? SB_SLOTS : 0;
+    size_t end = first + (whole ? SB_WORLD_SLOTS : kind == V2_SBX_F_NAVDATA ? SB_NAV_SLOTS : SB_SLOTS);
     unsigned nfree = 0, pick;
     uint32_t r = 0;
     for (i = 0; i < SB_ALL_SLOTS; i++) {
@@ -1662,7 +1606,7 @@ static int make_room(sbox *b, int cid, int admin, const sb_file *old, int kind, 
         if (f == old)
             continue;
         total += stored_size(f->kind, f->size);
-        if (f->cid == cid) {
+        if (f->cid == cid && !is_world(f)) {
             own += stored_size(f->kind, f->size);
             files += here ? 1u : 0u;
         }
@@ -1671,7 +1615,7 @@ static int make_room(sbox *b, int cid, int admin, const sb_file *old, int kind, 
         v2s_strcpy(err, cap, TL(lang, server_sweatbox_upload_server_full));
         return -1;
     }
-    if (!admin && (own + n > max / 8u || files >= (end - first) / MAX_FILES_SHARE)) {
+    if (!admin && !whole && (own + n > max / 8u || files >= (end - first) / MAX_FILES_SHARE)) {
         v2s_strcpy(err, cap, TL(lang, server_sweatbox_upload_share_full));
         return -1;
     }
@@ -1703,7 +1647,8 @@ static int store_allowance(sb_client *c, size_t n)
  * j->err. */
 static int store_file(sbox *b, sb_client *c, sb_job *j, int cid, int admin, const char *owner)
 {
-    sb_file *old = j->kind == V2_SBX_F_NAVDATA ? sb_lib_find_of(b, j->name, cid) : sb_lib_find(b, j->kind, j->name, cid);
+    int whole = j->kind == V2_SBX_F_NAVDATA && j->f.icao[0] == '\0';
+    sb_file *old = whole ? world_file(b) : j->kind == V2_SBX_F_NAVDATA ? sb_lib_find_of(b, j->name, cid) : sb_lib_find(b, j->kind, j->name, cid);
     const sb_file *not_mine = admin ? NULL : taken(b, j->kind, j->name, cid);
     size_t takes = stored_size(j->kind, j->n);
     unsigned slot;
@@ -1712,9 +1657,13 @@ static int store_file(sbox *b, sb_client *c, sb_job *j, int cid, int admin, cons
         fail(j, TL(j->lang, server_sweatbox_upload_name_taken), not_mine->owner);
         return -1;
     }
-    if (make_room(b, cid, admin, old, j->kind, j->f.plans_cid != 0, takes, &slot, j->lang, j->err, sizeof j->err) != 0)
+    if (whole && old != NULL && !admin && old->cid != cid && later(old, &j->f) > 0) { /* not by a slip: everybody uses it */
+        fail(j, TL(j->lang, server_sweatbox_upload_navdata_older), old->cycle, old->owner);
         return -1;
-    if (c != NULL && !store_allowance(c, takes)) {
+    }
+    if (make_room(b, cid, admin, old, j->kind, whole, takes, &slot, j->lang, j->err, sizeof j->err) != 0)
+        return -1;
+    if (c != NULL && !store_allowance(c, whole ? SB_STORE_WORLD : takes)) {
         fail(j, "%s", TL(j->lang, server_sweatbox_upload_too_fast));
         return -1;
     }
@@ -1766,6 +1715,23 @@ static void check_done(sbox *b, sb_job *j)
     sb_job_free(j);
 }
 
+/* There is one set for the whole world: two were on their way at the same time, and this one came last. */
+static void only_world(sbox *b, const sb_file *f)
+{
+    size_t i;
+    for (i = 0; i < SB_ALL_SLOTS; i++) {
+        sb_file *was = &b->files[i];
+        sb_job *j;
+        if (was == f || !is_nav(was) || !is_world(was) || (j = job_new(b, J_REMOVE, NULL)) == NULL)
+            continue;
+        j->old = *was;
+        file_gone(b, was);
+        was->used = 2; /* until its rows are empty */
+        was->slot = (uint16_t)i;
+        submit_write(b, j);
+    }
+}
+
 static void write_done(sbox *b, sb_job *j)
 {
     sb_client *c = sb_client_find(b, j->client);
@@ -1782,8 +1748,10 @@ static void write_done(sbox *b, sb_job *j)
             file_gone(b, &b->files[j->old.slot]);
         log_info(SB_BY_FILE(f->kind, TE(server_sweatbox_log_stored_airport), TE(server_sweatbox_log_stored_scenario),
                             TE(server_sweatbox_log_stored_saved), TE(server_sweatbox_log_stored_navdata)), f->owner, f->name, (unsigned)f->size);
+        if (is_world(f))
+            only_world(b, f);
         if (f->kind == V2_SBX_F_NAVDATA)
-            nav_moved(b);
+            nav_came(b);
         else if (f->kind == V2_SBX_F_AIRPORT)
             sb_apt_library_changed(b);
     }
@@ -1827,10 +1795,6 @@ static void put_away_text(const sb_sess *ss, sb_text *t)
     for (i = 0; i < ss->nallowed; i++) {
         sbt_cat(t, "\t", (const char *)NULL);
         sbt_num(t, ss->allowed[i]);
-    }
-    if (ss->plans_cid != 0) { /* the last: an earlier server stops reading there */
-        sbt_cat(t, "\tp", (const char *)NULL);
-        sbt_num(t, ss->plans_cid);
     }
 }
 
@@ -1997,30 +1961,25 @@ int sb_lib_read_nav(sbox *b, sb_job *j, const sb_file *f)
     return 1;
 }
 
-static void nav_missing(sb_sess *ss, const char *why)
+/* file: what could not be had, NULL: what the session had before. */
+static void nav_missing(sb_sess *ss, const char *file, const char *why)
 {
     char name[V2_SBX_FILENAME_MAX + 1];
-    ss->nav_gone = 1;
-    sb_nav_called(sbx_sim_nav_name(ss->sim), name);
+    const char *ref = sbx_sim_nav_name(ss->sim);
+    ss->nav_gone = ref[0] != '\0';
+    sb_nav_called(file != NULL ? file : ref, name);
     log_warn(TE(server_sweatbox_log_no_navdata), (unsigned)ss->id, ss->name, name, why);
 }
 
-void sb_lib_nav_back(sbox *b, sb_sess *ss)
+/* This navigation data for a session that has none (yet). */
+static void nav_get(sbox *b, sb_sess *ss, const sb_file *f)
 {
-    const char *ref = sbx_sim_nav_name(ss->sim);
-    const sb_file *f;
-    sb_navset *set;
+    sb_navset *set = navset_of(b, f);
     sb_job *j;
-    if (ref[0] == '\0')
-        return;
-    if (strchr(ref, '?') != NULL) { /* it was without that already */
-        ss->nav_gone = 1;
-    } else if ((f = sb_nav_ref_file(b, ref)) == NULL) {
-        nav_missing(ss, TE(server_sweatbox_log_navdata_deleted));
-    } else if ((set = navset_of(b, f)) != NULL) {
+    if (set != NULL) {
         sb_sess_nav(ss, set, f);
     } else if ((j = job_new(b, J_READ, NULL)) == NULL) {
-        nav_missing(ss, TE(server_sweatbox_log_no_memory));
+        nav_missing(ss, f->name, TE(server_sweatbox_log_no_memory));
     } else {
         j->why = SB_FOR_BACK;
         j->ss = ss->id;
@@ -2029,6 +1988,17 @@ void sb_lib_nav_back(sbox *b, sb_sess *ss)
         ss->nav_wait = 1;
         submit_to(b, &b->reads, j);
     }
+}
+
+void sb_lib_nav_back(sbox *b, sb_sess *ss)
+{
+    const char *ref = sbx_sim_nav_name(ss->sim);
+    const sbx_apt *a = sbx_sim_airport(ss->sim);
+    const sb_file *f = ref[0] != '\0' ? sb_nav_ref_file(b, ref, a != NULL ? a->icao : "") : NULL;
+    if (f != NULL)
+        nav_get(b, ss, f);
+    else if (ref[0] != '\0')
+        nav_missing(ss, NULL, TE(server_sweatbox_log_navdata_deleted));
 }
 
 static void nav_back_done(sbox *b, sb_job *j)
@@ -2040,14 +2010,12 @@ static void nav_back_done(sbox *b, sb_job *j)
             sb_sess_nav(ss, j->navset, &j->nav_f);
             j->navset = NULL;
         } else {
-            nav_missing(ss, j->nav_err);
+            nav_missing(ss, j->nav_f.name, j->nav_err);
         }
     }
     sb_job_free(j);
 }
 
-static void no_file(char *err, size_t cap, text_lang lang, int kind, const char *name);
-static void share_done(sbox *b, sb_job *j);
 
 static void job_done(v2s_job *vj)
 {
@@ -2082,10 +2050,6 @@ static void job_done(v2s_job *vj)
         }
         if ((c = sb_client_find(b, j->client)) != NULL) {
             c->gets--;
-            if (j->rc == 0 && j->kind == V2_SBX_F_NAVDATA && !sb_lib_nav_ok(b, &j->f, c->cid)) {
-                j->rc = -1; /* since they asked it was deleted, or is not shared any more */
-                no_file(j->err, sizeof j->err, c->lang, j->kind, j->name);
-            }
             if (j->rc != 0) {
                 up_line(b, c, j->id, V2_SBX_R_ERROR, j->err);
             } else {
@@ -2095,11 +2059,6 @@ static void job_done(v2s_job *vj)
                     sb_send_file(b, c, j->id, &j->f, blob);
             }
         }
-        break;
-    case J_SHARE:
-        b->wrote++;
-        share_done(b, j);
-        next_write(b);
         break;
     case J_WRITE:
         b->wrote++;
@@ -2165,13 +2124,13 @@ int sb_lib_read(sbox *b, sb_client *c, int why, uint32_t id, int kind, const cha
                 f = &b->files[i];
     }
     if (f == NULL && kind == V2_SBX_F_NAVDATA)
-        f = sb_lib_nav_for(b, name, c->cid);
+        f = nav_of(b, name, 0);
     if (f == NULL) {
         no_file(err, cap, c->lang, kind, name);
         return -1;
     }
-    if (why == SB_FOR_GET && f->plans_cid != 0 && f->plans_cid != c->cid) {
-        text_snprintf(err, cap, TL(c->lang, server_sweatbox_file_saved_private), f->name);
+    if (why == SB_FOR_GET && f->size > V2_SBX_NAVDATA_SMALL && !c->nav_world) {
+        v2s_strcpy(err, cap, TL(c->lang, server_sweatbox_download_old_client));
         return -1;
     }
     if ((j = job_new(b, J_READ, c)) == NULL) {
@@ -2253,7 +2212,6 @@ int sb_lib_save(sbox *b, sb_client *c, const char *name, const sb_sess *ss, char
     if (a != NULL)
         v2s_strcpy(j->f.icao, sizeof j->f.icao, a->icao);
     j->f.aircraft = (uint32_t)sbx_sim_count(ss->sim);
-    j->f.plans_cid = sb_sess_plans(ss);
     if (store_file(b, c, j, c != NULL ? c->cid : ss->owner_cid, c != NULL && c->max_rating >= SB_ADMIN,
                    c != NULL ? c->label : ss->owner) != 0) {
         v2s_strcpy(err, cap, j->err);
@@ -2337,48 +2295,8 @@ int sb_lib_remove(sbox *b, sb_client *c, sb_file *f, char *err, size_t cap)
     file_gone(b, f);
     b->files[slot].used = 2; /* until its rows are empty */
     b->files[slot].slot = slot;
-    if (j->old.kind == V2_SBX_F_NAVDATA)
-        nav_moved(b);
     submit_write(b, j);
     return 0;
-}
-
-int sb_lib_share(sbox *b, sb_client *c, const sb_file *f, int shared, char *err, size_t cap)
-{
-    sb_job *j = job_new(b, J_SHARE, c);
-    if (j == NULL) {
-        v2s_strcpy(err, cap, TL(c->lang, server_sweatbox_out_of_memory));
-        return -1;
-    }
-    j->client = c->id;
-    j->f = *f;
-    j->f.shared = (uint8_t)shared;
-    submit_write(b, j);
-    return 0;
-}
-
-static void share_done(sbox *b, sb_job *j)
-{
-    sb_client *c = sb_client_find(b, j->client);
-    sb_file *f = &b->files[j->f.slot];
-    if (j->rc == 0 && f->used == 1 && f->shared != j->f.shared) { /* nothing else was done to it: that waits behind this */
-        if (!j->f.shared)
-            sb_gone(&b->gone, ++b->seq, V2_SBX_K_FILE_GONE, 0, f->kind, f->name)->cid = f->cid;
-        f->shared = j->f.shared;
-        f->chg = ++b->seq;
-        nav_moved(b);
-        log_info(f->shared ? TE(server_sweatbox_log_shared) : TE(server_sweatbox_log_unshared), f->owner, f->name);
-    }
-    if (j->rc == 0 && c != NULL) {
-        sb_text t;
-        sbt_init(&t);
-        if (j->f.shared)
-            sbt_put(&t, TL(c->lang, server_sweatbox_file_shared), j->f.name, j->f.name);
-        else
-            sbt_put(&t, TL(c->lang, server_sweatbox_file_unshared), j->f.name);
-        sb_answer(b, c, t.s);
-    }
-    sb_job_over(b, j->client, j->rc != 0 ? j->err : NULL);
 }
 
 void sb_lib_config(sbox *b, sb_client *c, const char *key, const char *value)

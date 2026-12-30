@@ -173,12 +173,12 @@ int ctl_nav_busy(const ctl *t)
     return n->imp != NULL && (nvi_state(n->imp) == NVI_READING || n->go != GO_NOWHERE);
 }
 
-/* Read the files, if that is not done yet, cut out the session's airport, keep it, and send it. */
+/* Read the files, if that is not done yet, make a set of them, keep it, and send it. */
 static void import(ctl *t)
 {
     ctl_nav *n = t->nav;
     look(t);
-    if (n->path[0] == '\0' || t->s == NULL || t->s->icao[0] == '\0')
+    if (n->path[0] == '\0')
         return;
     if (n->imp == NULL || strcmp(nvi_path(n->imp), n->path) != 0 || (nvi_state(n->imp) != NVI_READY && nvi_state(n->imp) != NVI_READING))
         read_source(t, n->path);
@@ -187,7 +187,6 @@ static void import(ctl *t)
     n->why[0] = n->done[0] = '\0';
     n->notes = 0;
     n->go = GO_MAKE;
-    gw_copy(n->go_icao, sizeof n->go_icao, t->s->icao);
 }
 
 /* Is this file this account's? "mine" in its record is not that: an administrator may delete every file. */
@@ -197,13 +196,47 @@ static int is_own(const ctl *t, const v2_sbx_file *e)
     return !e->closed && e->mine && (cid == 0 || e->owner_cid == cid);
 }
 
-static const v2_sbx_file *mine_there(const ctl *t, const char *name)
+/* What the server takes for this name: the user's own file first. NULL: it has none. */
+static const v2_sbx_file *named_there(const ctl *t, const char *name)
 {
+    const v2_sbx_file *f = NULL;
     size_t i;
-    for (i = 0; i < t->v->nfiles; i++)
-        if (t->v->files[i].kind == V2_SBX_F_NAVDATA && is_own(t, &t->v->files[i]) && strcmp(t->v->files[i].name, name) == 0)
-            return &t->v->files[i];
-    return NULL;
+    for (i = 0; i < t->v->nfiles; i++) {
+        const v2_sbx_file *e = &t->v->files[i];
+        if (e->kind != V2_SBX_F_NAVDATA || e->closed || strcmp(e->name, name) != 0)
+            continue;
+        if (is_own(t, e))
+            return e;
+        f = f == NULL ? e : f;
+    }
+    return f;
+}
+
+/* Navigation data of the whole world is there once, whoever has stored it, and older files are for one airport. */
+static int is_for(const char *icao, const char *airport) { return icao[0] == '\0' || strcmp(icao, airport) == 0; }
+
+/* What there is on the server for the session's airport: the latest. */
+static const v2_sbx_file *best_there(const ctl *t)
+{
+    const v2_sbx_file *f = NULL;
+    size_t i;
+    for (i = 0; t->s != NULL && i < t->v->nfiles; i++) {
+        const v2_sbx_file *e = &t->v->files[i];
+        if (e->kind == V2_SBX_F_NAVDATA && !e->closed && is_for(e->icao, t->s->icao) &&
+            (f == NULL || strcmp(e->cycle, f->cycle) > 0 || (strcmp(e->cycle, f->cycle) == 0 && e->icao[0] == '\0')))
+            f = e;
+    }
+    return f;
+}
+
+static void say2(ctl *t, const char *command, const char *name)
+{
+    char line[V2_SBX_FILENAME_MAX + 32];
+    gm_str s;
+    gm_str_init(&s, line, sizeof line);
+    gm_str_puts(&s, command);
+    gm_str_puts(&s, name);
+    ctl_say(t, 0, line);
 }
 
 /* Is a set of navigation data on its way to the server? Then *part of it is there, percent. */
@@ -216,9 +249,9 @@ static int sending(ctl *t, int *part)
     return 1;
 }
 
-/* The session gets a set of this computer: it is sent, unless the server has it already. fresh: it was made just now. 0: it stays
- * on this computer. */
-static int give(ctl *t, int i, int fresh)
+/* The server gets a set of this computer, for all instructors, and so does the session, if there is one here; what is there
+ * already is not sent once more. fresh: it was made just now. */
+static void give(ctl *t, int i, int fresh)
 {
     ctl_nav *n = t->nav;
     const nvk_set *k = nvk_at(n->keep, (size_t)i);
@@ -226,24 +259,20 @@ static int give(ctl *t, int i, int fresh)
     const sbx_nav *set;
     buf b;
     uint32_t cmd;
-    int went = 0;
-    if (k == NULL || t->v->server.max_navdata == 0 || ctl_off(t))
-        return 0;
-    f = mine_there(t, k->name);
+    int use = !ctl_off(t) && t->s->icao[0] != '\0' && k != NULL && is_for(k->about.icao, t->s->icao);
+    if (k == NULL || t->v->server.max_navdata == 0 || ctl_off_net(t))
+        return;
+    f = named_there(t, k->name);
     if (!fresh && f != NULL && f->size == k->bytes) {
-        char line[V2_SBX_FILENAME_MAX + 16];
-        gm_str s;
-        gm_str_init(&s, line, sizeof line);
-        gm_str_puts(&s, "navdata ");
-        gm_str_puts(&s, k->name);
-        ctl_say(t, 0, line);
-        return 1;
+        if (use)
+            say2(t, "navdata ", k->name);
+        return;
     }
     buf_init(&b, SBX_NAV_FILE_MAX + 1u);
     if (nvk_load(n->keep, (size_t)i, &set, &b) != 0) {
         sbw_say(t->w, SBW_ERROR, T(gui_sweatbox_navdata_kept_broken));
         buf_free(&b);
-        return 0;
+        return;
     }
     sbx_nav_drop(set);
     k = nvk_at(n->keep, (size_t)i);
@@ -254,15 +283,14 @@ static int give(ctl *t, int i, int fresh)
         if (cmd != 0) {
             n->sent = cmd;
             gw_copy(n->sent_name, sizeof n->sent_name, k->name);
-            ctl_expect_use(t, cmd, V2_SBX_F_NAVDATA, k->name);
-            went = 1;
+            if (use)
+                ctl_expect_use(t, cmd, V2_SBX_F_NAVDATA, k->name);
         }
     }
     buf_free(&b);
-    return went;
 }
 
-/* A set is made: into the folder, and to the session if that still has this airport. */
+/* A set is made: into the folder, and to the server. */
 static void keep(ctl *t)
 {
     ctl_nav *n = t->nav;
@@ -271,6 +299,7 @@ static void keep(ctl *t)
     size_t i;
     int at;
     n->go = GO_NOWHERE;
+    n->sent_name[0] = '\0'; /* of the one before it */
     if (r == NULL || r->nav == NULL) {
         gw_copy(n->why, sizeof n->why, r != NULL ? r->why : T(gui_sweatbox_desk_no_memory));
         return;
@@ -279,7 +308,7 @@ static void keep(ctl *t)
     for (i = 0; i < r->notes.n && i < sizeof n->note / sizeof n->note[0]; i++)
         gw_copy(n->note[i], sizeof n->note[i], r->notes.v[i].text);
     at = nvk_put(n->keep, buf_slice(&r->file));
-    (void)nvi_take(n->imp, NULL, NULL); /* 4 MB that nobody needs any more */
+    (void)nvi_take(n->imp, NULL, NULL); /* much that nobody needs any more */
     k = at >= 0 ? nvk_at(n->keep, (size_t)at) : NULL;
     if (k == NULL) {
         gw_copy(n->why, sizeof n->why, T(gui_sweatbox_navdata_not_kept));
@@ -287,7 +316,7 @@ static void keep(ctl *t)
     }
     gw_copy(n->done, sizeof n->done, k->name);
     sbw_conf_set(t->w, CONF_SOURCE, n->path);
-    n->done_sent = t->s != NULL && strcmp(t->s->icao, n->go_icao) == 0 && give(t, at, 1);
+    give(t, at, 1);
 }
 
 void ctl_nav_poll(ctl *t)
@@ -298,15 +327,15 @@ void ctl_nav_poll(ctl *t)
         return;
     (void)nvi_poll(n->imp);
     state = nvi_state(n->imp);
-    if (n->go != GO_NOWHERE && (state == NVI_FAILED || state == NVI_NONE))
+    if (n->go == GO_MAKE && (state == NVI_FAILED || state == NVI_NONE))
         n->go = GO_NOWHERE; /* the page says why */
     if (state == NVI_FAILED && nvi_beside(n->imp)[0]) { /* the right one is one click away, in the place of the wrong one */
         forget_failed(n);
         first_source(n, nvi_beside(n->imp));
     }
-    if (n->go == GO_MAKE && state == NVI_READY) {
+    if (n->go == GO_MAKE && state == NVI_READY && !nvi_busy(n->imp)) {
         uint32_t gen;
-        nvi_make(n->imp, n->go_icao, t->s != NULL && strcmp(t->s->icao, n->go_icao) == 0 ? sbw_apt(t->w, SBW_APT_SESSION, &gen) : NULL);
+        nvi_make(n->imp, t->s != NULL ? sbw_apt(t->w, SBW_APT_SESSION, &gen) : NULL);
         n->go = GO_KEEP;
     } else if (n->go == GO_KEEP && !nvi_busy(n->imp))
         keep(t);
@@ -374,11 +403,6 @@ void ctl_nav_frame(ctl *t)
 }
 
 /* ---- the page --------------------------------------------------------------------------------------- */
-
-int ctl_nav_may_share(const char *source)
-{
-    return sbx_nav_may_share(source); /* as the server decides */
-}
 
 /* The day after which this day is over: is it, by the clock of this computer? */
 static int is_over(const ctl *t, const char *day)
@@ -474,22 +498,13 @@ static void ask(ctl *t, const char *line, const char *name, const char *title, c
 
 #define PART 12.0f          /* below each part of the page, as on the others */
 
-/* The column of buttons is that of the other pages: only an airport with a long name can make it wider. */
-static float button_w(const ctl *t)
-{
-    char z[120];
-    float w = ctl_row_button_w(t);
-    if (t->s == NULL || t->s->icao[0] == '\0')
-        return w;
-    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_import), t->s->icao);
-    return ctl_fit(t, z, 0, w);
-}
+/* The column of buttons is that of the other pages. */
+static float button_w(const ctl *t) { return ctl_fit(t, T(gui_sweatbox_navdata_import), 0, ctl_row_button_w(t)); }
 
 /* How wide the buttons are that come up in a row, all of them. */
 static float more_w(const ctl *t)
 {
-    return ctl_fit(t, T(gui_sweatbox_navdata_unshare), 0,
-                   ctl_fit(t, T(gui_sweatbox_navdata_share), 1, ctl_fit(t, T(gui_sweatbox_navdata_remove), 0, ctl_fit(t, T(gui_sweatbox_desk_delete), 0, 64.0f))));
+    return ctl_fit(t, T(gui_sweatbox_navdata_remove), 0, ctl_fit(t, T(gui_sweatbox_desk_delete), 0, 64.0f));
 }
 
 /* What the session flies by now. */
@@ -502,19 +517,8 @@ static float session_part(ctl *t, float x, float y, float w)
     char name[300], z[300];
     float y0 = y, bw = button_w(t);
     ctl_item r;
-    if (t->s == NULL || t->s->icao[0] == '\0') { /* what comes first, and the way there */
-        const char *first = t->s == NULL ? T(gui_sweatbox_navdata_no_session) : T(gui_sweatbox_navdata_no_airport);
-        float room = w - bw - 2.0f * GW_EDGE, h = gw_lines(cv, f->ui, first, x, y, room, GW_DIM, 0), high = fmaxf(h, CTL_ROW_H);
-        (void)gw_lines(cv, f->ui, first, x, y + (float)(int)((high - h) / 2.0f) + 2.0f, room, GW_DIM, 1); /* as high as the words of the button */
-        if (ctl_button(t, nk_rect(x + w - bw, y + (float)(int)((high - CTL_ROW_H) / 2.0f), bw, CTL_ROW_H),
-                       t->s == NULL ? T(gui_sweatbox_desk_nav_sessions) : T(gui_sweatbox_navdata_go_to), "", SCT_FIRST)) {
-            if (t->s == NULL)
-                ctl_desk_go(t, DESK_SESSIONS);
-            else
-                ctl_places_open(t, t->airport_at);
-        }
-        return high + CTL_GAP + PART;
-    }
+    if (t->s == NULL || t->s->icao[0] == '\0') /* importing needs none of them */
+        return t->v->server.max_navdata == 0 && sbw_can_send(t->w) ? gw_lines(cv, f->ui, T(gui_sweatbox_navdata_server_old), x, y, w, GW_DIM, 1) + PART : 0.0f;
     memset(&r, 0, sizeof r);
     r.name = name;
     r.facts = z;
@@ -524,7 +528,7 @@ static float session_part(ctl *t, float x, float y, float w)
         r.facts = t->v->server.max_navdata == 0 ? T(gui_sweatbox_navdata_server_old) : T(gui_sweatbox_navdata_session_none_text);
     } else {
         (void)text_snprintf(name, sizeof name, T(gui_sweatbox_navdata_session), t->s->icao, t->s->navdata);
-        if (t->s->navdata[0] == '\0') /* another account's: its name does not come */
+        if (t->s->navdata[0] == '\0') /* another account's, on an older server: its name does not come */
             (void)text_snprintf(name, sizeof name, T(gui_sweatbox_navdata_session_private), t->s->icao);
         if (facts(t, z, sizeof z, "", t->s->nav_cycle, t->s->nav_to))
             r.tint = &GW_WARN;
@@ -559,22 +563,24 @@ static float progress(ctl *t, float x, float y, float w)
     const gui_fonts *f = t->f->f;
     ctl_nav *n = t->nav;
     const nvi_about *a = n->imp != NULL ? nvi_get_about(n->imp) : NULL;
-    int state = n->imp != NULL ? nvi_state(n->imp) : NVI_NONE, part;
+    int state = n->imp != NULL ? nvi_state(n->imp) : NVI_NONE, part, making = n->go == GO_KEEP;
     size_t i;
     char z[500];
     float y0 = y;
-    if (state == NVI_READING) { /* a row: what is done, a bar, and the button that stops it */
+    if (state == NVI_READING || making) { /* a row: what is done, a bar, and the button that stops it */
         ctl_item r;
         float at, long_w;
         memset(&r, 0, sizeof r);
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_reading), 100);
-        at = GW_EDGE + gw_text_w(f->ui, z) + 2.0f * GW_EDGE; /* it begins at the same place all the time */
+        at = gw_text_w(f->ui, z);
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_making), 100);
+        at = GW_EDGE + fmaxf(at, gw_text_w(f->ui, z)) + 2.0f * GW_EDGE; /* it begins at the same place all the time */
         part = nvi_percent(n->imp);
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_reading), part);
+        (void)text_snprintf(z, sizeof z, making ? T(gui_sweatbox_navdata_making) : T(gui_sweatbox_navdata_reading), part);
         r.name = z;
         r.facts = "";
         r.name_w = at + GW_EDGE;
-        r.button = T(gui_sweatbox_navdata_stop);
+        r.button = making ? NULL : T(gui_sweatbox_navdata_stop); /* that takes a few seconds */
         r.button_w = button_w(t);
         if (ctl_entry(t, x, &y, w, &r)) {
             nvi_stop(n->imp);
@@ -597,16 +603,17 @@ static float progress(ctl *t, float x, float y, float w)
         if (over)
             y += gw_lines(cv, f->small, T(gui_sweatbox_navdata_expired_text), x, y, w, GW_WARN, 1) + 4.0f;
     }
-    if (n->go != GO_NOWHERE) {
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_making), n->go_icao);
-        ctl_text(t, x, y, w, z, f->ui, GW_TEXT);
-        y += 24.0f;
-    } else if (n->why[0])
+    if (n->why[0])
         y += gw_lines(cv, f->ui, n->why, x, y, w, GW_ERR, 1) + 6.0f;
     else if (n->done[0]) {
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_done), n->done);
         y += gw_lines(cv, f->ui, z, x, y, w, GW_OK, 1) + 2.0f;
-        y += gw_lines(cv, f->small, n->done_sent ? T(gui_sweatbox_navdata_private) : T(gui_sweatbox_navdata_not_sent), x, y, w, GW_DIM, 1) + 4.0f;
+        if (sending(t, &part))
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_desk_sending), n->sent_name, part);
+        else
+            (void)text_snprintf(z, sizeof z, "%s", strcmp(n->sent_name, n->done) == 0 && named_there(t, n->done) != NULL ? T(gui_sweatbox_navdata_for_all)
+                                                                                                                         : T(gui_sweatbox_navdata_not_sent));
+        y += gw_lines(cv, f->small, z, x, y, w, GW_DIM, 1) + 4.0f;
         if (n->notes > 0) {
             (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_navdata_notes, n->notes), (int)n->notes);
             ctl_text(t, x, y, w, z, f->small, GW_DIM);
@@ -644,15 +651,12 @@ static float import_part(ctl *t, float x, float y, float w)
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const gui_fonts *f = t->f->f;
     ctl_nav *n = t->nav;
-    char z[120], path[FL_PATH + 4u], name[NVI_NAME];
+    char path[FL_PATH + 4u], name[NVI_NAME];
     float y0 = y, bw = button_w(t), wide = w - bw - CTL_GAP, name_w;
     int i, busy = ctl_nav_busy(t);
     struct nk_rect drop;
     look(t);
-    if (t->s == NULL || t->s->icao[0] == '\0') /* only what somebody dropped here */
-        return n->imp != NULL ? progress(t, x, y, w) + PART : 0.0f;
     ctl_section(t, x, &y, w, T(gui_sweatbox_navdata_import_head), 0, 0);
-    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_import), t->s->icao);
     for (i = 0; i < n->nsource; i++) {
         struct nk_style_button b = t->f->ctx->style.button;
         float top = y, tw;
@@ -663,7 +667,7 @@ static float import_part(ctl *t, float x, float y, float w)
         memset(&r, 0, sizeof r);
         r.name = r.facts = "";
         r.on = on;
-        r.button = z;
+        r.button = T(gui_sweatbox_navdata_import);
         r.button_w = bw;
         r.look = busy ? LOOK_WHY(OFF_BUSY)
                  : (on || (n->imp != NULL && strcmp(n->source[i], nvi_beside(n->imp)) == 0)) && !sbxc_has_nav(t->s) ? SCT_FIRST : SCT_PLAIN;
@@ -741,7 +745,7 @@ static float kept_part(ctl *t, float x, float y, float w)
     for (i = 0; i < nvk_count(n->keep); i++) {
         const nvk_set *k = nvk_at(n->keep, i);
         float top = y;
-        int here = t->s != NULL && strcmp(t->s->icao, k->about.icao) == 0, part = 0, goes = sending(t, &part) && strcmp(n->sent_name, k->name) == 0,
+        int here = t->s != NULL && is_for(k->about.icao, t->s->icao), part = 0, goes = sending(t, &part) && strcmp(n->sent_name, k->name) == 0,
             off = ctl_off(t) ? ctl_off(t) : t->v->server.max_navdata == 0 ? LOOK_WHY(OFF_OLD_SERVER) : !here ? LOOK_WHY(OFF_OTHER_AIRPORT) : 0;
         ctl_item r;
         memset(&r, 0, sizeof r);
@@ -757,7 +761,7 @@ static float kept_part(ctl *t, float x, float y, float w)
             r.tint = &GW_OK;
             off = LOOK_WHY(OFF_SENDING);
         }
-        r.used = !goes && here && strcmp(t->s->navdata, k->name) == 0 && mine_there(t, k->name) != NULL;
+        r.used = !goes && here && strcmp(t->s->navdata, k->name) == 0 && named_there(t, k->name) != NULL;
         r.button = r.used ? NULL : T(gui_sweatbox_desk_use);
         r.look = SCT_PLAIN | off;
         if (ctl_entry(t, x, &y, w, &r))
@@ -788,17 +792,7 @@ static void ask_delete(ctl *t, const v2_sbx_file *e, int own)
     ask(t, "rm navdata ", whose, T(gui_sweatbox_desk_remove_title), z, T(gui_sweatbox_desk_remove_yes), 1, do_line);
 }
 
-static void say2(ctl *t, const char *command, const char *name)
-{
-    char line[V2_SBX_FILENAME_MAX + 32];
-    gm_str s;
-    gm_str_init(&s, line, sizeof line);
-    gm_str_puts(&s, command);
-    gm_str_puts(&s, name);
-    ctl_say(t, 0, line);
-}
-
-/* Files on the server: the user's own, and those that others share. */
+/* Files on the server, which are for everybody. */
 static float server_part(ctl *t, float x, float y, float w)
 {
     float y0 = y;
@@ -808,9 +802,8 @@ static float server_part(ctl *t, float x, float y, float w)
     for (i = 0; i < t->v->nfiles; i++) {
         const v2_sbx_file *e = &t->v->files[i];
         float top;
-        int own = is_own(t, e), hidden = !own && mine_there(t, e->name) != NULL, /* by this name the user's own comes first */
-            here = t->s != NULL && strcmp(t->s->icao, e->icao) == 0, only = hidden || e->closed, /* only to delete, for an administrator */
-            share = own && (e->shared || ctl_nav_may_share(e->source)); /* never for data that says whose it is */
+        int own = is_own(t, e), hidden = !e->closed && named_there(t, e->name) != e, /* by this name another one comes first */
+            here = t->s != NULL && is_for(e->icao, t->s->icao), only = hidden || e->closed; /* only to delete, for an administrator */
         ctl_item r;
         gm_str s;
         if (e->kind != V2_SBX_F_NAVDATA || (only && !e->mine))
@@ -824,17 +817,15 @@ static float server_part(ctl *t, float x, float y, float w)
         r.facts = z;
         r.name_w = names_w(t, w);
         r.button_w = button_w(t);
-        r.more = only ? r.button_w + CTL_GAP : e->mine ? (float)(1 + share) * (more_w(t) + CTL_GAP) : 0.0f;
+        r.more = only ? r.button_w + CTL_GAP : e->mine ? more_w(t) + CTL_GAP : 0.0f;
         r.used = !only && here && strcmp(t->s->navdata, e->name) == 0;
         r.button = r.used || only ? NULL : T(gui_sweatbox_desk_use);
         r.look = SCT_PLAIN | (off ? off : here ? 0 : LOOK_WHY(OFF_OTHER_AIRPORT));
         if (facts(t, z, sizeof z, e->source, "", e->to))
             r.tint = &GW_WARN;
         gm_str_init(&s, z + strlen(z), sizeof z - strlen(z));
-        gm_str_puts(&s, z[0] != '\0' ? "   " : "");
-        gm_str_puts(&s, e->shared ? T(gui_sweatbox_navdata_is_shared) : T(gui_sweatbox_navdata_is_private));
         if (!own && e->owner[0]) {
-            gm_str_puts(&s, "   ");
+            gm_str_puts(&s, z[0] != '\0' ? "   " : "");
             gm_str_fmt(&s, T(gui_sweatbox_desk_by), e->owner);
         }
         if (ctl_entry(t, x, &y, w, &r))
@@ -844,11 +835,6 @@ static float server_part(ctl *t, float x, float y, float w)
         if (only ? ctl_button(t, nk_rect(x + w - r.button_w, top, r.button_w, CTL_ROW_H), T(gui_sweatbox_desk_delete), "", LOOK_DANGER | net)
                  : more(t, x, top, w, 0, T(gui_sweatbox_desk_delete), LOOK_DANGER | net))
             ask_delete(t, e, own);
-        if (share && e->shared) {
-            if (more(t, x, top, w, 1, T(gui_sweatbox_navdata_unshare), SCT_PLAIN | net))
-                say2(t, "unshare navdata ", e->name);
-        } else if (share && more(t, x, top, w, 1, T(gui_sweatbox_navdata_share), LOOK_ASK | net))
-            ask(t, "share navdata ", e->name, T(gui_sweatbox_navdata_share_title), T(gui_sweatbox_navdata_share_text), T(gui_sweatbox_navdata_share), 0, do_line);
     }
     return y - y0;
 }
@@ -889,7 +875,7 @@ float ctl_nav_offer_h(ctl *t, float w)
     h = gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->ui, z, 0, 0, w, GW_DIM, 0) + 8.0f;
     if (ctl_nav_busy(t) || sending(t, &part))
         return h + 42.0f;
-    return h + (nvk_find(t->nav->keep, t->s->icao, NULL, 1) >= 0 || sbw_conf(t->w, CONF_SOURCE)[0] ? 34.0f : 0.0f) + 40.0f;
+    return h + (best_there(t) != NULL || nvk_find(t->nav->keep, t->s->icao, NULL, 1) >= 0 || sbw_conf(t->w, CONF_SOURCE)[0] ? 34.0f : 0.0f) + 40.0f;
 }
 
 float ctl_nav_offer(ctl *t, float x, float y, float w)
@@ -897,6 +883,7 @@ float ctl_nav_offer(ctl *t, float x, float y, float w)
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     ctl_nav *n = t->nav;
     const char *last = sbw_conf(t->w, CONF_SOURCE);
+    const v2_sbx_file *there = best_there(t);
     float y0 = y;
     char z[200];
     int i, part;
@@ -906,8 +893,8 @@ float ctl_nav_offer(ctl *t, float x, float y, float w)
     y += gw_lines(cv, t->f->f->ui, z, x, y, w, GW_DIM, 1) + 8.0f;
     i = nvk_find(n->keep, t->s->icao, NULL, 1);
     if (ctl_nav_busy(t)) {
-        part = nvi_state(n->imp) == NVI_READING ? nvi_percent(n->imp) : 100;
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_reading), part);
+        part = nvi_percent(n->imp);
+        (void)text_snprintf(z, sizeof z, n->go == GO_KEEP ? T(gui_sweatbox_navdata_making) : T(gui_sweatbox_navdata_reading), part);
         ctl_text(t, x, y + 6.0f, w, z, t->f->f->ui, GW_TEXT);
         y += 24.0f;
         bar(t, x, y, w, part);
@@ -920,19 +907,22 @@ float ctl_nav_offer(ctl *t, float x, float y, float w)
         bar(t, x, y, w, part);
         return y - y0 + 18.0f;
     }
-    if (i >= 0) { /* one click: it is here already */
+    if (there != NULL) { /* it was turned off */
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_offer_kept), there->name);
+        if (ctl_button(t, nk_rect(x, y, w, 28.0f), z, "", SCT_PLAIN | ctl_off(t)))
+            say2(t, "navdata ", there->name);
+    } else if (i >= 0) { /* one click: it is here already */
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_offer_kept), nvk_at(n->keep, (size_t)i)->name);
         if (ctl_button(t, nk_rect(x, y, w, 28.0f), z, "", SCT_PLAIN | ctl_off(t)))
             give(t, i, 0);
     } else if (last[0] && plat_exists(last, NULL)) { /* or can be made from the files used the last time */
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_navdata_import), t->s->icao);
-        if (ctl_button(t, nk_rect(x, y, w, 28.0f), z, "", SCT_PLAIN | ctl_off(t))) {
+        if (ctl_button(t, nk_rect(x, y, w, 28.0f), T(gui_sweatbox_navdata_import), "", SCT_PLAIN | ctl_off(t))) {
             if (n->path[0] == '\0')
                 gw_copy(n->path, sizeof n->path, last);
             import(t);
         }
     }
-    if (i >= 0 || last[0])
+    if (there != NULL || i >= 0 || last[0])
         y += 34.0f;
     if (ctl_button(t, nk_rect(x, y, w, 28.0f), T(gui_sweatbox_navdata_offer_page), "", LOOK_ASK)) {
         t->desk = DESK_NAVDATA;

@@ -594,7 +594,6 @@ struct sbx_sim {
     uint32_t plans;       /* and of the flight plans (fplan.no) */
     const sbx_nav *nav;   /* the navigation data, counted; or NULL */
     char nav_name[64];    /* of its file, also when the data is not there; "" none */
-    uint8_t nav_shut[2];  /* sbx_sim_nav_private: to who gives a command, and to who hears one that has waited */
     snap ring[SNAPS];
     size_t nsnap, snap0;  /* snap0 is the oldest */
     size_t past;          /* bytes of all of them, with what they share */
@@ -663,7 +662,6 @@ int obey_cleared_to_land(const sbx_sim *s, const ac *c); /* obey.c: and still on
 int obey_wants_landing(const sbx_sim *s, const ac *c);   /* it is on final, and nobody has cleared it to land */
 const char *obey_lands_at(const sbx_sim *s, const ac *c); /* the runway that it lines up on, takes off from or comes in to; "": none */
 int sim_same_line(const sbx_sim *s, const said_at *w);    /* that came with the transmission which is carried out now */
-int sim_nav_shut(const sbx_sim *s);      /* somebody hears the answer who may not look into the navigation data */
 ac *sim_find(sbx_sim *s, const char *callsign);
 ac *sim_new_ac(sbx_sim *s);              /* zeroed, with an id; NULL: full. Moves the others in memory */
 void sim_remove_dead(sbx_sim *s);

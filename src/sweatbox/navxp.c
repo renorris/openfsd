@@ -795,41 +795,16 @@ int sbx_navxp_done(sbx_navxp *x)
 
 /* ---- an airport ---------------------------------------------------------------------- */
 
-typedef struct {
-    double nm;
-    const airport *a;
-} near_one;
+static int by_name(const void *a, const void *b) { return strcmp(a, b); }
 
-static int near_cmp(const void *pa, const void *pb)
+size_t sbx_navxp_airports(const sbx_navxp *x, char (*names)[5], size_t max)
 {
-    const near_one *a = pa, *b = pb;
-    return a->nm < b->nm ? -1 : a->nm > b->nm ? 1 : strcmp(a->a->icao, b->a->icao);
-}
-
-size_t sbx_navxp_near(const sbx_navxp *x, const char *icao, double nm, char (*names)[5], size_t max)
-{
-    const airport *own = find(x, icao);
-    near_one *v;
     size_t i, n = 0;
-    if (own == NULL || (!own->known && own->n == 0) || x->napt == 0 || (v = malloc(x->napt * sizeof *v)) == NULL)
-        return 0;
-    for (i = 0; i < x->capapt; i++) {
-        const airport *a = &x->apt[i];
-        double d;
-        if (a->icao[0] == '\0' || a == own || !a->ifr || fabs(a->pos.lat - own->pos.lat) > (nm + 120.0) / 60.0)
-            continue;
-        d = sbx_dist_nm(own->pos, a->pos);
-        if (d <= nm + (a->known ? 0.0 : 60.0) + (own->known ? 0.0 : 60.0)) {
-            v[n].nm = d;
-            v[n++].a = a;
-        }
-    }
+    for (i = 0; i < x->capapt && n < max; i++)
+        if (x->apt[i].icao[0] != '\0' && x->apt[i].ifr)
+            memcpy(names[n++], x->apt[i].icao, 5);
     if (n > 0)
-        qsort(v, n, sizeof *v, near_cmp);
-    n = n < max ? n : max;
-    for (i = 0; i < n; i++)
-        memcpy(names[i], v[i].a->icao, 5);
-    free(v);
+        qsort(names, n, sizeof *names, by_name);
     return n;
 }
 

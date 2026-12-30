@@ -605,7 +605,7 @@ goes on with the one before."""),
         S("op", "u8", "1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C)."),
         S("kind", "u8", "1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`)."),
         S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library; to a client that sent `watch` with `airports`, the ICAO code of the airport."),
-        S("total", "vu", "Bytes in the whole file, 0..1048576, navigation data 0..4194304; 0 in a GET. LIVE with 0: there is no airport, or no navigation data."),
+        S("total", "vu", "Bytes in the whole file, 0..1048576, navigation data 0..33554432; 0 in a GET. LIVE with 0: there is no airport, or no navigation data."),
         S("offset", "vu", "Where `data` goes: the pieces come in order, without gaps. 0 in a GET."),
         S("data", "bytes:0:7168", "The piece; `offset` and its length are at most `total` together."),
     ]),
@@ -683,10 +683,10 @@ SBX_RECORDS = [
         S("rewind_s", "vu", "How many seconds it can go back."),
         S("operators", T(0, 159), "Callsigns of the operators in it, a blank between."),
         S("taxi_kt", "vu", "How fast aircraft taxi at most, knots. 0: each type its usual speed."),
-        S("navdata", T(0, 48), "The name of its navigation data in the library. Empty: none, or `nav_private`."),
+        S("navdata", T(0, 48), "The name of its navigation data in the library. Empty: none, or `nav_private` is set."),
         S("nav_cycle", T(0, 7), "The cycle of that, such as `2601`, or empty."),
         S("nav_to", T(0, 11), "The last day of that cycle, such as `2026-02-18`, or empty."),
-        S("nav_private", FLAG, "1: the session flies by another account's file that is not shared. This client gets its cycle and last day, not its name or bytes, and only while it is in the session: before that all four fields are empty."),
+        S("nav_private", FLAG, "Always 0. From older servers 1: the session flies by another account's file, and this client gets its cycle and last day, not its name or bytes."),
         S("wind", T(0, 23), "The wind on the ground at its airport, magnetic: `270/15G25` (from 270 degrees at 15 knots with gusts of 25), `VRB/3`. Empty: calm, or an older server."),
         S("wind_base", "u8", "The wind that nobody has set by hand: 1 is the real one, 2 is none. 0: an older server, and the fields after it say nothing."),
         S("wind_from", "u8", "Where `wind` is from: 1 set by hand, 2 the airport's weather report, 3 an estimate from the forecast. 0: none of them, and it is calm."),
@@ -790,7 +790,7 @@ SBX_RECORDS = [
         S("session", "u64", "Its session id."),
     ]),
     Record(7, "FILE", "A file of the server's library: new, or changed.", SBX_FILE_ID + [
-        S("icao", T(0, 7), "Airport it is, or is for."),
+        S("icao", T(0, 7), "Airport it is, or is for. Empty for navigation data: it is that of the whole world."),
         S("owner", T(0, 32), "Name of who stored it."),
         S("owner_cid", "vu", "Account."),
         S("mine", FLAG, "1: this operator may replace or delete it."),
@@ -800,11 +800,11 @@ SBX_RECORDS = [
         S("cycle", T(0, 7), "Navigation data: the cycle, such as `2601`, or empty."),
         S("from", T(0, 11), "Its first day, such as `2026-01-22`, or empty."),
         S("to", T(0, 11), "Its last day, or empty."),
-        S("shared", FLAG, "Navigation data: 0, only its owner may have it; 1, everybody who may use the sweatbox."),
-        S("closed", FLAG, "1: another account's navigation data that is not shared, shown to administrators. They can delete it, but not fetch or use it; the fields hold its name, size and owner, and are empty or 0 otherwise."),
+        S("shared", FLAG, "Navigation data: always 1, everybody who may use the sweatbox may have it. From older servers 0: only its owner may."),
+        S("closed", FLAG, "Always 0. From older servers 1: another account's navigation data, shown to administrators. They can delete it, but not fetch or use it; the fields hold its name, size and owner, and are empty or 0 otherwise."),
         S("source", T(0, 47), "Navigation data: where it is from, as the file says."),
     ]),
-    Record(8, "FILE_GONE", "A file was deleted, or its owner does not share it any more.", SBX_FILE_ID + [
+    Record(8, "FILE_GONE", "A file was deleted.", SBX_FILE_ID + [
         S("owner_cid", "vu", "Account. Navigation data is told apart by kind, name and account: each account has names of its own. Other files by kind and name."),
     ]),
     Record(9, "RESET", "Forget the aircraft; all of them follow (the operator joined another session, or it went back in time).", []),
@@ -1354,7 +1354,7 @@ def build_sweatbox_fixtures():
     fx("SWEATBOX_COMMAND", "sweatbox-watch", "The first command of an operator's client: tell me everything from now on.",
        dict(id=1, aircraft=0, line="watch"))
     fx("SWEATBOX_COMMAND", "sweatbox-watch-airports", "The same from a client that shows several airports of a session.",
-       dict(id=1, aircraft=0, line="watch navdata live airports"))
+       dict(id=1, aircraft=0, line="watch navdata live airports world"))
     fx("SWEATBOX_REPLY", "sweatbox-done", "The command was obeyed.",
        dict(id=7, kind=2, aircraft="AAL123", text="Taxi to 28L via A B."))
     fx("SWEATBOX_REPLY", "sweatbox-refused", "Another was not.",
@@ -1381,13 +1381,13 @@ def build_sweatbox_fixtures():
 
     sbx_fx("server-on", "An instructor on a network where the sweatbox is on.", "SERVER", dict(
            enabled=1, forced=0, may_operate=1, may_admin=0, min_rating=8, max_sessions=16, max_aircraft=200,
-           max_navdata=4194304))
+           max_navdata=33554432))
     sbx_fx("server-off", "An administrator; the server's options keep it off.", "SERVER", dict(
            enabled=0, forced=1, may_operate=0, may_admin=1, min_rating=12, max_sessions=0, max_aircraft=0,
-           max_navdata=4194304))
+           max_navdata=33554432))
     sbx_fx("server-airports", "The first of these, to a client that sent `watch` with `airports`.", "SERVER", dict(
            enabled=1, forced=0, may_operate=1, may_admin=0, min_rating=8, max_sessions=16, max_aircraft=200,
-           max_navdata=4194304, max_airports=16))
+           max_navdata=33554432, max_airports=16))
     dublin = dict(
            id=1, name="Evening class", icao="EIDW", airport="EIDW", owner="EIDW_I_TWR", owner_cid=1000001, paused=0,
            mine=1, delete_parked=1, spacing=1, reports=0, elapsed_s=754, arrivals=3, departures=5, aircraft=12,

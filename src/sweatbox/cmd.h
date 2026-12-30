@@ -31,8 +31,8 @@ enum { /* flags */
     SBX_C_EXT = 4,       /* openfsd's, not TWRTrainer's */
     SBX_C_ADMIN = 8,     /* administrators */
     SBX_C_HIDDEN = 16,   /* sent by programs: not for help, menus or completion */
-    SBX_C_LISTS = 32,    /* lists what is in the navigation data, which can be private (sbx_sim_nav_private). Never done later
-                          * (`in`, `at`, the commands of a scenario): everybody would get what comes then */
+    SBX_C_LISTS = 32,    /* lists what is in the navigation data. Never done later (`in`, `at`, the commands of a scenario):
+                          * everybody would get what comes then */
     SBX_C_LOOKS = 64,    /* says what is in it at one place */
     SBX_C_PLACES = 128   /* names a place at an airport, and takes another airport in front of it: ksfo/28r (prefix.c) */
 };

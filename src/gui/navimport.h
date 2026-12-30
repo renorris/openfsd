@@ -12,13 +12,13 @@
  *   nvi_find(...) or a dialog      a path
  *   nvi_open(x, path)              NVI_READING; nvi_percent
  *   nvi_poll(x) ...                NVI_READY: nvi_get_about, or NVI_FAILED: nvi_why
- *   nvi_make(x, "EIDW", airport)
+ *   nvi_make(x, airport)
  *   nvi_poll(x) ... !nvi_busy(x)   nvi_made: a set and its file, or why not
  *   nvi_take(x, ...)               they are the caller's
  *
- * All calls are for the window's thread. The world's points and airways stay in
- * memory (100 MB) until another path is opened or nvi_free, so that the next
- * airport takes a moment only.
+ * The set has everything of the source: the whole world, for whatever airport.
+ * All calls are for the window's thread. What was read takes some 200 MB. It goes
+ * when the set is made, when another path is opened, and with nvi_free.
  */
 #ifndef OPENFSD_GUI_NAVIMPORT_H
 #define OPENFSD_GUI_NAVIMPORT_H
@@ -55,9 +55,9 @@ void nvi_free(nvi *x);         /* stops what is going on */
 enum { NVI_NONE = 0, NVI_READING, NVI_READY, NVI_FAILED };
 void nvi_open(nvi *x, const char *path);
 void nvi_stop(nvi *x);         /* gives the reading up: NVI_NONE */
-void nvi_hold(nvi *x, int on); /* for tests: the reading stands still at its next piece, until it is off or given up */
+void nvi_hold(nvi *x, int on); /* for tests: it stands still at its next piece, reading or making a set, until this is off or it is given up */
 int nvi_state(const nvi *x);
-int nvi_percent(const nvi *x); /* while it is reading */
+int nvi_percent(const nvi *x); /* while it is reading, or making a set */
 const char *nvi_path(const nvi *x);            /* what was opened */
 const char *nvi_why(const nvi *x);             /* NVI_FAILED: in words */
 const char *nvi_beside(const nvi *x);          /* NVI_FAILED: the right file, which is in the same folder as the wrong one; or "" */
@@ -74,13 +74,12 @@ typedef struct {
 } nvi_about;
 const nvi_about *nvi_get_about(const nvi *x);  /* NVI_READY, else NULL */
 
-/* Cut out what is around an airport. own: that airport as the window has it (NULL: not known), for runways that
- * the data does not place. A later call takes the place of an earlier one that is not done. */
-void nvi_make(nvi *x, const char *icao, const sbx_apt *own);
+/* Make the set (NVI_READY). own: an airport that the window has (NULL: none), for runways that the data does not place.
+ * Nothing happens while it is being made already. Once it is made, what was read is gone: NVI_NONE. */
+void nvi_make(nvi *x, const sbx_apt *own);
 int nvi_busy(const nvi *x);    /* the last nvi_make is not done yet */
 
 typedef struct {
-    char icao[8];
     const sbx_nav *nav;        /* one reference; NULL: why */
     sbx_nav_about about;
     buf file;                  /* the same as a file */

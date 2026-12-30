@@ -272,14 +272,13 @@ text alone. A client made for operators uses four messages instead, if the serve
   Navigation data is only for clients that ask for it, because the first clients do not know that kind of file: with
   `watch navdata` the server also tells of those files in the library, and with `watch navdata live` it sends the
   navigation data of the session the operator is in too (`SWEATBOX_FILE`, LIVE, kind 4), once, and again when the session gets
-  another one. Navigation data belongs to the account that uploaded it. While that account does not share it, only its own
-  clients get its `FILE` record and the file. The others in the session get its cycle and last day in the `SESSION` record, with
-  `nav_private`, and the plans of the aircraft (`FMS`, `FMS_LINE`). An administrator's client gets a `FILE` record with `closed`: name, owner
-  and size. A file that is not shared any more is gone for the others (`FILE_GONE`), and a LIVE piece without bytes ends it in
-  their session. A server that does not know it takes both for `watch`, and its `SERVER` record has no `max_navdata`: a client must
-  not send it a file of that kind.
+  another one. A client also says that it takes files of more than 4 MB, with the word `world`: `watch navdata live world`. Without
+  it, a GET of such a file is refused, and it is not sent as that of the session. All operators get all navigation data,
+  whoever uploaded it. (Older servers keep it for the account that uploaded it: `nav_private`, `shared` and `closed` are about that.) A
+  server that does not know these words takes them for `watch`, and its `SERVER` record has no `max_navdata`: a client must
+  not send it a file of that kind, and none that is larger than `max_navdata`.
 - **Several airports.** A session can have more than one airport. All of them are told only to a client that asks with the word
-  `airports` in `watch`, after the words for navigation data: `watch navdata live airports`. Its `SERVER` record has `max_airports`,
+  `airports` in `watch`, after `navdata live`: `watch navdata live airports world`. Its `SERVER` record has `max_airports`,
   `CURRENT` says at which airport this operator works, and
   it gets an [`AIRPORT`](#record-13-airport) record for each airport of the session it is in, after `CURRENT`, and then their layouts
   (`SWEATBOX_FILE`, LIVE, kind 1, with the ICAO code as `name`). All pieces of one layout come before those of the next, and a piece with
@@ -299,9 +298,10 @@ text alone. A client made for operators uses four messages instead, if the serve
   [`SWEATBOX_REPLY`](#0x71-sweatbox_reply) with the command's `id`; the last one has kind 2 (done) or 3 (refused).
 - **Files.** A client stores a file with PUT pieces, in order, and gets the last `SWEATBOX_REPLY` once it is stored or
   refused. It asks for one with GET and gets DATA pieces, then the `SWEATBOX_REPLY`. Names are unique in the library, but
-  each account has names of its own for navigation data: GET takes the account's own file of that name, else the shared one. One transfer at a time each way. A PUT may
+  navigation data for one airport, as older clients make it, has names for each account: GET takes the account's own file of that name, else another's. A
+  server has the navigation data of the whole world once: a PUT with it replaces what was there, whoever had stored it. One transfer at a time each way. A PUT may
   hold any of the four formats of [the files](sweatbox.md#files); the server tells them apart by what is in them, and stores and
-  sends openfsd's own. [Navigation data](sweatbox-files.md#navigation-data) has one format, and may have 4 MB. The pieces have a rate limit of their own: 40 a second, 40 at once. A client that sends them at
+  sends openfsd's own. [Navigation data](sweatbox-files.md#navigation-data) has one format, and may have 16 MB. The pieces have a rate limit of their own: 40 a second, 40 at once. A client that sends them at
   32 a second and never has more than a few in flight stays below it, and commands go out in between.
 - **Not trusted.** The server checks every message against the account's rating and the session's owner; the `may_operate`,
   `mine` and `may_admin` fields only tell a client what to show.
@@ -329,7 +329,7 @@ aircraft is moved at once, a record comes at once.
 | 5 | [AIRCRAFT](#record-5-aircraft) | An aircraft of the session the operator is in: new, or changed (where it is and how it moves once a second). |
 | 6 | [GONE](#record-6-gone) | An aircraft of that session is gone. |
 | 7 | [FILE](#record-7-file) | A file of the server's library: new, or changed. |
-| 8 | [FILE_GONE](#record-8-file_gone) | A file was deleted, or its owner does not share it any more. |
+| 8 | [FILE_GONE](#record-8-file_gone) | A file was deleted. |
 | 9 | [RESET](#record-9-reset) | Forget the aircraft; all of them follow (the operator joined another session, or it went back in time). |
 | 10 | [ROUTE](#record-10-route) | The way that an aircraft of the session taxies along, and the one that comes after it: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number. |
 | 11 | [FMS](#record-11-fms) | The flight plan that an aircraft of the session flies by, as it is now: sent when it gets another one, and when something about it changed, such as the leg it flies. It holds as long as `fms` of its `AIRCRAFT` is the same number. |
@@ -358,7 +358,7 @@ What this operator may do here. The first record a client gets, and again when i
 Example (`sweatbox.tsv`, `server-on`): An instructor on a network where the sweatbox is on.
 
 ```text
-hex 01 0c 01 00 01 00 08 10 c8 01 80 80 80 02
+hex 01 0c 01 00 01 00 08 10 c8 01 80 80 80 10
 ```
 
 #### Record 2 SESSION
@@ -388,10 +388,10 @@ One of the training sessions running: new, or changed.
 | 19 | `rewind_s` | vu | How many seconds it can go back. |
 | 20 | `operators` | str TEXT, 0..159 bytes | Callsigns of the operators in it, a blank between. |
 | 21 | `taxi_kt` | vu | How fast aircraft taxi at most, knots. 0: each type its usual speed. |
-| 22 | `navdata` | str TEXT, 0..48 bytes | The name of its navigation data in the library. Empty: none, or `nav_private`. |
+| 22 | `navdata` | str TEXT, 0..48 bytes | The name of its navigation data in the library. Empty: none, or `nav_private` is set. |
 | 23 | `nav_cycle` | str TEXT, 0..7 bytes | The cycle of that, such as `2601`, or empty. |
 | 24 | `nav_to` | str TEXT, 0..11 bytes | The last day of that cycle, such as `2026-02-18`, or empty. |
-| 25 | `nav_private` | u8 | 1: the session flies by another account's file that is not shared. This client gets its cycle and last day, not its name or bytes, and only while it is in the session: before that all four fields are empty. |
+| 25 | `nav_private` | u8 | Always 0. From older servers 1: the session flies by another account's file, and this client gets its cycle and last day, not its name or bytes. |
 | 26 | `wind` | str TEXT, 0..23 bytes | The wind on the ground at its airport, magnetic: `270/15G25` (from 270 degrees at 15 knots with gusts of 25), `VRB/3`. Empty: calm, or an older server. |
 | 27 | `wind_base` | u8 | The wind that nobody has set by hand: 1 is the real one, 2 is none. 0: an older server, and the fields after it say nothing. |
 | 28 | `wind_from` | u8 | Where `wind` is from: 1 set by hand, 2 the airport's weather report, 3 an estimate from the forecast. 0: none of them, and it is calm. |
@@ -570,7 +570,7 @@ A file of the server's library: new, or changed.
 |---|---|---|---|
 | 1 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session, 4 navigation data (only to a client that sent `watch navdata`). |
 | 2 | `name` | str TEXT, 0..48 bytes | Name in the library. |
-| 3 | `icao` | str TEXT, 0..7 bytes | Airport it is, or is for. |
+| 3 | `icao` | str TEXT, 0..7 bytes | Airport it is, or is for. Empty for navigation data: it is that of the whole world. |
 | 4 | `owner` | str TEXT, 0..32 bytes | Name of who stored it. |
 | 5 | `owner_cid` | vu | Account. |
 | 6 | `mine` | u8 | 1: this operator may replace or delete it. |
@@ -580,8 +580,8 @@ A file of the server's library: new, or changed.
 | 10 | `cycle` | str TEXT, 0..7 bytes | Navigation data: the cycle, such as `2601`, or empty. |
 | 11 | `from` | str TEXT, 0..11 bytes | Its first day, such as `2026-01-22`, or empty. |
 | 12 | `to` | str TEXT, 0..11 bytes | Its last day, or empty. |
-| 13 | `shared` | u8 | Navigation data: 0, only its owner may have it; 1, everybody who may use the sweatbox. |
-| 14 | `closed` | u8 | 1: another account's navigation data that is not shared, shown to administrators. They can delete it, but not fetch or use it; the fields hold its name, size and owner, and are empty or 0 otherwise. |
+| 13 | `shared` | u8 | Navigation data: always 1, everybody who may use the sweatbox may have it. From older servers 0: only its owner may. |
+| 14 | `closed` | u8 | Always 0. From older servers 1: another account's navigation data, shown to administrators. They can delete it, but not fetch or use it; the fields hold its name, size and owner, and are empty or 0 otherwise. |
 | 15 | `source` | str TEXT, 0..47 bytes | Navigation data: where it is from, as the file says. |
 
 Example (`sweatbox.tsv`, `file-scenario`): A scenario in the library.
@@ -594,7 +594,7 @@ hex 00 00 00 00
 
 #### Record 8 FILE_GONE
 
-A file was deleted, or its owner does not share it any more.
+A file was deleted.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
@@ -2104,7 +2104,7 @@ A piece of a file: stored in the server's library (PUT), asked for (GET), sent (
 | 2 | `op` | u8 | 1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C). |
 | 3 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`). |
 | 4 | `name` | str TEXT, 0..48 bytes | Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library; to a client that sent `watch` with `airports`, the ICAO code of the airport. |
-| 5 | `total` | vu | Bytes in the whole file, 0..1048576, navigation data 0..4194304; 0 in a GET. LIVE with 0: there is no airport, or no navigation data. |
+| 5 | `total` | vu | Bytes in the whole file, 0..1048576, navigation data 0..33554432; 0 in a GET. LIVE with 0: there is no airport, or no navigation data. |
 | 6 | `offset` | vu | Where `data` goes: the pieces come in order, without gaps. 0 in a GET. |
 | 7 | `data` | bytes, 0..7168 | The piece; `offset` and its length are at most `total` together. |
 
@@ -2127,7 +2127,7 @@ What an operator's client is told about the sweatbox: [records](#sweatbox-record
 Example (`messages/73-sweatbox-state.txt`, fixture `sweatbox-state-off`): One record: the sweatbox is off, and the server's options say so.
 
 ```text
-hex 73 0d 01 0b 00 01 00 01 0c 00 00 80 80 80 02
+hex 73 0d 01 0b 00 01 00 01 0c 00 00 80 80 80 10
 ```
 
 ### 0x7F TUNNEL

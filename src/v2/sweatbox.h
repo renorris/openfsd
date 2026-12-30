@@ -32,7 +32,8 @@
 #define V2_SBX_LINE_MAX 1024u    /* a command or reply line */
 #define V2_SBX_FILENAME_MAX 48u  /* letters, digits, space and . _ - ( ), not first or last a space or '.' */
 #define V2_SBX_FILE_MAX (1024u * 1024u)
-#define V2_SBX_NAVDATA_MAX (4u * 1024u * 1024u) /* of a file with navigation data */
+#define V2_SBX_NAVDATA_MAX (32u * 1024u * 1024u) /* of a file with navigation data */
+#define V2_SBX_NAVDATA_SMALL (4u * 1024u * 1024u) /* and of one for a client that does not say "watch navdata world" */
 
 /* SWEATBOX_FILE.kind, v2_sbx_file.kind. A server that does not know navigation data says 0 in v2_sbx_server.max_navdata;
  * a client that does says so with the command "watch navdata". */
@@ -92,7 +93,7 @@ typedef struct {                 /* SESSION: one of those running */
     char navdata[V2_SBX_FILENAME_MAX + 1]; /* its navigation data in the library, "" none */
     char nav_cycle[8];           /* "2601", "" not known */
     char nav_to[12];             /* the last day of that, "2026-02-18", "" not known */
-    uint8_t nav_private;         /* 1: that file is another account's and not shared, so this client does not get it */
+    uint8_t nav_private;         /* 1: only from an older server: that file is another account's, so this client does not get it */
     char wind[24];               /* on the ground at its airport, magnetic: "270/15G25"; "": calm, or an older server */
     uint8_t wind_base;           /* what is not set by hand: real, or none; 0: an older server, the rest says nothing */
     uint8_t wind_from;           /* where `wind` is from: V2_SBX_WIND_*; 0: nothing is known, or none is wanted */

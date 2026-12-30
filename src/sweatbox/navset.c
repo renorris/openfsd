@@ -38,6 +38,7 @@
 
 #define RADIUS_NM 600u
 #define APT_NM 600u /* where a flight goes, too: its arrival and approach */
+#define WORLD_NM 10800u /* nothing is farther away */
 
 /* ---- blocks ------------------------------------------------------------------- */
 
@@ -843,7 +844,7 @@ static int by_hold(const void *x, const void *y)
 
 typedef struct {             /* what one cut works with */
     sbx_navb *b;
-    uint32_t centre;
+    uint32_t centre;         /* NONE: everything */
     double radius, apt_nm;
     float *nm;               /* of each point, from the airport */
     unsigned char *keep;     /* of each point */
@@ -1047,9 +1048,12 @@ static int cut_holds(const cutting *c, sbx_nav *n)
         return -1;
     for (i = 0; i < b->holds.n; i++) {
         const raw_hold *h = at(&b->holds, i);
-        uint32_t home = raw_airport(b, h->fix.apt), f;
+        uint32_t home = raw_airport(b, h->fix.apt), f, v[TIES];
         size_t ties;
-        f = nearest(b, &h->fix, "", raw(b, home != NONE ? home : c->centre)->pos, &ties);
+        if (home != NONE || c->centre != NONE)
+            f = nearest(b, &h->fix, "", raw(b, home != NONE ? home : c->centre)->pos, &ties);
+        else /* no place to look around: the name and region have to mean one point */
+            f = look(b, &h->fix, "", NULL, v) == 1u ? v[0] : LOST;
         if (!is_point(f) || !c->keep[f])
             continue;
         n->hold[n->nhold] = h->h;
@@ -1063,9 +1067,15 @@ static int cut_holds(const cutting *c, sbx_nav *n)
     return k > NAV_HOLDS_MAX ? SBX_TOO_LARGE : 0;
 }
 
+static sbx_pt middle_of(const cutting *c)
+{
+    static const sbx_pt any = {0.0, 0.0};
+    return c->centre != NONE ? raw(c->b, c->centre)->pos : any;
+}
+
 static int cut_mora(const cutting *c, sbx_nav *n)
 {
-    sbx_pt o = raw(c->b, c->centre)->pos;
+    sbx_pt o = middle_of(c);
     double la = c->radius / 60.0, k = cos((fabs(o.lat) + la) * 3.14159265358979323846 / 180.0), lo;
     int r, l, any = 0;
     if (c->b->mora == NULL)
@@ -1110,7 +1120,8 @@ static int cut_out(const cutting *c, sbx_nav **out)
     memcpy(n->about.from, b->from, sizeof n->about.from);
     memcpy(n->about.to, b->to, sizeof n->about.to);
     memcpy(n->about.source, b->source, sizeof n->about.source);
-    memcpy(n->about.icao, raw(b, c->centre)->id, sizeof n->about.icao - 1u);
+    if (c->centre != NONE)
+        memcpy(n->about.icao, raw(b, c->centre)->id, sizeof n->about.icao - 1u);
     n->about.radius_nm = (unsigned)c->radius;
     n->about.apt_nm = (unsigned)c->apt_nm;
     for (i = 0; i < b->pts.n; i++) {
@@ -1151,7 +1162,7 @@ static int cut_out(const cutting *c, sbx_nav **out)
     if (rc == 0)
         rc = nav_index(n);
     if (rc == 0)
-        rc = nav_spaces_cut(&b->spaces, raw(b, c->centre)->pos, c->radius, n);
+        rc = nav_spaces_cut(&b->spaces, middle_of(c), c->radius, n);
     if (rc != 0) {
         sbx_nav_drop(n);
         return rc;
@@ -1220,7 +1231,7 @@ static int make(cutting *c, const sbx_nav **out, buf *file)
         }
         if (rc != 0 && rc != SBX_TOO_LARGE)
             return -1;
-        if (c->radius <= 20)
+        if (c->radius <= 20 || c->centre == NONE)
             return SBX_TOO_LARGE;
         by = by < 0.5 ? 0.5 : by > 0.95 ? 0.95 : by;
         c->radius = floor(c->radius * by / 10.0) * 10.0;
@@ -1236,7 +1247,7 @@ int sbx_navb_make(sbx_navb *b, const sbx_navb_cut *cut, const sbx_nav **out, sbx
     size_t i;
     buf file;
     const sbx_nav *n = NULL;
-    int rc = -1;
+    int rc = -1, all;
     double wanted;
     *out = NULL;
     memset(&c, 0, sizeof c);
@@ -1245,24 +1256,25 @@ int sbx_navb_make(sbx_navb *b, const sbx_navb_cut *cut, const sbx_nav **out, sbx
         text_snprintf(err, cap, "%s", TL(lang, sweatbox_nav_no_memory));
         return -1;
     }
-    c.centre = take_name(icao, sizeof icao, cut->icao != NULL ? cut->icao : "", 100) == 0 ? raw_airport(b, icao) : NONE;
-    if (c.centre == NONE || strlen(icao) > 4) {
+    all = cut->icao == NULL || cut->icao[0] == '\0';
+    c.centre = !all && take_name(icao, sizeof icao, cut->icao, 100) == 0 ? raw_airport(b, icao) : NONE;
+    if (!all && (c.centre == NONE || strlen(icao) > 4)) {
         char q[48];
-        text_snprintf(err, cap, TL(lang, sweatbox_nav_no_airport), sbxt_quote(slice_cstr(cut->icao != NULL ? cut->icao : ""), q, sizeof q));
+        text_snprintf(err, cap, TL(lang, sweatbox_nav_no_airport), sbxt_quote(slice_cstr(cut->icao), q, sizeof q));
         return -1;
     }
-    c.radius = cut->radius_nm != 0 ? cut->radius_nm : RADIUS_NM;
-    c.radius = c.radius > 10800 ? 10800 : c.radius;
-    c.apt_nm = cut->apt_nm != 0 ? cut->apt_nm : APT_NM;
+    c.radius = all ? WORLD_NM : cut->radius_nm != 0 ? cut->radius_nm : RADIUS_NM;
+    c.radius = c.radius > WORLD_NM ? WORLD_NM : c.radius;
+    c.apt_nm = all ? WORLD_NM : cut->apt_nm != 0 ? cut->apt_nm : APT_NM;
     c.apt_nm = c.apt_nm > c.radius ? c.radius : c.apt_nm;
     wanted = c.radius;
     c.nm = malloc((b->pts.n + 1u) * sizeof *c.nm);
     c.keep = malloc(b->pts.n + 1u);
     c.map = malloc((b->pts.n + 1u) * sizeof *c.map);
-    buf_init(&file, 8u * SBX_NAV_FILE_MAX);
+    buf_init(&file, 2u * SBX_NAV_FILE_MAX);
     if (c.nm != NULL && c.keep != NULL && c.map != NULL) {
         for (i = 0; i < b->pts.n; i++)
-            c.nm[i] = (float)sbx_dist_nm(raw(b, c.centre)->pos, raw(b, i)->pos);
+            c.nm[i] = all ? 0.0f : (float)sbx_dist_nm(raw(b, c.centre)->pos, raw(b, i)->pos);
         rc = make(&c, &n, &file);
     }
     if (rc == 0) {

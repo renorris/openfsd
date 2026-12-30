@@ -58,8 +58,6 @@ void navc_source(const char *provider, const char *format, char out[48])
         snprintf(out, 48, "%s", format);
 }
 
-int sbx_nav_may_share(const char *source) { return strcmp(source, SBX_NAV_ARINC) == 0; }
-
 /* ---- lines -------------------------------------------------------------------- */
 
 static int one_line(navc_line_fn fn, void *ud, const char *p, size_t n)

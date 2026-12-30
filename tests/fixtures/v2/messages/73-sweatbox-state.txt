@@ -2,7 +2,7 @@
 
 name     sweatbox-state-off
 desc     One record: the sweatbox is off, and the server's options say so.
-hex      73 0d 01 0b 00 01 00 01 0c 00 00 80 80 80 02
+hex      73 0d 01 0b 00 01 00 01 0c 00 00 80 80 80 10
 
 name     sweatbox-state-joined
 desc     Joined session 1: which one, forget the others, its aircraft.

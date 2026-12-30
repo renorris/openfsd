@@ -2,8 +2,8 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Navigation in the Control tab of the sweatbox window, shared by its files:
- *   ui_sbxnavdata.c  the page "Navigation data": the user's files are read (navimport.h), cut out for the session's airport,
- *                    kept on this computer (navkeep.h) and sent to the server; and which data the window itself uses
+ *   ui_sbxnavdata.c  the page "Navigation data": the user's files are read (navimport.h), made into one set, kept on this
+ *                    computer (navkeep.h) and sent to the server, for everybody; and which data the window itself uses
  *   ui_sbxnavmap.c   the map: fixes, navaids, airways, procedures; the flight plan of the aircraft selected; fixes by clicking
  *   ui_sbxalong.c    aircraft that begin on a route: what the form for new ones shows on the map before they are added
  *   ui_sbxplan.c     the flight plan panel: its legs, departures, arrivals and approaches to choose from
@@ -87,10 +87,8 @@ typedef struct ctl_nav {
     int nsource, looked;
     char path[FL_PATH];      /* the one to use */
     int go;                  /* GO_* */
-    char go_icao[8];
     char why[NVI_WHY];       /* what the last import did not do */
     char done[24];           /* the set that the last one made, "" none */
-    int done_sent;           /* and it went to the server */
     uint32_t sent;           /* a set on its way to the server: its upload, 0 none, and its name */
     char sent_name[24];
     size_t notes;            /* what was left out of it, and the first few */

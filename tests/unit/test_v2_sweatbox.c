@@ -1422,11 +1422,11 @@ static void test_navdata(void)
     T_EQ_INT(sbxc_nav(f->s), SBXC_NAVDATA_PRIVATE);
     sbxc_want(f->s, f->c, SBXC_NAV_FILES, ms_of(f));
     f_run(f, 200);
-    T_EQ_STR(f->want, "watch navdata");
+    T_EQ_STR(f->want, "watch navdata world");
     sbxc_want(f->s, f->c, SBXC_NAV_ALL, ms_of(f));
     sbxc_want(f->s, f->c, SBXC_NAV_ALL, ms_of(f));
     f_run(f, 200);
-    T_EQ_STR(f->want, "watch navdata live");
+    T_EQ_STR(f->want, "watch navdata live world");
     T_ASSERT(f->watches == 3 && v->state == SBXC_READY && v->nac == 2);
 
     T_CASE("sbxc: the navigation data of the session: private, on its way, here, another one, none");
@@ -1516,11 +1516,11 @@ static void test_navdata(void)
     f_run(f, 100);
     T_ASSERT(sbxc_fms(f->s, arr) == NULL && sbxc_aircraft(f->s, arr)->fms_leg == -1);
 
-    T_CASE("sbxc: 4 MB there and back");
+    T_CASE("sbxc: 32 MB there and back");
     T_EQ_INT(sbxc_upload(f->s, f->c, V2_SBX_F_NAVDATA, "EIDW", big, V2_SBX_NAVDATA_MAX + 1u, ms_of(f)), 0);
     id = sbxc_upload(f->s, f->c, V2_SBX_F_NAVDATA, "EIDW", big, V2_SBX_NAVDATA_MAX, ms_of(f));
     T_ASSERT(id != 0);
-    f_run(f, 25000);
+    f_run(f, 160000);
     T_ASSERT(f->put_kind == V2_SBX_F_NAVDATA && f->put_n == V2_SBX_NAVDATA_MAX && memcmp(f->put, big, f->put_n) == 0);
     f_run(f, 60000); /* the server writes it into its database: that takes a while */
     T_ASSERT(sbxc_pending(f->s, id));
@@ -1731,7 +1731,7 @@ static void test_airports(void)
     v = sbxc_get(f->s);
     sbxc_want(f->s, f->c, SBXC_NAV_ALL, ms_of(f));
     f_run(f, 200);
-    T_EQ_STR(f->want, "watch navdata live airports");
+    T_EQ_STR(f->want, "watch navdata live airports world");
     T_ASSERT(f->watches == 2 && v->server.max_airports == 0 && v->nairports == 1 && v->airport == v->airports[0].file);
     T_ASSERT(sbxc_airport_of(f->s, sbxc_by_callsign(f->s, "AAL123")->at) == v->airports);
     gen = v->airport_gen;

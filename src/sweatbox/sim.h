@@ -438,12 +438,6 @@ struct sbx_nav;
 void sbx_sim_set_nav(sbx_sim *s, const struct sbx_nav *n, const char *name); /* name: of its file, "" */
 const struct sbx_nav *sbx_sim_nav(const sbx_sim *s);   /* NULL: none */
 const char *sbx_sim_nav_name(const sbx_sim *s);        /* also of a session loaded whose data is not there: "" none */
-/* Data that not everybody may look into. asker: who gives the commands from now on may not; others: nor may somebody of those who
- * hear what a command says that has waited, or is a scenario's. Then procs and chart are refused, and fix and where know only what
- * the session shows anyway: the airport with its runways, and the fixes in the flight plans of its aircraft. Both 0 at first; not part of
- * the state. */
-void sbx_sim_nav_private(sbx_sim *s, int asker, int others);
-
 #define SBX_FMS_LEGS 120
 #define SBX_FMS_POINTS 400
 enum { SBX_FL_DONE = 1, SBX_FL_ACTIVE = 2, SBX_FL_OVERFLY = 4, SBX_FL_HOLD = 8, SBX_FL_GAP = 16, SBX_FL_TOLD = 32 /* a limit is the operator's */,

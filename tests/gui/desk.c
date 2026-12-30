@@ -71,7 +71,7 @@ static uint64_t told_gone[DESK_AC];
 static int ngone;
 static buf live;               /* the airport of the session joined, as a file */
 static int tell_live;
-static buf live_nav;           /* its navigation data, as a file: nothing of it when it is private */
+static buf live_nav;           /* its navigation data, as a file: nothing of it when it is private, as on older servers */
 static int tell_nav;
 static sbx_sim *sim;           /* desk_fly: the real one flies */
 static double sim_at, sim_told, sim_speed;
@@ -697,7 +697,8 @@ static void watch_as(const char *line)
     says_airports = !desk_one && strstr(line, " airports") != NULL;
 }
 
-/* The session's navigation data from now on: that file of the library, "" none. 0, or -1: there is no such file. */
+/* The session's navigation data from now on: that file of the library, "" none. closed: as an older server has that of another
+ * account. 0, or -1: there is no such file. */
 int desk_navdata(const char *name, int closed)
 {
     v2_sbx_session *s = current();
@@ -1182,12 +1183,6 @@ static void obey(const asked *a)
             say(a->id, V2_SBX_R_ERROR, 0, "There is no such file.");
             return;
         }
-    } else if (begins(a->line, "share navdata") || begins(a->line, "unshare navdata")) {
-        const char *name = strstr(a->line, "navdata ");
-        int i;
-        for (i = 0; name != NULL && i < desk_files; i++)
-            if (desk_file[i].kind == V2_SBX_F_NAVDATA && strcmp(desk_file[i].name, name + 8) == 0)
-                desk_file[i].shared = a->line[0] == 's';
     } else if (begins(a->line, "rm")) {
         const char *name = strchr(a->line + 3, ' ');
         rm(kind_of_word(a->line + 3), name != NULL ? name + 1 : "");

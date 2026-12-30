@@ -203,11 +203,9 @@ static const sbx_cmd table[] = {
     {"airport", "", "[NAME [off]]", TR(sweatbox_cmd_airport), "airport EIDW", SBX_G_FILES,
      DESK},
     {"scenario", "", "NAME", TR(sweatbox_cmd_scenario), "scenario morning departures", SBX_G_FILES, DESK},
-    {"navdata", "", "[NAME|off]", TR(sweatbox_cmd_navdata), "navdata EIDW 2601", SBX_G_FILES, DESK},
+    {"navdata", "", "[NAME|off]", TR(sweatbox_cmd_navdata), "navdata AIRAC 2601", SBX_G_FILES, DESK},
     {"save", "", "NAME", TR(sweatbox_cmd_save), "save exam 3", SBX_G_FILES, DESK},
     {"resume", "", "NAME", TR(sweatbox_cmd_resume), "resume exam 3", SBX_G_FILES, DESK},
-    {"share", "", "navdata NAME", TR(sweatbox_cmd_share), "share navdata KMIA 2601", SBX_G_FILES, DESK},
-    {"unshare", "", "navdata NAME", TR(sweatbox_cmd_unshare), "unshare navdata KMIA 2601", SBX_G_FILES, DESK},
     {"rm", "", "airport|scenario|saved|navdata NAME", TR(sweatbox_cmd_rm), "rm saved exam 3", SBX_G_FILES, DESK},
 
     /* ---- debugging ---- */

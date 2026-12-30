@@ -73,7 +73,7 @@ void sbxc_free(sbxc *s);
 /* What a client wants to hear of navigation data, before it is online or later; at first nothing. Its files in the
  * library (kind V2_SBX_F_NAVDATA in sbxc_view.files) are sent and fetched like others. A server that does not know
  * any (v2_sbx_server.max_navdata is 0) goes on as before. */
-enum { SBXC_NAV_NONE = 0, SBXC_NAV_FILES /* the files in the library */, SBXC_NAV_ALL /* and the data of the session, up to 4 MB */ };
+enum { SBXC_NAV_NONE = 0, SBXC_NAV_FILES /* the files in the library */, SBXC_NAV_ALL /* and the data of the session, up to V2_SBX_NAVDATA_MAX */ };
 void sbxc_want(sbxc *s, v2c *c, int nav, long long now_ms);     /* c: may be NULL before it is online */
 
 /* This client can show several airports of a session: from now on all of them are in sbxc_view.airports, and without this
@@ -91,11 +91,11 @@ void sbxc_find(sbxc *s, int who, const char *text);
 /* The newest answer, and *text (may be NULL) what it answers; NULL: none yet. While another one is under way it is that before. */
 const v2_sbx_found *sbxc_found(const sbxc *s, int who, const char **text);
 
-/* The navigation data of the session joined. Its file belongs to the account that uploaded it, and goes to others only
- * when its owner shares it. For who does not get it the session flies by it all the same, and the flight plans of the
- * aircraft come (sbxc_fms). In v2_sbx_session they have its cycle and nav_private, but not its name (navdata). */
+/* The navigation data of the session joined, which everybody in it gets. Older servers give it only to the account that
+ * uploaded it: others have its cycle and nav_private in v2_sbx_session, but not its name (navdata), and the flight plans of
+ * the aircraft (sbxc_fms). */
 enum { SBXC_NAVDATA_NONE = 0,  /* the session has none */
-       SBXC_NAVDATA_PRIVATE,   /* it has some, which this account does not get */
+       SBXC_NAVDATA_PRIVATE,   /* it has some, which this account does not get: from an older server */
        SBXC_NAVDATA_COMING,    /* on its way (with SBXC_NAV_ALL; else it stays so) */
        SBXC_NAVDATA_HERE };    /* sbxc_view.navdata */
 int sbxc_nav(const sbxc *s);

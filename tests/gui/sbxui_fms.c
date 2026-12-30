@@ -189,7 +189,7 @@ static void away(void) /* the mouse, to where nothing is */
 /* Every place to import from has its button: this is the one of that path. 1 when all of it is done by this one click. */
 static int import_from(const char *path)
 {
-    const char *label = bn_fill(T(gui_sweatbox_navdata_import), "XXDB"), *leaf = strrchr(path, '/');
+    const char *label = T(gui_sweatbox_navdata_import), *leaf = strrchr(path, '/');
     bn_text row, x;
     int i, ok = 0;
     bn_frames(1);
@@ -271,13 +271,13 @@ static void pages(void)
     clean("read");
     CHECK(import_from(XPLANE));
     bn_wait(1.0);
-    CHECK(strcmp(desk_last(), "navdata XXDB 2601") == 0 && strcmp(s->navdata, "XXDB 2601") == 0);
-    CHECK(desk_shelf(V2_SBX_F_NAVDATA, "XXDB 2601", &n) != NULL && n > 1000u);
-    CHECK(bn_says(T(gui_sweatbox_navdata_private)) && bn_says(bn_fill(T(gui_sweatbox_navdata_done), "XXDB 2601")));
+    CHECK(strcmp(desk_last(), "navdata AIRAC 2601") == 0 && strcmp(s->navdata, "AIRAC 2601") == 0);
+    CHECK(desk_shelf(V2_SBX_F_NAVDATA, "AIRAC 2601", &n) != NULL && n > 1000u);
+    CHECK(bn_says(T(gui_sweatbox_navdata_for_all)) && bn_says(bn_fill(T(gui_sweatbox_navdata_done), "AIRAC 2601")));
     CHECK(tab()->nav->from == NAV_OWN && tab()->nav->set != NULL);
     CHECK(strcmp(sbw_conf(bn_w, "navdata.source"), XPLANE) == 0);
-    on_row("XXDB 2601", 1);
-    CHECK(bn_sees(T(gui_sweatbox_desk_delete)) && !bn_sees(bn_ask(T(gui_sweatbox_navdata_share)))); /* X-Plane's: not to be passed on */
+    on_row("AIRAC 2601", 1);
+    CHECK(bn_sees(T(gui_sweatbox_desk_delete)));
     clean("imported");
     /* off, and on again with one click, without another upload: from the list and on the map */
     CHECK(press(T(gui_sweatbox_navdata_off)));
@@ -289,42 +289,34 @@ static void pages(void)
     CHECK(press(T(gui_sweatbox_navigation_layers)));
     bn_frames(3);
     clean("offer-kept");
-    CHECK(press(bn_fill(T(gui_sweatbox_navdata_offer_kept), "XXDB 2601")));
+    CHECK(press(bn_fill(T(gui_sweatbox_navdata_offer_kept), "AIRAC 2601")));
     bn_wait(0.5);
-    CHECK(strcmp(desk_last(), "navdata XXDB 2601") == 0 && strcmp(s->navdata, "XXDB 2601") == 0 && strcmp(desk_line(-2), "navdata off") == 0);
+    CHECK(strcmp(desk_last(), "navdata AIRAC 2601") == 0 && strcmp(s->navdata, "AIRAC 2601") == 0 && strcmp(desk_line(-2), "navdata off") == 0);
     CHECK(!bn_says(bn_fill(T(gui_sweatbox_navdata_offer), "XXDB")));
     /* it is kept in the settings folder, for its owner alone; and can be removed */
     snprintf(file, sizeof file, "%s/navdata", sbw_dir(bn_w));
     CHECK(owner_only(file) && nvk_count(tab()->nav->keep) == 1);
     tab()->desk = DESK_NAVDATA;
     bn_frames(3);
-    on_row("XXDB 2601", 0);
+    on_row("AIRAC 2601", 0);
     CHECK(press(T(gui_sweatbox_navdata_remove)));
     bn_wait(0.5);
     clean("remove");
     CHECK(press(T(gui_sweatbox_navdata_remove)));
     bn_wait(0.5);
     CHECK(nvk_count(tab()->nav->keep) == 0 && tab()->nav->from == NAV_SERVER);
-    on_row("XXDB 2601", 0);
+    on_row("AIRAC 2601", 0);
     CHECK(press(T(gui_sweatbox_desk_delete)));
     bn_wait(0.5);
     CHECK(press(T(gui_sweatbox_desk_remove_yes)));
     bn_wait(0.5);
-    CHECK(strcmp(desk_last(), "rm navdata XXDB 2601") == 0);
-    /* data that says it may be passed on can be shared, with a question before */
+    CHECK(strcmp(desk_last(), "rm navdata AIRAC 2601") == 0);
     sbw_drop(bn_w, ARINC);
     import_done();
     CHECK(import_from(ARINC));
     bn_wait(1.0);
-    on_row("XXDB 2601", 1);
+    on_row("AIRAC 2601", 1);
     clean("arinc");
-    CHECK(press(bn_ask(T(gui_sweatbox_navdata_share))));
-    bn_frames(3);
-    CHECK(strstr(desk_last(), "share") == NULL && bn_says(T(gui_sweatbox_navdata_share_text)));
-    clean("share");
-    bn_chord(GK_ESC, 0);
-    bn_wait(0.3);
-    CHECK(strstr(desk_last(), "share") == NULL);
     /* another day: where the data is was not forgotten, so one click does it */
     snprintf(file, sizeof file, "%s/sweatbox.conf", getenv("HOME"));
     bn_close();
@@ -342,18 +334,18 @@ static void pages(void)
     CHECK(desk_session[0].navdata[0] != '\0');
     /* one that is kept, sent again over a slow line: its row says how far that is */
     bn_wait(0.5);
-    say("rm navdata XXDB 2601");
+    say("rm navdata AIRAC 2601");
     CHECK(desk_navdata("", 0) == 0);
     bn_wait(0.5);
     desk_full = 1;
     CHECK(press(T(gui_sweatbox_desk_use)));
     bn_wait(0.5);
-    CHECK(bn_says(bn_fill(T(gui_sweatbox_desk_sending), "XXDB 2601", 0)) && s->navdata[0] == '\0');
+    CHECK(bn_says(bn_fill(T(gui_sweatbox_desk_sending), "AIRAC 2601", 0)) && s->navdata[0] == '\0');
     CHECK(bn_says(T(gui_sweatbox_off_sending))); /* its button is still there, but grey */
     clean("sending");
     desk_full = 0;
     bn_wait(1.5);
-    CHECK(!bn_says(bn_fill(T(gui_sweatbox_desk_sending), "XXDB 2601", 0)) && strcmp(s->navdata, "XXDB 2601") == 0);
+    CHECK(!bn_says(bn_fill(T(gui_sweatbox_desk_sending), "AIRAC 2601", 0)) && strcmp(s->navdata, "AIRAC 2601") == 0);
     /* an administrator sees and may delete those of others too, also of the same name: never their own by mistake */
     for (i = 0; i < 2; i++) {
         v2_sbx_file *o = &desk_file[desk_files++];
@@ -363,9 +355,8 @@ static void pages(void)
         o->owner_cid = 1000002u;
         o->size = 900000;
         gw_copy(o->owner, sizeof o->owner, "SBX2");
-        gw_copy(o->name, sizeof o->name, i == 0 ? "XXDB 2601" : "XXNB 2601");
+        gw_copy(o->name, sizeof o->name, i == 0 ? "AIRAC 2601" : "XXNB 2601");
         if (i == 0) {
-            o->shared = 1;
             gw_copy(o->icao, sizeof o->icao, "XXDB");
             gw_copy(o->source, sizeof o->source, "ARINC 424");
         } else
@@ -377,31 +368,32 @@ static void pages(void)
     bn_wheel(-20.0f); /* to the page's end */
     bn_wait(0.3);
     /* each row says what can be done with it while the mouse is there: the user's own is the second (below the kept one) */
-    CHECK(bn_count("XXDB 2601") == 3 && bn_count("XXNB 2601") == 1 && !bn_says(T(gui_sweatbox_navdata_unshare)) && bn_count(T(gui_sweatbox_desk_use)) == 0);
-    on_row("XXDB 2601", 1);
-    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1 && bn_count(bn_ask(T(gui_sweatbox_navdata_share))) == 1);
-    on_row("XXDB 2601", 2);
-    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1 && bn_count(bn_ask(T(gui_sweatbox_navdata_share))) == 0 && bn_count(T(gui_sweatbox_navdata_unshare)) == 0);
+    CHECK(bn_count("AIRAC 2601") == 3 && bn_count("XXNB 2601") == 1 && bn_count(T(gui_sweatbox_desk_use)) == 0);
+    on_row("AIRAC 2601", 1);
+    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1);
+    on_row("AIRAC 2601", 2);
+    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1);
     clean("administrator");
     for (i = 0; i < 2; i++) {
-        on_row(i == 0 ? "XXDB 2601" : "XXNB 2601", i == 0 ? 2 : 0);
+        on_row(i == 0 ? "AIRAC 2601" : "XXNB 2601", i == 0 ? 2 : 0);
         CHECK(press(T(gui_sweatbox_desk_delete)));
         bn_wait(0.5);
-        CHECK(bn_says(bn_fill(T(gui_sweatbox_navdata_delete_other), i == 0 ? "XXDB 2601" : "XXNB 2601", "SBX2")));
+        CHECK(bn_says(bn_fill(T(gui_sweatbox_navdata_delete_other), i == 0 ? "AIRAC 2601" : "XXNB 2601", "SBX2")));
         if (i == 0)
             clean("delete-other");
         CHECK(press(T(gui_sweatbox_desk_remove_yes)));
         bn_wait(0.5);
-        CHECK(strcmp(desk_last(), i == 0 ? "rm navdata XXDB 2601 @1000002" : "rm navdata XXNB 2601 @1000002") == 0);
+        CHECK(strcmp(desk_last(), i == 0 ? "rm navdata AIRAC 2601 @1000002" : "rm navdata XXNB 2601 @1000002") == 0);
     }
     /* an operator who is no administrator: neither helps, so neither is there */
     desk_file[desk_files - 1].mine = desk_file[desk_files - 2].mine = 0;
     desk_tell();
     bn_wait(1.0);
-    CHECK(bn_count("XXDB 2601") == 2 && bn_count("XXNB 2601") == 0);
-    on_row("XXDB 2601", 1);
+    CHECK(bn_count("AIRAC 2601") == 2 && bn_count("XXNB 2601") == 0);
+    on_row("AIRAC 2601", 1);
     CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1);
-    /* somebody who only watches: it is made for this computer, and that is what the page says */
+    /* somebody who only watches: the server gets it, for all, and the session stays as it is */
+    CHECK(desk_navdata("", 0) == 0);
     desk_session[0].mine = 0;
     desk_tell();
     bn_wait(1.0);
@@ -410,10 +402,21 @@ static void pages(void)
     import_done();
     CHECK(import_from(XPLANE));
     bn_wait(1.0);
-    CHECK(desk_sent() == sent && bn_says(T(gui_sweatbox_navdata_not_sent)) && !bn_says(T(gui_sweatbox_navdata_private)));
+    CHECK(desk_sent() == sent + 1 && strncmp(desk_last(), "(put) navdata AIRAC 2601", 24) == 0 && s->navdata[0] == '\0');
+    CHECK(bn_says(T(gui_sweatbox_navdata_for_all)) && !bn_says(T(gui_sweatbox_navdata_not_sent)));
     clean("watching");
     desk_session[0].mine = 1;
     desk_tell();
+    /* a server that takes less than this */
+    say("rm navdata AIRAC 2601");
+    desk_server.max_navdata = 1000;
+    desk_tell();
+    bn_wait(1.0);
+    sent = desk_sent();
+    CHECK(import_from(XPLANE));
+    bn_wait(0.3);
+    CHECK(desk_sent() == sent && bn_says(T(gui_sweatbox_navdata_not_sent)) && !bn_says(T(gui_sweatbox_navdata_for_all)) && bn_says(T(gui_sweatbox_navdata_too_large)));
+    clean("smaller-server");
     /* an earlier server */
     desk_server.max_navdata = 0;
     CHECK(desk_navdata("", 0) == 0);
@@ -421,6 +424,41 @@ static void pages(void)
     CHECK(bn_says(T(gui_sweatbox_navdata_server_old)));
     clean("old-server");
     bn_close();
+}
+
+/* No session is needed for an import: the server has it, and the session that is opened then flies by it. */
+static void before_a_session(void)
+{
+    char dir[600];
+    size_t n;
+    snprintf(dir, sizeof dir, "%s/navdata", getenv("HOME"));
+    (void)plat_remove_tree(dir);
+    desk_reset();
+    desk_scene(0);
+    desk_current = 0;
+    desk_sessions = 0;
+    bn_open(1360, 800, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(0.5);
+    tab()->desk = DESK_NAVDATA;
+    bn_frames(3);
+    sbw_drop(bn_w, XPLANE);
+    import_done();
+    CHECK(tab()->desk == DESK_NAVDATA && desk_sent() == 0);
+    nvi_hold(tab()->nav->imp, 1);
+    CHECK(press(T(gui_sweatbox_navdata_import)));
+    bn_wait(0.3);
+    CHECK(ctl_nav_busy(tab()) && bn_sees_like(bn_fill(T(gui_sweatbox_navdata_making), 0)) && !bn_sees(T(gui_sweatbox_navdata_stop)));
+    away();
+    clean("making");
+    nvi_hold(tab()->nav->imp, 0);
+    import_done();
+    bn_wait(1.0);
+    CHECK(desk_shelf(V2_SBX_F_NAVDATA, "AIRAC 2601", &n) != NULL && strncmp(desk_last(), "(put) navdata AIRAC 2601", 24) == 0);
+    CHECK(bn_says(T(gui_sweatbox_navdata_for_all)));
+    clean("no-session-imported");
+    bn_close();
+    (void)plat_remove_tree(dir);
 }
 
 /* A copy of the ARINC 424 file, `times` as long, with another cycle in it. */
@@ -495,10 +533,10 @@ static void choosing(int w, int h, float scale)
     CHECK(strcmp(n->source[0], path) == 0 && !bn_sees_like(ZIP[0]) && desk_session[0].navdata[0] == '\0');
     snprintf(name, sizeof name, "page-%d-beside", w);
     clean(name);
-    CHECK(bn_count(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")) == 1 && press(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
+    CHECK(bn_count(T(gui_sweatbox_navdata_import)) == 1 && press(T(gui_sweatbox_navdata_import)));
     import_done();
     bn_wait(1.0);
-    CHECK(strcmp(desk_session[0].navdata, "XXDB 2601") == 0 && strcmp(n->path, path) == 0);
+    CHECK(strcmp(desk_session[0].navdata, "AIRAC 2601") == 0 && strcmp(n->path, path) == 0);
     ctl_say(tab(), 0, "navdata off");
     bn_wait(1.0);
     CHECK(desk_session[0].navdata[0] == '\0');
@@ -508,7 +546,7 @@ static void choosing(int w, int h, float scale)
     bn_key(NK_KEY_ENTER);
     import_done();
     bn_wait(1.0);
-    CHECK(strcmp(desk_session[0].navdata, "XXDB 2601") == 0 && strcmp(n->path, path) == 0);
+    CHECK(strcmp(desk_session[0].navdata, "AIRAC 2601") == 0 && strcmp(n->path, path) == 0);
     bn_close();
     CHECK(plat_remove_tree(dir) == 0);
     snprintf(dir, sizeof dir, "%s/navdata", getenv("HOME"));
@@ -532,7 +570,7 @@ static void states(int w, int h, float scale)
     other_file(old, 1, "2512");
     bn_open(w, h, scale, "");
 #define STATE(what) (snprintf(name, sizeof name, "page-%d-%s", w, what), bn_move(80.0f, (float)h - 120.0f), bn_frames(3), clean(name))
-    /* no session, and a session without an airport: what comes first */
+    /* no session, and a session without an airport: all the same it can be imported */
     desk_reset();
     desk_scene(0);
     desk_current = 0;
@@ -541,7 +579,7 @@ static void states(int w, int h, float scale)
     bn_wait(0.5);
     tab()->desk = DESK_NAVDATA;
     bn_frames(3);
-    CHECK(bn_says(T(gui_sweatbox_navdata_no_session)));
+    CHECK(bn_says(T(gui_sweatbox_navdata_navigraph)) && bn_sees(bn_ask(T(gui_sweatbox_navdata_choose))));
     STATE("no-session");
     session(1.0);
     desk_current = 1;
@@ -552,9 +590,8 @@ static void states(int w, int h, float scale)
     bn_chord(GK_ESC, 0);
     tab()->desk = DESK_NAVDATA;
     bn_frames(3);
-    CHECK(bn_says(T(gui_sweatbox_navdata_no_airport)));
+    CHECK(bn_says(T(gui_sweatbox_navdata_navigraph)) && bn_sees(bn_ask(T(gui_sweatbox_navdata_choose))));
     STATE("no-airport");
-    CHECK(bn_sees(T(gui_sweatbox_navdata_go_to))); /* the way there */
     session(1.0);
     desk_tell();
     bn_wait(1.0);
@@ -592,10 +629,10 @@ static void states(int w, int h, float scale)
     STATE("read");
     CHECK(import_from(old));
     bn_wait(1.0);
-    CHECK(strcmp(n->done, "XXDB 2512") == 0 && strcmp(desk_session[0].navdata, "XXDB 2512") == 0 && n->from == NAV_OWN);
+    CHECK(strcmp(n->done, "AIRAC 2512") == 0 && strcmp(desk_session[0].navdata, "AIRAC 2512") == 0 && n->from == NAV_OWN);
     STATE("imported");
     for (i = 0; i < 2; i++) {
-        on_row("XXDB 2512", i);
+        on_row("AIRAC 2512", i);
         CHECK(bn_sees(T(gui_sweatbox_desk_in_use)) && bn_sees(i == 0 ? T(gui_sweatbox_navdata_remove) : T(gui_sweatbox_desk_delete)));
         snprintf(name, sizeof name, "page-%d-imported-row-%d", w, i);
         clean(name);
@@ -605,8 +642,11 @@ static void states(int w, int h, float scale)
     bn_wait(1.0);
     CHECK(n->from == NAV_OTHER_CYCLE && bn_says(bn_fill(T(gui_sweatbox_navdata_map_other), "2512")));
     STATE("older");
+    bn_move(600.0f, (float)h / 2.0f);
+    bn_wheel(-20.0f); /* to the page's end */
+    bn_wait(0.3);
     for (i = 0; i < 2; i++) {
-        on_row("XXDB 2512", i);
+        on_row("AIRAC 2512", i);
         CHECK(bn_sees(i == 0 ? T(gui_sweatbox_navdata_remove) : T(gui_sweatbox_desk_delete)));
         snprintf(name, sizeof name, "page-%d-older-row-%d", w, i);
         clean(name);
@@ -1540,6 +1580,7 @@ void navigation_pictures(const char *to)
 static void the_page(void)
 {
     pages();
+    before_a_session();
     states(1360, 1000, 1.0f);
     states(900, 700, 1.0f);
     states(1700, 1100, 1.5f);

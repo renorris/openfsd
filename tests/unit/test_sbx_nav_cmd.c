@@ -1435,46 +1435,6 @@ static void test_where(void)
     sbx_sim_free(s);
 }
 
-/* Who does not have the session's navigation data asks for what is in it. */
-static void test_shut(void)
-{
-    sbx_sim *s = world(20);
-    uint32_t id = play_add(s, "i l j LUMI2R.LUMIX B738"), other = play_add(s, "i l j -90 15 9000 B738");
-    const char *shut = TE(sweatbox_navcmd_private);
-    T_CASE("fix, where, procs, chart: for others than the owner of private data");
-    sbx_sim_nav_private(s, 1, 1);
-    OK(0, "fix db502");       /* in the plan of an aircraft */
-    OK(id, "fix lumix");
-    OK(other, "fix db502");
-    OK(0, "fix xxdb");        /* the airport of the session, and its runways */
-    OK(0, "fix 28l");
-    NO(0, "fix kugan", shut);
-    NO(id, "fix db116", shut);
-    NO(id, "fix brv", shut);
-    NO(id, "fix XDB090010", shut);
-    NO(id, "fix xdb/090/10", shut);
-    NO(id, "fix db502/090/10", shut);
-    NO(0, "fix nowhere", shut); /* and that there is no such thing is not told either */
-    NO(0, "procs", shut);
-    NO(0, "chart lumi2r", shut);
-    play_heard[0] = '\0';
-    OK(0, "in 5 fix kugan");   /* and later neither */
-    play_run(s, 10.0);
-    T_ASSERT(strstr(play_heard, shut) != NULL);
-    OK(other, "where");        /* by a point of a plan, not by the VOR that is next to it */
-    T_ASSERT(strstr(play_text("%s", play_said), "XDB") == NULL);
-    OK(other, "dct kugan");    /* a name that somebody typed works */
-    OK(0, "fix kugan");        /* and is in a plan from then on */
-    T_CASE("the same for the owner of the data, and for everybody when it is shared");
-    sbx_sim_nav_private(s, 0, 1);
-    OK(0, "fix brv");
-    OK(0, "chart lumi2r");
-    OK(other, "where");
-    sbx_sim_nav_private(s, 0, 0);
-    OK(0, "fix brv");
-    sbx_sim_free(s);
-}
-
 typedef struct {
     char text[1000];
 } heap;
@@ -1750,7 +1710,6 @@ void suite_sbx_nav_cmd(void)
     test_altitudes();
     test_speeds();
     test_where();
-    test_shut();
     test_at();
     test_added();
     test_scenario();

@@ -2731,26 +2731,7 @@ no_navdata = "There is no navigation data \"{name}\" on this server. To see what
 resume_pilot = "To say it to an aircraft: EIN123, resume {words}"
 delete_how = "Write: rm airport NAME, rm scenario NAME, rm saved NAME, or: rm navdata NAME"
 delete_not = "Only {owner} or an administrator can delete this file."
-# For administrators, who can delete the navigation data of others. {cid}: the number of that account.
-delete_whose = "This navigation data belongs to {owner}, who does not share it. To delete it: rm navdata {name} @{cid:d}"
 deleted = "Deleted."
-
-# To who wants to download a saved session. They can still go on with it on the server. {name}: of the file.
-saved_private = "You cannot download {name}, because its aircraft have flight plans from another account's private navigation data."
-
-# Navigation data belongs to the account that uploaded it, because most providers do not allow passing it on. Its owner can
-# share it with everybody who may use the sweatbox on this server.
-share_how = "Write: share navdata NAME"
-unshare_how = "Write: unshare navdata NAME"
-# {name}: of the file, twice.
-shared = "All instructors on this server can now use {name}, and get a copy of it. Share only data whose licence allows passing it on, such as the data of the FAA. The licence of Navigraph does not allow it. To stop: unshare navdata {name}"
-unshared = "Only you can use {name} now. Sessions that use it already go on with it. Copies that others have stay with them."
-share_not = "{owner} shares this file. Only they can change that."
-# {source}: where the data comes from, as the file names it: "X-Plane 12", "Navigraph (X-Plane 12)", "Jeppesen (ARINC 424)".
-share_licensed = "You cannot share {name}, because it comes from {source}. Only ARINC 424 data that names no provider can be shared, such as the data of the FAA. Other instructors have to import data of their own."
-share_unknown = "You cannot share {name}, because the file does not say where its data comes from. Other instructors have to import data of their own."
-share_name = "{owner} shares navigation data with this name already. Upload yours with another name, then share it."
-share_failed = "This could not be saved, so nothing has changed. Try again in a moment."
 
 # Files are kept in the server's database.
 no_store = "This server has no database to keep files in."
@@ -2772,8 +2753,9 @@ resume_no_room = { one = "The saved session has {n:u} aircraft, and this server 
 # A real aircraft has the callsign of a simulated one. {command}: what to write, "EIN123, rename XIN123".
 resume_twice = "There is another {callsign} on the network. To rename this one: {command}"
 
-# Navigation data in a session: a file with the waypoints, airways and procedures around an airport, for the aircraft's flight
-# plans. The authorities publish new data every 28 days: such a period is a cycle, and has a number.
+# Navigation data in a session: a file with the waypoints, airways and procedures of the world, for the aircraft's flight plans.
+# One instructor uploads it, and all on the server use it. Older files are for one airport. The authorities publish new data
+# every 28 days: such a period is a cycle, and has a number.
 [server.sweatbox.nav]
 
 # {name}: of the file. {cycle}: "2601". {day}: its last day, "2026-02-18".
@@ -2785,33 +2767,21 @@ used = "Navigation data: {name}."
 none = "This session has no navigation data."
 # {airport}, {loaded}: four letters, such as EIDW.
 other_airport = "This navigation data is for {airport}, but {loaded} is loaded."
-reading = "The navigation data \"{name}\" is being read from the database."
+reading = "The navigation data is being read from the database."
 # A saved session has only the name of its navigation data.
-gone = "The session goes on without its navigation data \"{name}\". It is not on this server, or belongs to an account that does not share it. To choose another: navdata NAME"
-# To an instructor who is in a session with somebody else's navigation data.
-private = "This file belongs to another account and is not shared, so your window does not get it. The aircraft fly by it all the same."
-# In front of that, in place of the first texts here: to others the owner's file is not named.
-private_until = "Navigation data of another account, cycle {cycle}, until {day}."
-private_over = "Navigation data of another account, cycle {cycle}. That cycle ended on {day}. You can still use it."
-private_cycle = "Navigation data of another account, cycle {cycle}."
-private_used = "Navigation data of another account."
-private_reading = "The navigation data is being read from the database."
-private_gone = "The session goes on without its navigation data. That is not on this server, or belongs to an account that does not share it. To choose another: navdata NAME"
+gone = "The session goes on without its navigation data \"{name}\". It is not on this server. To choose another: navdata NAME"
 off = "The session has no navigation data any more. Aircraft that fly by a flight plan go on with it."
 # {problem}: one or more sentences.
 failed = "The navigation data \"{name}\" cannot be used: {problem}"
 # In front of a list of names. {airport}: four letters, such as EIDW.
 there_is = "For {airport} there is:"
-there_is_none = "You have no navigation data for {airport} on this server. Upload some in the sweatbox window."
+there_is_none = "There is no navigation data for {airport} on this server. Upload some in the sweatbox window. All instructors can use it then."
 # In a list, with commas between these.
 item_until = "{name} (cycle {cycle}, until {day})"
 item_over = "{name} (cycle {cycle}, ended {day})"
 item_cycle = "{name} (cycle {cycle})"
-# {file}: one of the three above. The first is for its owner.
-item_shared_own = "{file} shared by you"
-item_shared = "{file} shared by {owner}"
-# Only administrators see this. {kb}: how large it is. {cid}: the number of the account.
-item_closed = "{name} @{cid:d} (of {owner}, {kb:u} kB, not shared)"
+# {file}: one of the three above. {owner}: who uploaded it, a number or a callsign.
+item_from = "{file} from {owner}"
 
 # Loading a scenario: aircraft that are added to a session.
 [server.sweatbox.scenario]
@@ -2845,14 +2815,16 @@ read_air = "Read as a TWRTrainer scenario (.air), and converted to openfsd's for
 # {n}: aircraft that were at a position in degrees, which is one of the airport's stands or its final.
 read_air_named = { one = "Read as a TWRTrainer scenario (.air), and converted to openfsd's format; {n:d} aircraft is now on a stand or final by name.", other = "Read as a TWRTrainer scenario (.air), and converted to openfsd's format; {n:d} aircraft are now on a stand or final by name." }
 # {airport}: four letters, such as EIDW. The numbers say how much is in the file.
-read_navdata = "Read as navigation data for {airport}. Points: {points:d}. Airways: {airways:d}. Airports with procedures: {airports:d}."
+read_navdata_near = "Read as navigation data for {airport}. Points: {points:d}. Airways: {airways:d}. Airports with procedures: {airports:d}."
+# This is for the whole world.
+read_navdata = "Read as navigation data. Points: {points:d}. Airways: {airways:d}. Airports with procedures: {airports:d}."
 # {cycle}: "2601", the period of 28 days that the data is for. {day}: its last day, "2026-02-18".
 navdata_over = "Cycle {cycle} ended on {day}. You can still use this data."
 # After the first remarks about the file.
 more_issues = { one = "{n:d} more thing to look at.", other = "{n:d} more things to look at." }
 stored_airport = "Airport {name} saved on the server."
 stored_scenario = "Scenario {name} saved on the server."
-stored_navdata = "Navigation data {name} saved on the server. Only you can use it. To use it in your session now: navdata {name}"
+stored_navdata = "Navigation data {name} saved on the server. All instructors can use it. To use it in your session now: navdata {name}"
 
 # Refused.
 no_airport = "Not saved: this is not an airport file."
@@ -2861,6 +2833,8 @@ is_airport = "Not saved: this is an airport, not a scenario."
 is_scenario = "Not saved: this is a scenario, not an airport."
 no_navdata = "Not saved: this is not a navigation data file of openfsd. Import the data in the openfsd client first."
 is_navdata = "Not saved: this is navigation data. Upload it as that."
+# There is one set of the world's navigation data on a server. {cycle}: of the one that is there, "2601". {owner}: who uploaded it.
+navdata_older = "Not saved: the server already has newer navigation data, cycle {cycle}, from {owner}. Only they or an administrator can replace it with an older cycle."
 unreadable = "Not saved: the file cannot be read."
 large_native = "Not saved: in openfsd's format it is larger than 1 MB."
 no_text = "Not saved: it has characters that are not text."
@@ -2874,7 +2848,7 @@ too_fast = "Not saved: too much was saved in a short time. Try again in a minute
 account = "Your account may not save files here."
 only_these = "Only airports, scenarios and navigation data can be uploaded."
 size = "A file has at most 1 MB, and is not empty."
-size_navdata = "Navigation data has at most 4 MB, and is not empty."
+size_navdata = "Navigation data has at most 16 MB, and is not empty."
 name_bad = "A file's name has at most {most:u} letters, digits, spaces and . _ - ( ), and no dot at the beginning or end."
 one_at_a_time = "The file before it is still being saved. Try again in a moment."
 server_busy = "The server is busy. Try again in a moment."
@@ -2891,6 +2865,7 @@ number = "A download needs a number that is not 0."
 account = "Your account may not read files here."
 unknown = "There is no such file."
 too_many = "Too many files at once. Try again when one has arrived."
+old_client = "This file is too large for your version of openfsd. Update it to get the file."
 
 [server.sweatbox.log]
 
@@ -2922,8 +2897,6 @@ deleted_airport = "sweatbox: {who} deleted airport \"{name}\""
 deleted_scenario = "sweatbox: {who} deleted scenario \"{name}\""
 deleted_saved = "sweatbox: {who} deleted saved session \"{name}\""
 deleted_navdata = "sweatbox: {who} deleted navigation data \"{name}\""
-shared = "sweatbox: {who} shares navigation data \"{name}\""
-unshared = "sweatbox: {who} does not share navigation data \"{name}\" any more"
 no_navdata = "sweatbox: session {id:u} ({name}) goes on without its navigation data \"{file}\": {reason}"
 # A reason for that.
 navdata_deleted = "there is no such file any more"
@@ -4379,14 +4352,7 @@ airport = "Work at an airport: it is loaded into the session. With off: it runs 
 # max 120
 scenario = "Add the aircraft of a scenario, and pause."
 
-# The FAA (of the United States) and Navigraph publish navigation data.
-# max 120
-share = "Let others use your navigation data. Its licence must allow that: the FAA's does, Navigraph's does not."
-
-# max 120
-unshare = "Keep your navigation data to yourself again."
-
-# "Navigation data": the waypoints, airways and procedures around an airport.
+# "Navigation data": the waypoints, airways and procedures of the world.
 # max 120
 navdata = "The session's navigation data: show it, use other data, or none."
 
@@ -5890,8 +5856,6 @@ is_ndb = "{fix} is the NDB {name}, {khz:u} kHz, at {latitude:.4f} {longitude:.4f
 is_airport = "{fix} is the airport {name}, at {latitude:.4f} {longitude:.4f}."
 is_runway = "Runway {fix}, course {course:03.0f}, begins at {latitude:.4f} {longitude:.4f}."
 is_fix = "{fix} is a fix at {latitude:.4f} {longitude:.4f}."
-# Not told what is in the navigation data, or whether it is there: to who asks for a list of procedures, or for one fix
-private = "The navigation data of this session is not shared, so only the account it belongs to can see this."
 # {bearing}: magnetic, 090
 from_aircraft = "From {callsign}: bearing {bearing:03.0f}, {miles:.1f} NM."
 from_airport = "From the airport: bearing {bearing:03.0f}, {miles:.1f} NM."
@@ -6610,14 +6574,14 @@ airport_run = "\"run\" can only be \"{word}\". It was not used."
 airport_layout = "Its layout is that of another airport, {other}. The layout was not used."
 
 # Navigation data: waypoints, airways and the procedures of airports (departures, arrivals, approaches), which the instructor has
-# from a provider. openfsd cuts out what is around one airport and keeps it as a file of its own.
+# from a provider. openfsd makes one file of it, for the whole world or for what is around one airport.
 [sweatbox.nav]
 
 no_memory = "There is not enough memory for the navigation data."
 # {airport}: EIDW, or what was typed.
 no_airport = "The navigation data has no airport \"{airport}\"."
-# Even the smallest piece around the airport does not fit in a file.
-too_much = "There is too much navigation data around this airport for one file."
+# It is larger than such a file can be.
+too_much = "There is too much navigation data for one file."
 # {n}: how many points of the source.
 odd_points = { one = "{n:u} point was left out, because its name or position is not possible.", other = "{n:u} points were left out, because their names or positions are not possible." }
 # {procedure}: a name such as NUGRA1A or I28L, or with its transition I28L.DUB. {airport}: EIDW. {point}: the name of a waypoint, a
@@ -8132,7 +8096,7 @@ filter = "Sweatbox files"
 
 saved = "{file} was saved."
 too_large = "{file} is too large: an airport or a scenario may have at most 1 MB."
-too_large_any = "{file} is too large: an airport or a scenario may have at most 1 MB, and navigation data 4 MB."
+too_large_any = "{file} is too large: an airport or a scenario may have at most 1 MB, and navigation data 16 MB."
 unreadable = "Could not read {file}."
 read_only = "{file} is read-only, so nothing was saved. Save it as another file."
 # {file} could not be written, and it is not known why.
@@ -9214,23 +9178,19 @@ none = "No command has \"{find}\"."
 
 # The page "Navigation data". Navigation data has the points, airways, departures, arrivals and
 # approaches that aircraft fly by. People have it for their flight simulator, or buy it (Navigraph sells it); openfsd has
-# none of its own. The file is made for one airport. It is private: only the account that sent it can get it back.
+# none of its own. One instructor imports it, for the whole world, and all on the server use it.
 [gui.sweatbox.navdata]
-text = "For routes, departures, arrivals and approaches. It comes from Navigraph or X-Plane."
+text = "For routes, departures, arrivals and approaches, everywhere. Import it once from Navigraph or X-Plane, and all instructors on the server can use it."
 
-# About the session. {airport}: "EIDW"; {name}: of the data, "EIDW 2601".
-no_session = "Navigation data is made for the airport of a session. Start or join one first."
-no_airport = "Navigation data is made for the airport of the session. Choose one first."
-# The button beside that.
-go_to = "Choose an airport"
+# About the session. {airport}: "EIDW"; {name}: of the data, "AIRAC 2601".
 session_none = "The session has no navigation data for {airport}"
 session_none_text = "Aircraft can only fly headings and traffic circuits."
 session = "The session at {airport} uses {name}"
-# The data is another account's.
+# Older servers keep the data for the account that sent it. It is another account's.
 session_private = "The session at {airport} uses private data"
 server_old = "This server cannot keep navigation data. It needs an update."
 off = "Turn off"
-# The data is another account's.
+# The same, on such a server.
 private_other = "This navigation data belongs to another account and is private. You see the flight plans of the aircraft, but not the other points. If you have data of your own, import it here."
 map_other = "Your map shows your own data, cycle {cycle}. The aircraft use the session's data."
 
@@ -9240,13 +9200,13 @@ valid = "valid until {day}"
 expired = "expired on {day}"
 expired_text = "This data has expired. You can still use it for training."
 
-# Files to take it from. {airport}: "EIDW". The tags stand at the right of a path: what was used the last time, data that
+# Files to take it from. The tags stand at the right of a path: what was used the last time, data that
 # the user added to X-Plane, data that came with X-Plane.
 import_head = "Import from your computer"
 source_last = "used last"
 source_own = "added to X-Plane"
 source_came = "came with X-Plane"
-import = "Import for {airport}"
+import = "Import"
 choose = "Choose file"
 drop = "Drop a file or folder here"
 
@@ -9267,15 +9227,15 @@ open_mark = "choose this one"
 reading = "Reading the files… {percent:d}%"
 stop = "Stop"
 read = "{points:d} points, {airways:d} airways"
-making = "Taking out what is around {airport}…"
-# {name}: "EIDW 2601"
+making = "Making one file… {percent:d}%"
+# {name}: "AIRAC 2601"
 done = "Imported: {name}"
-private = "Only you can get this data from the server. Others in the session see the flight plans of the aircraft."
-# Instead of that, when it was not sent: for another airport, or by somebody who only watches the session.
-not_sent = "This data is on this computer only. The session does not use it."
+for_all = "It is on the server now. All instructors can use it."
+# Instead of that, when it was not sent, or the server has not taken it.
+not_sent = "This data is on this computer only. It is not on the server."
 notes = { one = "{count:d} part was left out:", other = "{count:d} parts were left out:" }
 not_kept = "The navigation data could not be saved on this computer."
-too_large = "The navigation data is larger than this server allows."
+too_large = "This server needs an update before it can take this navigation data."
 kept_broken = "The saved navigation data could not be read. Import it again."
 
 # Lists: what was imported and is kept on this computer, and the files on the server.
@@ -9286,17 +9246,10 @@ remove_title = "Remove from this computer?"
 remove_text = "{name} is removed from this computer. The file on the server stays."
 not_removed = "The navigation data could not be removed."
 
-# Only for data that may be passed on, such as the free data of the FAA.
 # An administrator deletes the file of another account. {owner}: a callsign or a number.
 delete_other = "{name}, stored by {owner}, is deleted from the server."
-share = "Share"
-unshare = "Make private"
-share_title = "Share this navigation data?"
-share_text = "Everyone who may use the sweatbox can then get this file. Share it only if its licence allows that."
-is_shared = "shared"
-is_private = "private"
 
-# In the panel at the right, when the session has none. {name}: "EIDW 2601", which was imported before.
+# In the panel at the right, when the session has none. {name}: "AIRAC 2601", which was imported before.
 offer = "The session has no navigation data for {airport}. Aircraft need it for routes and approaches."
 offer_kept = "Use {name}"
 offer_page = "Navigation data"
@@ -9696,14 +9649,11 @@ leave = "Any key: back to the commands"
 # put, use and get: files that go to the server or come from it. "as FILE" is what one can write behind the command.
 put_neither = "The file is not an airport, a scenario or navigation data."
 # An older server.
-no_navdata_there = "This server cannot keep navigation data. It needs an update."
-# put or use with a folder or zip that has the navigation data of another program. The part around the session's airport
-# is taken out of it.
-navdata_no_airport = "Navigation data is taken for the session's airport. Load an airport into the session first."
+no_navdata_there = "This server needs an update before it can keep navigation data."
+# put or use with a folder or zip that has the navigation data of another program.
 navdata_reading = "Reading the navigation data…"
-# {airport}: "EIDW"; {cycle}: four digits, the edition of the data, "2601".
-navdata_cycle = "Navigation data for {airport}, cycle {cycle}."
-navdata_private = "Only you can get this data from the server."
+# {cycle}: four digits, the edition of the data, "2601".
+navdata_cycle = "Navigation data, cycle {cycle}."
 written_to = "Saved: {file}"
 did_not_come = "The server did not send the file."
 # "get", when the file could not be asked for at all: nearly always because of its name.
@@ -11196,9 +11146,9 @@ airport_empty = "The data of this airport has no runway and no taxiway that can 
 # approaches. It is read from a folder of X-Plane 11 or 12, from a zip file, or from a file with ARINC 424 records.
 [gui.navimport]
 
-# Notes in the list of what was left out. {airport}: EIDW. A neighbour of the airport, or the airport itself.
+# Notes in the list of what was left out. {airport}: EIDW.
 airport_not_read = "The procedures of {airport} were left out, because their file could not be read."
-no_procedures = "The data has no departures, arrivals or approaches for {airport}."
+no_procedures = "The data has no departures, arrivals or approaches."
 
 # Why a folder or file that the user chose cannot be used. {file}: the name of a file, such as earth_fix.dat.
 [gui.navimport.why]

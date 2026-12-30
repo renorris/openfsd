@@ -4,8 +4,7 @@
 /* Navigation data from the user's files (gui/navimport.h), with its thread and
  * real files: the invented ones of tests/fixtures/sweatbox/nav, in folders, in
  * zips made here, and as ARINC 424 text. SBXUI_ONLY=nav runs this alone; with
- * SBXUI_NAV=PATH (and SBXUI_AIRPORTS="EIDW ...") it reads that instead and says
- * how long it took. */
+ * SBXUI_NAV=PATH it reads that instead and says how long it took. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,7 +200,7 @@ static void not_this(nvi *x, const char *path, const char *want)
     CHECK(until(x) == NVI_FAILED && nvi_get_about(x) == NULL);
     says(nvi_why(x), want);
     says(nvi_path(x), path);
-    nvi_make(x, "XXDB", NULL); /* nothing to make it of */
+    nvi_make(x, NULL); /* nothing to make it of */
     CHECK(!nvi_busy(x));
 }
 
@@ -215,11 +214,12 @@ static void not_this(nvi *x, const char *path, const char *want)
         says(nvi_beside(x), "");                            \
     } while (0)
 
-static const nvi_result *made(nvi *x, const char *icao, const sbx_apt *own)
+/* own: the airport of the window, or NULL. */
+static const nvi_result *made(nvi *x, const sbx_apt *own)
 {
     static const nvi_result none;
     const nvi_result *r;
-    nvi_make(x, icao, own);
+    nvi_make(x, own);
     CHECK(nvi_busy(x));
     (void)until(x);
     r = nvi_made(x);
@@ -227,7 +227,7 @@ static const nvi_result *made(nvi *x, const char *icao, const sbx_apt *own)
     return r != NULL ? r : &none;
 }
 
-/* It can be used: the data of XXDB. ends: how the place where it was found ends. */
+/* It can be used: the data of the invented world. ends: how the place where it was found ends. */
 static void usable(nvi *x, const char *path, int kind, int zipped, const char *ends, buf *file)
 {
     const nvi_about *a;
@@ -249,9 +249,12 @@ static void usable(nvi *x, const char *path, int kind, int zipped, const char *e
     says(a->source, kind == NVI_XPLANE ? "X-Plane 12" : "ARINC 424");
     CHECK(strlen(a->at) > strlen(ends) && strcmp(a->at + strlen(a->at) - strlen(ends), ends) == 0);
     CHECK(nvi_made(x) == NULL);
-    r = made(x, "xxdb", NULL);
+    r = made(x, NULL);
     says(r->why, "");
-    says(r->icao, "XXDB");
+    says(r->about.icao, "");
+    CHECK(nvi_state(x) == NVI_NONE && nvi_get_about(x) == NULL); /* what was read is not kept */
+    nvi_make(x, NULL);
+    CHECK(!nvi_busy(x));
     CHECK(r->nav != NULL && r->notes.n == (kind == NVI_XPLANE ? 0u : 1u) && r->file.len > 1000); /* of ARINC 424 the airspaces are not read */
     if (r->nav == NULL)
         return;
@@ -461,7 +464,7 @@ static size_t runways(const sbx_nav *n)
     return k;
 }
 
-/* One airport after another, its own runways, and files that change meanwhile. */
+/* A folder without the runways of an airport, which the window has, and files that change meanwhile. */
 static void airports(nvi *x)
 {
     const nvi_result *r;
@@ -474,18 +477,10 @@ static void airports(nvi *x)
     put_text(at("mine/CIFP/XXDB.dat"), "RWY:RW28L,     ,      ,00210, ,    , ,   ;         ,          ,    ;\nRWY:RW10R,     ,      ,00230, ,    , ,   ;         ,          ,    ;\n");
     nvi_open(x, at("mine"));
     CHECK(until(x) == NVI_READY);
-    r = made(x, "XXDB", NULL);
-    CHECK(r->nav != NULL && runways(r->nav) == 1 && r->notes.n == 1); /* 28L by its path; no procedures */
+    r = made(x, NULL);
+    CHECK(r->nav != NULL && runways(r->nav) == 1 && r->notes.n == 0 && r->about.airports == 1); /* 28L by its path; XXNB has a procedure */
     gen = r->gen;
-    r = made(x, "XXNB", NULL);
-    CHECK(r->nav != NULL && r->gen != gen && r->notes.n == 0);
-    r = made(x, "XXFA", NULL); /* an airport without a file of its own */
-    CHECK(r->nav != NULL && r->notes.n == 1);
-    r = made(x, "ZZZZ", NULL);
-    CHECK(r->nav == NULL && r->why[0] != '\0');
-    r = made(x, "../X", NULL);
-    CHECK(r->nav == NULL && r->why[0] != '\0');
-    CHECK(nvi_take(x, NULL, NULL) == -1);
+    CHECK(nvi_take(x, NULL, NULL) == 0 && nvi_take(x, NULL, NULL) == -1);
 
     nvi_open(x, at("mine")); /* from the start, now with the airport that the window has */
     CHECK(until(x) == NVI_READY);
@@ -500,11 +495,13 @@ static void airports(nvi *x)
     s.npt = 2;
     own.s = &s;
     own.ns = 1;
-    r = made(x, "XXDB", &own);
-    CHECK(r->nav != NULL && runways(r->nav) == 2);
+    r = made(x, &own);
+    CHECK(r->nav != NULL && runways(r->nav) == 2 && r->gen != gen);
 
+    nvi_open(x, at("mine"));
+    CHECK(until(x) == NVI_READY);
     put_text(at("mine/earth_fix.dat"), "I\n1200 Version - data cycle 2602\n\n 52.4 -14.2 QEWER ENRT XX 1 QEWER\n99\n");
-    r = made(x, "XXDB", NULL);
+    r = made(x, NULL);
     says(r->why, T(gui_navimport_why_changed));
     CHECK(r->nav == NULL);
     end = time(NULL) + 10; /* they are read again without asking */
@@ -513,8 +510,16 @@ static void airports(nvi *x)
         nap();
     }
     CHECK(nvi_state(x) == NVI_READY);
-    r = made(x, "XXDB", NULL);
+    r = made(x, NULL);
     CHECK(r->nav != NULL);
+
+    put_text(at("mine/CIFP/XXNB.dat"), "");
+    nvi_open(x, at("mine"));
+    CHECK(until(x) == NVI_READY);
+    r = made(x, NULL);
+    CHECK(r->nav != NULL && r->about.routes == 0 && r->notes.n == 1); /* no procedures at all */
+    if (r->notes.n == 1)
+        says(r->notes.v[0].text, T(gui_navimport_no_procedures));
 }
 
 /* The user changes their mind at any moment. */
@@ -530,11 +535,12 @@ static void hurry(nvi *x)
             CHECK(nvi_state(x) == NVI_NONE);
         }
         if (i % 4 == 3 && until(x) == NVI_READY) {
-            nvi_make(x, "XXDB", NULL);
-            nvi_make(x, "XXNB", NULL);
+            unsigned gen = nvi_made(x) != NULL ? nvi_made(x)->gen : 0;
+            nvi_make(x, NULL);
+            nvi_make(x, NULL); /* one is enough */
             if (i % 8 == 3) {
                 (void)until(x);
-                CHECK(nvi_made(x) != NULL && strcmp(nvi_made(x)->icao, "XXNB") == 0);
+                CHECK(nvi_made(x) != NULL && nvi_made(x)->nav != NULL && nvi_made(x)->gen == gen + 1u);
             }
         }
         (void)nvi_poll(x);
@@ -548,7 +554,7 @@ static void hurry(nvi *x)
         CHECK(y != NULL);
         nvi_open(y, at("data.zip"));
         if (i % 2 == 0 && until(y) == NVI_READY)
-            nvi_make(y, "XXDB", NULL);
+            nvi_make(y, NULL);
         nvi_free(y);
     }
 }
@@ -560,11 +566,11 @@ static double now(void)
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 
-static void real_one(nvi *x, const char *path, const char *list)
+static void real_one(nvi *x, const char *path)
 {
     double t = now();
     const nvi_about *a;
-    char icao[8];
+    const nvi_result *r;
     nvi_open(x, path);
     CHECK(until(x) == NVI_READY);
     a = nvi_get_about(x);
@@ -573,12 +579,9 @@ static void real_one(nvi *x, const char *path, const char *list)
         return;
     }
     printf("%s, cycle %s, %s: %.2f s\n", a->source, a->cycle, a->at, now() - t);
-    for (; sscanf(list, "%7s", icao) == 1; list += strcspn(list, " "), list += strspn(list, " ")) {
-        const nvi_result *r;
-        t = now();
-        r = made(x, icao, NULL);
-        printf("%s: %zu points, %zu bytes, %zu notes, %.3f s %s\n", icao, sbx_nav_points(r->nav), r->file.len, r->notes.n, now() - t, r->why);
-    }
+    t = now();
+    r = made(x, NULL);
+    printf("%zu points, %zu bytes, %zu notes, %.3f s %s\n", r->nav != NULL ? sbx_nav_points(r->nav) : 0u, r->file.len, r->notes.n, now() - t, r->why);
 }
 
 void navigation_data(void)
@@ -594,7 +597,7 @@ void navigation_data(void)
     CHECK(setenv("HOME", dir, 1) == 0);
     CHECK(nvi_state(x) == NVI_NONE && !nvi_busy(x) && nvi_made(x) == NULL && nvi_poll(x) == 0);
     if (getenv("SBXUI_NAV") != NULL) {
-        real_one(x, getenv("SBXUI_NAV"), getenv("SBXUI_AIRPORTS") != NULL ? getenv("SBXUI_AIRPORTS") : "EIDW");
+        real_one(x, getenv("SBXUI_NAV"));
     } else {
         folders(x, &first);
         zips(x, &first);

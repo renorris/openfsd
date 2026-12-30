@@ -2376,8 +2376,6 @@ static int obey(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void 
     }
     if (s->queued && (k.cmd->flags & SBX_C_LISTS)) /* from a scenario or a saved session */
         return cannot_wait(&k, k.cmd);
-    if ((k.cmd->flags & SBX_C_LISTS) && sim_nav_shut(s))
-        return no(&k, TR(sweatbox_navcmd_private));
     if ((k.cmd->flags & SBX_C_AIRCRAFT) && k.c == NULL) {
         tell(&k, TL(lang(&k), sweatbox_refused_needs_aircraft), k.cmd->name);
         return -1;

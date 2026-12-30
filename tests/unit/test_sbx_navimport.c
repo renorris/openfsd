@@ -481,12 +481,12 @@ static void test_xplane(void)
         const sbx_nav *n;
         char names[8][5];
         sbx_navxp_about a;
-        T_EQ_INT(sbx_navxp_near(x, "XXDB", 100, names, 8), 1); /* not the one 700 miles away */
-        T_EQ_STR(names[0], "XXNB");
-        T_EQ_INT(sbx_navxp_near(x, "XXDB", 30, names, 8), 0);
-        T_EQ_INT(sbx_navxp_near(x, "XXDB", 1000, names, 8), 2);
-        T_EQ_INT(sbx_navxp_near(x, "XXDB", 1000, names, 1), 1);
-        T_EQ_INT(sbx_navxp_near(x, "ZZZZ", 1000, names, 8), 0);
+        T_EQ_INT(sbx_navxp_airports(x, names, 8), 3); /* wherever they are */
+        T_EQ_STR(names[0], "XXDB");
+        T_EQ_STR(names[1], "XXFA");
+        T_EQ_STR(names[2], "XXNB");
+        T_EQ_INT(sbx_navxp_airports(x, names, 1), 1);
+        T_EQ_INT(sbx_navxp_airports(x, names, 0), 0);
         T_ASSERT(!sbx_navxp_has(x, "XXDB"));
         T_EQ_INT(airport_xp(x, "XXDB"), 1);
         T_ASSERT(sbx_navxp_has(x, "XXDB") && !sbx_navxp_has(x, "XXNB"));
@@ -565,8 +565,9 @@ static void test_xplane_11(void)
     T_EQ_INT(feed_xp(x, SBX_NAVXP_FIX, fix, sizeof fix - 1u, 50), 0);
     T_EQ_INT(feed_xp(x, SBX_NAVXP_NAV, nav, sizeof nav - 1u, 50), 0);
     T_EQ_INT(sbx_navxp_airport(x, "XXDB", slice_cstr(cifp)), 1);
-    T_EQ_INT(sbx_navxp_near(x, "XXDB", 100, names, 8), 1);
-    T_EQ_STR(names[0], "XXNB");
+    T_EQ_INT(sbx_navxp_airports(x, names, 8), 3);
+    T_EQ_STR(names[0], "XXDB");
+    T_EQ_STR(names[2], "XXNB");
     sbx_navxp_get_about(x, &a);
     T_EQ_STR(a.source, "Navigraph (X-Plane 11)");
     T_EQ_INT(sbx_navxp_done(x), 0);
@@ -928,7 +929,6 @@ static void test_providers(void)
         T_EQ_INT(sbx_nav424_end(x), 0);
         sbx_nav424_source(x, source);
         T_EQ_STR(source, arinc[i].source);
-        T_EQ_INT(sbx_nav_may_share(source), strcmp(source, "ARINC 424") == 0);
         sbx_nav424_free(x);
         sbx_navb_free(b);
     }
@@ -940,11 +940,9 @@ static void test_providers(void)
         (void)feed_xp(x, SBX_NAVXP_FIX, line, strlen(line), 50);
         sbx_navxp_get_about(x, &a);
         T_EQ_STR(a.source, named[i]);
-        T_ASSERT(!sbx_nav_may_share(a.source)); /* X-Plane's never, whatever they say */
         sbx_navxp_free(x);
         sbx_navb_free(b);
     }
-    T_ASSERT(!sbx_nav_may_share("") && !sbx_nav_may_share("arinc 424") && !sbx_nav_may_share("ARINC 424 "));
     free(p);
 }
 

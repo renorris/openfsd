@@ -2313,7 +2313,7 @@ static void nav_sane(const sbx_nav *n)
     }
     sbx_nav_region(n, mid, 200, region);
     CHECK(strlen(region) <= 2);
-    k = sbx_nav_complete(n, "D", mid, 0, v, 8);
+    k = sbx_nav_complete(n, "D", mid, rnd(2) ? "XXDB" : "", 0, v, 8);
     CHECK(k <= 8);
     while (k-- > 0)
         CHECK(sbx_nav_point(n, v[k]) != NULL);
@@ -2394,13 +2394,13 @@ static void nav_cuts(sbx_navb *one, sbx_navb *two, int target)
 {
     sbx_navb *const from[2] = {one, two};
     buf f[2];
-    int i, r[2];
+    int i, r[2], whole = rnd(2) != 0;
     for (i = 0; i < 2; i++) {
         const sbx_nav *n = NULL, *again = NULL;
         sbx_navb_cut c;
         char err[400] = "";
         memset(&c, 0, sizeof c);
-        c.icao = "XXDB";
+        c.icao = whole ? NULL : "XXDB"; /* NULL: all of it */
         buf_init(&f[i], SBX_NAV_FILE_MAX);
         r[i] = sbx_navb_make(from[i], &c, &n, NULL, TEXT_ENGLISH, err, sizeof err);
         CHECK(r[i] == 0 || err[0] != '\0');
@@ -2462,7 +2462,7 @@ static void fuzz_navxp(const char *data, size_t n)
     CHECK(x != NULL && y != NULL);
     navxp_all(x, data, n, MAX_INPUT);
     navxp_all(y, data, n, 1u + rnd(rnd(2) ? 8 : 600));
-    CHECK(sbx_navxp_near(x, "XXDB", 100, names, 4) <= 4 && sbx_navxp_done(x) == 0 && sbx_navxp_done(y) == 0);
+    CHECK(sbx_navxp_airports(x, names, 4) <= 4 && sbx_navxp_done(x) == 0 && sbx_navxp_done(y) == 0);
     CHECK(memcmp(sbx_navxp_got(x)->left, sbx_navxp_got(y)->left, sizeof sbx_navxp_got(x)->left) == 0);
     nav_cuts(a, b, T_NAVXP);
     sbx_navxp_free(x);

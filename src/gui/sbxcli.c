@@ -129,7 +129,7 @@ typedef struct {
 
 #define D_COMMAND 100
 
-enum { IMP_NONE = 0, IMP_READ /* the files */, IMP_CUT /* what is around the airport */ };
+enum { IMP_NONE = 0, IMP_READ /* the files */, IMP_MAKE /* a set of them */ };
 
 /* ---- saying ----------------------------------------------------------------------------- */
 
@@ -730,11 +730,8 @@ static int foreign(const char *path)
 /* put and use with the data of another program: step() goes on with it. */
 static void begin_import(cli *c)
 {
-    const v2_sbx_session *s = sbxc_current(c->x);
-    if (c->v->server.max_navdata == 0)
+    if (c->v->server.max_navdata < V2_SBX_NAVDATA_MAX) /* none, or not the whole world's */
         failed(c, T(gui_terminal_file_no_navdata_there));
-    else if ((s == NULL || s->icao[0] == '\0') && loop_now_ms() >= c->news)
-        failed(c, T(gui_terminal_file_navdata_no_airport));
     else if (c->imp == NULL && (c->imp = nvi_new()) == NULL)
         failed(c, T(gui_terminal_no_memory));
     else {
@@ -756,10 +753,9 @@ static void note(cli *c, const char *z)
         put_text(c, PLAT_TERM_OUT, z);
 }
 
-/* The files are read, or the airport's part is cut out. 1: something is different now. */
+/* The files are read, or a set is made of them. 1: something is different now. */
 static int go_on_importing(cli *c)
 {
-    const v2_sbx_session *s = sbxc_current(c->x);
     const nvi_result *r;
     char z[400];
     size_t i;
@@ -773,16 +769,9 @@ static int go_on_importing(cli *c)
             failed(c, z);
             return 1;
         }
-        if (loop_now_ms() < c->news) /* the command before may have loaded another airport: that comes after its answer */
-            return 0;
-        if (s == NULL || s->icao[0] == '\0') { /* gone meanwhile */
-            c->importing = IMP_NONE;
-            failed(c, T(gui_terminal_file_navdata_no_airport));
-            return 1;
-        }
         read_airport(c);
-        nvi_make(c->imp, c->v->at[0] != '\0' ? c->v->at : s->icao, c->have_apt ? &c->apt : NULL);
-        c->importing = IMP_CUT;
+        nvi_make(c->imp, c->have_apt ? &c->apt : NULL);
+        c->importing = IMP_MAKE;
         return 1;
     }
     if (nvi_busy(c->imp))
@@ -796,10 +785,9 @@ static int go_on_importing(cli *c)
     for (i = 0; i < r->notes.n; i++)
         note(c, r->notes.v[i].text);
     if (r->about.cycle[0] != '\0') {
-        (void)text_snprintf(z, sizeof z, T(gui_terminal_file_navdata_cycle), r->about.icao, r->about.cycle);
+        (void)text_snprintf(z, sizeof z, T(gui_terminal_file_navdata_cycle), r->about.cycle);
         note(c, z);
     }
-    note(c, T(gui_terminal_file_navdata_private));
     if (c->d.b[0] == '\0') {
         char name[24];
         nvk_name(&r->about, name);

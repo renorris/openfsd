@@ -858,14 +858,6 @@ static void sim_language(sb_sess *ss, const sb_client *c)
         sbx_sim_set_lang(ss->sim, c->lang);
 }
 
-/* Who is in a session with somebody else's navigation data sees that there is some, and who is not does not: its record goes out
- * again. */
-static void nav_looks(sb_sess *ss)
-{
-    if (ss->nav != NULL && !ss->nav_shared)
-        ss->chg = ++ss->b->seq;
-}
-
 void sb_works_at(sb_client *c, sb_sess *ss, const char *icao)
 {
     const sbx_apt *first = sbx_sim_airport(ss->sim);
@@ -896,12 +888,9 @@ void sb_join(sbox *b, sb_client *c, sb_sess *ss)
         ss->used_ms = ss->alone_ms = b->v->now_ms;
         sim_language(ss, c);
         sb_sess_changed(ss);
-        nav_looks(ss);
     }
-    if (old != NULL) {
+    if (old != NULL)
         sb_sess_changed(old);
-        nav_looks(old);
-    }
 }
 
 void sb_sess_airport(sb_sess *ss, const char *name)
@@ -916,16 +905,10 @@ void sb_sess_nav(sb_sess *ss, sb_navset *nav, const sb_file *f)
     sb_navset *old = ss->nav;
     char ref[64] = "";
     if (nav != NULL)
-        sb_nav_ref(f->name, f->cid, 0, ref);
-    /* Its aircraft keep the plans they have from the one before. The one that it had before a stop, or when it was saved, is
-     * not another one. */
-    if (old != NULL ? nav == NULL || strcmp(old->digest, nav->digest) != 0 : strcmp(sbx_sim_nav_name(ss->sim), ref) != 0)
-        ss->plans_cid = sb_sess_plans(ss);
-    ss->nav = nav;
+        sb_nav_ref(f->name, f->cid, ref);
+    ss->nav = nav; /* its aircraft keep the plans they have from the one before */
     v2s_strcpy(ss->navdata, sizeof ss->navdata, nav != NULL ? f->name : "");
-    ss->nav_cid = nav != NULL ? f->cid : 0;
-    ss->nav_shared = (uint8_t)sb_lib_nav_shared(ss->b, ss);
-    ss->nav_wait = ss->nav_gone = 0;
+    ss->nav_wait = ss->nav_gone = ss->nav_off = 0;
     sbx_sim_set_nav(ss->sim, nav != NULL ? nav->nav : NULL, ref);
     sb_navset_drop(old);
     ss->nav_gen++;
@@ -2170,8 +2153,7 @@ static void sess_run(sbox *b, sb_sess *ss, long long until)
         return;
     if (own > until)
         own = until;
-    sbx_sim_set_utc(ss->sim, (int)(v2s_wall_ms(v) / 1000 % 86400)); /* for commands that are due, */
-    sbx_sim_nav_private(ss->sim, 1, !ss->nav_shared);               /* of which everybody hears */
+    sbx_sim_set_utc(ss->sim, (int)(v2s_wall_ms(v) / 1000 % 86400)); /* for commands that are due */
     sbx_sim_get_state(ss->sim, &st);
     if (ss->skip_steps > 0) {
         /* Forward in time, as fast as there is time for it. */

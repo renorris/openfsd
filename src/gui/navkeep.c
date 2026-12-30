@@ -12,6 +12,7 @@
 #include "gui/platform.h"
 
 #define PATH 1200
+#define NVK_WORLD "AIRAC"  /* a cycle of the whole world's data; airports have four letters */
 
 typedef struct {
     nvk_set s;
@@ -42,7 +43,7 @@ void nvk_name(const sbx_nav_about *a, char out[24])
     words(icao, sizeof icao, a->icao, 4);
     words(cycle, sizeof cycle, a->cycle, 6);
     gm_str_init(&s, out, 24);
-    gm_str_puts(&s, icao[0] ? icao : "X");
+    gm_str_puts(&s, icao[0] ? icao : NVK_WORLD);
     if (cycle[0]) {
         gm_str_putc(&s, ' ');
         gm_str_puts(&s, cycle);
@@ -163,14 +164,17 @@ int nvk_find(const nvk *k, const char *icao, const char *cycle, int any)
 {
     int best = -1;
     size_t i;
+    int all = cycle == NULL || cycle[0] == '\0';
     for (i = 0; i < k->n; i++) {
-        if (strcmp(k->v[i].s.about.icao, icao) != 0)
+        const sbx_nav_about *a = &k->v[i].s.about;
+        if (a->icao[0] != '\0' && strcmp(a->icao, icao) != 0)
             continue;
-        if (cycle == NULL || cycle[0] == '\0' || strcmp(k->v[i].s.about.cycle, cycle) == 0)
-            return (int)i; /* the newest one comes first */
-        best = best < 0 ? (int)i : best;
+        if (!all && strcmp(a->cycle, cycle) == 0)
+            return (int)i; /* the world's comes first */
+        if (best < 0 || strcmp(a->cycle, k->v[best].s.about.cycle) > 0)
+            best = (int)i;
     }
-    return any ? best : -1;
+    return any || all ? best : -1;
 }
 
 int nvk_remove(nvk *k, size_t i)

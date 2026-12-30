@@ -372,7 +372,7 @@ float ctl_row_button_w(const ctl *t)
 {
     static const text_ref label[] = {TR(gui_sweatbox_desk_start), TR(gui_sweatbox_desk_use), TR(gui_sweatbox_desk_saved_go_on),
                                      TR(gui_sweatbox_desk_sessions_join), TR(gui_sweatbox_desk_sessions_new), TR(gui_sweatbox_desk_saved_save),
-                                     TR(gui_sweatbox_navdata_off), TR(gui_sweatbox_navdata_stop), TR(gui_sweatbox_navdata_go_to), TR(gui_sweatbox_desk_nav_sessions)};
+                                     TR(gui_sweatbox_navdata_off), TR(gui_sweatbox_navdata_stop)};
     float w = ctl_fit(t, T(gui_sweatbox_desk_from_file), 1, ctl_fit(t, T(gui_sweatbox_navdata_choose), 1, BUTTON_W));
     size_t i;
     for (i = 0; i < sizeof label / sizeof label[0]; i++)

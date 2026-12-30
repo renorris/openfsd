@@ -97,7 +97,6 @@ src/gui/ui_sbxdesk\.c	sweatbox on	a command that goes to the server
 src/gui/ui_sbxwind\.c	wind 	a command that goes to the server
 src/gui/ui_sbxnavdata\.c	navdata off	a command that goes to the server
 src/gui/ui_sbxnavdata\.c	rm navdata 	a command that goes to the server
-src/gui/ui_sbxnavdata\.c	share navdata 	a command that goes to the server, and unshare
 src/gui/sbxterm\.c	upload send	names of a command
 src/v2srv/sweatbox_cmd\.c	navdata off	a command, as the other instructors of the session see it
 src/sweatbox/clearance\.c	*	words that people type in a clearance, with blanks between them; how it is read back and what is wrong is in the locale

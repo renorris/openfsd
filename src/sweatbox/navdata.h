@@ -5,8 +5,8 @@
  * arrival and approach procedures of airports, as ARINC 424 describes them.
  *
  * PURE: no I/O, clocks, threads or global state. A set is built once
- * (sbx_navb_*), from whatever the operator has (navxp.c, nav424.c),
- * cut to the area around an airport, and never changes
+ * (sbx_navb_*), from whatever the operator has (navxp.c, nav424.c): the
+ * whole world of it, or the area around an airport. It never changes
  * afterwards. Everybody who uses it counts a reference. As a file it is
  * openfsd's own binary format (navfile.c): what is read is untrusted, and
  * every index and length in it is checked before it is used.
@@ -28,7 +28,7 @@
 #include "core/slice.h"
 #include "sweatbox/apt.h"
 
-#define SBX_NAV_FILE_MAX (4u * 1024u * 1024u) /* bytes of a set as a file */
+#define SBX_NAV_FILE_MAX (32u * 1024u * 1024u) /* bytes of a set as a file; the whole world fits */
 #define SBX_NAV_EXT ".navdata"                /* of its name on a disk */
 #define SBX_NAV_NONE UINT32_MAX               /* no such point */
 #define SBX_NAV_PLACE "+"                     /* the id of a place that is no point of the data (sbx_nav_place): show its name */
@@ -173,7 +173,7 @@ const sbx_nav *sbx_nav_keep(const sbx_nav *n);  /* one more reference (not atomi
 void sbx_nav_drop(const sbx_nav *n);            /* NULL is fine */
 
 typedef struct {
-    char icao[5];            /* the airport it was cut around */
+    char icao[5];            /* the airport it was cut around, "": it is the whole world */
     char cycle[8];           /* "2601", "" not known */
     char from[12], to[12];   /* "2026-12-24", or "" */
     char source[48];         /* "X-Plane 12", "Navigraph (X-Plane 12)", "ARINC 424", "Jeppesen (ARINC 424)" */
@@ -200,8 +200,9 @@ uint32_t sbx_nav_airport(const sbx_nav *n, const char *icao); /* SBX_NAV_NONE */
 int sbx_nav_place(const sbx_nav *n, const char *name, sbx_pt near, const char *apt, sbx_nav_pt *out, uint32_t *i);
 /* All points whose box is within nm of a place, nearest not first: for the map. fn returns 0 to go on. */
 void sbx_nav_around(const sbx_nav *n, sbx_pt at, double nm, unsigned kinds, int (*fn)(void *ud, uint32_t i), void *ud);
-/* Names that begin with `begin`, for completion: up to max, the nearest first. */
-size_t sbx_nav_complete(const sbx_nav *n, const char *begin, sbx_pt near, unsigned kinds, uint32_t *out, size_t max);
+/* Names that begin with `begin`, for completion: up to max, the nearest first. apt: whose terminal points are among them, NULL
+ * or "": nobody's. */
+size_t sbx_nav_complete(const sbx_nav *n, const char *begin, sbx_pt near, const char *apt, unsigned kinds, uint32_t *out, size_t max);
 
 size_t sbx_nav_airways(const sbx_nav *n);
 const sbx_nav_airway *sbx_nav_airway_at(const sbx_nav *n, size_t i);
@@ -232,9 +233,8 @@ void sbx_nav_region(const sbx_nav *n, sbx_pt at, double nm, char out[3]);
 
 /* ---- making one ----------------------------------------------------------------- */
 
-/* An importer puts everything of its source in (the world, if it likes), in any
- * order, by names; sbx_navb_make keeps what is around an airport and resolves the
- * names. What does not resolve is left out and told as an issue, never a crash:
+/* An importer puts everything of its source in, in any
+ * order, by names; sbx_navb_make resolves the names, and keeps all of it or what is around an airport. What does not resolve is left out and told as an issue, never a crash:
  * sources have mistakes in them. */
 typedef struct sbx_navb sbx_navb;
 sbx_navb *sbx_navb_new(void);
@@ -271,7 +271,8 @@ int sbx_navb_space(sbx_navb *b, int kind, sbx_navb_level low, sbx_navb_level hig
 void sbx_navb_have_spaces(sbx_navb *b); /* the source has airspaces, if perhaps none that count */
 
 typedef struct {
-    const char *icao;        /* the airport it is for; it must be in the source */
+    const char *icao;        /* what is around this airport, which must be in the source. NULL or "": everything, and all of it
+                              * has to fit in a file */
     unsigned radius_nm;      /* points and airways; 0: 600, and less when the file would be too large */
     unsigned apt_nm;         /* procedures of airports this near; 0: 600, and less when it would be too large */
 } sbx_navb_cut;
@@ -286,10 +287,6 @@ int sbx_nav_read(slice file, const sbx_nav **out, text_lang lang, char *err, siz
 /* Only what sbx_nav_about says, without reading the rest: 0 or -1. */
 int sbx_nav_peek(slice file, sbx_nav_about *out);
 
-/* May data from this source (sbx_nav_about) be passed on to other people? 1 only for what an importer calls plain ARINC 424:
- * records whose header names no provider, such as the FAA's. Not for X-Plane's files, whatever they say, nor for a source that
- * is not known here. Whoever makes a file by hand can write what they like in it: the licence is their responsibility. */
-#define SBX_NAV_ARINC "ARINC 424"
-int sbx_nav_may_share(const char *source);
+#define SBX_NAV_ARINC "ARINC 424" /* sbx_nav_about.source of such records whose header names no provider, as the FAA's */
 
 #endif

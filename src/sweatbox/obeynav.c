@@ -2209,7 +2209,7 @@ static void say_top(call *k, const char *sid)
     int ft = fms_top_set(k->s, apt, sid), low, high;
     if (ft >= 0)
         tell(k, TL(lang(k), sweatbox_navcmd_top_set), sid, ft);
-    else if (!sim_nav_shut(k->s) && fms_sid_paths(k->s, apt, sid, &low, &high)) {
+    else if (fms_sid_paths(k->s, apt, sid, &low, &high)) {
         if (low == high)
             tell(k, TL(lang(k), sweatbox_navcmd_top_path), sid, low);
         else
@@ -2926,39 +2926,6 @@ static int do_trd(call *k) { return by_degrees(k, 1); }
 
 /* ---- what is where ---------------------------------------------------------------------------------------------- */
 
-/* "DUB090020", "DUB/090/20": a place that is measured from a fix. */
-static int by_fix(const char *z)
-{
-    const char *a = strchr(z, '/');
-    size_t n = strlen(z);
-    return a != NULL ? strchr(a + 1, '/') != NULL : n > 6u && strspn(z + n - 6u, "0123456789") == 6u;
-}
-
-/* The point of that name, if everybody in the session may know where it is: one in the flight plan of an aircraft, the airport
- * or a runway of it, coordinates. 0: it is none of these, or there is no such point, which is not told. */
-static int shown(call *k, const char *id, sbx_nav_pt *q)
-{
-    const state *st = &k->s->st;
-    const ac *c = k->c;
-    const char *icao = k->s->f->apt.icao;
-    int j = c != NULL ? fms_find(c, id) : -1;
-    uint32_t at;
-    size_t i;
-    for (i = 0; j < 0 && i < st->n; i++) {
-        c = &st->a[i];
-        j = fms_find(c, id);
-    }
-    if (j >= 0) { /* as it is in the plan: the data may have another one of that name */
-        *q = c->plan->v[j].fix;
-        return 1;
-    }
-    if (sbx_nav_place(k->s->nav, id, k->s->f->g.pl.o, icao, q, &at) != 0)
-        return 0;
-    if (at == SBX_NAV_NONE)
-        return !by_fix(id);
-    return q->kind == SBX_NV_AIRPORT ? strcmp(q->id, icao) == 0 : q->kind == SBX_NV_RUNWAY && strcmp(q->apt, icao) == 0;
-}
-
 static int do_fix(call *k)
 {
     fms_answer a = nothing();
@@ -2969,8 +2936,8 @@ static int do_fix(call *k)
     split(&w, k->args);
     if (w.n == 0)
         return missing(k);
-    if (sim_nav_shut(k->s) ? !shown(k, name(&w), &q) : fms_place(k->s, k->c, name(&w), &q, &a) != 0)
-        return sim_nav_shut(k->s) ? NO(k, sweatbox_navcmd_private) : answered(k, -1, &a);
+    if (fms_place(k->s, k->c, name(&w), &q, &a) != 0)
+        return answered(k, -1, &a);
     copy_str(id, sizeof id, name(&w));
     switch (q.kind) {
     case SBX_NV_VOR:
@@ -3000,34 +2967,16 @@ typedef struct {
     const sbx_nav_pt *q;
 } nearest;
 
-static void closer(nearest *x, const sbx_nav_pt *q)
+static int nearer(void *ud, uint32_t i)
 {
+    nearest *x = ud;
+    const sbx_nav_pt *q = sbx_nav_point(x->n, i);
     double d = sbx_dist_nm(x->at, q->pos);
     if (d < x->best) {
         x->best = d;
         x->q = q;
     }
-}
-
-static int nearer(void *ud, uint32_t i)
-{
-    nearest *x = ud;
-    closer(x, sbx_nav_point(x->n, i));
     return 0;
-}
-
-/* The nearest fix of all flight plans. */
-static void near_in_plans(const sbx_sim *s, nearest *x)
-{
-    size_t i, j;
-    for (i = 0; i < s->st.n; i++) {
-        const fplan *p = s->st.a[i].plan;
-        for (j = 0; p != NULL && j < p->n; j++) {
-            const sbx_nav_pt *q = &p->v[j].fix;
-            if (fleg_ends_at_fix(&p->v[j]) && q->id[0] != '\0' && q->kind <= SBX_NV_NDB && sbx_dist_nm(x->at, q->pos) <= 80.0)
-                closer(x, q);
-        }
-    }
 }
 
 static int do_where(call *k)
@@ -3038,9 +2987,7 @@ static int do_where(call *k)
     x.at = c->pub.pos;
     x.best = 1e9;
     x.q = NULL;
-    if (sim_nav_shut(k->s)) {
-        near_in_plans(k->s, &x);
-    } else if (x.n != NULL) {
+    if (x.n != NULL) {
         sbx_nav_around(x.n, x.at, 80.0, 1u << SBX_NV_VOR, nearer, &x);
         if (x.q == NULL)
             sbx_nav_around(x.n, x.at, 80.0, 1u << SBX_NV_NDB | 1u << SBX_NV_FIX, nearer, &x);

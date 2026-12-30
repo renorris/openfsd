@@ -90,15 +90,17 @@ uint32_t sbx_nav_find(const sbx_nav *n, const char *name, sbx_pt near, const cha
     return i != SBX_NAV_NONE ? i : find(n, id, near, "", kinds);
 }
 
-size_t sbx_nav_complete(const sbx_nav *n, const char *begin, sbx_pt near, unsigned kinds, uint32_t *out, size_t max)
+size_t sbx_nav_complete(const sbx_nav *n, const char *begin, sbx_pt near, const char *apt, unsigned kinds, uint32_t *out, size_t max)
 {
     enum { MOST = 64 };
     double far[MOST];
-    char id[6];
+    char id[6], own[5] = "";
     size_t len, i, j, m = 0, lo = 0, hi = n->npt;
     max = max > MOST ? (size_t)MOST : max;
     if (max == 0 || upper(id, sizeof id, begin) != 0)
         return 0;
+    if (apt != NULL && upper(own, sizeof own, apt) != 0)
+        own[0] = '\0';
     kinds = kinds != 0 ? kinds : USUAL;
     len = strlen(id);
     while (lo < hi) {
@@ -114,7 +116,7 @@ size_t sbx_nav_complete(const sbx_nav *n, const char *begin, sbx_pt near, unsign
         for (j = i; j < n->npt && strcmp(n->pt[j].id, n->pt[i].id) == 0; j++) { /* a name is offered once */
             const sbx_nav_pt *p = &n->pt[j];
             double d;
-            if (!(kinds >> p->kind & 1u) || (p->apt[0] != '\0' && strcmp(p->apt, n->about.icao) != 0))
+            if (!(kinds >> p->kind & 1u) || (p->apt[0] != '\0' && strcmp(p->apt, own) != 0))
                 continue;
             d = sbx_dist_nm(near, p->pos);
             if (best == SBX_NAV_NONE || d < least) {

@@ -757,7 +757,7 @@ static void names_near(const sbx_nav *n, int place, int select, char first[16])
     ctl_write(tab(), select ? "dct " : "EIN12A, dct ");
     bn_frames(3);
     CHECK(sbx_apt_centre(desk_apt_no(place), &mid) == 0);
-    want = sbx_nav_complete(n, "", mid, aids, at, SCT_OFFERS);
+    want = sbx_nav_complete(n, "", mid, desk_apt_no(place)->icao, aids, at, SCT_OFFERS);
     for (i = k = 0; i < h->n; i++)
         if (strcmp(h->v[i].note, T(gui_sweatbox_offer_plan_fix)) != 0 && k < want) {
             const char *id = sbx_nav_point(n, at[k++])->id;

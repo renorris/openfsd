@@ -34,10 +34,9 @@
 #define TEXT_MAX_MB 256u         /* ARINC 424 text; the FAA's has 53 */
 #define INFO_MAX LOOK
 #define CIFP_MAX (8u * MB)       /* the procedures of one airport; the largest has 0.6 */
-#define CIFP_ALL (256u * MB)     /* of all that belong to one cut */
+#define CIFP_ALL (512u * MB)     /* of all airports; the world has 115 */
 #define LIST_MAX (64u * MB)      /* the list of a zip */
-#define NEAR_MAX 10000u          /* airports within NEAR_NM */
-#define NEAR_NM 600.0            /* as sbx_navb_cut.apt_nm */
+#define AIRPORTS_MAX 60000u      /* the world has 18,000 with procedures or runways for them */
 #define FOLDERS_MAX 400u         /* looked into below the one that was chosen */
 #define OWN_MAX 40u
 #define FT_PER_NM 6076.1155
@@ -55,7 +54,7 @@ typedef struct {
 
 typedef struct {
     unsigned no;
-    char icao[8];
+    char icao[8];                /* the airport that the window has, "": none */
     own_end own[OWN_MAX];
     size_t nown;
     double elev_ft;
@@ -809,18 +808,24 @@ static int read_airport(world *w, FILE *zip, const char *icao, size_t *budget, s
     return rc < 0 ? -1 : 0;
 }
 
-/* Is there another order already? */
-static int not_wanted(nvi *x, unsigned no)
+/* Is there another order already? done of all is what this one has done. */
+static int not_wanted(nvi *x, unsigned no, size_t done, size_t all)
 {
     int stop;
     mutex_lock(&x->m);
+    while (x->held && !x->quit && x->open.no == x->opened)
+        cond_wait(&x->c, &x->m);
     stop = x->quit || x->make.no != no || x->open.no != x->opened;
+    if (!stop) {
+        x->fed = done;
+        x->all = all;
+    }
     mutex_unlock(&x->m);
     return stop;
 }
 
-/* X-Plane's files have the procedures of each airport in one of its own: read those that belong to this cut. 0, or -1 with why. */
-static int read_around(nvi *x, world *w, const make_order *o, nvi_result *r, int *stale)
+/* X-Plane's files have the procedures of each airport in one of its own. 0, or -1 with why. */
+static int read_airports(nvi *x, world *w, const make_order *o, nvi_result *r, int *stale)
 {
     char (*names)[5] = NULL;
     size_t budget = CIFP_ALL, n, i;
@@ -833,15 +838,13 @@ static int read_around(nvi *x, world *w, const make_order *o, nvi_result *r, int
         say(r->why, T(gui_navimport_why_changed));
         return -1;
     }
-    names = malloc(NEAR_MAX * sizeof *names);
+    names = malloc(AIRPORTS_MAX * sizeof *names);
     rc = names == NULL ? -1 : 0;
-    if (rc == 0 && !sbx_navxp_has(w->xp, o->icao))
+    if (rc == 0 && o->icao[0] != '\0' && !sbx_navxp_has(w->xp, o->icao))
         for (i = 0; i < o->nown && rc == 0; i++)
             rc = sbx_navxp_runway(w->xp, o->icao, o->own[i].id, o->own[i].at, o->own[i].displaced_ft, o->elev_ft);
-    if (rc == 0)
-        rc = read_airport(w, zip, o->icao, &budget, &r->notes);
-    n = rc == 0 ? sbx_navxp_near(w->xp, o->icao, NEAR_NM, names, NEAR_MAX) : 0;
-    for (i = 0; i < n && rc == 0 && !not_wanted(x, o->no); i++)
+    n = rc == 0 ? sbx_navxp_airports(w->xp, names, AIRPORTS_MAX) : 0;
+    for (i = 0; i < n && rc == 0 && !not_wanted(x, o->no, i, n + n / 3u); i++) /* and the set itself, a quarter of the time */
         rc = read_airport(w, zip, names[i], &budget, &r->notes);
     if (rc == 0)
         rc = sbx_navxp_done(w->xp);
@@ -859,24 +862,21 @@ static int read_around(nvi *x, world *w, const make_order *o, nvi_result *r, int
 static nvi_result *make_set(nvi *x, world *w, const make_order *o, int *stale)
 {
     nvi_result *r = calloc(1, sizeof *r);
-    const sbx_nav_route *first;
     sbx_navb_cut cut;
     *stale = 0;
     if (r == NULL)
         return NULL;
-    gw_copy(r->icao, sizeof r->icao, o->icao);
     buf_init(&r->file, SBX_NAV_FILE_MAX);
     sbx_issues_init(&r->notes);
     if (w == NULL) {
         say(r->why, T(gui_navimport_why_gone));
         return r;
     }
-    if (w->kind == NVI_XPLANE && read_around(x, w, o, r, stale) != 0)
+    if (w->kind == NVI_XPLANE && read_airports(x, w, o, r, stale) != 0)
         return r;
-    if (not_wanted(x, o->no))
+    if (not_wanted(x, o->no, 3, 4))
         return r;
     memset(&cut, 0, sizeof cut);
-    cut.icao = o->icao;
     if (sbx_navb_make(w->b, &cut, &r->nav, &r->notes, r->notes.lang, r->why, sizeof r->why) != 0) {
         r->nav = NULL;
         return r;
@@ -888,8 +888,8 @@ static nvi_result *make_set(nvi *x, world *w, const make_order *o, int *stale)
         return r;
     }
     sbx_nav_get_about(r->nav, &r->about);
-    if (sbx_nav_routes(r->nav, o->icao, &first) == 0)
-        sbx_issue_add(&r->notes, SBX_WARN, 0, -1, -1, T(gui_navimport_no_procedures), o->icao);
+    if (r->about.routes == 0)
+        sbx_issue_add(&r->notes, SBX_WARN, 0, -1, -1, T(gui_navimport_no_procedures));
     return r;
 }
 
@@ -933,6 +933,10 @@ static void work(void *arg)
             *k = x->make;
             mutex_unlock(&x->m);
             r = make_set(x, x->w, k, &stale);
+            if (r != NULL && r->nav != NULL) { /* nobody needs it again */
+                world_free(x->w);
+                x->w = NULL;
+            }
             mutex_lock(&x->m);
             result_free(x->got_made);
             x->got_made = r;
@@ -1047,15 +1051,18 @@ static void own_runways(make_order *o, const sbx_apt *a)
     }
 }
 
-void nvi_make(nvi *x, const char *icao, const sbx_apt *own)
+void nvi_make(nvi *x, const sbx_apt *own)
 {
-    char name[8];
-    if (x->state != NVI_READY || !x->started)
+    char name[8] = "";
+    if (x->state != NVI_READY || !x->started || nvi_busy(x))
         return;
-    gw_copy(name, sizeof name, icao);
+    if (own != NULL)
+        gw_copy(name, sizeof name, own->icao);
     gw_upper(name);
+    x->percent = 0;
     mutex_lock(&x->m);
     x->make.no++;
+    x->fed = 0;
     gw_copy(x->make.icao, sizeof x->make.icao, name);
     own_runways(&x->make, own);
     cond_signal(&x->c);
@@ -1068,12 +1075,12 @@ int nvi_poll(nvi *x)
     if (!x->started)
         return 0;
     mutex_lock(&x->m);
-    if (x->state == NVI_READING) {
+    if (x->state == NVI_READING || x->answered != x->make.no) {
         percent = x->all > 0 ? (int)(x->fed * 100u / x->all) : 0;
         percent = percent > 100 ? 100 : percent;
         changed = percent != x->percent;
         x->percent = percent;
-        if (x->opened == x->open.no) {
+        if (x->state == NVI_READING && x->opened == x->open.no) {
             x->state = x->got ? NVI_READY : NVI_FAILED;
             x->about = x->got_about;
             say(x->why, x->got_why);
@@ -1087,6 +1094,8 @@ int nvi_poll(nvi *x)
         x->got_made = NULL;
         if (x->made != NULL)
             x->made->gen = ++x->gen;
+        if (x->made != NULL && x->made->nav != NULL && x->state == NVI_READY)
+            x->state = NVI_NONE;
         stale = x->stale;
         changed = 1;
     }
