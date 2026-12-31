@@ -12,7 +12,11 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 build=${BUILD:-$here/build}
 t=$(mktemp -d)
 pid=
-trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$t"' EXIT
+over() { # the server writes files until it has ended
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    rm -rf "$t"
+}
+trap over EXIT
 read -r http udp < <(python3 -I -c '
 import socket
 a = socket.socket(); a.bind(("127.0.0.1", 0))
