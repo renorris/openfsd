@@ -144,7 +144,7 @@ two bytes) and `short-header-pn1` (packet number 7 in one byte):
 ### UNKNOWN
 
 A server's answer to a short-header packet whose destination CID it does not have, but gave out: it was
-restarted, or gave the client up while that was away. For a CID that it never gave out a hidden server
+restarted, or gave the client up while that was away. For a CID that it never gave out a server
 says nothing ([The knock](#the-knock)).
 
 | Offset | Size | Field |
@@ -199,7 +199,7 @@ short packets                     ──────────▶  connection 
 
 ### The knock
 
-A server that is hidden (openfsd: [`--v2-hidden`](v2-server.md#a-port-that-nobody-sees)) sends nothing to
+A server [sends nothing](v2-server.md#a-port-that-nobody-sees) to
 anybody who has not shown that they have its static public key. To a scanner the port looks like one
 whose packets a firewall drops. The token of a client's first INITIAL shows it:
 
@@ -219,7 +219,7 @@ in every INITIAL that has no cookie. It costs no round trip: it is in the packet
 Its place and format are the same in every version of the protocol, because the VERSION answer depends on
 it as well.
 
-A hidden server answers a packet of nobody it has a connection with in these cases only:
+A server answers a packet of nobody it has a connection with in these cases only:
 
 | Packet | Condition | Answer |
 |---|---|---|
@@ -237,10 +237,6 @@ What the knock is not:
 - Not fresh. Somebody who can read a client's packets on their way can send one again and gets a RETRY. They
   see the server's traffic anyway.
 - No help against an address that is simply flooded.
-
-A server that is not hidden answers an INITIAL without a knock with RETRY, and every CID it does not have
-with UNKNOWN. It treats a knock like any token that is not a valid cookie, so a client that
-knocks can connect to every server, also to those of older releases.
 
 **Cookie.** Until a client returns a valid cookie the server keeps no state for it and every
 response is smaller than the datagram it answers (a RETRY or VERSION answers a 1200-byte INITIAL with
@@ -275,10 +271,10 @@ and message 2's is the server's CID (8 bytes) followed by up to 600 bytes of app
 
 **Server processing of an INITIAL**, in this order:
 
-1. Unknown version: answer with VERSION (only for full-size INITIALs, and from a hidden server only to a
+1. Unknown version: answer with VERSION (only to a full-size INITIAL with a
    valid knock).
-2. No token, or a token that is not a valid cookie for the source address: answer with RETRY. A hidden
-   server does so only for a valid knock or a cookie of its own; otherwise it drops the packet.
+2. No token, or a token that is not a valid cookie for the source address: answer with RETRY, but
+   only to a valid knock or a cookie of its own; otherwise drop the packet.
 3. A message 1 whose ephemeral key belongs to a live connection: if that connection is still waiting
    for the client's first short packet and the address matches, resend the HANDSHAKE; otherwise
    drop it (replay). A message 1 whose ephemeral belongs to a recently ended connection is dropped.
@@ -658,8 +654,8 @@ but it is subject to the budget.
 ## Versions
 
 Long headers carry the version. A server that receives a full-size INITIAL with a version it does
-not support answers with VERSION listing what it supports (and keeps no state); a hidden server needs a
-[knock](#the-knock) for it, which is the same in every version. A client that
+not support answers with VERSION listing what it supports (and keeps no state), if it has a
+valid [knock](#the-knock), which is the same in every version. A client that
 receives a VERSION packet for its CID that does not list its own version stops (no common version);
 it MUST ignore a VERSION packet that lists its version (a forgery or a stale answer). Version
 `0x00000000` is reserved for VERSION packets. The version is also in the Noise prologue, so a

@@ -75,7 +75,6 @@ void tp_config_default(tp_config *c)
 {
     memset(c, 0, sizeof *c);
     c->version = V2_VERSION;
-    c->hidden = 1;
     c->max_conns = 4096;
     c->max_half_open = 1024;
     c->handshake_rate = 10.0;
@@ -1181,7 +1180,7 @@ static void send_unknown(tp_endpoint *ep, uint64_t now, const tp_addr *from, uin
     ep->unk_refill = now;
     if (ep->unk_tokens < 1.0)
         return;
-    if (ep->cfg.hidden && !cid_ours(ep, cid))
+    if (!cid_ours(ep, cid))
         return;
     ep->unk_tokens -= 1.0;
     n = v2_write_unknown(pkt, sizeof pkt, cid);
@@ -1348,7 +1347,7 @@ static void server_no_cookie(tp_endpoint *ep, uint64_t now, const tp_addr *from,
                              const uint8_t *data, size_t len)
 {
     if (!knock_ok(ep->knock, data, len)) {
-        if (ep->cfg.hidden && !cookie_ours(ep, h->token, h->token_len)) {
+        if (!cookie_ours(ep, h->token, h->token_len)) {
             ep->st.rx_no_key++; /* not a word */
             return;
         }
@@ -1511,7 +1510,7 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
          * knock: that is the same in every version. */
         if (!ep->cfg.accept_incoming || h.type != V2_PKT_INITIAL || len < V2_INITIAL_SIZE)
             return;
-        if (ep->cfg.hidden && !knock_ok(ep->knock, data, len)) {
+        if (!knock_ok(ep->knock, data, len)) {
             ep->st.rx_no_key++;
         } else {
             uint8_t pkt[TP_STATELESS_MAX];

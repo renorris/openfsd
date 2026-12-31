@@ -82,7 +82,6 @@ static const usage_row options[] = {
     {"--v2-key PATH", 20, TR(server_help_options_v2_key)},
     {"--v2-public-host HOST", 20, TR(server_help_options_v2_public_host)},
     {"--v2-link-port on|off", 20, TR(server_help_options_v2_link_port)},
-    {"--v2-hidden on|off", 20, TR(server_help_options_v2_hidden)},
     {"--update-notice PATH", 20, TR(server_help_options_update_notice)},
     {"--edge-id N", 20, TR(server_help_options_edge_id)},
     {"--v2-logins-per-min N", 20, TR(server_help_options_v2_logins_per_min)},

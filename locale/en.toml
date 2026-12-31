@@ -334,13 +334,6 @@ v2_link_port = """
 off: the join link has no port. For another port than 6810
 the DNS needs an SRV record, which the log then shows.
 Default: on. Env: OPENFSD_V2_LINK_PORT"""
-# The public key is a part of the join link: every program that has the link has the key.
-v2_hidden = """
-on: the server answers only programs that have its public
-key, which is in the join link. Everybody else gets no
-answer at all. Clients and servers of v2.0.0-rc.1 and older
-need off. Default: on, in a network of several
-servers off. Env: OPENFSD_V2_HIDDEN"""
 update_notice = """
 A file that names a newer openfsd release. openfsdctl writes
 it, and administrators are told when they connect. off: they
@@ -862,7 +855,6 @@ bad_v2_max_sessions = "--v2-max-sessions: \"{value}\" is not a whole number from
 bad_v2_max_per_ip = "--v2-max-per-ip: \"{value}\" is not a whole number from 0 to 1000000"
 bad_v2_handshakes = "--v2-handshakes-per-s: \"{value}\" is not a whole number from 0 to 1000000"
 bad_link_port = "--v2-link-port: \"{value}\" is not on or off"
-bad_v2_hidden = "--v2-hidden: \"{value}\" is not on or off"
 bad_p2p = "--p2p: \"{value}\" is not on or off"
 bad_p2p_range = "--p2p-range-nm: \"{value}\" is not a number from 0.5 to 50"
 bad_p2p_peers = "--p2p-peers: \"{value}\" is not a whole number from 1 to 16"
@@ -14775,11 +14767,6 @@ dns_ttl_help = "How long others may remember the address that the program above 
 route53_zone_label = "Hosted zone in Route 53"
 route53_zone_help = "The ID of the hosted zone that has the server's name. With it, the program for Amazon Route 53 needs fewer permissions."
 route53_zone_default = "found by the server's name"
-
-# on and off are values to choose. The public key is a part of the join link.
-v2_hidden_label = "Hide the client port"
-v2_hidden_help = "on: the server answers only programs that have its public key, which is in the join link. Everybody else gets no answer at all. Clients and servers of v2.0.0-rc.1 and older need off."
-v2_hidden_default = "on; off in a network of several servers"
 
 # off is a value to type. The port of it is part of the join link.
 v2_listen_label = "Client port (encrypted)"

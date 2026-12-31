@@ -324,8 +324,6 @@ typedef struct {
     const char *listen;          /* "host:port"; default ":6810", which is every address, IPv4 and IPv6 */
     const char *join_host;       /* host named in the join link; NULL: the listen host, or this machine */
     int join_no_port;            /* the join link has no port: the name's SRV record says it, or it is the usual one */
-    int hidden;                  /* no answer for whoever does not have our public key (default 1; 0: servers and
-                                  * clients of releases before the knock can connect too) */
     unsigned edge_id;            /* top 16 bits of session ids (default 1) */
     noise_keypair key;           /* static key (keys_load_or_create_static) */
     const char *server_version;  /* SERVER_INFO.software */

@@ -35,7 +35,6 @@ void v2srv_config_defaults(v2srv_config *c)
 {
     memset(c, 0, sizeof *c);
     c->listen = ":6810";
-    c->hidden = 1;
     c->edge_id = 1;
     c->server_version = "openfsd";
     c->network_name = "";
@@ -2465,7 +2464,6 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     tp_config_default(&tc);
     tc.static_key = v->cfg.key;
     tc.accept_incoming = 1;
-    tc.hidden = v->cfg.hidden;
     tc.on_event = on_event;
     tc.on_accept = on_accept;
     tc.on_voice = v2s_voice_on(v) ? v2s_voice_frame : NULL;

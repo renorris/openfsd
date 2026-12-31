@@ -185,7 +185,6 @@ the website. On a computer without IPv6 it uses IPv4 alone.
 | `--v2-link-port on\|off` | `OPENFSD_V2_LINK_PORT` | `on` | `off`: the join link has no port ([below](#a-join-link-without-a-port)) |
 | `--dns PROGRAM` | `OPENFSD_DNS` | `off` | makes the name of the join link lead to this server ([below](#a-name-that-follows-the-server)): `route53`, or the full path of a program |
 | `--dns-ttl D` | `OPENFSD_DNS_TTL` | `30s` | how long others may remember the address that `--dns` has set, `1s`–`1d` |
-| `--v2-hidden on\|off` | `OPENFSD_V2_HIDDEN` | `on`; `off` in a network of several servers | `on`: only programs that have the server's public key get an answer ([below](#a-port-that-nobody-sees)) |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` for each handshake thread there can be (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
 | `--p2p on\|off` | `OPENFSD_P2P` | `off` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
@@ -214,13 +213,11 @@ which is in the join link. A scanner that tries the port hears nothing, the same
 nothing runs. Users notice nothing: the proof is in the first packet that their client sends anyway
 ([the protocol](protocol-v2-transport.md#the-knock)).
 
-- **Old programs.** Clients and servers of v2.0.0-rc.1 and older do not send the proof, so a hidden server
-  does not answer them; for their users it looks as if the server were off. `--v2-hidden off` lets them in.
+- **Every port of v2 is like that**, and it cannot be switched off: also those of edges, relays and core groups
+  (`--cluster-listen`), and a client's own port for peer-to-peer connections.
+- **Old programs.** Clients and servers of v2.0.0-rc.1 and older do not send the proof, so they get no answer;
+  for their users it looks as if the server were off, until they update.
   `openfsd_v2_handshakes_dropped_total{reason="no_key"}` counts their packets, and those of scanners.
-- **Several servers.** Edges, relays and members of a core group have it off by default, because during a rolling
-  update an older server must still be able to connect. Once all of them have a newer release, and
-  the clients too, set it to `on` on each. The port of the core group itself (`--cluster-listen`) always answers:
-  open it in the firewall for the other members only.
 - **The website shows the join link only to people who are signed in.** Whoever has the link has the key, so send it to your
   users and do not publish it. It cannot be taken back: that takes a new key for the server, and a new link for everybody.
 - **The firewall must drop, not reject.** If it rejects packets to closed ports (firewalld does by default; ufw

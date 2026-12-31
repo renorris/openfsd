@@ -2066,7 +2066,6 @@ group *group_start(const group_config *c)
     tp_config_default(&tc);
     tc.static_key = c->key;
     tc.accept_incoming = 1;
-    tc.hidden = 0; /* members of the release before the knock have none */
     tc.max_conns = 256;
     tc.max_half_open = 64;
     tc.handshake_rate = 50;

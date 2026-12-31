@@ -2865,6 +2865,7 @@ static void raft_seeds(void)
 
 static const tp_addr FZ_SRV = {4, {10, 0, 0, 1}, 1, 0, 0}, FZ_CLI = {4, {10, 0, 0, 2}, 2, 0, 0};
 static tp_endpoint *g_fsrv, *g_fcli;
+static uint8_t g_fpub[32]; /* the server's public key */
 static tp_conn *g_fconn[2]; /* [0] server side, [1] client side */
 static uint64_t g_fnow, g_frng = 1;
 
@@ -2946,7 +2947,6 @@ static int fz_pair(void)
     cfg.on_event = fz_event;
     cfg.static_key = sk;
     cfg.accept_incoming = 1;
-    cfg.hidden = 0; /* says the most then */
     cfg.ud = &g_fsrv;
     g_fsrv = tp_endpoint_new(&cfg, g_fnow);
     cfg.static_key = ck;
@@ -2957,6 +2957,7 @@ static int fz_pair(void)
         return -1;
     peer.addr = FZ_SRV;
     memcpy(peer.pub, sk.pub, 32);
+    memcpy(g_fpub, sk.pub, 32);
     if (tp_endpoint_connect(g_fcli, g_fnow, &peer, 1, "hi", 2, NULL, 0, NULL) == NULL)
         return -1;
     fz_pump(10);
@@ -3046,7 +3047,8 @@ static void fuzz_v2packet(const char *data, size_t n)
         check_frame_roundtrip(&f);
     }
     /* The bytes as a datagram to a server with a live connection; sometimes
-     * aimed at that connection's ID. */
+     * aimed at that connection's ID, or an INITIAL of whoever has the server's
+     * key: nobody else gets as far as an answer. */
     if (n > V2_MAX_PACKET || fz_pair() != 0)
         return;
     memcpy(b, p, n);
@@ -3056,6 +3058,11 @@ static void fuzz_v2packet(const char *data, size_t n)
         b[0] = (uint8_t)(0x40u | (b[0] & 3u));
         for (i = 0; i < 8; i++)
             b[1 + i] = (uint8_t)(cid >> (56 - 8 * i));
+    } else if (n == V2_INITIAL_SIZE && rnd(2)) {
+        v2_header ini;
+        if (v2_parse_header(b, n, &ini) == 0 && ini.type == V2_PKT_INITIAL && ini.dcid == 0 &&
+            knock_make(b + V2_LONG_HEADER_LEN + 1u, g_fpub, ini.version, ini.scid) == 0)
+            b[V2_LONG_HEADER_LEN] = TP_KNOCK_LEN;
     }
     tp_endpoint_receive(g_fsrv, g_fnow, rnd(4) ? &FZ_CLI : &FZ_SRV, b, n);
     fz_pump(1);

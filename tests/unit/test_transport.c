@@ -1349,7 +1349,6 @@ static void test_amplification(void)
     tp_config_default(&cfg);
     key_from(&cfg.static_key, 1);
     cfg.accept_incoming = 1;
-    cfg.hidden = 0; /* it answers the most then */
     cfg.random = sim_random_cb;
     cfg.random_ud = &s;
     ep = tp_endpoint_new(&cfg, now);
@@ -1357,19 +1356,15 @@ static void test_amplification(void)
         size_t len;
         uint8_t tok[21];
         switch (i % 6) {
-        case 0: /* INITIAL without a token */
-            len = v2_write_initial(pkt, sizeof pkt, V2_VERSION, 0, (uint64_t)i + 1, NULL, 0, pkt + 600, 200);
+        case 0: /* a first INITIAL, from somebody with the public key */
+            len = knocking(pkt, cfg.static_key.pub, V2_VERSION, (uint64_t)i + 1);
             break;
-        case 1: /* INITIAL with a forged token */
+        case 1: /* INITIAL with a forged token: not answered */
             sim_random_cb(&s, tok, sizeof tok);
             len = v2_write_initial(pkt, sizeof pkt, V2_VERSION, 0, (uint64_t)i + 1, tok, sizeof tok, pkt + 600, 200);
             break;
         case 2: /* unknown version, full size */
-            len = v2_write_initial(pkt, sizeof pkt, 0x7a7a7a7a, 0, (uint64_t)i + 1, NULL, 0, NULL, 0);
-            pkt[1] = 0x7a;
-            pkt[2] = 0x7a;
-            pkt[3] = 0x7a;
-            pkt[4] = 0x7a;
+            len = knocking(pkt, cfg.static_key.pub, 0x7a7a7a7a, (uint64_t)i + 1);
             break;
         case 3: /* unknown version, small: not answered */
             len = 60;
@@ -1401,7 +1396,7 @@ static void test_amplification(void)
     T_ASSERT(out_bytes < in / 10);
     T_EQ_INT(st.conns, 0);
     T_EQ_INT(st.half_open, 0);
-    T_EQ_INT(st.retries_sent, 1000);
+    T_EQ_INT(st.retries_sent, 500);
     T_EQ_INT(st.versions_sent, 500);
     T_EQ_INT(st.aead_opens, 0);
     T_EQ_INT(st.handshakes_started, 0); /* no Noise work without a valid cookie */
@@ -2464,12 +2459,10 @@ static void test_unknown(void)
     pair_free(&p);
     pair_init(&p, 764);
     p.scfg.unknown_per_s = 100.0;
-    p.scfg.hidden = 0;
-    pair_start(&p, 0);
+    pair_start(&p, 0); /* the same key: the ID is one that this server gave out before it was restarted */
     memset(pkt, 0, sizeof pkt);
-    pkt[0] = 0x40;
+    v2_write_short_header(pkt, sizeof pkt, cid, 5, 1);
     for (i = 0; i < 1000; i++) { /* 10 s */
-        pkt[8] = (uint8_t)(1 + i % 200);
         sim_inject(&p.s, &other, &p.saddr, pkt, sizeof pkt, 0);
         sim_inject(&p.s, &other, &p.saddr, pkt, sizeof pkt, 0);
         sim_run(&p.s, p.s.now + 10 * MS, NULL, NULL);
@@ -2697,7 +2690,7 @@ static size_t says(tp_endpoint *ep, uint64_t now, const tp_addr *from, const uin
     return all;
 }
 
-static void test_hidden(void)
+static void test_silent(void)
 {
     static const size_t sizes[] = {1, 9, 21, 22, 27, 60, 300, 1199, 1200};
     static const uint32_t versions[] = {V2_VERSION, 0, 0x7a7a7a7a};
@@ -2713,10 +2706,9 @@ static void test_hidden(void)
     sim s;
     int i;
 
-    T_CASE("hidden: not a byte for whoever does not have the public key");
+    T_CASE("silent: not a byte for whoever does not have the public key");
     sim_init(&s, 45);
     tp_config_default(&cfg);
-    T_EQ_INT(cfg.hidden, 1);
     key_from(&cfg.static_key, 1);
     cfg.accept_incoming = 1;
     cfg.random = sim_random_cb;
@@ -2765,7 +2757,7 @@ static void test_hidden(void)
     T_ASSERT(st.rx_no_key > 200);
     T_EQ_INT(st.rx_bad_cookie, 0);
 
-    T_CASE("hidden: with the key there is an answer, smaller than the question");
+    T_CASE("silent: with the key there is an answer, smaller than the question");
     n = says(ep, now += 100, &a, real, n, out);
     T_ASSERT(n > 0 && n <= TP_MAX_RAW);
     T_EQ_INT(v2_parse_header(out, n, &h), 0);
@@ -2777,7 +2769,7 @@ static void test_hidden(void)
     T_EQ_INT(v2_parse_header(out, n, &h), 0);
     T_EQ_INT(h.type, V2_PKT_VERSION);
 
-    T_CASE("hidden: a cookie of this server that is no longer valid brings a new one, a forged one nothing");
+    T_CASE("silent: a cookie of this server that is no longer valid brings a new one, a forged one nothing");
     n = says(ep, now += 100, &a, real, V2_INITIAL_SIZE, out);
     T_EQ_INT(v2_parse_header(out, n, &h), 0);
     memcpy(tok, h.token, h.token_len);
@@ -2808,7 +2800,7 @@ static void test_hidden(void)
 
 /* A person notices nothing of all that: no round trip more, also when the server
  * starts anew in the middle, and a restarted server says so to its own clients only. */
-static void test_hidden_people(void)
+static void test_silent_people(void)
 {
     static pair p;
     static uint8_t out[V2_MAX_PACKET];
@@ -2818,7 +2810,7 @@ static void test_hidden_people(void)
     tp_addr evil = sim_addr4(66, 6, 6, 6, 666);
     int i;
 
-    T_CASE("hidden: the server is restarted between its cookie and the client's answer: no failover");
+    T_CASE("silent: the server is restarted between its cookie and the client's answer: no failover");
     pair_init(&p, 800);
     pair_start(&p, 0);
     p.ns->out.delay_us = p.nc->out.delay_us = 50 * MS;
@@ -2836,7 +2828,7 @@ static void test_hidden_people(void)
     T_ASSERT(p.s.now - t0 <= 400 * MS);
     T_EQ_INT(p.ca.failovers, 0);
 
-    T_CASE("hidden: after a restart its own connection IDs are answered, others are not");
+    T_CASE("silent: after a restart its own connection IDs are answered, others are not");
     cid = learn_cid(&p);
     p.ns->ep = NULL;
     tp_endpoint_free(p.srv);
@@ -2854,19 +2846,6 @@ static void test_hidden_people(void)
     }
     v2_write_short_header(pkt, sizeof pkt, cid, 5, 1);
     T_EQ_INT(says(p.srv, sim_node_now(p.ns), &evil, pkt, sizeof pkt, out), V2_UNKNOWN_LEN);
-    pair_free(&p);
-
-    T_CASE("not hidden: a client of a release before the knock gets its cookie");
-    pair_init(&p, 801);
-    p.scfg.hidden = 0;
-    pair_start(&p, 0);
-    i = (int)v2_write_initial(out, sizeof out, V2_VERSION, 0, 5, NULL, 0, NULL, 0);
-    {
-        static uint8_t first[V2_MAX_PACKET];
-        memcpy(first, out, sizeof first);
-        T_ASSERT(says(p.srv, sim_node_now(p.ns), &evil, first, (size_t)i, out) > 0);
-        T_EQ_INT(out[0], 0x81);
-    }
     pair_free(&p);
 }
 
@@ -5076,8 +5055,8 @@ void suite_transport(void)
     test_time_sync();
     test_failover();
     test_close();
-    test_hidden();
-    test_hidden_people();
+    test_silent();
+    test_silent_people();
     test_version();
     test_limits();
     test_flooded();

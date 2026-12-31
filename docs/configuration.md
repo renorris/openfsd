@@ -19,7 +19,6 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--dns PROGRAM` | `OPENFSD_DNS` | `off` | makes the name of the join link lead to this server, also when its address changes: `route53` for Amazon's DNS service ([aws.md](aws.md)), or the full path of a program of your own ([v2-server.md](v2-server.md#a-name-that-follows-the-server)). Needs a name in `--v2-public-host` |
 | `--dns-ttl D` | `OPENFSD_DNS_TTL` | `30s` | how long others may remember the address that `--dns` has set, `1s`–`1d` |
 |  | `OPENFSD_ROUTE53_ZONE` | found by the name | with `--dns route53`: the ID of the hosted zone ([aws.md](aws.md#what-the-server-may-do)) |
-| `--v2-hidden on\|off` | `OPENFSD_V2_HIDDEN` | `on`; `off` in a network of several servers | `on`: only programs that have the server's public key get an answer ([v2-server.md](v2-server.md#a-port-that-nobody-sees)) |
 | `--update-notice PATH` | `OPENFSD_UPDATE_NOTICE` | `update-available` beside the database | a file naming a newer release, one line (openfsdctl writes it); administrators get a notice of it when they log in; `off` disables |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |

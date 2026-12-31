@@ -40,7 +40,6 @@ typedef struct {
     const char *relay_policy;         /* never | auto | always */
     const char *canary;               /* seconds between canary rounds; "off" (default) */
     const char *margin_nm;
-    int hidden;                       /* a relay: as in v2srv_config (from --v2-hidden) */
 } roles_opts;
 
 /* Defaults and OPENFSD_ROLE, OPENFSD_CORE (comma-separated), OPENFSD_EDGE_KEYS,

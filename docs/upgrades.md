@@ -62,7 +62,6 @@ servers have this. Beside a server of v2.0.0-rc.1 or an older one:
 
 | Core | Edge | What happens |
 |---|---|---|
-| newer | older | Whoever is online there is disconnected, with a reason in English. A resume token from before the change still works there, for up to three minutes after its session ended |
 | older | newer | As before: whoever is online on an edge stays until they leave. New logins get the account as it is now |
 
 In a [group](clustering.md) a member of the older release does not hear of accounts that are changed on the others: whoever is
@@ -74,16 +73,12 @@ the tokens that an older one gives it. Its client then logs in with the password
 ### A port that nobody sees
 
 Servers newer than v2.0.0-rc.1 [answer only programs that show that they have the server's public key](v2-server.md#a-port-that-nobody-sees).
-Older ones do not show it:
+Clients and servers of v2.0.0-rc.1 and older do not show it, and get no answer, as if the server were off, until they
+are updated:
 
-| Client, or server that connects | Server | What happens |
-|---|---|---|
-| newer | older | they connect as before |
-| older | newer, `--v2-hidden off` (the default in a network of several servers) | they connect as before |
-| older | newer, `--v2-hidden on` (the default of a server on its own) | no answer, as if the server were off, until the client is updated |
-
-This is the one case in which clients have to update with a server. To give them time, set `--v2-hidden off` before the update,
-and `on` when `openfsd_v2_handshakes_dropped_total{reason="no_key"}` would only count scanners.
+- **Clients** have to update with the server, or before it: a newer client can connect to an older server.
+- **In a network of several servers** an older server cannot connect to a newer one. Update all of them right after one
+  another, and do not leave some on the older release. They find each other again by themselves.
 
 ### Rollbacks
 
