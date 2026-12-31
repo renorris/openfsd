@@ -291,6 +291,13 @@ text alone. A client made for operators uses four messages instead, if the serve
   `find @53.42,-6.27` for those around that place. The answer is one [`FOUND`](#record-16-found) record with the command's `id` and at most 20
   airports, best first, and then the last `SWEATBOX_REPLY`. The command does not wait behind others of the same client. A client may send 5
   in a second, and 3 can be under way: more are refused. [`SOURCE`](#record-15-source) says how the server's own airport data is.
+- <a id="where-the-airports-are"></a>**Where the airports are.** For a map of all airports a client asks for their list with a GET of
+  kind 5 and an empty name, when `SOURCE` has `places` 1. The answer is like that for a file: DATA pieces, then the `SWEATBOX_REPLY`. The
+  list has a byte 1, its version, and then for each airport: a byte with the length of its code in bits 0 to 3 (1 to 7) and its size in
+  bits 4 and 5 (0 a runway only, 1 taxiways too, 2 a tower, 3 a large airport), the code in capital letters and digits, and its latitude and
+  longitude as `i32` each, in 1e-7 degrees. The airports that matter most come first. There are some 31,000 airports in 400 KB, so the server sends everything else
+  that the client is to get before it. The list is only about the server's airport data, not about the airports of the library.
+  A client that has the list needs to ask for it again only after the state in `SOURCE` was another one: the server's data can be new then.
 - **Waiting for an airport.** A command that needs an airport which the session does not have waits until its layout is there, for a minute at
   most, and what stands behind it in the line waits too. Every 8 seconds a `SWEATBOX_REPLY` of kind 1 says so: a client that gives up a
   command after a time without an answer counts from the last one.
@@ -777,11 +784,12 @@ The airports that the server has beside those of its library: X-Plane's airport 
 |---|---|---|---|
 | 1 | `state` | u8 | 0 this server cannot have them, 1 an administrator has not added them, 2 on their way to the server, 3 there, 4 they could not be fetched, and the server tries again by itself. |
 | 2 | `percent` | u8 | How much of them is there, 0 to 100, while `state` is 2. |
+| 3 | `places` | u8 | 1: a GET of kind 5 gives the list of [where they are](#where-the-airports-are). Older servers do not send it. |
 
 Example (`sweatbox.tsv`, `source-off`): A server that has only the airports of its library.
 
 ```text
-hex 0f 02 01 00
+hex 0f 03 01 00 00
 ```
 
 #### Record 16 FOUND
@@ -2102,7 +2110,7 @@ A piece of a file: stored in the server's library (PUT), asked for (GET), sent (
 |---|---|---|---|
 | 1 | `id` | vu | The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE. |
 | 2 | `op` | u8 | 1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C). |
-| 3 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`). |
+| 3 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`), 5 [where the airports are](#where-the-airports-are) of the server's airport data (GET and DATA only, and only if `SOURCE` has `places`). |
 | 4 | `name` | str TEXT, 0..48 bytes | Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library; to a client that sent `watch` with `airports`, the ICAO code of the airport. |
 | 5 | `total` | vu | Bytes in the whole file, 0..1048576, navigation data 0..33554432; 0 in a GET. LIVE with 0: there is no airport, or no navigation data. |
 | 6 | `offset` | vu | Where `data` goes: the pieces come in order, without gaps. 0 in a GET. |

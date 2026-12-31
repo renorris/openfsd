@@ -139,6 +139,8 @@ static void click_at(sbx_pt p)
     bn_click((float)x, (float)y);
 }
 
+static double across_nm(void) { return (double)sbc_view(tab()->c)->w / sbc_view(tab()->c)->ppf / SBV_FT_PER_NM; }
+
 int main(int argc, char **argv)
 {
     char err[200];
@@ -297,6 +299,54 @@ int main(int argc, char **argv)
         shot("back");
         CHECK(bn_click_on(T(gui_sweatbox_control_go_on)));
         UNTIL(!tab()->s->paused);
+    }
+
+    /* one of the airports of the world is a circle: from far away in on it with the wheel, and it is loaded */
+    UNTIL(tab()->dots.list != NULL);
+    {
+        const char *to = getenv("ZOOM_TO") != NULL ? getenv("ZOOM_TO") : "ZZMA";
+        const sbxc_airport *a;
+        sdt_dot one;
+        double score, said = 0.0;
+        size_t i;
+        slice rest;
+        v2_sbx_place p;
+        int seen = 0;
+        CHECK(v2_sbx_places_open(slice_make(sbxc_get(box())->places, sbxc_get(box())->places_len), &rest) == 0);
+        while (v2_sbx_places_next(&rest, &p) == 1 && strcmp(p.code, to) != 0) {}
+        CHECK(strcmp(p.code, to) == 0);
+        at.lat = p.lat_e7 / 1e7;
+        at.lon = p.lon_e7 / 1e7;
+        CHECK(sdt_looks_at(tab()->dots.list, at, 1.0, 1.0, &one, &score) && strcmp(one.code, to) == 0);
+        sbc_look(tab()->c, at, 900.0);
+        bn_wait(1.0);
+        for (i = 0; i < tab()->dots.nseen; i++)
+            seen += strcmp(tab()->dots.seen[i].code, to) == 0;
+        CHECK(seen == 1);
+        shot("circles");
+        {
+            double x, y;
+            sbv_screen(sbc_view(tab()->c), sbc_xy(tab()->c, at), &x, &y);
+            bn_move((float)x, (float)y);
+        }
+        for (i = 0; i < 60 && ((a = sbxc_airport_of(box(), to)) == NULL || a->file == NULL); i++) {
+            if (across_nm() > 8.0)
+                bn_wheel(1.0f);
+            bn_wait(0.1);
+            if (bn_sees(bn_fill(T(gui_sweatbox_wait_airport), to)) || bn_says(T(gui_sweatbox_wait_airport_part))) {
+                if (said <= 0.0)
+                    shot("circles-loading");
+                said = said > 0.0 ? said : (double)loop_now_ms();
+            }
+        }
+        CHECK(said > 0.0);
+        UNTIL((a = sbxc_airport_of(box(), to)) != NULL && a->file != NULL && !a->r.worked);
+        printf("%s was loaded %.1f s after the window began to say so\n", to, ((double)loop_now_ms() - said) / 1000.0);
+        bn_wait(0.5);
+        CHECK(!bn_sees(bn_fill(T(gui_sweatbox_wait_airport), to)));
+        shot("circles-there");
+        ctl_ground_fit(tab());
+        bn_wait(0.5);
     }
 
     /* kept on the server, closed, and gone on with */

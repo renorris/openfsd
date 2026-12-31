@@ -181,7 +181,7 @@ static const field f_airport[] = {
     F_SVU(v2_sbx_airport, report_min),  F_LIST(R_WINDS, v2_sbx_airport, aloft),
 };
 static const field f_airport_gone[] = {F_STR(v2_sbx_airport, icao)};
-static const field f_source[] = {F_U8(v2_sbx_source, state), F_U8(v2_sbx_source, percent)};
+static const field f_source[] = {F_U8(v2_sbx_source, state), F_U8(v2_sbx_source, percent), F_U8(v2_sbx_source, places)};
 static const field f_hit[] = {
     F_STR(v2_sbx_hit, icao),            F_STR(v2_sbx_hit, name),
     F_I32(v2_sbx_hit, lat_e7),          F_I32(v2_sbx_hit, lon_e7),
@@ -597,8 +597,78 @@ int v2_sbx_next(slice body, size_t *at, v2_sbx_record *out)
 uint32_t v2_sbx_file_max(int kind)
 {
     return kind == V2_SBX_F_NAVDATA                                  ? V2_SBX_NAVDATA_MAX
+           : kind == V2_SBX_F_PLACES                                 ? V2_SBX_PLACES_MAX
            : kind >= V2_SBX_F_AIRPORT && kind <= V2_SBX_F_SAVED ? V2_SBX_FILE_MAX
                                                                      : 0;
+}
+
+/* ---- the list of airports ------------------------------------------------------------ */
+
+#define PLACES_VERSION 1u
+#define PLACE_LEN 7u             /* bits 0-3 of an airport's first byte: how long its code is; bits 4-5: its size */
+
+static int place_code_ok(const char *z, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (!((z[i] >= 'A' && z[i] <= 'Z') || (z[i] >= '0' && z[i] <= '9')))
+            return 0;
+    return n > 0 && n <= PLACE_LEN;
+}
+
+static int on_earth(int32_t lat, int32_t lon) { return lat >= -900000000 && lat <= 900000000 && lon >= -1800000000 && lon <= 1800000000; }
+
+int v2_sbx_places_begin(buf *b)
+{
+    put_fixed(b, PLACES_VERSION, 1);
+    return b->err ? -1 : 0;
+}
+
+int v2_sbx_places_put(buf *b, const v2_sbx_place *p)
+{
+    size_t n = 0;
+    while (n < sizeof p->code && p->code[n] != '\0')
+        n++;
+    if (!place_code_ok(p->code, n) || p->size > V2_SBX_PLACE_LARGE || !on_earth(p->lat_e7, p->lon_e7))
+        return -1;
+    put_fixed(b, n | (uint64_t)p->size << 4, 1);
+    buf_put(b, p->code, n);
+    put_fixed(b, (uint32_t)p->lat_e7, 4);
+    put_fixed(b, (uint32_t)p->lon_e7, 4);
+    return b->err ? -1 : 0;
+}
+
+int v2_sbx_places_open(slice file, slice *rest)
+{
+    if (file.n < 1u || (unsigned char)file.p[0] != PLACES_VERSION)
+        return -1;
+    *rest = slice_make(file.p + 1, file.n - 1u);
+    return 0;
+}
+
+int v2_sbx_places_next(slice *rest, v2_sbx_place *p)
+{
+    uint64_t head, lat, lon;
+    size_t i = 0, n;
+    if (rest->n == 0)
+        return 0;
+    if (get_fixed(*rest, &i, 1, &head) != 0)
+        return -1;
+    n = (size_t)(head & 15u);
+    if ((head >> 4) > V2_SBX_PLACE_LARGE || n > rest->n - i || !place_code_ok(rest->p + i, n))
+        return -1;
+    memset(p, 0, sizeof *p);
+    p->size = (uint8_t)(head >> 4);
+    memcpy(p->code, rest->p + i, n);
+    i += n;
+    if (get_fixed(*rest, &i, 4, &lat) != 0 || get_fixed(*rest, &i, 4, &lon) != 0)
+        return -1;
+    p->lat_e7 = signed32(lat);
+    p->lon_e7 = signed32(lon);
+    if (!on_earth(p->lat_e7, p->lon_e7))
+        return -1;
+    *rest = slice_make(rest->p + i, rest->n - i);
+    return 1;
 }
 
 int v2_sbx_filename_ok(slice name)

@@ -63,6 +63,12 @@ const char *sbc_airport_no(const sbc *c, size_t i);       /* 0 the first */
 const sbx_apt *sbc_apt(const sbc *c, const char *icao);
 struct sbr *sbc_ways(sbc *c, const char *icao, int make);
 int sbc_is_ring(const sbc *c, const char *icao);          /* it is one of several, and drawn as a ring now */
+int sbc_is_drawn(const sbc *c, const char *icao);         /* it is on the map with its runways, not as a ring */
+/* There are places all over the world on the map, also while the session has one airport: its plane goes along with the view, and so it can go
+ * anywhere. After the airports were put. */
+void sbc_everywhere(sbc *c);
+/* The wheel of the mouse has brought the map closer, or farther away, in this frame: 1 and what is under the mouse, which stayed there. */
+int sbc_by_wheel(const sbc *c, sbx_pt *at);
 const char *sbc_ring_at(const sbc *c, float x, float y);  /* whose ring, or code, is there in the window, NULL: none */
 
 /* What of the airport is drawn (all of it at first). */
@@ -177,6 +183,8 @@ void sbc_band(sbc *c, int layer, const sbv_xy *p, size_t n, double feet, float l
 /* Dots, rings and squares of a size on the screen (r: half of it), at a place. */
 enum { SBC_DOT = 0, SBC_RING, SBC_SQUARE, SBC_BOX, SBC_DIAMOND, SBC_CROSS, SBC_TRIANGLE, SBC_HEXAGON }; /* the last two: outlines, as charts have them */
 void sbc_symbol(sbc *c, int layer, sbv_xy at, int shape, float r, float width, struct nk_color col);
+/* Many small ones at once, up to 5 units (r) each: rings with a width, else dots. */
+void sbc_dots(sbc *c, int layer, const sbx_pt *at, size_t n, float r, float width, struct nk_color col);
 /* A chart's symbol (sbxsign.h: SBN_SIGN_*): dir on the plane (sbc_dir), 0 where it does not matter. */
 void sbc_sign(sbc *c, int layer, sbv_xy at, int sign, float r, double dir, float width, struct nk_color line, struct nk_color fill);
 void sbc_circle(sbc *c, int layer, sbv_xy at, double feet, float width, float dash, struct nk_color col);

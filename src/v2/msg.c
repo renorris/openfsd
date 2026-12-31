@@ -509,7 +509,7 @@ static const field f_sbx_reply[] = {
 static const field f_sbx_file[] = {
     D_VU(v2_sweatbox_file, id, 0, 0xFFFFFFFFu),
     D_U8(v2_sweatbox_file, op, V2_SBX_OP_PUT, V2_SBX_OP_LIVE),
-    D_U8(v2_sweatbox_file, kind, V2_SBX_F_AIRPORT, V2_SBX_F_NAVDATA),
+    D_U8(v2_sweatbox_file, kind, V2_SBX_F_AIRPORT, V2_SBX_F_PLACES),
     D_STR(v2_sweatbox_file, name, C_TEXT, 0, V2_SBX_FILENAME_MAX),
     D_VU(v2_sweatbox_file, total, 0, V2_SBX_NAVDATA_MAX), /* check_sbx_file: less for the other kinds */
     D_VU(v2_sweatbox_file, offset, 0, V2_SBX_NAVDATA_MAX),

@@ -7,6 +7,7 @@
  *   ui_sbxwind.c  the wind, under its button in that row
  *   ui_sbxground.c the airports of the session: where the map is, and which one the rest is about
  *   ui_sbxplace.c the airports that one can go to: the list under the airport button, and the field a session begins with
+ *   ui_sbxdots.c  all airports of the world as circles on the map
  *   ui_sbxwait.c  what was asked of the server and is not here yet, and how that looks
  *   ui_sbxmap.c   the map: aircraft, taxi routes and new aircraft by clicking
  *   ui_sbxlist.c  the list of aircraft
@@ -25,6 +26,7 @@
 #include "gui/sbxadd.h"
 #include "gui/sbxcanvas.h"
 #include "gui/sbxctl.h"
+#include "gui/sbxdots.h"
 #include "gui/sbxplace.h"
 #include "gui/sbxpose.h"
 #include "gui/sbxroute.h"
@@ -166,6 +168,13 @@ typedef struct {
     double cx, cy, ppf, rest_at; /* the view, and since when it is that */
     int looked;              /* the server has heard what is in the middle of it, or there is nothing, */
     char sent[8];            /* which was this */
+    sbx_pt eye;              /* what somebody looks at: what was under the mouse when its wheel moved the map to here; */
+    int eyed;                /* 0: the middle of it */
+    char looks[8];           /* the airport there that is to be loaded, or is on its way, "" none; */
+    sbx_pt looks_at;         /* where that is; both 0: not known */
+    uint32_t sent_cmd;       /* the number of what the server was sent about it; and when */
+    double sent_at;
+    char not[8];             /* the server has refused that one, or has no layout of it */
 } ctl_ground;
 
 /* The airports that one can go to, while they are listed: ui_sbxplace.c. */
@@ -180,6 +189,16 @@ typedef struct {
     int fresh;               /* it was opened */
     nk_uint x, y;
 } ctl_places;
+/* All airports of the world as circles: ui_sbxdots.c. */
+#define CTL_DOT_SIZES 4
+typedef struct {
+    int read, off;           /* the setting was read; the layer is switched off */
+    sdt *list;               /* NULL: not here */
+    uint32_t gen;            /* sbxc_view.places_gen of it */
+    sdt_dot *seen;           /* those on the map in this frame, the last ones on top; */
+    size_t nseen, cap;
+    float r;                 /* and how large they are */
+} ctl_dots;
 /* What is waited for: ui_sbxwait.c. */
 enum { WAIT_NOTHING = 0, WAIT_SKIP, WAIT_AIRPORT, WAIT_SCENARIO, WAIT_SAVED, WAIT_JOIN, WAIT_OPEN };
 typedef struct {
@@ -248,6 +267,7 @@ typedef struct {
     uint32_t kept_of;        /* of this session */
     ctl_ground ground;
     ctl_places places;
+    ctl_dots dots;
     ctl_wait wait;
     float col_list, col_side; /* how wide the list and the panel are in this frame, or would be: the row at the top has the same edges */
     /* the menus */
@@ -426,8 +446,8 @@ void ctl_num(char *out, size_t cap, long long v, int width); /* width: with zero
 void ctl_time(char *out, size_t cap, unsigned long s);       /* "0:30:34" */
 void ctl_date(char *out, size_t cap, uint64_t s);            /* "2026-12-03", of a time in seconds since 1970 */
 
-/* As ctl_send, for what the window asks for by itself: it is not in the conversation, and nobody hears when it is refused. */
-void ctl_quietly(ctl *t, const char *line);
+/* As ctl_send, for what the window asks for by itself: it is not in the conversation, and nobody hears when it is refused. Its number, or 0. */
+uint32_t ctl_quietly(ctl *t, const char *line);
 int ctl_quiet(const ctl *t, uint32_t cmd);
 
 /* ---- ui_sbxground.c ---- */
@@ -436,6 +456,10 @@ void ctl_ground_frame(ctl *t);                 /* once in a frame, before its pa
 int ctl_ground_bring(ctl *t, const v2_sbx_aircraft *a, int seen);
 void ctl_ground_go(ctl *t, const char *name);  /* the map goes to this airport, a code or a file's name, as soon as its layout is here */
 void ctl_ground_told(ctl *t, const char *line); /* a line was sent: "airport KSFO" takes the map there, too */
+void ctl_ground_to(ctl *t, const char *icao, sbx_pt at); /* somebody wants to go to this airport of the world, which is there */
+/* The airport that the map looks at is being loaded, or will be in a moment: its code, "" none; and where it is (0, 0: not known). */
+const char *ctl_ground_loads(const ctl *t, sbx_pt *at);
+void ctl_ground_refused(ctl *t, uint32_t cmd, const char *why); /* something that was asked for quietly was refused */
 void ctl_ground_fit(ctl *t);                   /* all of the airport that the map is at */
 const char *ctl_airport_of(const ctl *t, const v2_sbx_aircraft *a); /* the code of the one that an aircraft belongs to */
 const char *ctl_airport_name(const ctl *t, const char *icao); /* "San Diego Intl", "" not known */
@@ -455,7 +479,18 @@ const char *ctl_wait_long(ctl *t, double since); /* how long it can be, once it 
 /* What the map waits for, in words; how much of it is here, < 0 not known; and since when. 0: nothing, 1: it is too early to say so, 2. */
 int ctl_wait_map(ctl *t, char *z, size_t cap, int *percent, double *since);
 
+/* ---- ui_sbxdots.c ---- */
+int ctl_dots_on(ctl *t);                       /* the layer is switched on, as at first */
+void ctl_dots_switch(ctl *t);
+void ctl_dots_frame(ctl *t);                   /* once in a frame, when the map has the airports of the session */
+void ctl_dots_draw(ctl *t);                    /* after sbc_begin */
+const sdt_dot *ctl_dot_at(const ctl *t, float x, float y); /* whose circle is there in the window, NULL: none */
+const char *ctl_dots_lack(const ctl *t, char *z, size_t cap); /* why there are none though they are switched on, "": they are there */
+void ctl_dots_free(ctl *t);
+
 /* ---- ui_sbxplace.c ---- */
+/* Why there are not all airports of the world: the server has them once an administrator has added them. NULL: it has. */
+const char *ctl_source_lack(const ctl *t, char *z, size_t cap);
 void ctl_places_open(ctl *t, struct nk_rect under); /* the list hangs from there */
 void ctl_places_draw(ctl *t);                  /* while t->menu is MENU_PLACES */
 void ctl_airport_facts(uint32_t aircraft, uint32_t waiting, int worked, char *out, size_t cap); /* "17, 1 waiting" */

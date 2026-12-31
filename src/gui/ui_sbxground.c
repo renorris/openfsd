@@ -15,8 +15,11 @@
 #define FIT_FRAMES 4     /* the form for the first aircraft opens a moment after the airport came, and takes a part of the map */
 #define GO_S 40.0        /* so long the map waits for an airport that is asked for: the server may have to fetch it first */
 #define LOOK_NM 40.0     /* who sees more than this does not look at one airport, */
+#define NEAR_NM 3.0      /* and nobody at one that is farther than this from what they look at, */
+#define CLOSE_UP_NM 12.0 /* but on a map so narrow, or narrower, that is any airport in it */
 #define CLOSE_NM 6.0     /* a picture of the whole airport shows an aircraft this close to it, or nearly */
-#define NEAR_NM 3.0      /* and nobody at one that is farther from the middle */
+#define GOING_NM 8.0     /* so much is seen of a place where the map goes before the airport there is known */
+#define ASKED_S 5.0      /* the server has said yes: so long after that the airport has not been heard of yet */
 
 static int same(const char *a, const char *b)
 {
@@ -221,70 +224,162 @@ int ctl_ground_bring(ctl *t, const v2_sbx_aircraft *a, int seen)
     return 1;
 }
 
-/* The airport in the middle of the map: one of the session, else the one that the server finds there. "" none. 0: it has not answered yet. */
-static int looked_at(const ctl *t, char out[8])
+/* What somebody looks at: what they zoomed in on with the wheel, else the middle of the map. */
+static sbx_pt eye(const ctl *t) { return t->ground.eyed ? t->ground.eye : middle(t); }
+
+/* The airport that somebody looks at. "" none. Where it is, both 0: not known. 0: the server has not answered yet. */
+static int looked_at(const ctl *t, char out[8], sbx_pt *at)
 {
-    const sbx_pt mid = middle(t);
+    const double across = across_nm(t), most = across < CLOSE_UP_NM ? fmax(NEAR_NM, across / 2.0) : NEAR_NM;
+    const sbx_pt mid = eye(t);
     const v2_sbx_found *x;
     const v2_sbx_hit *e;
     const char *of = "";
     char place[40];
-    double best = NEAR_NM;
+    double best = HUGE_VAL;
+    sdt_dot to;
     size_t i;
     out[0] = '\0';
-    if (across_nm(t) <= 0.0 || across_nm(t) >= LOOK_NM)
+    at->lat = at->lon = 0.0;
+    if (across <= 0.0 || across >= LOOK_NM)
         return 1;
-    for (i = 0; i < t->v->nairports; i++) {
-        const v2_sbx_airport *a = &t->v->airports[i].r;
-        const double d = gm_dist_nm(mid.lat, mid.lon, a->lat_e7 / 1e7, a->lon_e7 / 1e7);
-        if (d < best) {
-            best = d;
-            gw_copy(out, 8, a->icao);
-        }
+    if (t->dots.list != NULL && sdt_looks_at(t->dots.list, mid, across, most, &to, &best)) {
+        gw_copy(out, 8, to.code);
+        *at = to.at;
     }
-    if (out[0] != '\0')
+    for (i = 0; i < t->v->nairports; i++) { /* one of the session comes before another one that is as near */
+        const v2_sbx_airport *a = &t->v->airports[i].r;
+        const double lat = a->lat_e7 / 1e7, lon = a->lon_e7 / 1e7, d = gm_dist_nm(mid.lat, mid.lon, lat, lon);
+        if (d > most || sdt_score(d, V2_SBX_PLACE_TOWER, across) > best)
+            continue;
+        best = sdt_score(d, V2_SBX_PLACE_TOWER, across);
+        gw_copy(out, 8, a->icao);
+        at->lat = lat;
+        at->lon = lon;
+    }
+    if (out[0] != '\0' || t->dots.list != NULL)
         return 1;
     (void)text_snprintf(place, sizeof place, "@%.3f,%.3f", mid.lat, mid.lon);
     sbw_find(t->w, SBW_FIND_HERE, place);
     x = sbxc_found(sbw_box(t->w), SBW_FIND_HERE, &of);
     if (x == NULL || x->coming || strcmp(of, place) != 0)
         return 0;
-    e = spl_looks_at(x, mid, across_nm(t));
-    if (e != NULL)
+    e = spl_looks_at(x, mid, across);
+    if (e != NULL) {
         gw_copy(out, 8, e->icao);
+        at->lat = e->lat_e7 / 1e7;
+        at->lon = e->lon_e7 / 1e7;
+    }
     return 1;
 }
 
-/* The server hears which airport somebody looks at, once the map is at rest there: then it is loaded, and what is said without an
- * airport is meant there. */
-static void look(ctl *t)
+/* The map has moved, or not: what is looked at, and since when. While somebody turns the wheel over an airport they look at that already:
+ * it need not wait for the end. Whoever drags the map, or follows an aircraft, only goes by. */
+static void follow_eye(ctl *t)
 {
     ctl_ground *g = &t->ground;
     const sbv_view *v = sbc_view(t->c);
-    char to[8], line[24];
-    gm_str s;
-    if (!ctl_airports_known(t) || !t->can || t->desk != DESK_SHUT || t->apt == NULL)
+    if (v->cx == g->cx && v->cy == g->cy && v->ppf == g->ppf && g->rest_at > 0.0)
         return;
-    if (v->cx != g->cx || v->cy != g->cy || v->ppf != g->ppf || g->rest_at <= 0.0) {
-        g->cx = v->cx;
-        g->cy = v->cy;
-        g->ppf = v->ppf;
+    g->eyed = sbc_by_wheel(t->c, &g->eye);
+    if (!g->eyed || t->dots.list == NULL || g->rest_at <= 0.0)
         g->rest_at = t->now;
-        g->looked = 0;
-    }
-    if (g->looked || t->now - g->rest_at < REST_S || t->f->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down)
+    g->cx = v->cx;
+    g->cy = v->cy;
+    g->ppf = v->ppf;
+    g->looked = 0;
+}
+
+/* The server hears which airport somebody looks at, once the map is at rest there: then it is loaded, and what is said without an
+ * airport is meant there. That it is on its way is said before that already (ctl_ground_loads). */
+static void look(ctl *t)
+{
+    ctl_ground *g = &t->ground;
+    const int moving = t->f->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down || sbc_gliding(t->c);
+    char to[8], line[24];
+    sbx_pt at;
+    gm_str s;
+    int known;
+    if (!ctl_airports_known(t) || !t->can || t->desk != DESK_SHUT || t->apt == NULL) {
+        g->looks[0] = '\0';
         return;
-    if (!looked_at(t, to))
+    }
+    follow_eye(t);
+    known = !moving && (t->dots.list != NULL || t->now - g->rest_at >= REST_S) && looked_at(t, to, &at);
+    if (known && !same(to, g->looks) && g->eyed && t->dots.list != NULL) /* the wheel has brought them to another one */
+        g->rest_at = t->now;
+    gw_copy(g->looks, sizeof g->looks, known ? to : "");
+    if (!known)
+        return;
+    g->looks_at = at;
+    if (g->looked || t->now - g->rest_at < REST_S)
         return;
     g->looked = 1;
     if (to[0] == '\0' || same(to, g->sent) ||
         (g->sent[0] == '\0' && same(to, t->v->at[0] != '\0' ? t->v->at : t->s->icao))) /* it begins where they were last, or with the first one */
         return;
     gw_copy(g->sent, sizeof g->sent, to);
+    g->not[0] = '\0';
     gm_str_init(&s, line, sizeof line);
     gm_str_puts(&s, "center ");
     gm_str_puts(&s, to);
-    ctl_quietly(t, line);
+    g->sent_cmd = ctl_quietly(t, line);
+    g->sent_at = t->now;
+}
+
+const char *ctl_ground_loads(const ctl *t, sbx_pt *at)
+{
+    const ctl_ground *g = &t->ground;
+    const sbxc_airport *a = g->looks[0] != '\0' ? sbxc_airport_of(sbw_box(t->w), g->looks) : NULL;
+    int is;
+    *at = g->looks_at;
+    if (g->looks[0] == '\0' || same(g->looks, g->not))
+        return "";
+    if (a != NULL)
+        is = a->file == NULL && a->r.state != V2_SBX_APT_NOBODY;
+    else /* it will be asked for in a moment, or that is on its way */
+        is = !same(g->looks, g->sent) || sbxc_pending(sbw_box(t->w), g->sent_cmd) || t->now - g->sent_at < ASKED_S;
+    return is ? g->looks : "";
+}
+
+void ctl_ground_refused(ctl *t, uint32_t cmd, const char *why)
+{
+    ctl_ground *g = &t->ground;
+    if (cmd != g->sent_cmd || cmd == 0)
+        return;
+    gw_copy(g->not, sizeof g->not, g->sent);
+    if (same(g->looks, g->sent)) /* they are still there, and wait for it */
+        sbw_say(t->w, SBW_NOTE, why);
+}
+
+/* The server looked for the layout of the airport that somebody looks at, and has none. */
+static void no_layout(ctl *t)
+{
+    ctl_ground *g = &t->ground;
+    const sbxc_airport *a = g->looks[0] != '\0' && !same(g->looks, g->not) && same(g->looks, g->sent) ? sbxc_airport_of(sbw_box(t->w), g->looks) : NULL;
+    char z[120];
+    if (a == NULL || a->file != NULL || a->r.state != V2_SBX_APT_NOBODY || sbxc_pending(sbw_box(t->w), g->sent_cmd))
+        return;
+    gw_copy(g->not, sizeof g->not, g->looks);
+    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_airport_not), g->looks);
+    sbw_say(t->w, SBW_NOTE, z);
+}
+
+void ctl_ground_to(ctl *t, const char *icao, sbx_pt at)
+{
+    char line[24], to[8];
+    gm_str s;
+    gw_copy(to, sizeof to, icao);
+    if (sbxc_airport_of(sbw_box(t->w), to) == NULL && ctl_off(t))
+        return;
+    sbc_look(t->c, at, GOING_NM); /* what is there comes a moment later */
+    if (sbxc_airport_of(sbw_box(t->w), to) == NULL) {
+        gm_str_init(&s, line, sizeof line);
+        gm_str_puts(&s, "center ");
+        gm_str_puts(&s, to);
+        ctl_say(t, 0, line);
+    }
+    ctl_ground_go(t, to);
 }
 
 void ctl_ground_frame(ctl *t)
@@ -308,6 +403,7 @@ void ctl_ground_frame(ctl *t)
     sbw_find(t->w, SBW_FIND_ROUTE, "");
     sbw_find(t->w, SBW_FIND_HERE, "");
     keep_map(t);
+    ctl_dots_frame(t);
     if (t->s == NULL) {
         sbw_at(t->w, "");
         t->icao[0] = '\0';
@@ -337,4 +433,5 @@ void ctl_ground_frame(ctl *t)
         g->fit--;
     }
     look(t);
+    no_layout(t);
 }

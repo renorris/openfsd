@@ -603,7 +603,7 @@ goes on with the one before."""),
     Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or an airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
         S("id", "vu", "The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE."),
         S("op", "u8", "1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C)."),
-        S("kind", "u8", "1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`)."),
+        S("kind", "u8", "1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`), 5 [where the airports are](#where-the-airports-are) of the server's airport data (GET and DATA only, and only if `SOURCE` has `places`)."),
         S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library; to a client that sent `watch` with `airports`, the ICAO code of the airport."),
         S("total", "vu", "Bytes in the whole file, 0..1048576, navigation data 0..33554432; 0 in a GET. LIVE with 0: there is no airport, or no navigation data."),
         S("offset", "vu", "Where `data` goes: the pieces come in order, without gaps. 0 in a GET."),
@@ -897,6 +897,7 @@ SBX_RECORDS = [
     Record(15, "SOURCE", "The airports that the server has beside those of its library: X-Plane's airport data, which an administrator adds. Only to a client that sent `watch` with `airports`: after `SERVER`, and when it changes.", [
         S("state", "u8", "0 this server cannot have them, 1 an administrator has not added them, 2 on their way to the server, 3 there, 4 they could not be fetched, and the server tries again by itself."),
         S("percent", "u8", "How much of them is there, 0 to 100, while `state` is 2."),
+        S("places", FLAG, "1: a GET of kind 5 gives the list of [where they are](#where-the-airports-are). Older servers do not send it."),
     ]),
     Record(16, "FOUND", "The airports that the command `find` found, those that fit best first. It comes before the `SWEATBOX_REPLY` that ends the command. Only to a client that sent `watch` with `airports`.", [
         S("id", "vu", "The number of the command."),
@@ -1369,6 +1370,13 @@ def build_sweatbox_fixtures():
        dict(id=11, op=2, kind=2, name="EIDW morning (2)", total=0, offset=0, data=b""))
     fx("SWEATBOX_FILE", "sweatbox-data", "Its last piece.",
        dict(id=11, op=3, kind=2, name="EIDW morning (2)", total=7178, offset=7168, data=b";@ delay=\n"))
+    places = b"\x01" + b"".join(
+        bytes([len(code) | size << 4]) + code.encode() + struct.pack(">ii", lat, lon)
+        for code, size, lat, lon in [("XXDB", 3, 534200000, -62700000), ("XXDC", 1, 531000000, -58000000), ("X5", 0, -120000000, 1799999999)])
+    fx("SWEATBOX_FILE", "sweatbox-get-places", "Asking for the list of the server's airports.",
+       dict(id=12, op=2, kind=5, name="", total=0, offset=0, data=b""))
+    fx("SWEATBOX_FILE", "sweatbox-places", "And all of it: three airports.",
+       dict(id=12, op=3, kind=5, name="", total=len(places), offset=0, data=places))
     fx("SWEATBOX_FILE", "sweatbox-live", "The airport of the session the operator just joined.",
        dict(id=0, op=4, kind=1, name="EIDW", total=len(own), offset=0, data=own))
     fx("SWEATBOX_FILE", "sweatbox-live-navdata", "The first bytes of its navigation data.",
@@ -1528,9 +1536,9 @@ def build_sweatbox_fixtures():
            icao="XXDC", name="", lat_e7=0, lon_e7=0, field_ft=0, var10=0, state=3, primary=0, worked=0, source=0, file="", gen=0,
            aircraft=0, inbound=1, waiting=0, wind="", wind_from=0, report_min=-1, winds=[]))
     sbx_fx("airport-gone", "Nobody has needed it for a while.", "AIRPORT_GONE", dict(icao="XXDB"))
-    sbx_fx("source-off", "A server that has only the airports of its library.", "SOURCE", dict(state=1, percent=0))
-    sbx_fx("source-coming", "The others are on their way.", "SOURCE", dict(state=2, percent=42))
-    sbx_fx("source-ready", "And there.", "SOURCE", dict(state=3, percent=0))
+    sbx_fx("source-off", "A server that has only the airports of its library.", "SOURCE", dict(state=1, percent=0, places=0))
+    sbx_fx("source-coming", "The others are on their way.", "SOURCE", dict(state=2, percent=42, places=0))
+    sbx_fx("source-ready", "And there.", "SOURCE", dict(state=3, percent=0, places=1))
     sbx_fx("found", "Command 12 was `find bravo`: two made-up airports.", "FOUND", dict(id=12, coming=0, airports=[
            dict(icao="XXDB", name="Bravo Field", lat_e7=530000000, lon_e7=-55000000, library=1),
            dict(icao="XB12", name="Bravo Sand Strip", lat_e7=-1, lon_e7=1799999999, library=0)]))

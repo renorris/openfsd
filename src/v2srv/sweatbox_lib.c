@@ -1294,7 +1294,7 @@ static void job_run(v2s_job *vj)
 {
     sb_job *j = (sb_job *)vj;
     store *db = v2s_db(vj->v);
-    if (j->what == J_FIND || (j->what == J_LAYOUT && j->got[0].from == V2_SBX_FROM_SERVER)) {
+    if (j->what == J_FIND || j->what == J_PLACES || (j->what == J_LAYOUT && j->got[0].from == V2_SBX_FROM_SERVER)) {
         sb_apt_work(j, db);
         return;
     }
@@ -2036,7 +2036,8 @@ static void job_done(v2s_job *vj)
         next_of(b, &b->reads);
         sb_apt_work_done(b, j);
         return;
-    case J_FIND: sb_apt_work_done(b, j); return;
+    case J_FIND:
+    case J_PLACES: sb_apt_work_done(b, j); return;
     case J_READ:
         if (j->why != SB_FOR_GET) {
             next_of(b, &b->reads);

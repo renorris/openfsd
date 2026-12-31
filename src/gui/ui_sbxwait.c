@@ -72,8 +72,11 @@ static const char *layout_awaited(const ctl *t)
 {
     const ctl_ground *g = &t->ground;
     const sbxc_airport *a;
+    sbx_pt at;
     if (t->s == NULL)
         return "";
+    if (g->go[0] == '\0' && ctl_ground_loads(t, &at)[0] != '\0')
+        return g->looks;
     a = g->go[0] != '\0' ? ctl_airport_named(t, g->go) : sbxc_airport_of(sbw_box(t->w), g->at);
     if (a == NULL)
         return g->go[0] != '\0' && (t->wait.what == WAIT_AIRPORT || t->now - g->go_since < ASKED_S) ? g->go : "";

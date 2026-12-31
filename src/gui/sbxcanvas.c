@@ -113,11 +113,12 @@ typedef struct {
     sbv_box box;
 } coast;
 
-typedef enum { I_LINE, I_LOOP, I_POLY, I_TRIS, I_RECT, I_TEXT, I_SIGN } item_kind;
+typedef enum { I_LINE, I_LOOP, I_POLY, I_TRIS, I_RECT, I_TEXT, I_SIGN, I_DOTS } item_kind;
 typedef struct {
     item_kind kind;
     struct nk_color col;
     float width;           /* a line's; a rectangle's rounding */
+    float r;               /* of dots */
     size_t first, n;       /* points, or bytes of text */
     const struct nk_user_font *font;
     struct nk_color halo;  /* of a text */
@@ -249,7 +250,8 @@ struct sbc {
     double clicked_s;
     float clicked_x, clicked_y;
     sbc_mouse m;
-    int by_mouse;          /* it has moved the map in this frame */
+    int by_mouse;          /* it has moved the map in this frame, */
+    int wheel;             /* and so its wheel has */
     /* the frame */
     struct nk_context *ctx;
     const gui_fonts *f;
@@ -913,6 +915,26 @@ int sbc_is_ring(const sbc *c, const char *icao)
     return MANY(c) && a != NULL && a->how == AS_RING;
 }
 
+int sbc_is_drawn(const sbc *c, const char *icao)
+{
+    const field *a = port_of(c, icao);
+    return a != NULL && a->how == AS_FIELD;
+}
+
+void sbc_everywhere(sbc *c)
+{
+    if (c->nport > 0)
+        c->several = 1;
+}
+
+int sbc_by_wheel(const sbc *c, sbx_pt *at)
+{
+    if (!c->wheel)
+        return 0;
+    *at = sbc_pt(c, c->m.at);
+    return 1;
+}
+
 const char *sbc_ring_at(const sbc *c, float x, float y)
 {
     size_t i;
@@ -1170,6 +1192,30 @@ static void disc(sbc *c, int layer, struct nk_vec2 at, float r, float width, str
 static int in_view(const sbc *c, sbv_xy p)
 {
     return p.x >= c->seen.x0 && p.x <= c->seen.x1 && p.y >= c->seen.y0 && p.y <= c->seen.y1;
+}
+
+void sbc_dots(sbc *c, int layer, const sbx_pt *at, size_t n, float r, float width, struct nk_color col)
+{
+    const size_t first = c->dp.n;
+    item *it;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        const sbv_xy p = sbc_xy(c, at[i]);
+        struct nk_vec2 s;
+        if (!in_view(c, p))
+            continue;
+        s = at_screen(c, p);
+        if (put_pt(c, s.x, s.y) != 0)
+            break;
+    }
+    if (c->dp.n == first || (it = add_item(c, layer, I_DOTS, col)) == NULL) {
+        c->dp.n = first;
+        return;
+    }
+    it->first = first;
+    it->n = c->dp.n - first;
+    it->r = r;
+    it->width = width;
 }
 
 /* One straight run of a line that is all in view, in dashes if dash > 0:
@@ -1523,6 +1569,20 @@ static void replay(void *canvas, short x, short y, unsigned short w, unsigned sh
             case I_RECT:
                 nk_draw_list_fill_rect(l, nk_rect(dp[it->first].x, dp[it->first].y, dp[it->first + 1u].x, dp[it->first + 1u].y),
                                        it->col, it->width);
+                break;
+            case I_DOTS:
+                for (k = 0; k < it->n; k++) { /* so small that eight corners are round */
+                    static const float at[8][2] = {{0.383f, -0.924f}, {0.924f, -0.383f}, {0.924f, 0.383f}, {0.383f, 0.924f},
+                                                   {-0.383f, 0.924f}, {-0.924f, 0.383f}, {-0.924f, -0.383f}, {-0.383f, -0.924f}};
+                    struct nk_vec2 p[8];
+                    int j;
+                    for (j = 0; j < 8; j++)
+                        p[j] = nk_vec2(dp[it->first + k].x + it->r * at[j][0], dp[it->first + k].y + it->r * at[j][1]);
+                    if (it->width > 0.0f)
+                        nk_draw_list_stroke_poly_line(l, p, 8, it->col, NK_STROKE_CLOSED, it->width, NK_ANTI_ALIASING_ON);
+                    else
+                        nk_draw_list_fill_poly_convex(l, p, 8, it->col, NK_ANTI_ALIASING_ON);
+                }
                 break;
             case I_SIGN: sgn_draw(l, (const sgn *)c->sign.v + it->first); break;
             case I_TEXT: {
@@ -3189,7 +3249,7 @@ static void mouse(sbc *c, const struct nk_input *in, double now, int live)
     down[0] = in->mouse.buttons[NK_BUTTON_LEFT].down != 0;
     down[1] = in->mouse.buttons[NK_BUTTON_RIGHT].down != 0 || in->mouse.buttons[NK_BUTTON_MIDDLE].down != 0;
     m->over = live && gw_in_rect(c->area, x, y);
-    c->by_mouse = 0;
+    c->by_mouse = c->wheel = 0;
     for (i = 0; i < c->nblock && m->over; i++)
         if (gw_in_rect(c->block[i], x, y))
             m->over = 0;
@@ -3198,7 +3258,7 @@ static void mouse(sbc *c, const struct nk_input *in, double now, int live)
     if (m->over && in->mouse.scroll_delta.y != 0.0f) {
         double f = pow(1.18, (double)in->mouse.scroll_delta.y);
         sbv_zoom(&c->v, f > 4.0 ? 4.0 : f < 0.25 ? 0.25 : f, (double)x, (double)y);
-        c->by_mouse = 1;
+        c->by_mouse = c->wheel = 1;
         by_hand(c);
     }
     if (c->held) {

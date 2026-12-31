@@ -14,6 +14,15 @@ desc     Its last piece.
 hex      72 0b 03 02 10 45 49 44 57 20 6d 6f 72 6e 69 6e 67 20 28 32 29 8a 38 80 38 0a 3b 40 20 64 65 6c
 hex      61 79 3d 0a
 
+name     sweatbox-get-places
+desc     Asking for the list of the server's airports.
+hex      72 0c 02 05 00 00 00 00
+
+name     sweatbox-places
+desc     And all of it: three airports.
+hex      72 0c 03 05 00 26 00 26 01 34 58 58 44 42 1f d7 3e c0 fc 43 46 20 14 58 58 44 43 1f a6 6a c0 fc
+hex      8a fd 80 02 58 35 f8 d8 f2 00 6b 49 d1 ff
+
 name     sweatbox-live
 desc     The airport of the session the operator just joined.
 hex      72 00 04 01 04 45 49 44 57 44 00 44 7b 0a 20 20 22 66 6f 72 6d 61 74 22 3a 20 22 6f 70 65 6e 66

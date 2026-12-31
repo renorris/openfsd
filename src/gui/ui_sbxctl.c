@@ -553,11 +553,12 @@ uint32_t ctl_send(ctl *t, uint64_t ac, const char *line, int why, int file, cons
 
 #define QUIET 4 /* ctl.result: nobody typed it */
 
-void ctl_quietly(ctl *t, const char *line)
+uint32_t ctl_quietly(ctl *t, const char *line)
 {
     const uint32_t n = sbw_send(t->w, 0, line);
     if (n != 0)
         t->result[n % sizeof t->result] = QUIET;
+    return n;
 }
 
 int ctl_quiet(const ctl *t, uint32_t cmd) { return cmd != 0 && t->result[cmd % sizeof t->result] == QUIET; }
@@ -617,6 +618,8 @@ static void news(ctl *t)
             t->seen_line = q->seq;
             t->stamp[q->seq % SBXC_LINES].seq = q->seq;
             t->stamp[q->seq % SBXC_LINES].s = t->s != NULL ? t->s->elapsed_s : 0;
+            if (q->kind == V2_SBX_R_ERROR && ctl_quiet(t, q->cmd))
+                ctl_ground_refused(t, q->cmd, q->text);
             if ((q->kind != V2_SBX_R_OK && q->kind != V2_SBX_R_ERROR) || ctl_quiet(t, q->cmd))
                 continue;
             memset(&s, 0, sizeof s);
@@ -1193,6 +1196,7 @@ static void ctl_close(void *p)
     int i;
     ctl_nav_close(t);
     ctl_act_close(t);
+    ctl_dots_free(t);
     sbc_free(t->c);
     sct_list_free(&t->list);
     drop_kept(t);

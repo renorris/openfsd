@@ -84,6 +84,10 @@ void desk_scene_at(int places, int n);
 /* The airports that the server has beside its library: none at first. V2_SBX_SOURCE_READY: those of
  * tests/fixtures/sweatbox/made-up.apt.dat ("Merrow Field", ZZMA). A layout of theirs comes a moment after it was asked for. */
 extern v2_sbx_source desk_source;
+/* It also sends where all airports of the world are: those of desk_apt_no, ZZMA, and so many others, Q0 and so on, that it knows nothing
+ * else about. */
+void desk_world(int others);
+int desk_places_asked(void);         /* so often it was asked for that */
 int desk_finds(void);                /* so often it was asked for airports by name or place */
 const char *desk_found(void);        /* the newest of these questions */
 

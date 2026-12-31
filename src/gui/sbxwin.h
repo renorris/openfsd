@@ -206,6 +206,7 @@ int sbw_can_send(const sbw *w);                 /* online, and the sweatbox is o
 const sbxc *sbw_box(const sbw *w);              /* always there; its state says what can be done */
 enum { SBW_FIND_GO = 0 /* the list under the airport button */, SBW_FIND_ROUTE /* the form for new aircraft */, SBW_FIND_HERE /* the map */ };
 void sbw_find(sbw *w, int who, const char *text); /* the server looks for airports: sbxc_find, sbxc_found */
+void sbw_want_places(sbw *w);                     /* and sends where all of them are: sbxc_view.places */
 /* Send a command line: its number for sbxc_pending and the lines that answer
  * it, or 0 after saying why not. */
 uint32_t sbw_send(sbw *w, uint64_t aircraft, const char *line);

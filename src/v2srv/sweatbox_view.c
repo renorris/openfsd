@@ -745,6 +745,16 @@ void sb_send_file(sbox *b, sb_client *c, uint32_t id, const sb_file *f, sb_blob 
     (void)out_add(c, id, V2_SBX_OP_DATA, f->kind, f->name, blob);
 }
 
+void sb_send_places(sb_client *c, uint32_t id, sb_blob *blob)
+{
+    (void)out_add(c, id, V2_SBX_OP_DATA, V2_SBX_F_PLACES, "", blob);
+}
+
+void sb_places_not(sbox *b, sb_client *c, uint32_t id)
+{
+    v2_reply(b, c, id, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_download_places));
+}
+
 /* The airport of the session it is in, and its navigation data, each once:
  * LIVE with no bytes says there is none. One still on its way when there is
  * another one ends where it is. */
@@ -813,10 +823,20 @@ static void put_layouts(sb_client *c, sb_sess *ss)
     c->apt[told].gen = best->gen;
 }
 
+/* The next one to go: the list of all airports can wait, somebody looks at the others. */
+static sb_out **out_next(sb_client *c)
+{
+    sb_out **at;
+    for (at = &c->out; *at != NULL; at = &(*at)->next)
+        if ((*at)->kind != V2_SBX_F_PLACES)
+            return at;
+    return &c->out;
+}
+
 static void put_files(writer *w, sb_client *c)
 {
     while (c->out != NULL && !w->full && w->room > 0) {
-        sb_out *o = c->out;
+        sb_out **at = out_next(c), *o = *at;
         size_t all = o->blob != NULL ? o->blob->n : 0, k = all - o->off;
         v2_msg m;
         if (k > V2_SBX_BODY_MAX)
@@ -839,7 +859,7 @@ static void put_files(writer *w, sb_client *c)
             continue;
         if (o->op == V2_SBX_OP_DATA)
             v2_reply(w->b, c, o->id, V2_SBX_R_OK, 0, "");
-        c->out = o->next;
+        *at = o->next;
         c->nout--;
         out_free(o);
     }
@@ -1126,7 +1146,10 @@ void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f)
     else if (!sb_may_operate(b, c))
         v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0,
                  b->on ? TL(c->lang, server_sweatbox_download_account) : TL(c->lang, server_sweatbox_off));
-    else if (sb_lib_name(f->name, name) != 0)
+    else if (f->kind == V2_SBX_F_PLACES) {
+        if (sb_apt_places(b, c, f->id) != 0)
+            sb_places_not(b, c, f->id);
+    } else if (sb_lib_name(f->name, name) != 0)
         v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_download_unknown));
     else if (c->nout + c->gets >= SB_MAX_OUT)
         v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_download_too_many));

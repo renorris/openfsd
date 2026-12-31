@@ -21,6 +21,7 @@
 #define FILES_MAX 8192u
 #define AIRPORTS_MAX 64u    /* of a session: more than any server has */
 #define FIND_MS 250         /* from one search for airports to the next, */
+#define PLACES_AGAIN_MS 60000 /* the list of all airports, when the server could not send it */
 #define FIND_AGAIN_MS 3000  /* and to the same once more when the server had not got its list yet */
 /* Pieces of an upload wait here, not in the stream: a command typed
  * meanwhile goes out after this much at most. */
@@ -93,7 +94,11 @@ struct sbxc {
     size_t nup, ndown, ntaken;
     uint32_t dropped[2u * TRANSFERS_MAX]; /* transfers given up: what still comes about them is nobody's */
     size_t ndropped;
-    live apt, navdata;
+    int want_places;         /* sbxc_want_places */
+    int places_old;          /* the list is that of before: another one is to come */
+    uint32_t places_cmd;     /* the number of what asked for the list, 0: nothing did */
+    long long places_at;     /* when that went, or its newest piece came; or when there was none */
+    live apt, navdata, places;
     char apt_of[V2_SBX_FILENAME_MAX + 1]; /* whose layout apt is: the name in its first piece */
     sbxc_line *line;         /* a ring once it is SBXC_LINES long */
     size_t nline, capline, first;
@@ -648,19 +653,20 @@ static void on_layout(sbxc *s, char *p, size_t n)
     airports_changed(s);
 }
 
-static void on_live(sbxc *s, const v2_sweatbox_file *f)
+/* 1: something of the view is another one now. 0: more of a file is here, that is all. */
+static int on_live(sbxc *s, const v2_sweatbox_file *f)
 {
     live *l = f->kind == V2_SBX_F_NAVDATA ? &s->navdata : &s->apt;
     int r;
     if (l == &s->apt && f->offset == 0)
         copy_z(s->apt_of, sizeof s->apt_of, f->name.p, f->name.n);
     else if (l == &s->apt && !slice_eq_cstr(f->name, s->apt_of))
-        return; /* the rest of one that another took the place of */
+        return 0; /* the rest of one that another took the place of */
     r = f->total != 0 ? piece(&l->p, &l->n, &l->have, f) : 1;
     if (l == &s->navdata && f->offset == 0)
         navdata_set(s, NULL, 0); /* what it had is over: nothing until all of the new one is there */
     if (r == 0)
-        return;
+        return l == &s->navdata && f->offset == 0;
     if (r == 1) {
         char *p = f->total != 0 ? l->p : NULL;
         size_t n = l->n;
@@ -672,13 +678,82 @@ static void on_live(sbxc *s, const v2_sweatbox_file *f)
             navdata_set(s, p, n);
     }
     live_forget(l);
+    return 1;
 }
 
-static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
+/* ---- where all airports are ---- */
+
+void sbxc_want_places(sbxc *s) { s->want_places = 1; }
+
+int sbxc_places_progress(const sbxc *s, size_t *done, size_t *all)
 {
-    if (f->op == V2_SBX_OP_LIVE) {
-        on_live(s, f);
+    if (s->places_cmd == 0)
+        return 0;
+    *done = s->places.have;
+    *all = s->places.n;
+    return 1;
+}
+
+static void places_set(sbxc *s, char *p, size_t n)
+{
+    if (p == NULL && s->v.places == NULL)
         return;
+    free(s->v.places);
+    s->v.places = p;
+    s->v.places_len = n;
+    s->v.places_gen++;
+}
+
+/* No answer is on its way any more. */
+static void places_over(sbxc *s, long long now)
+{
+    s->places_cmd = 0;
+    s->places_at = now;
+    s->v.pieces++;
+    live_forget(&s->places);
+}
+
+static void places_go(sbxc *s, v2c *c, long long now)
+{
+    v2_msg m;
+    if (s->places_cmd != 0 && now - s->places_at >= ANSWER_MS)
+        places_over(s, now);
+    if (!s->want_places || s->places_cmd != 0 || s->v.state != SBXC_READY || s->stale || !s->v.source.places ||
+        (s->v.places != NULL && !s->places_old) || (s->places_at != 0 && now - s->places_at < PLACES_AGAIN_MS))
+        return;
+    v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
+    m.u.sbx_file.id = next_number(s);
+    m.u.sbx_file.op = V2_SBX_OP_GET;
+    m.u.sbx_file.kind = V2_SBX_F_PLACES;
+    m.u.sbx_file.name = slice_cstr("");
+    if (v2c_send(c, &m) != 0)
+        return;
+    s->places_cmd = m.u.sbx_file.id;
+    s->places_at = now;
+}
+
+static void places_reply(sbxc *s, uint8_t kind, long long now)
+{
+    slice rest;
+    int whole = kind == V2_SBX_R_OK && s->places.p != NULL && s->places.have == s->places.n;
+    if (whole && v2_sbx_places_open(slice_make(s->places.p, s->places.n), &rest) == 0) {
+        places_set(s, s->places.p, s->places.n);
+        s->places.p = NULL;
+        s->places_old = 0;
+    }
+    places_over(s, now);
+}
+
+/* As on_live. */
+static int on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
+{
+    if (f->op == V2_SBX_OP_LIVE)
+        return on_live(s, f);
+    if (f->op == V2_SBX_OP_DATA && s->places_cmd != 0 && f->id == s->places_cmd) {
+        s->places_at = now;
+        if (f->kind != V2_SBX_F_PLACES || piece(&s->places.p, &s->places.n, &s->places.have, f) < 0)
+            places_over(s, now);
+        return 0;
     }
     if (f->op == V2_SBX_OP_DATA && s->ndown > 0 && was_dropped(s, f->id))
         s->down[0].at = now; /* the rest of one given up: the next has to wait for it */
@@ -691,7 +766,9 @@ static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
             add_error(s, x->cmd, T(client_sweatbox_file_incomplete), now);
             transfer_end(s->down, &s->ndown, x);
         }
+        return r != 0;
     }
+    return 0;
 }
 
 /* ---- what the server says --------------------------------------------------------- */
@@ -828,8 +905,10 @@ static void on_record(sbxc *s, v2_sbx_record *r)
         s->v.state = !r->u.server.enabled ? SBXC_OFF : !r->u.server.may_operate ? SBXC_FORBIDDEN : SBXC_READY;
         if (s->v.state != SBXC_READY)
             clear_all(s);
-        if (s->v.server.max_airports == 0)
+        if (s->v.server.max_airports == 0) {
             memset(&s->v.source, 0, sizeof s->v.source);
+            places_set(s, NULL, 0);
+        }
         break;
     case V2_SBX_K_SESSION:
         p = put_sorted(s->v.sessions, &s->v.nsessions, &s->capsessions, SESSIONS_MAX, sizeof *s->v.sessions,
@@ -894,6 +973,12 @@ static void on_record(sbxc *s, v2_sbx_record *r)
     case V2_SBX_K_SOURCE:
         for (at = 0; at < SBXC_FINDS && s->v.source.state != r->u.source.state; at++) /* it may know others now: ask again */
             s->search[at].found.coming = 1;
+        if (s->v.source.state != r->u.source.state && r->u.source.state != V2_SBX_SOURCE_READY)
+            s->places_old = 1; /* others may come */
+        if (r->u.source.state == V2_SBX_SOURCE_NONE || r->u.source.state == V2_SBX_SOURCE_OFF)
+            places_set(s, NULL, 0);
+        if (s->v.source.state != r->u.source.state)
+            s->places_at = 0;
         s->v.source = r->u.source;
         break;
     case V2_SBX_K_FOUND:
@@ -931,6 +1016,11 @@ static void on_reply(sbxc *s, const v2_sweatbox_reply *r, long long now)
             q->cmd = 0;
         return;
     }
+    if (r->id != 0 && r->id == s->places_cmd) {
+        if (last)
+            places_reply(s, r->kind, now);
+        return;
+    }
     if (was_dropped(s, r->id))
         return;
     if (r->id != 0 && last) {
@@ -963,7 +1053,12 @@ int sbxc_message(sbxc *s, const v2_msg *m, long long now)
     size_t at = 0;
     switch (m->type) {
     case V2_MSG_SWEATBOX_REPLY: on_reply(s, &m->u.sbx_reply, now); return 1;
-    case V2_MSG_SWEATBOX_FILE: on_file(s, &m->u.sbx_file, now); break;
+    case V2_MSG_SWEATBOX_FILE:
+        if (!on_file(s, &m->u.sbx_file, now)) {
+            s->v.pieces++;
+            return 1;
+        }
+        break;
     case V2_MSG_SWEATBOX_STATE:
         if ((r = malloc(sizeof *r)) == NULL)
             return 1;
@@ -1140,6 +1235,7 @@ void sbxc_poll(sbxc *s, v2c *c, long long now)
         watch(s, c, now);
     for (i = 0; i < SBXC_FINDS; i++)
         search_go(s, c, &s->search[i], now);
+    places_go(s, c, now);
     if (s->nup > 0)
         upload_go(s, c, now);
     if (s->ndown > 0)
@@ -1162,6 +1258,7 @@ void sbxc_online(sbxc *s, v2c *c, uint64_t server_caps, long long now)
         clear_all(s);
         memset(&s->v.server, 0, sizeof s->v.server);
         memset(&s->v.source, 0, sizeof s->v.source);
+        places_set(s, NULL, 0);
         return;
     }
     s->stale = 1;
@@ -1179,6 +1276,7 @@ void sbxc_offline(sbxc *s)
     s->v.gen++;
     live_forget(&s->apt);
     live_forget(&s->navdata);
+    places_over(s, 0);
     memset(s->search, 0, sizeof s->search);
     give_up(s, now, 0, T(client_sweatbox_connection_lost));
 }
@@ -1195,6 +1293,8 @@ void sbxc_free(sbxc *s)
     transfers_clear(s->down, &s->ndown);
     transfers_clear(s->taken, &s->ntaken);
     files_forget(s);
+    live_forget(&s->places);
+    free(s->v.places);
     free(s->v.airports);
     free(s->v.sessions);
     ac_clear(s);

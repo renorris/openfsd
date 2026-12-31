@@ -118,7 +118,7 @@ GUI_CORE_SRC += src/gui/input.c
 # voice settings, sound devices and their tests: what links the core files links VOICE_LIB_OBJ too
 GUI_CORE_SRC += src/gui/voiceset.c
 # the sweatbox window, the pure half: its map's geometry, file names
-GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxact.c src/gui/sbxadd.c src/gui/sbxplace.c src/gui/sbxroute.c src/gui/sbxpose.c
+GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxact.c src/gui/sbxadd.c src/gui/sbxplace.c src/gui/sbxdots.c src/gui/sbxroute.c src/gui/sbxpose.c
 # the sweatbox terminal, the pure half: its words and lines, the line being typed
 GUI_CORE_SRC += src/gui/sbxterm.c src/gui/lineedit.c
 # its editors without their screens
@@ -547,7 +547,7 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
               src/gui/main.c src/gui/app.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c src/gui/ui_voice.c
 # the sweatbox window
-SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxbar.c src/gui/ui_sbxwind.c src/gui/ui_sbxground.c src/gui/ui_sbxplace.c src/gui/ui_sbxwait.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxlist.c src/gui/ui_sbxpanel.c src/gui/ui_sbxmenu.c \
+SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxbar.c src/gui/ui_sbxwind.c src/gui/ui_sbxground.c src/gui/ui_sbxplace.c src/gui/ui_sbxdots.c src/gui/ui_sbxwait.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxlist.c src/gui/ui_sbxpanel.c src/gui/ui_sbxmenu.c \
               src/gui/ui_sbxadd.c src/gui/ui_sbxlog.c src/gui/ui_sbxdesk.c \
               src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/sbxsign.c src/gui/filebox.c \
               src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c src/gui/ui_sbxaptxp.c src/gui/xpdata.c src/gui/sbxground.c src/gui/navimport.c \
@@ -652,7 +652,7 @@ SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_
                                                bench desk) $(BUILD)/tests/unit/nav_world.o
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
-                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxact sbxadd sbxplace sbxroute sbxpose \
+                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxact sbxadd sbxplace sbxdots sbxroute sbxpose \
                                                   aptedit airedit airgen fetch unzip sbxnav sbxtry sbxfiled sbxclear) $(BUILD)/src/app/keys.o \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH) $(call text_obj,gui)

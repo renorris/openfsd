@@ -5667,6 +5667,7 @@ static void test_airports_search(void)
     const v2_sbx_found *f;
     const char *text = NULL;
     unsigned k;
+    size_t done, all;
     src_new();
     w = a_server(68, 1);
     ins = a_client(w, CID_INS, "ZZMA_I_TWR");
@@ -5718,6 +5719,48 @@ static void test_airports_search(void)
     run(w, 5000);
     f = sbxc_found(ins->s, 0, &text);
     T_ASSERT(f != NULL && f->nhit == 1 && !f->coming);
+
+    T_CASE("sweatbox airports: where all of them are, for the map; also without a session");
+    T_ASSERT(sbxc_get(ins->s)->source.places && sbxc_get(ins->s)->places == NULL);
+    src.index_rc = 0; /* it waits for the list */
+    run(w, 70000);
+    sbxc_want_places(ins->s);
+    run(w, 3000);
+    T_ASSERT(sbxc_get(ins->s)->places == NULL && sbxc_places_progress(ins->s, &done, &all) && all == 0);
+    src.index_rc = 1;
+    run(w, 1500);
+    {
+        v2_sbx_place p;
+        slice rest;
+        size_t n = 0, i;
+        unsigned seen = 0;
+        T_ASSERT(sbxc_get(ins->s)->places != NULL && !sbxc_places_progress(ins->s, &done, &all));
+        T_EQ_INT(v2_sbx_places_open(slice_make(sbxc_get(ins->s)->places, sbxc_get(ins->s)->places_len), &rest), 0);
+        while (v2_sbx_places_next(&rest, &p) == 1) {
+            for (i = 0; i < LANDS && strcmp(lands[i].code, p.code) != 0; i++) {
+            }
+            T_ASSERT(i < LANDS); /* not the heliport */
+            seen |= 1u << i;
+            T_ASSERT(i == LANDS || (fabs(p.lat_e7 / 1e7 - 5.0 - lands[i].dlat) < 0.05 && fabs(p.lon_e7 / 1e7 - 88.0 - lands[i].dlon) < 0.05));
+            n++;
+        }
+        T_ASSERT(n == LANDS && seen == (1u << LANDS) - 1u);
+    }
+    run(w, 70000);
+    T_EQ_INT(src.out, 0);
+
+    T_CASE("sweatbox airports: the list of all of them goes only there, not into the library, and is not given while there is none");
+    k = sbxc_upload(ins->s, ins->c, V2_SBX_F_PLACES, "Places", "\x01", 1, w_ms(w));
+    T_EQ_INT(answer(w, ins, k, 5000), V2_SBX_R_ERROR);
+    src.state = V2SRV_APTS_OFF;
+    run(w, 6000);
+    T_ASSERT(sbxc_get(ins->s)->source.state == V2_SBX_SOURCE_OFF && !sbxc_get(ins->s)->source.places && sbxc_get(ins->s)->places == NULL);
+    k = sbxc_download(ins->s, ins->c, V2_SBX_F_PLACES, "x", w_ms(w));
+    T_EQ_INT(answer(w, ins, k, 5000), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(server_sweatbox_download_places)) != NULL);
+    src.state = V2SRV_APTS_READY;
+    run(w, 70000);
+    T_ASSERT(sbxc_get(ins->s)->places != NULL);
 
     T_CASE("sweatbox airports: a program that asks too often is refused, and the server goes on");
     for (k = 0; k < 60; k++)

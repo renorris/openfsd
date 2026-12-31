@@ -59,7 +59,7 @@ static void search(ctl *t)
 }
 
 /* Why there are not all airports: the server has them from X-Plane, once an administrator has added them. NULL: they are there. */
-static const char *source(const ctl *t, char *z, size_t cap)
+const char *ctl_source_lack(const ctl *t, char *z, size_t cap)
 {
     const v2_sbx_source *s = &t->v->source;
     if (s->state == V2_SBX_SOURCE_OFF)
@@ -180,7 +180,7 @@ static int rows(ctl *t, struct nk_rect body, struct nk_color ground)
     const int enter = meant(t), look = in->keyboard.keys[NK_KEY_SHIFT].down;
     const int heads = p->n == 0 ? 0 : p->row[0].here && !p->row[p->n - 1].here ? 2 : 1;
     char why_not[300];
-    const char *lack = source(t, why_not, sizeof why_not);
+    const char *lack = ctl_source_lack(t, why_not, sizeof why_not);
     const float tall = ROW_H * (float)(p->n > 0 ? p->n : 1) + HEAD_H * (float)heads + 6.0f + source_h(t, body.w, lack);
     struct nk_vec2 o;
     float w, y;
@@ -392,7 +392,7 @@ struct nk_rect ctl_start_field(ctl *t, float x, float *y, float w)
             sbw_focus(t->w, EDIT_PLACE, 1);
     }
     *y += 36.0f + 10.0f;
-    about = source(t, z, sizeof z);
+    about = ctl_source_lack(t, z, sizeof z);
     if (about == NULL)
         about = t->v->source.state == V2_SBX_SOURCE_READY ? T(gui_sweatbox_place_start_text) : T(gui_sweatbox_place_start_library);
     h = gw_lines(cv, f->ui, about, x, *y, w, GW_DIM, t->wait.what == WAIT_NOTHING);
@@ -409,7 +409,7 @@ void ctl_start_list(ctl *t, struct nk_rect at)
     const ctl_places *p = &t->places;
     char z[300];
     const float h = p->n == 0 ? ROW_H : ROW_H * (float)NK_MIN(p->n, START_ROWS) + HEAD_H;
-    const struct nk_rect r = nk_rect(at.x, at.y + at.h + 4.0f, at.w, h + 10.0f + source_h(t, at.w - 2.0f, source(t, z, sizeof z)));
+    const struct nk_rect r = nk_rect(at.x, at.y + at.h + 4.0f, at.w, h + 10.0f + source_h(t, at.w - 2.0f, ctl_source_lack(t, z, sizeof z)));
     if (!ctl_start_listed(t))
         return;
     ctl_card(nk_window_get_canvas(t->f->ctx), r);

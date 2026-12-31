@@ -363,6 +363,7 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     size_t napt;
     uint32_t source_told;    /* sbox.source_n */
     uint8_t finding;         /* searches under way */
+    uint32_t places_id;      /* it asked for the list of all airports with this number, which is not made yet; 0: no */
     double find_tokens;
     long long find_t;
     uint8_t nav_files;       /* it knows navigation data: it hears of those files */
@@ -573,6 +574,8 @@ int sb_wind_at(const sbx_sim *sim, const char *icao, int64_t now, sbx_wind_view 
 void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f);
 int sb_piece_take(sbox *b, sb_client *c); /* 0: more pieces than an upload may have in this time */
 void sb_send_file(sbox *b, sb_client *c, uint32_t id, const sb_file *f, sb_blob *blob);
+void sb_send_places(sb_client *c, uint32_t id, sb_blob *blob); /* takes the reference; everything else goes before it */
+void sb_places_not(sbox *b, sb_client *c, uint32_t id);
 void sb_upload_drop(sbox *b, sb_client *c);
 void sb_uploads_expire(sbox *b);
 
@@ -714,8 +717,8 @@ struct sb_job {              /* on a worker: it touches nothing else */
     char err[SB_WHY_MAX];
 };
 void sb_job_free(sb_job *j);
-/* For the jobs of sweatbox_apt.c. what: J_LAYOUT, J_FIND; lane NULL: a worker takes it at once. */
-enum { J_LAYOUT = 100, J_FIND };
+/* For the jobs of sweatbox_apt.c. what: J_LAYOUT, J_FIND, J_PLACES; lane NULL: a worker takes it at once. */
+enum { J_LAYOUT = 100, J_FIND, J_PLACES };
 sb_job *sb_lib_job(const sbox *b, int what, const sb_client *c);
 void sb_lib_submit(sbox *b, sb_lane *lane, sb_job *j);
 void sb_lib_digest(const char *p, size_t n, char out[17]);
@@ -749,9 +752,10 @@ const char *sb_apt_code(const aptdat_entry *e);            /* its code in the sw
 int sb_apt_code_for(sbox *b, sb_sess *ss, int cid, const char *word, char code[8]);
 int sb_apt_named(sbox *b, sb_client *c, sb_job *j, const char *text); /* a worker looks for the airport of that name, then j comes to sb_load_done */
 int sb_apt_find(sbox *b, sb_client *c, uint32_t id, const char *text); /* the command `find`: 0, or -1: too many */
+int sb_apt_places(sbox *b, sb_client *c, uint32_t id);      /* it asks where all of them are: 0, or -1: not now, or it has asked already */
 size_t sb_apt_find_files(const sbox *b, const char *text, v2_sbx_hit *hit, size_t cap); /* the library's part of an answer */
 int sb_apt_where(void *ss, const char *icao, sbx_pt *pos); /* sbx_sim_config.where */
-void sb_apt_work(sb_job *j, store *db);                    /* on a worker: J_LAYOUT, J_FIND */
+void sb_apt_work(sb_job *j, store *db);                    /* on a worker: J_LAYOUT, J_FIND, J_PLACES */
 void sb_apt_work_done(sbox *b, sb_job *j);                 /* on the loop; takes it over */
 void sb_apt_step(sbox *b);                                 /* each tick */
 void sb_apt_library_changed(sbox *b);                      /* an airport came: who has none may have one now */

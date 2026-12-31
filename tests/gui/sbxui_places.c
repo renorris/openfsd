@@ -916,6 +916,233 @@ static void rings(void)
     }
 }
 
+/* ---- all airports of the world -------------------------------------------------------------- */
+
+static ctl_dots *dots(void) { return &tab()->dots; }
+
+static const sdt_dot *circle(const char *code)
+{
+    size_t i;
+    for (i = 0; i < dots()->nseen; i++)
+        if (strcmp(dots()->seen[i].code, code) == 0)
+            return &dots()->seen[i];
+    return NULL;
+}
+
+/* One that is alone on the map: the mouse means it and nothing else. */
+static const sdt_dot *lone(double nm)
+{
+    size_t i, k;
+    for (i = dots()->nseen; i-- > 0;) {
+        const sdt_dot *a = &dots()->seen[i];
+        const float x = (float)x_of(tab()->c, a->at), y = (float)y_of(tab()->c, a->at);
+        const sbv_view *v = sbc_view(tab()->c);
+        if (x < v->x + 200.0f || x > v->x + v->w - 200.0f || y < v->y + 120.0f || y > v->y + v->h - 160.0f || a->code[0] != 'Q')
+            continue;
+        for (k = 0; k < dots()->nseen && (k == i || gm_dist_nm(a->at.lat, a->at.lon, dots()->seen[k].at.lat, dots()->seen[k].at.lon) > nm); k++) {}
+        if (k == dots()->nseen && sbc_ring_at(tab()->c, x, y) == NULL)
+            return a;
+    }
+    return NULL;
+}
+
+static int loads(const char *icao)
+{
+    return bn_sees(bn_fill(T(gui_sweatbox_wait_airport), icao)) || (bn_says(T(gui_sweatbox_wait_airport_part)) && strcmp(tab()->ground.looks, icao) == 0);
+}
+
+/* A map of the whole world has them all, as far as there is room; the layer can be switched off, and stays so. */
+static void circles(int w, int h)
+{
+    static const double across[] = {4000, 1500, 600, 250, 120, 45};
+    sdt_dot one;
+    sbx_pt far_away;
+    char z[80];
+    size_t was;
+    int i, sent;
+    many(w, h, 3, 8);
+    bn_wait(0.5);
+    CHECK(desk_places_asked() == 0 && dots()->list == NULL && dots()->nseen == 0); /* a server that has none is not asked */
+    desk_world(4000);
+    desk_late = 40;
+    bn_wait(1.0);
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+    bn_wait(0.5);
+    CHECK(bn_says(T(gui_sweatbox_map_airports_coming_part)) && bn_sees(T(gui_sweatbox_navigation_layer_airports)));
+    CHECK(bn_crossed() == 0 && bn_cut_text() == 0);
+    snprintf(z, sizeof z, "circles-%d-loading", w);
+    shot(z);
+    desk_late = 0;
+    bn_wait(1.0);
+    CHECK(dots()->list != NULL && sdt_count(dots()->list) == 4000u + DESK_PLACES + 1u && desk_places_asked() == 1);
+    CHECK(!bn_says(T(gui_sweatbox_map_airports_coming_part)) && bn_crossed() == 0);
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+    bn_wait(0.5);
+    for (i = 0; i < (int)(sizeof across / sizeof across[0]); i++) {
+        sbc_look(tab()->c, beside(15.0, 10.0), across[i]);
+        bn_wait(1.0);
+        snprintf(z, sizeof z, "circles-%d-%g", w, across[i]);
+        shot(z);
+        CHECK(dots()->nseen > 3u && bn_crossed() == 0);
+        CHECK(circle("EIZZ") == NULL || sbc_is_ring(tab()->c, "EIZZ"));
+    }
+
+    /* it goes on where the session's airports are far away */
+    sbc_look(tab()->c, beside(560.0, 400.0), 100.0);
+    bn_wait(1.0);
+    far_away = beside(560.0, 400.0);
+    CHECK(fabs(x_of(tab()->c, far_away) - (double)(sbc_view(tab()->c)->x + sbc_view(tab()->c)->w / 2.0f)) < 2.0 && dots()->nseen > 3u);
+
+    /* the mouse on one: which that is, and a double click goes there */
+    sbc_look(tab()->c, beside(-60.0, -70.0), 120.0);
+    bn_wait(1.0);
+    CHECK(lone(4.0) != NULL);
+    if (lone(4.0) != NULL) {
+        one = *lone(4.0);
+        gw_copy(z, sizeof z, one.code);
+        bn_move((float)x_of(tab()->c, one.at), (float)y_of(tab()->c, one.at));
+        bn_wait(0.5);
+        CHECK(bn_sees(bn_fill(T(gui_sweatbox_map_ring_go), z)) && bn_crossed() == 0);
+        sent = desk_sent();
+        click(one.at);
+        bn_wait(1.0);
+        CHECK(desk_sent() == sent); /* one click does nothing */
+        click(one.at);
+        click(one.at);
+        bn_frames(1);
+        CHECK(desk_sent() == sent + 1 && strncmp(desk_last(), "center Q", 8) == 0 && strcmp(desk_last() + 7, z) == 0);
+        bn_wait(1.0);
+        CHECK(fabs(x_of(tab()->c, one.at) - (double)(sbc_view(tab()->c)->x + sbc_view(tab()->c)->w / 2.0f)) < 60.0);
+    }
+
+    /* off, and on again */
+    sbc_look(tab()->c, beside(15.0, 10.0), 250.0);
+    bn_wait(1.0);
+    was = dots()->nseen;
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+    bn_wait(0.3);
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layer_airports)));
+    bn_wait(0.3);
+    CHECK(dots()->nseen == 0 && was > 0 && strcmp(sbw_conf(bn_w, "map.airports"), "0") == 0);
+    snprintf(z, sizeof z, "circles-%d-off", w);
+    shot(z);
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layer_airports)));
+    bn_wait(0.3);
+    CHECK(dots()->nseen == was && strcmp(sbw_conf(bn_w, "map.airports"), "1") == 0 && desk_places_asked() == 1);
+    bn_close();
+}
+
+/* While the list comes, a piece in each frame, what somebody has opened can be pressed at once: it is no news that came under their mouse. */
+static void meanwhile(void)
+{
+    size_t done, all;
+    many(1360, 860, 3, 8);
+    desk_world(60000);
+    bn_frames(6);
+    CHECK(sbxc_places_progress(box(), &done, &all) && done > 0 && done < all);
+    bn_chord('D', GK_MOD_CMD);
+    CHECK(bn_click_on(T(gui_sweatbox_desk_nav_scenarios)));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))));
+    CHECK(sbxc_places_progress(box(), &done, &all) && done < all); /* that was in time */
+    CHECK(sbw_modal(bn_w));
+    bn_close();
+}
+
+/* Somebody zooms in on an airport that is not in the session: that it is being loaded is said from then on until its layout is there. */
+static void zoomed_in(int with_list)
+{
+    const sbx_pt merrow = {5.0, 88.0};
+    float x, y;
+    int i, sent;
+    double from;
+    many(1360, 860, 2, 4);
+    desk_world(2000);
+    if (!with_list)
+        desk_source.places = 0; /* an older server */
+    bn_wait(1.0);
+    CHECK((dots()->list != NULL) == with_list);
+    sent = desk_sent();
+    if (with_list) { /* from far away, with the wheel on the circle, which is not in the middle and never gets there */
+        const sbx_pt beside_it = {5.0, 92.0};
+        sbc_look(tab()->c, beside_it, 900.0);
+        bn_wait(1.0);
+        CHECK(circle("ZZMA") != NULL);
+        x = (float)x_of(tab()->c, merrow);
+        y = (float)y_of(tab()->c, merrow);
+        bn_move(x, y);
+        for (i = 0; i < 40 && !loads("ZZMA"); i++) {
+            CHECK(sbxc_airport_of(box(), "ZZMA") == NULL);
+            bn_wheel(1.0f);
+            bn_wait(0.1);
+        }
+        CHECK(fabs((double)x - (double)(sbc_view(tab()->c)->x + sbc_view(tab()->c)->w / 2.0f)) > 150.0);
+        CHECK(loads("ZZMA") && bn_crossed() == 0 && desk_sent() == sent); /* before it was asked for */
+        for (i = 0; i < 6; i++) { /* it is asked for while the wheel still turns, and once */
+            bn_wheel(i & 1 ? -1.0f : 1.0f);
+            bn_wait(0.1);
+        }
+        CHECK(desk_sent() == sent + 1);
+    } else { /* it asks for what is in the middle, once the map is at rest */
+        sbc_look(tab()->c, merrow, 10.0);
+        for (i = 0; i < 60 && !loads("ZZMA"); i++)
+            bn_frames(1);
+        CHECK(loads("ZZMA") && dots()->nseen == 0 && desk_places_asked() == 0 && strncmp(desk_found(), "@", 1) == 0);
+        CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+        bn_wait(0.3);
+        CHECK(bn_says(T(gui_sweatbox_map_airports_old)) && bn_crossed() == 0 && bn_cut_text() == 0);
+        shot("circles-old-server");
+        CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+    }
+    shot(with_list ? "circles-zoomed-in" : "circles-old-server-loads");
+    from = bn_now;
+    while (bn_now - from < 10.0 && (sbxc_airport_of(box(), "ZZMA") == NULL || sbxc_airport_of(box(), "ZZMA")->file == NULL)) {
+        CHECK(loads("ZZMA")); /* all the time */
+        bn_frames(1);
+    }
+    CHECK(strcmp(desk_last(), "center ZZMA") == 0 && sbxc_airport_of(box(), "ZZMA") != NULL && sbxc_airport_of(box(), "ZZMA")->file != NULL);
+    bn_wait(0.5);
+    CHECK(!loads("ZZMA") && circle("ZZMA") == NULL);
+    if (!with_list) {
+        bn_close();
+        return;
+    }
+    shot("circles-loaded");
+
+    /* the map is dragged over others: none of them is loaded on the way */
+    sent = desk_sent();
+    sbc_look(tab()->c, beside(-60.0, -70.0), 38.0);
+    bn_wait(0.2);
+    x = sbc_view(tab()->c)->x + 200.0f;
+    y = sbc_view(tab()->c)->y + 300.0f;
+    bn_move(x, y);
+    bn_press(0, 1);
+    for (i = 0; i < 60; i++) {
+        bn_move(x + 8.0f * (float)i, y);
+        bn_frames(2);
+    }
+    CHECK(desk_sent() == sent);
+    bn_press(0, 0);
+    bn_frames(1);
+
+    /* one that the server refuses: it says why, and that goes on no longer */
+    desk_refuse("center", "Nobody here has this airport.");
+    sbc_look(tab()->c, beside(-60.0, -70.0), 120.0);
+    bn_wait(1.0);
+    CHECK(lone(4.0) != NULL);
+    if (lone(4.0) != NULL) {
+        char code[8];
+        sdt_dot one = *lone(4.0);
+        gw_copy(code, sizeof code, one.code);
+        sbc_look(tab()->c, one.at, 5.0);
+        bn_frames(20);
+        CHECK(loads(code));
+        bn_wait(1.5);
+        CHECK(!loads(code) && bn_sees("Nobody here has this airport."));
+        shot("circles-refused");
+    }
+    bn_close();
+}
+
 /* What a frame costs with 16 large airports in view, each as large as Dublin, everything moving. Printed: the machine's speed is no test. */
 static void costs(int w, int h)
 {
@@ -989,6 +1216,11 @@ void several_airports(const char *dir)
     comes_and_goes();
     fixes_elsewhere();
     rings();
+    circles(1360, 860);
+    circles(900, 560);
+    meanwhile();
+    zoomed_in(1);
+    zoomed_in(0);
     costs(1360, 860);
     costs(2560, 1440);
 }

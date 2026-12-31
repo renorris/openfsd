@@ -258,6 +258,8 @@ F3 goes to the next one that you work.
 - **To take it over,** press **Work here**, beside the airport's button. From then on its aircraft wait for your clearances.
 - **To give it back,** open the list again and press **Let ... run by itself**.
 - **To see everything at once,** press **Whole session** in the same list. Each airport is a small ring there. Double-click one to go to it.
+- **All other airports of the world** are small circles on the map, if the server has them. Double-click one to go there, or zoom in on it.
+  **Layers**, then **Airports**, switches them off.
 
 ### Work at several of them
 

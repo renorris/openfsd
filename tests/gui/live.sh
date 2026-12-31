@@ -6,6 +6,7 @@
 # database, on free ports of this computer: make clients-check. No display.
 #
 #   tests/gui/live.sh [PICTURES]
+# AIRPORTS=FILE: with these airports of the world in place of a few made-up ones, and ZOOM_TO=KSFO, which of them the map goes to.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
 build=${BUILD:-$here/build}
@@ -18,7 +19,8 @@ a = socket.socket(); a.bind(("127.0.0.1", 0))
 b = socket.socket(type=socket.SOCK_DGRAM); b.bind(("127.0.0.1", 0))
 print(a.getsockname()[1], b.getsockname()[1])')
 "$here/openfsd" --db "$t/openfsd.db" --http "127.0.0.1:$http" --v2-listen "127.0.0.1:$udp" --v2-public-host 127.0.0.1 \
-    --fsd-legacy off --sweatbox on --winds-url off >"$t/log" 2>&1 &
+    --fsd-legacy off --sweatbox on --winds-url off --airports accept-gpl-2.0 \
+    --airports-file "${AIRPORTS:-$here/tests/fixtures/sweatbox/made-up.airports.bin}" >"$t/log" 2>&1 &
 pid=$!
 for _ in $(seq 1 100); do
     grep -q 'v2 join link: ' "$t/log" && break

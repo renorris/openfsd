@@ -30,6 +30,7 @@
 #define ASKED_AGAIN_MS 5000      /* but this when somebody asks */
 #define KEEP_MS 15000            /* a layout that nobody took */
 #define FETCHES 256u             /* of so many it is known that nobody has them; of more, only for a moment */
+#define LARGE_EDGES 150          /* so many pieces of taxiway, and a tower: a large airport */
 #define INDEX_KEEP_MS 60000      /* the list of the server's airports, while no session is open */
 #define OFF_NM 5.0               /* a layout is so near to where its airport is, or it is another one's */
 #define TEXT_MAX (32u * 1024u * 1024u) /* of one airport in the data: the largest have 4 MB */
@@ -231,6 +232,8 @@ struct sb_index {                /* the list of its airports; workers read in it
     v2srv *v;
     unsigned refs;
     const aptdat_index *x;
+    sb_blob *places;             /* where they are (V2_SBX_F_PLACES), once somebody wanted that */
+    uint8_t placing, no_places;  /* a worker is at it; it cannot be made */
 };
 
 void sb_index_drop(struct sb_index *x)
@@ -238,6 +241,7 @@ void sb_index_drop(struct sb_index *x)
     if (x == NULL || --x->refs > 0)
         return;
     x->v->cfg.apts_index_done(x->v->cfg.apts_ctx, x->x);
+    sb_blob_drop(x->places);
     free(x);
 }
 
@@ -1112,7 +1116,99 @@ int sb_apt_find(sbox *b, sb_client *c, uint32_t id, const char *text)
     return 0;
 }
 
+/* ---- where all of them are --------------------------------------------------------------------- */
+
+int sb_apt_places(sbox *b, sb_client *c, uint32_t id)
+{
+    source_fresh(b);
+    if (c->places_id != 0 || source_state(b) != V2_SBX_SOURCE_READY)
+        return -1;
+    c->places_id = id;
+    return 0;
+}
+
+/* For those who asked: the list goes once it is made. */
+static void places_step(sbox *b)
+{
+    size_t i;
+    for (i = 0; i < b->ncl; i++) {
+        sb_client *c = b->cl[i];
+        struct sb_index *x;
+        sb_job *j;
+        uint32_t id = c->places_id;
+        int have;
+        if (id == 0 || (have = index_have(b)) == 0)
+            continue;
+        x = b->index;
+        if (have < 0 || x->no_places) {
+            c->places_id = 0;
+            sb_places_not(b, c, id);
+        } else if (x->places != NULL) {
+            c->places_id = 0;
+            x->places->refs++;
+            sb_send_places(c, id, x->places);
+        } else if (!x->placing && (j = sb_lib_job(b, J_PLACES, NULL)) != NULL) {
+            j->index = x;
+            x->refs++;
+            x->placing = 1;
+            sb_lib_submit(b, NULL, j);
+        }
+    }
+}
+
 /* ---- on a worker ------------------------------------------------------------------------------------------------- */
+
+/* An airport of the list, and how much it matters: with a tower, then much to taxi on, then runways. */
+typedef struct {
+    const aptdat_entry *e;
+    int matters;
+} placed;
+
+static int more_first(const void *a, const void *b)
+{
+    const placed *x = a, *y = b;
+    return x->matters != y->matters ? (x->matters < y->matters ? 1 : -1) : strcmp(x->e->id, y->e->id);
+}
+
+static void work_places(sb_job *j)
+{
+    const aptdat_index *x = j->index->x;
+    size_t i, n = 0, all = aptdat_index_count(x);
+    placed *v = malloc((all + 1u) * sizeof *v);
+    buf o;
+    buf_init(&o, V2_SBX_PLACES_MAX);
+    for (i = 0; v != NULL && i < all; i++) {
+        const aptdat_entry *e = aptdat_index_at(x, i);
+        char code[8];
+        if (e->kind != 1 || e->runways == 0 || !code_of(sb_apt_code(e), code) || aptdat_index_find(x, code) != e)
+            continue; /* `center` would not go there */
+        v[n].e = e;
+        v[n++].matters = 2000 * (e->towered != 0) + (e->taxi_edges < 1000 ? e->taxi_edges : 1000) + 10 * (e->runways < 50 ? e->runways : 50);
+    }
+    if (v != NULL && v2_sbx_places_begin(&o) == 0) {
+        if (n > 0)
+            qsort(v, n, sizeof *v, more_first);
+        for (i = 0; i < n && !o.err; i++) {
+            const aptdat_entry *e = v[i].e;
+            v2_sbx_place p;
+            memset(&p, 0, sizeof p);
+            (void)code_of(sb_apt_code(e), p.code);
+            p.size = e->towered ? (e->taxi_edges >= LARGE_EDGES ? V2_SBX_PLACE_LARGE : V2_SBX_PLACE_TOWER)
+                     : e->taxi_edges > 0 ? V2_SBX_PLACE_TAXIWAYS : V2_SBX_PLACE_STRIP;
+            p.lat_e7 = e7((double)e->lat);
+            p.lon_e7 = e7((double)e->lon);
+            if (o.len + 32u > V2_SBX_PLACES_MAX)
+                break; /* those that matter least */
+            (void)v2_sbx_places_put(&o, &p); /* one with a place that is none is left out */
+        }
+        if (!o.err && (j->text = malloc(o.len)) != NULL) {
+            memcpy(j->text, o.p, o.len);
+            j->n = o.len;
+        }
+    }
+    buf_free(&o);
+    free(v);
+}
 
 static void work_find(sb_job *j)
 {
@@ -1204,6 +1300,8 @@ void sb_apt_work(sb_job *j, store *db)
 {
     if (j->what == J_LAYOUT)
         work_layout(j, db);
+    else if (j->what == J_PLACES)
+        work_places(j);
     else
         work_find(j);
 }
@@ -1237,6 +1335,17 @@ void sb_apt_work_done(sbox *b, sb_job *j)
     sb_client *c;
     if (j->what == J_LAYOUT) {
         layout_done(b, j);
+        sb_job_free(j);
+        return;
+    }
+    if (j->what == J_PLACES) {
+        struct sb_index *x = j->index;
+        x->placing = 0;
+        x->places = j->text != NULL ? sb_blob_take(j->text, j->n) : NULL;
+        x->no_places = x->places == NULL;
+        j->text = NULL;
+        j->index = NULL;
+        sb_index_drop(x);
         sb_job_free(j);
         return;
     }
@@ -1291,6 +1400,7 @@ static void source_look(sbox *b)
         state = c->apts_state(c->apts_ctx, &percent);
         now.state = state >= 0 && (size_t)state < sizeof of ? of[state] : V2_SBX_SOURCE_FAILED;
         now.percent = now.state != V2_SBX_SOURCE_COMING || percent < 0 ? 0 : percent > 100 ? 100 : (uint8_t)percent;
+        now.places = now.state == V2_SBX_SOURCE_READY;
     }
     if (now.state == V2_SBX_SOURCE_READY && b->index != NULL)
         list_look(b);
@@ -1342,6 +1452,7 @@ void sb_apt_step(sbox *b)
     if (b->source_n == 0 || (v2_time_diff(now, b->source_ms) >= ASK_MS && anybody(b)))
         source_look(b);
     fetches_step(b);
+    places_step(b);
     for (i = b->ncl; i > 0; i--) {
         sb_client *c = b->cl[i - 1u];
         if (c->held != NULL)
@@ -1387,7 +1498,7 @@ int32_t sb_apt_due_in(const sbox *b, uint32_t now)
         else if (x->state == V2_SBX_APT_HERE) /* its memory goes */
             ms = sooner(ms, KEEP_MS - v2_time_diff(now, x->used_ms));
     for (i = 0; i < b->ncl; i++)
-        if (b->cl[i]->held != NULL || (b->cl[i]->job && b->cl[i]->wait_apt[0] != '\0'))
+        if (b->cl[i]->held != NULL || b->cl[i]->places_id != 0 || (b->cl[i]->job && b->cl[i]->wait_apt[0] != '\0'))
             return 0; /* it asks each tick */
     for (ss = b->ss; ss != NULL; ss = ss->next)
         if (in_use(b, ss))

@@ -95,6 +95,7 @@
     X(gui_sbxctl)   \
     X(gui_sbxadd)   \
     X(gui_sbxplace) \
+    X(gui_sbxdots) \
     X(gui_sbxact)   \
     X(gui_sbxroute) \
     X(gui_sbxgo)    \

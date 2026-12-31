@@ -2002,6 +2002,35 @@ static void ring_mode(ctl *t, const sbc_mouse *m, const char *icao)
     ctl_beside(t, z, GW_TEXT);
 }
 
+/* The same for an airport of the world, which is a circle. */
+static void dot_mode(ctl *t, const sbc_mouse *m, const sdt_dot *x)
+{
+    const int off = sbxc_airport_of(sbw_box(t->w), x->code) != NULL ? 0 : ctl_off(t);
+    char z[160];
+    ctl_ring(t, x->at, t->dots.r + 2.5f, GW_TEXT);
+    if (m->click && m->twice && !off) {
+        ctl_ground_to(t, x->code, x->at);
+        return;
+    }
+    if (off) /* who only looks on */
+        gw_copy(z, sizeof z, x->code);
+    else
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_ring_go), x->code);
+    ctl_beside(t, z, GW_TEXT);
+}
+
+/* Where an airport is on its way to the map something goes round. */
+static void loads(ctl *t)
+{
+    sbx_pt at;
+    double x, y;
+    if (ctl_ground_loads(t, &at)[0] == '\0' || (at.lat == 0.0 && at.lon == 0.0) || !ctl_wait_shown(t, t->wait.at_since))
+        return;
+    sbv_screen(sbc_view(t->c), sbc_xy(t->c, at), &x, &y);
+    if (gw_in_rect(nk_rect(sbc_view(t->c)->x + 12.0f, sbc_view(t->c)->y + 12.0f, sbc_view(t->c)->w - 24.0f, sbc_view(t->c)->h - 24.0f), (float)x, (float)y))
+        ctl_spinner(t, (float)x, (float)y, 11.0f, GW_TEXT);
+}
+
 void ctl_map(ctl *t, struct nk_rect r)
 {
     const int mode = ctl_map_mode(t), route = mode == MAP_TAXI || mode == MAP_PUSH;
@@ -2011,6 +2040,7 @@ void ctl_map(ctl *t, struct nk_rect r)
     struct nk_rect away[2] = {{0, 0, 0, 0}, {0, 0, 0, 0}}; /* the one selected, and the one that the line names */
     char away_z[2][96];
     const char *ring;
+    const sdt_dot *dot;
     sbc_mouse m;
     look_at_other(t, mode);
     talks = what_to_do(t, &says);
@@ -2037,6 +2067,7 @@ void ctl_map(ctl *t, struct nk_rect r)
         about(t, sel_home(t));
     sbc_begin(t->c, t->f->ctx, r, t->f->f, t->f->scale, t->f->now, t->f->live && t->split == 0);
     m = sbc_mouse_of(t->c);
+    ctl_dots_draw(t);
     if (m.over)
         n = aircraft_at(t, m.x, m.y, under);
     hover = click_takes(t, t->sel, m.x, m.y, under, n);
@@ -2064,6 +2095,8 @@ void ctl_map(ctl *t, struct nk_rect r)
         t->click_y = m.y;
     } else if (mode == MAP_SELECTS && m.over && !m.menu && (ring = sbc_ring_at(t->c, m.x, m.y)) != NULL)
         ring_mode(t, &m, ring);
+    else if (mode == MAP_SELECTS && m.over && !m.menu && (dot = ctl_dot_at(t, m.x, m.y)) != NULL)
+        dot_mode(t, &m, dot);
     else if (m.menu && t->can && ctl_sel(t) != NULL && ctl_sel(t)->on_ground && sel_apt(t) != NULL) { /* go there */
         sbc_hit h;
         if (sbc_pick_of(t->c, sel_home(t), m.x, m.y, 16.0, SBC_ON_ANY, &h)) {
@@ -2086,6 +2119,7 @@ void ctl_map(ctl *t, struct nk_rect r)
     }
     sbc_end(t->c);
     sbc_about(t->c, "");
+    loads(t);
     for (i = 0; i < 2; i++)
         if (away[i].w > 0.0f)
             draw_away(t, r, away[i], away_z[i], off[i]);

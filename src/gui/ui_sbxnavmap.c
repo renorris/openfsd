@@ -27,6 +27,7 @@
 #define LAYERS_W 172.0f
 #define LAYERS_H 172.0f
 #define LAYERS_LOW 108.0f /* two and two side by side */
+#define LAYERS_ROW 32.0f  /* above them the one that needs no navigation data */
 #define OFFER_W 264.0f /* what is said where the switches would be, while the session has no data */
 #define TRY_S 1.0          /* what a command would do is worked out again after this: the aircraft flies on */
 #define OFF_LINE (3.0 * NM) /* a fix this far from the line is not on it, but where a sharp turn cuts the corner (sbn_ends) */
@@ -1014,12 +1015,20 @@ static const char *no_layers(const ctl *t)
     return t->nav->coming[0] != '\0' ? t->nav->coming : sbxc_has_nav(t->s) ? T(gui_sweatbox_navdata_private_other) : T(gui_sweatbox_navigation_no_data);
 }
 
+/* How high the switch for the airports is in a popover so wide, with what is said below it while there are none. */
+static float airports_h(const ctl *t, float w)
+{
+    char z[240];
+    const char *lack = ctl_dots_lack(t, z, sizeof z);
+    return LAYERS_ROW + (t->nav->set == NULL ? 6.0f : 0.0f) /* below it is no switch, but words */ + (lack[0] != '\0' ? gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, lack, 0.0f, 0.0f, w - 2.0f * GW_EDGE, GW_DIM, 0) + 8.0f : 0.0f);
+}
+
 /* Below the button: the switches, side by side where the map is low; or what to do about it that there are none. */
 static struct nk_rect popover(ctl *t, struct nk_rect map)
 {
     const struct nk_rect b = ctl_layers_at(t, map), said = t->banner;
     const float right = b.x + b.w;
-    float w = LAYERS_W, h = LAYERS_H, y = b.y + b.h + 6.0f, offer = ctl_nav_offer_h(t, OFFER_W - 2.0f * GW_EDGE);
+    float w = LAYERS_W, h = LAYERS_H, y = b.y + b.h + 6.0f, offer = ctl_nav_offer_h(t, OFFER_W - 2.0f * GW_EDGE), room;
     if (said.w > 0.0f && said.y > b.y && said.x + said.w > right - OFFER_W) /* what a click does now is said there */
         y = said.y + said.h + 6.0f;
     if (offer > 0.0f) {
@@ -1027,11 +1036,12 @@ static struct nk_rect popover(ctl *t, struct nk_rect map)
         h = offer + 10.0f + (t->nav->set != NULL ? LAYERS_LOW : 0.0f);
     } else if (t->nav->set == NULL)
         h = 10.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, no_layers(t), 0.0f, 0.0f, w - 2.0f * GW_EDGE, GW_DIM, 0) + 8.0f + 38.0f;
-    else if (y + h > map.y + map.h - 4.0f) {
+    room = map.y + map.h - 4.0f - y - airports_h(t, w);
+    if (offer <= 0.0f && t->nav->set != NULL && h > room) {
         w = fminf(2.0f * w - 2.0f * GW_EDGE + 6.0f, map.w - 2.0f * GW_EDGE);
         h = LAYERS_LOW;
     }
-    return nk_rect(right - w, y, w, h);
+    return nk_rect(right - w, y, w, h + airports_h(t, w));
 }
 
 const char *ctl_nav_banner(const ctl *t, const char **brief, const char **why)
@@ -1363,13 +1373,22 @@ static void layer_switches(ctl *t, struct nk_rect p)
              {SBN_AIRWAYS, TR(gui_sweatbox_navigation_layer_airways)}, {SBN_PROCS, TR(gui_sweatbox_navigation_layer_procedures)}};
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     ctl_nav *n = t->nav;
-    char z[120];
+    char z[240];
+    const char *lack = ctl_dots_lack(t, z, sizeof z);
+    const float top = airports_h(t, p.w);
     float offer = ctl_nav_offer_h(t, p.w - 2.0f * GW_EDGE);
-    int wide = p.h < LAYERS_H || offer > 0.0f;
+    int wide = p.h - top < LAYERS_H || offer > 0.0f;
     float each = wide ? (p.w - 2.0f * GW_EDGE - 6.0f) / 2.0f : p.w - 2.0f * GW_EDGE;
     size_t i;
     nk_fill_rect(cv, p, 7.0f, nk_rgba(16, 21, 29, 248));
     nk_stroke_rect(cv, p, 7.0f, 1.0f, GW_LINE);
+    if (lack[0] != '\0')
+        (void)gw_lines(cv, t->f->f->small, lack, p.x + GW_EDGE, p.y + GW_EDGE + LAYERS_ROW, p.w - 2.0f * GW_EDGE, GW_DIM, 1);
+    if (ctl_button(t, nk_rect(p.x + GW_EDGE, p.y + GW_EDGE, p.w - 2.0f * GW_EDGE, 26.0f), T(gui_sweatbox_navigation_layer_airports), "",
+                   ctl_dots_on(t) ? SCT_ON : SCT_PLAIN))
+        ctl_dots_switch(t);
+    p.y += top;
+    p.h -= top;
     if (offer > 0.0f) { /* the session has none: one click for what this computer has */
         float low = n->set != NULL ? LAYERS_LOW : 0.0f;
         (void)ctl_nav_offer(t, p.x + GW_EDGE, p.y + 10.0f + low, p.w - 2.0f * GW_EDGE);

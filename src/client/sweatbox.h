@@ -65,7 +65,10 @@ typedef struct {
     uint32_t airport_gen;    /* +1 when airport changes */
     char *navdata; size_t navdata_len;  /* the navigation data of the session joined (sbx_nav_read), or NULL: sbxc_nav */
     uint32_t navdata_gen;    /* +1 when it changes */
-    uint32_t gen;            /* +1 when anything here changes */
+    char *places; size_t places_len;    /* where the airports of source are (v2_sbx_places_open), or NULL: sbxc_want_places */
+    uint32_t places_gen;     /* +1 when it changes */
+    uint32_t gen;            /* +1 when anything else here changes. Not for a file until all of it is here: */
+    uint32_t pieces;         /* +1 when more of one is, or it is given up: sbxc_progress, sbxc_places_progress */
 } sbxc_view;
 
 sbxc *sbxc_new(void);
@@ -90,6 +93,11 @@ const sbxc_airport *sbxc_airport_of(const sbxc *s, const char *icao);
 void sbxc_find(sbxc *s, int who, const char *text);
 /* The newest answer, and *text (may be NULL) what it answers; NULL: none yet. While another one is under way it is that before. */
 const v2_sbx_found *sbxc_found(const sbxc *s, int who, const char **text);
+
+/* sbxc_view.places is wanted, for a map of all airports: some 400 KB, which a server that can send them (v2_sbx_source.places) sends
+ * after everything else. It comes once, stays while the connection is lost and comes back, and nothing of it is in the conversation. */
+void sbxc_want_places(sbxc *s);
+int sbxc_places_progress(const sbxc *s, size_t *done, size_t *all); /* 1: on its way. *all is 0 before the first piece */
 
 /* The navigation data of the session joined, which everybody in it gets. Older servers give it only to the account that
  * uploaded it: others have its cycle and nav_private in v2_sbx_session, but not its name (navdata), and the flight plans of

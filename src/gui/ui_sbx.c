@@ -767,6 +767,7 @@ int sbw_net(const sbw *w, const char **reason)
 const char *sbw_net_name(const sbw *w) { return w->l.name != NULL ? w->l.name : ""; }
 const sbxc *sbw_box(const sbw *w) { return w->x; }
 void sbw_find(sbw *w, int who, const char *text) { sbxc_find(w->x, who, text); }
+void sbw_want_places(sbw *w) { sbxc_want_places(w->x); }
 int sbw_can_send(const sbw *w) { return w->l.net == SBW_ONLINE && w->l.c != NULL && sbxc_get(w->x)->state == SBXC_READY; }
 
 static int online(sbw *w)
@@ -908,7 +909,11 @@ void sbw_poll(sbw *w)
         conf_save(w);
 }
 
-unsigned long long sbw_changes(const sbw *w) { return w->changes * 0x10000ull + sbxc_get(w->x)->gen; }
+unsigned long long sbw_changes(const sbw *w)
+{
+    const sbxc_view *v = sbxc_get(w->x);
+    return w->changes * 0x10000ull + v->gen + v->pieces + v->places_gen;
+}
 
 const char *sbw_dir(const sbw *w) { return w->dir; }
 

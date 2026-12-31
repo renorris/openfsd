@@ -828,8 +828,18 @@ their cruise altitude or on the descent, as their flight plan has it at that pla
 #### The map of the sweatbox
 
 The wheel, or + and - while nothing is typed, zooms. Dragging moves the map. At its upper right corner *Airport* shows the airport,
-*All aircraft* everything that flies, too, and *Layers* what is [known of the airspace](#routes-on-the-map).
+*All aircraft* everything that flies, too, and *Layers* the [airports of the world](#all-airports-on-the-map) and what is
+[known of the airspace](#routes-on-the-map).
 
+- <a id="all-airports-on-the-map"></a>**All airports of the world** are small circles. The brightest are large airports, then those with a
+  tower, then those with taxiways. The faintest have only a runway. Where circles would lie on each other the larger airport stays: zoom in,
+  and the others come. The pointer on a circle shows the airport's code. **Double-click it to go there:** you only look at it then, and nobody
+  works it. *Layers*, then *Airports*, switches the circles off and on. They are on at first, and the window remembers what you chose. The
+  server sends where they are, so there are none on a server that has only the airports of its library, or one that is older. The line below
+  *Airports* says so.
+- **Zoom in on an airport** and its runways and taxiways are loaded. From then on until they are there the map says *Loading KSFO...*, and
+  something goes round at its circle. What you zoom in on with the wheel is what the pointer is on, else the airport in the middle of the
+  map. If the server has no layout of it, or does not give it to you, the window says so.
 - **A session at several airports** has all of them on one map. From far away each is a small ring with its code. Below the code is how many
   aircraft are there, in amber how many of them wait for you, or *runs by itself*. A ring without a dot has no layout yet. Aircraft on the
   ground are counted at the ring, those in the air are on the map. An airport where nobody is has no ring where there is no room for its
@@ -930,7 +940,7 @@ fixes, a hexagon for a VOR, a dotted ring for an NDB, a cross with wide arms for
 are its limits: a line under an altitude means at or above, a line over it at or below, both mean exactly that or between the two. `250K` is
 a speed of 250 knots. The next fixes have all of it, those farther on only their names. Zoom in or point at one to see the rest.
 
-*Layers*, over the map, switches on what else there is: *Fixes*, *Navaids*, *Airways* and *Procedures*. All are off at first.
+*Layers*, over the map, switches on what else there is: *Fixes*, *Navaids*, *Airways* and *Procedures*. These four are off at first.
 
 - **Direct to a fix:** drag from the aircraft to the fix. Or press *Direct to...* and click the fix. A double-click also sends it. From
   the fix it goes on along its flight plan, also when the fix is not in it. The blue line shows where.
@@ -1087,6 +1097,8 @@ password in the key store if the network says so.
 | `sbxpose.c` | where the map draws each aircraft: the motion contract's model from its newest record, blended from the one before. No I/O | `tests/unit/test_sbx_motion.c`: flights of the real simulation at 60 frames a second, compared with the simulation |
 | `sbxplace.c` | finds airports by code or name, in the session and in what the server found; and which one somebody looks at. No I/O | `tests/unit/test_gui_sbxplace.c` |
 | `ui_sbxplace.c`, `sbxground.c`, `ui_sbxground.c` | the airport's button, its list and the field of the first page; the session's airports, read as they come; the aircraft's own one, and going to one with the map | `make sbx-check` (`sbxui_world.c`: sessions of one and of five airports, and how many clicks each task takes) |
+| `sbxdots.c` | all airports of the world: which of them have room at a scale, and which one somebody looks at. No I/O | `tests/unit/test_gui_sbxdots.c` |
+| `ui_sbxdots.c` | the same as circles on the map, and the layer's switch | `make sbx-check` (`sbxui_places.c`) |
 | `ui_sbxwait.c` | what was asked of the server and is not here yet, and how that looks: on the button, below the field, on the map | `make sbx-check` (`sbxui_busy.c`: a server that is slow, that refuses, that is silent) |
 | `sbxcanvas.c` | a map to scale of all airports of a session, or of one for the editors | `make sbx-check` (`sbxui_places.c`: several airports) |
 | `ui_sbxair*.c`, `airedit.c`, `ui_sbxapt.c`, `aptedit.c`, `edkit.c`, `eddoc.c`, `edsave.c` | the editors: their screens, the documents with undo (`airedit.c`, `aptedit.c`: no I/O), and what both share | `make sbx-check`, `test_gui_airedit.c`, `test_gui_aptedit.c` |

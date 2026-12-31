@@ -68,6 +68,10 @@ static struct {
     int part;                  /* so many percent of it went already */
 } wanted[8];
 static int nwanted;
+#define ALL_PLACES (-2)              /* as `shelf`: not a file of the library, but where all airports are; */
+#define ANSWERED (-3)                /* and once they are there */
+static buf all_places;
+static int nplaces;                  /* so often it was asked for that */
 static uint64_t told_gone[DESK_AC];
 static int ngone;
 static buf live;               /* the airport of the session joined, as a file */
@@ -242,6 +246,15 @@ int v2c_send(v2c *c, v2_msg *m)
         const v2_sweatbox_file *f = &m->u.sbx_file;
         if (f->op == V2_SBX_OP_GET) {
             char z[80];
+            if (f->kind == V2_SBX_F_PLACES) {
+                nplaces++;
+                if (nwanted < 8) {
+                    wanted[nwanted].id = f->id;
+                    wanted[nwanted].part = 0;
+                    wanted[nwanted++].shelf = ALL_PLACES;
+                }
+                return 0;
+            }
             if (nwanted < 8) {
                 wanted[nwanted].id = f->id;
                 wanted[nwanted].part = 0;
@@ -556,6 +569,48 @@ static const aptdat_index *world_of(void)
     CHECK(aptdat_index_feed(world_index, world, n) == 0 && aptdat_index_done(world_index) == 0);
     return world_index;
 }
+
+static void a_place(const char *code, int size, sbx_pt at)
+{
+    v2_sbx_place p;
+    memset(&p, 0, sizeof p);
+    gw_copy(p.code, sizeof p.code, code);
+    p.size = (uint8_t)size;
+    p.lat_e7 = (int32_t)lround(at.lat * 1e7);
+    p.lon_e7 = (int32_t)lround(at.lon * 1e7);
+    CHECK(v2_sbx_places_put(&all_places, &p) == 0);
+}
+
+void desk_world(int others)
+{
+    unsigned x = 4711;
+    int i;
+    char code[8];
+    buf_free(&all_places);
+    buf_init(&all_places, V2_SBX_PLACES_MAX);
+    CHECK(v2_sbx_places_begin(&all_places) == 0);
+    for (i = 0; i < DESK_PLACES; i++)
+        a_place(desk_apt_no(i)->icao, V2_SBX_PLACE_LARGE, desk_at_no(i, 0, 0));
+    {
+        const sbx_pt merrow = {5.0, 88.0};
+        a_place("ZZMA", V2_SBX_PLACE_TOWER, merrow);
+    }
+    for (i = 0; i < others; i++) { /* all over the place, up to 600 miles away, most of them small */
+        double r[2];
+        int k;
+        for (k = 0; k < 2; k++) {
+            x = x * 1103515245u + 12345u;
+            r[k] = ((double)((x >> 12) & 0xffffu) / 65535.0 - 0.5) * 1200.0 * SBV_FT_PER_NM;
+        }
+        snprintf(code, sizeof code, "Q%d", i);
+        a_place(code, i < others / 8 ? V2_SBX_PLACE_TOWER : i < others / 4 ? V2_SBX_PLACE_TAXIWAYS : V2_SBX_PLACE_STRIP, desk_at_no(0, r[0], r[1]));
+    }
+    desk_source.state = V2_SBX_SOURCE_READY;
+    desk_source.places = 1;
+    tell = 1;
+}
+
+int desk_places_asked(void) { return nplaces; }
 
 static const char *code_of(const aptdat_entry *e) { return e->icao[0] != '\0' ? e->icao : e->id; }
 
@@ -1345,7 +1400,7 @@ void desk_step(sbw *w, int first)
     v2_sbx_record r;
     v2c_event e;
     v2_msg m;
-    int i, due;
+    int i, due, comes;
     memset(&e, 0, sizeof e);
     if (first) {
         e.type = V2C_EV_ONLINE;
@@ -1375,8 +1430,38 @@ void desk_step(sbw *w, int first)
             tell = 1;
         }
     }
-    for (i = 0; i < nwanted; i++) {
+    for (comes = i = 0; i < nwanted; i++) {
         int k = wanted[i].shelf;
+        if (k == ALL_PLACES) { /* a piece in each frame, as a server sends it that has other things to do */
+            const size_t gone = (size_t)wanted[i].part * V2_SBX_BODY_MAX, n = all_places.len;
+            if (!desk_source.places) {
+                say(wanted[i].id, V2_SBX_R_ERROR, 0, "");
+                wanted[i].shelf = ANSWERED;
+            } else if (gone >= n) {
+                say(wanted[i].id, V2_SBX_R_OK, 0, "");
+                wanted[i].shelf = ANSWERED;
+            } else if (desk_late == 0 || gone * 100u < n * (size_t)desk_late) {
+                v2_msg f;
+                v2c_event fe;
+                memset(&fe, 0, sizeof fe);
+                fe.type = V2C_EV_MESSAGE;
+                fe.msg = &f;
+                v2_msg_init(&f, V2_MSG_SWEATBOX_FILE);
+                f.u.sbx_file.id = wanted[i].id;
+                f.u.sbx_file.op = V2_SBX_OP_DATA;
+                f.u.sbx_file.kind = V2_SBX_F_PLACES;
+                f.u.sbx_file.name = slice_cstr("");
+                f.u.sbx_file.total = (uint32_t)n;
+                f.u.sbx_file.offset = (uint32_t)gone;
+                f.u.sbx_file.data = slice_make(all_places.p + gone, n - gone < V2_SBX_BODY_MAX ? n - gone : V2_SBX_BODY_MAX);
+                wanted[i].part++;
+                sbw_event(w, &client, &fe);
+            }
+            comes |= wanted[i].shelf == ALL_PLACES;
+            continue;
+        }
+        if (k == ANSWERED)
+            continue;
         if (desk_late && k >= 0) { /* once, and the rest later */
             if (wanted[i].part == 0) {
                 part = wanted[i].part = desk_late;
@@ -1389,8 +1474,9 @@ void desk_step(sbw *w, int first)
         if (k >= 0)
             file(w, wanted[i].id, V2_SBX_OP_DATA, shelf[k].kind, shelf[k].name, shelf[k].p, shelf[k].n);
         say(wanted[i].id, k >= 0 ? V2_SBX_R_OK : V2_SBX_R_ERROR, 0, k >= 0 ? "" : "There is no such file.");
+        wanted[i].shelf = ANSWERED;
     }
-    if (!desk_late)
+    if (!desk_late && !comes)
         nwanted = 0;
     if (aircraft_in > 0 && --aircraft_in == 0)
         tell = 1;
@@ -1530,6 +1616,8 @@ void desk_reset(void)
         place_out(desk_nmore - 1);
     nquest = nfound = nfind = 0;
     memset(&desk_source, 0, sizeof desk_source);
+    buf_free(&all_places);
+    nplaces = 0;
     desk_one = says_airports = nplace_gone = 0;
     watched[0] = '\0';
     places_of = 0;

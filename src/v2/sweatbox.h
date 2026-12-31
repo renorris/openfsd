@@ -33,11 +33,13 @@
 #define V2_SBX_FILENAME_MAX 48u  /* letters, digits, space and . _ - ( ), not first or last a space or '.' */
 #define V2_SBX_FILE_MAX (1024u * 1024u)
 #define V2_SBX_NAVDATA_MAX (32u * 1024u * 1024u) /* of a file with navigation data */
+#define V2_SBX_PLACES_MAX (1024u * 1024u) /* of the list of airports */
 #define V2_SBX_NAVDATA_SMALL (4u * 1024u * 1024u) /* and of one for a client that does not say "watch navdata world" */
 
 /* SWEATBOX_FILE.kind, v2_sbx_file.kind. A server that does not know navigation data says 0 in v2_sbx_server.max_navdata;
- * a client that does says so with the command "watch navdata". */
-enum { V2_SBX_F_AIRPORT = 1, V2_SBX_F_SCENARIO = 2, V2_SBX_F_SAVED = 3, V2_SBX_F_NAVDATA = 4 };
+ * a client that does says so with the command "watch navdata". PLACES is no file of the library: where the airports of SOURCE are
+ * (v2_sbx_places_read), only for GET, and only from a server that says so in v2_sbx_source.places. */
+enum { V2_SBX_F_AIRPORT = 1, V2_SBX_F_SCENARIO = 2, V2_SBX_F_SAVED = 3, V2_SBX_F_NAVDATA = 4, V2_SBX_F_PLACES = 5 };
 uint32_t v2_sbx_file_max(int kind); /* bytes a file of this kind may have; 0: there is no such kind */
 /* SWEATBOX_FILE.op */
 enum { V2_SBX_OP_PUT = 1 /* C>S: store it */, V2_SBX_OP_GET = 2 /* C>S: send it (no data) */,
@@ -309,7 +311,20 @@ enum { V2_SBX_SOURCE_NONE = 0 /* this server cannot have them */, V2_SBX_SOURCE_
 typedef struct {                 /* SOURCE: the airports the server has beside its library's; only to a client that says `airports` */
     uint8_t state;               /* V2_SBX_SOURCE_* */
     uint8_t percent;             /* of them that is there, while they are COMING */
+    uint8_t places;              /* 1: a GET of V2_SBX_F_PLACES gives the list of where they are. 0 from an older server */
 } v2_sbx_source;
+
+/* The list of V2_SBX_F_PLACES: a byte 1, then the airports, those that matter most first. */
+enum { V2_SBX_PLACE_STRIP = 0, V2_SBX_PLACE_TAXIWAYS = 1, V2_SBX_PLACE_TOWER = 2, V2_SBX_PLACE_LARGE = 3 /* a tower, and much to taxi on */ };
+typedef struct {
+    char code[8];                /* what `center` and `airport` take: 1 to 7 capital letters and digits */
+    uint8_t size;                /* V2_SBX_PLACE_* */
+    int32_t lat_e7, lon_e7;
+} v2_sbx_place;
+int v2_sbx_places_begin(buf *b);                      /* these two: 0, or -1: the buffer is full, or that is no such place */
+int v2_sbx_places_put(buf *b, const v2_sbx_place *p);
+int v2_sbx_places_open(slice file, slice *rest);      /* 0, or -1: it is no such list */
+int v2_sbx_places_next(slice *rest, v2_sbx_place *p); /* 1; 0: that was all; -1: damaged */
 
 #define V2_SBX_FOUND_MAX 20u
 typedef struct {

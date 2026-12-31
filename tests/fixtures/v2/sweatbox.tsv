@@ -34,8 +34,8 @@ airport-second	0d3004585844420b427261766f204669656c641f972880fcb8c44015fa0102000
 airport-coming	0d1d0458584443000000000000000000000001000100000000010000000100	Its layout is on its way.
 airport-nobody	0d1d0458584443000000000000000000000003000000000000010000000100	Nobody has it.
 airport-gone	0e050458584442	Nobody has needed it for a while.
-source-off	0f020100	A server that has only the airports of its library.
-source-coming	0f02022a	The others are on their way.
-source-ready	0f020300	And there.
+source-off	0f03010000	A server that has only the airports of its library.
+source-coming	0f03022a00	The others are on their way.
+source-ready	0f03030001	And there.
 found	103e0c00021a04585844420b427261766f204669656c641f972880fcb8c440011f045842313210427261766f2053616e64205374726970ffffffff6b49d1ff00	Command 12 was `find bravo`: two made-up airports.
 found-none	1004ac020100	None so far.

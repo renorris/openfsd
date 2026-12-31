@@ -293,6 +293,7 @@ static void test_golden(void)
     T_ASSERT(rec_of("airport-coming").u.airport.state == V2_SBX_APT_COMING && rec_of("airport-nobody").u.airport.state == V2_SBX_APT_NOBODY);
     T_EQ_STR(rec_of("airport-gone").u.airport.icao, "XXDB");
     T_ASSERT(rec_of("source-off").u.source.state == V2_SBX_SOURCE_OFF && rec_of("source-ready").u.source.state == V2_SBX_SOURCE_READY);
+    T_ASSERT(!rec_of("source-off").u.source.places && rec_of("source-ready").u.source.places == 1);
     r = rec_of("source-coming");
     T_ASSERT(r.u.source.state == V2_SBX_SOURCE_COMING && r.u.source.percent == 42);
     r = rec_of("found");
@@ -692,7 +693,12 @@ static void test_file_message(void)
     m.u.sbx_file.total = V2_SBX_NAVDATA_MAX + 1u;
     T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
     m.u.sbx_file.total = 10;
-    m.u.sbx_file.kind = V2_SBX_F_NAVDATA + 1;
+    m.u.sbx_file.kind = V2_SBX_F_PLACES;
+    T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+    m.u.sbx_file.total = V2_SBX_PLACES_MAX + 1u;
+    T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
+    m.u.sbx_file.total = 10;
+    m.u.sbx_file.kind = V2_SBX_F_PLACES + 1;
     T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
     m.u.sbx_file.kind = V2_SBX_F_AIRPORT;
     m.u.sbx_file.op = V2_SBX_OP_GET;
@@ -700,6 +706,73 @@ static void test_file_message(void)
     T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
     m.u.sbx_file.data.n = 0;
     T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+    buf_free(&b);
+}
+
+/* The list of the golden message sweatbox-places, written by tests/fixtures/v2/gen.py. */
+static const char PLACES[] = "\x01"
+                             "\x34" "XXDB" "\x1f\xd7\x3e\xc0" "\xfc\x43\x46\x20"
+                             "\x14" "XXDC" "\x1f\xa6\x6a\xc0" "\xfc\x8a\xfd\x80"
+                             "\x02" "X5" "\xf8\xd8\xf2\x00" "\x6b\x49\xd1\xff";
+#define PLACES_N (sizeof PLACES - 1u)
+
+static void test_places(void)
+{
+    static const v2_sbx_place want[] = {{"XXDB", V2_SBX_PLACE_LARGE, 534200000, -62700000},
+                                        {"XXDC", V2_SBX_PLACE_TAXIWAYS, 531000000, -58000000},
+                                        {"X5", V2_SBX_PLACE_STRIP, -120000000, 1799999999}};
+    v2_sbx_place p;
+    slice rest;
+    buf b;
+    size_t i, n;
+    char bad[PLACES_N];
+    T_CASE("the list of all airports: written and read, as the independent encoder has it");
+    buf_init(&b, 256);
+    T_EQ_INT(v2_sbx_places_begin(&b), 0);
+    for (i = 0; i < 3; i++)
+        T_EQ_INT(v2_sbx_places_put(&b, &want[i]), 0);
+    T_ASSERT(b.len == PLACES_N && memcmp(b.p, PLACES, PLACES_N) == 0);
+    T_EQ_INT(v2_sbx_places_open(slice_make(PLACES, PLACES_N), &rest), 0);
+    for (i = 0; i < 3; i++) {
+        T_EQ_INT(v2_sbx_places_next(&rest, &p), 1);
+        T_EQ_STR(p.code, want[i].code);
+        T_ASSERT(p.size == want[i].size && p.lat_e7 == want[i].lat_e7 && p.lon_e7 == want[i].lon_e7);
+    }
+    T_EQ_INT(v2_sbx_places_next(&rest, &p), 0);
+
+    T_CASE("the list of all airports: a place that is none is not written, and damage is noticed");
+    n = b.len;
+    p = want[0];
+    p.lat_e7 = 900000001;
+    T_EQ_INT(v2_sbx_places_put(&b, &p), -1);
+    p = want[0];
+    p.size = V2_SBX_PLACE_LARGE + 1;
+    T_EQ_INT(v2_sbx_places_put(&b, &p), -1);
+    p = want[0];
+    p.code[0] = 'x';
+    T_EQ_INT(v2_sbx_places_put(&b, &p), -1);
+    memset(&p, 0, sizeof p);
+    T_EQ_INT(v2_sbx_places_put(&b, &p), -1);
+    T_ASSERT(b.len == n && !b.err);
+    T_EQ_INT(v2_sbx_places_open(slice_make(PLACES, 0), &rest), -1);
+    T_EQ_INT(v2_sbx_places_open(slice_make("\x02", 1), &rest), -1);
+    for (n = 1; n < PLACES_N; n++) { /* cut anywhere: whole airports, then nothing or an error, and never more bytes than there are */
+        char *cut = malloc(n);
+        int r;
+        memcpy(cut, PLACES, n);
+        T_EQ_INT(v2_sbx_places_open(slice_make(cut, n), &rest), 0);
+        for (i = 0; (r = v2_sbx_places_next(&rest, &p)) == 1; i++) {
+        }
+        T_ASSERT(i < 3 && (r == 0) == (n == 1 || n == 14 || n == 27));
+        free(cut);
+    }
+    for (i = 0; i < 256; i++) { /* any first byte */
+        memcpy(bad, PLACES, PLACES_N);
+        bad[1] = (char)i;
+        T_EQ_INT(v2_sbx_places_open(slice_make(bad, PLACES_N), &rest), 0);
+        while (v2_sbx_places_next(&rest, &p) == 1)
+            T_ASSERT(p.size <= V2_SBX_PLACE_LARGE && p.code[0] != '\0' && p.code[7] == '\0');
+    }
     buf_free(&b);
 }
 
@@ -725,6 +798,8 @@ typedef struct {
     size_t put_n, put_total, pieces;
     uint32_t put_id, get_id;
     char get_name[64];
+    int places, places_how; /* GETs for the list of all airports; how it is answered: 0 PLACES, 1 refused, 2 the test does it */
+    uint32_t places_id;
     uint8_t put_kind;
     uint64_t put_first, put_last; /* sim times */
     size_t cmd_after;     /* pieces here when the newest command came */
@@ -917,6 +992,16 @@ static void f_message(fake *f, slice b)
         break;
     case V2_MSG_SWEATBOX_FILE: {
         const v2_sweatbox_file *x = &m.u.sbx_file;
+        if (x->op == V2_SBX_OP_GET && x->kind == V2_SBX_F_PLACES) {
+            T_ASSERT(x->name.n == 0);
+            f->places++;
+            f->places_id = x->id;
+            if (f->places_how == 0)
+                f_kind(f, x->id, V2_SBX_OP_DATA, V2_SBX_F_PLACES, "", PLACES, PLACES_N, 0, PLACES_N);
+            if (f->places_how < 2)
+                f_reply(f, x->id, f->places_how == 0 ? V2_SBX_R_OK : V2_SBX_R_ERROR, 0, f->places_how == 0 ? "" : "Not now.");
+            break;
+        }
         if (x->op == V2_SBX_OP_GET) {
             f->get_id = x->id;
             snprintf(f->get_name, sizeof f->get_name, "%.*s", (int)x->name.n, x->name.p);
@@ -1884,6 +1969,95 @@ static void test_find(void)
     free(f);
 }
 
+static void test_all_places(void)
+{
+    fake *f = calloc(1, sizeof *f);
+    const sbxc_view *v;
+    const sbxc_line *l[8];
+    size_t done, all;
+    uint32_t gen;
+    if (f == NULL)
+        return;
+
+    T_CASE("sbxc: where all airports are, once, and only when somebody wants it");
+    f_begin(f, V2_CAP_SWEATBOX, 5000, NEW_SERVER | SAY_AIRPORTS);
+    v = sbxc_get(f->s);
+    f_run(f, 1000);
+    T_ASSERT(f->places == 0 && v->places == NULL && v->source.places);
+    sbxc_want_places(f->s);
+    f->places_how = 2;
+    f_run(f, 300);
+    T_ASSERT(f->places == 1 && sbxc_places_progress(f->s, &done, &all) && done == 0 && all == 0);
+    f_kind(f, f->places_id, V2_SBX_OP_DATA, V2_SBX_F_PLACES, "", PLACES, PLACES_N, 0, 20);
+    f_run(f, 200);
+    T_ASSERT(sbxc_places_progress(f->s, &done, &all) && done == 20 && all == PLACES_N && v->places == NULL);
+    f_kind(f, f->places_id, V2_SBX_OP_DATA, V2_SBX_F_PLACES, "", PLACES, PLACES_N, 20, PLACES_N - 20u);
+    f_run(f, 200);
+    T_ASSERT(v->places == NULL); /* the last word is the server's */
+    gen = v->gen;
+    f_reply(f, f->places_id, V2_SBX_R_OK, 0, "");
+    f_run(f, 200);
+    T_ASSERT(v->places != NULL && v->places_len == PLACES_N && memcmp(v->places, PLACES, PLACES_N) == 0 && v->places_gen == 1 && v->gen == gen);
+    T_ASSERT(!sbxc_places_progress(f->s, &done, &all) && sbxc_lines(f->s, 0, l, 8) == 0);
+    f_run(f, 200000);
+    T_EQ_INT(f->places, 1);
+
+    T_CASE("sbxc: the list stays when the connection is lost, and is not asked for again");
+    tp_conn_close(f->conn, TP_CLOSE_APP, "go away");
+    f_run(f, 100);
+    T_ASSERT(!f->online && v->places != NULL);
+    f_run(f, 8000);
+    T_ASSERT(f->online && f->places == 1 && v->places_gen == 1);
+
+    T_CASE("sbxc: another list when the server has got other airports, and the old one until then");
+    f->places_how = 1;
+    f_state(f, "source-coming");
+    f_run(f, 500);
+    T_ASSERT(f->places == 1 && v->places != NULL);
+    f_state(f, "source-ready");
+    f_run(f, 1000);
+    T_ASSERT(f->places == 2 && v->places != NULL && v->places_gen == 1); /* refused */
+    f_run(f, 50000);
+    T_EQ_INT(f->places, 2);
+    f->places_how = 0;
+    f_run(f, 12000);
+    T_ASSERT(f->places == 3 && v->places_gen == 2);
+    f_state(f, "source-off");
+    f_run(f, 500);
+    T_ASSERT(v->places == NULL && v->places_gen == 3 && sbxc_lines(f->s, 0, l, 8) == 0);
+
+    T_CASE("sbxc: a list that does not come, or is another file, or none");
+    f->places_how = 2;
+    f_state(f, "source-ready");
+    f_run(f, 500);
+    T_EQ_INT(f->places, 4);
+    f_run(f, 16000);
+    T_ASSERT(!sbxc_places_progress(f->s, &done, &all));
+    f_kind(f, f->places_id, V2_SBX_OP_DATA, V2_SBX_F_PLACES, "", PLACES, PLACES_N, 0, PLACES_N); /* late: nobody's */
+    f_run(f, 200);
+    T_ASSERT(v->places == NULL);
+    f_run(f, 60000);
+    T_EQ_INT(f->places, 5);
+    f_kind(f, f->places_id, V2_SBX_OP_DATA, V2_SBX_F_NAVDATA, "", PLACES, PLACES_N, 0, PLACES_N);
+    f_run(f, 200);
+    T_ASSERT(v->places == NULL && !sbxc_places_progress(f->s, &done, &all));
+    f_run(f, 61000);
+    T_EQ_INT(f->places, 6);
+    f_kind(f, f->places_id, V2_SBX_OP_DATA, V2_SBX_F_PLACES, "", "\x07XXDB", 5, 0, 5); /* a version that this client does not know */
+    f_reply(f, f->places_id, V2_SBX_R_OK, 0, "");
+    f_run(f, 200);
+    T_ASSERT(v->places == NULL && sbxc_lines(f->s, 0, l, 8) == 0);
+    f_free(f);
+
+    T_CASE("sbxc: an older server is not asked");
+    f_begin(f, V2_CAP_SWEATBOX, 5000, SAY_AIRPORTS);
+    sbxc_want_places(f->s);
+    f_run(f, 70000);
+    T_ASSERT(f->places == 0 && sbxc_get(f->s)->places == NULL);
+    f_free(f);
+    free(f);
+}
+
 void suite_v2_sweatbox(void)
 {
     gold_load();
@@ -1894,9 +2068,11 @@ void suite_v2_sweatbox(void)
     test_lenient();
     test_names();
     test_file_message();
+    test_places();
     test_view();
     test_transfers();
     test_navdata();
     test_airports();
     test_find();
+    test_all_places();
 }

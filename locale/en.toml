@@ -2862,6 +2862,8 @@ pieces = "Too fast: at most 40 pieces of a file a second."
 
 # For programmers of clients.
 number = "A download needs a number that is not 0."
+# The list of where all airports of the world are, for the map. The client asks for it by itself.
+places = "The server cannot send the list of all airports now. Try again later."
 account = "Your account may not read files here."
 unknown = "There is no such file."
 too_many = "Too many files at once. Try again when one has arrived."
@@ -8742,6 +8744,16 @@ ring_alone_inbound = { one = "runs by itself, {count:d} inbound", other = "runs 
 # Beside the mouse, which is on such an airport. {airport}: "KSFO".
 ring_go = "double-click to go to {airport}"
 
+# All airports of the world are circles on the map, a layer that can be switched off. Under its switch, while there are none: they come from
+# the server, and so much of them is here;
+airports_coming = "Loading the airports…"
+airports_coming_part = "Loading the airports… {percent:d} %"
+# the server is an older version, which cannot send them; or it has no airports but those that were stored on it.
+airports_old = "This server cannot send all airports. It needs an update."
+airports_none = "This server has only the airports of its library."
+# Somebody zoomed in on an airport, and the server has no map of its runways and taxiways. {airport}: "KSFO".
+airport_not = "The server has no layout of {airport}."
+
 # Second line of the label beside an aircraft on the ground that waits for an instruction, as short as possible.
 # {point}: "28L".
 tag_short_of = "short of {point}"
@@ -9286,6 +9298,7 @@ offer_page = "Navigation data"
 
 # The button that opens the switches for what the map shows, and the switches; about 18 characters fit.
 layers = "Layers"
+layer_airports = "Airports"
 layer_fixes = "Fixes"
 layer_navaids = "Navaids"
 layer_airways = "Airways"
