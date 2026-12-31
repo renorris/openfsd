@@ -191,6 +191,7 @@ with Tab. Rest the pointer on a button, and it shows the command that it stands 
 | **a stream of arrivals** | `arrivals 28r 6 5` brings six aircraft for runway 28R, 5 miles apart. **Add**, **On final** does the same |
 | **the traffic circuit** | `add v s p @GA2 c172` puts a small aircraft on stand GA2. Select it: `taxi 16`, then `ctomlt` (take off left circuit) and `tg` (touch and go, round after round) |
 | **sequencing in the circuit** | select one on downwind and press **Extend downwind**, **Short approach** or **Right 360**, the circle away from the runway |
+| **a change of runway** | select one in the circuit, and click another runway under **Traffic circuit**. It flies over into the circuit of that one |
 | **radar vectors** | `add i l j -90 20 5000` puts a jet 20 miles east at 5000 feet. Select it, fill in 250 under **HDG** and 3000 under **ALT**, and press Enter. When you like where it is heading, press **Cleared approach 28R**. Typed: `fh 250`, `cm 3000`, `app 28r` |
 | **going around** | select one on final and press **Go around** |
 | **giving way** | select an aircraft that taxies, press **Give way to...** and click the other one, on the map or in the list. Then press **Send**. It waits where their ways meet |

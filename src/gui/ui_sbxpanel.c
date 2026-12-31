@@ -767,6 +767,55 @@ static float landings(ctl *t, const sca_seen *s, float x, float y, float w)
     return h;
 }
 
+/* A row of the choices about its circuit, or two of runways: the height it takes; draw 0: only that. */
+static float choices(ctl *t, const sca_seen *s, int row, float x, float y, float w, int draw)
+{
+    static sca_action v[SCA_CHOICES];
+    const char *name[8];
+    const int n = (int)sca_circuit(s, row, v), cols = row == SCA_ROW_RUNWAY ? ctl_runway_cols(n, w) : n;
+    const float each = (w + CTL_GAP) / (float)NK_MAX(cols, 1) - CTL_GAP;
+    int i, k, hit = -1;
+    if (n < 2)
+        return 0.0f;
+    for (i = 0; i < n && draw; i += cols) {
+        int on = -1, was, m = NK_MIN(cols, n - i);
+        for (k = 0; k < m; k++) {
+            struct nk_rect r = nk_rect(x + (each + CTL_GAP) * (float)k, y + CTL_STEP * (float)(i / cols), each, CTL_CHOICE_H);
+            name[k] = v[i + k].label;
+            on = v[i + k].kind == SCT_ON ? k : on;
+            if (over(t, r))
+                ctl_tip(t, r, v[i + k].line);
+            (void)ctl_meant(t, r, name[k], v[i + k].line, 0);
+        }
+        was = on;
+        if (ctl_choices(t, x, y + CTL_STEP * (float)(i / cols), (each + CTL_GAP) * (float)m - CTL_GAP, name, m, &on) && on != was)
+            hit = i + on;
+    }
+    if (draw)
+        ctl_count(t, n);
+    if (hit >= 0 && ctl_meant(t, nk_rect(0, 0, 0, 0), v[hit].label, v[hit].line, 1)) /* where they are: see above */
+        ctl_say(t, s->a->session, v[hit].line);
+    return CTL_STEP * (float)((n + cols - 1) / cols);
+}
+
+/* The circuit that it flies: whose runway, on which side, how it comes in, how wide it is. What holds is lit, a press changes it. low: there is
+ * little room, and the size, which matters the least, is in the menu. */
+static float circuit(ctl *t, const sca_seen *s, float x, float y, float w, int low, int draw)
+{
+    const float y0 = y;
+    int row;
+    if (ctl_off(t) || choices(t, s, SCA_ROW_SIDE, x, y, w, 0) <= 0.0f)
+        return 0.0f;
+    if (!low) {
+        if (draw)
+            ctl_text(t, x, y + 2.0f, w, T(gui_sweatbox_action_circuit), t->f->f->small, GW_DIM);
+        y += 21.0f;
+    }
+    for (row = 0; row < (low ? SCA_ROW_SIZE : SCA_ROWS); row++)
+        y += choices(t, s, row, x, y, w, draw);
+    return y - y0;
+}
+
 /* Into the circuit: the runway, the side, where it begins; and the button that says it. */
 static float pattern_form(ctl *t, const sca_seen *s, float x, float y, float w)
 {
@@ -876,7 +925,9 @@ void ctl_side(ctl *t, struct nk_rect r)
     } else if (p->form)
         y += pattern_form(t, &s, x, y, w);
     else {
-        y += buttons(t, &s, v, n, x, y, w, foot - CTL_GAP - landings_h(t, &s, w));
+        const int low = r.h < 640.0f;
+        y += buttons(t, &s, v, n, x, y, w, foot - CTL_GAP - landings_h(t, &s, w) - circuit(t, &s, x, y, w, low, 0));
+        y += circuit(t, &s, x, y, w, low, 1);
         y += landings(t, &s, x, y, w);
     }
     y += CTL_GAP;

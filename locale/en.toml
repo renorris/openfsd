@@ -8697,6 +8697,10 @@ short_approach = "Short approach"
 normal_approach = "Normal approach"
 # Another aircraft, in the circuit.
 follow = "Follow"
+# Over rows of choices about the circuit that an aircraft flies: its runway, its side, its approach, its size.
+circuit = "Traffic circuit"
+# Its size, how far it is from the runway: 0.5, 1.5. Five of them stand in a row, each about 8 letters.
+circuit_miles = "{miles:.1f} NM"
 
 # Where an aircraft that comes in joins the circuit. The button opens a small form with the runway, the side and the part.
 enter_pattern = "Enter the circuit"

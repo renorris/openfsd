@@ -305,6 +305,77 @@ static void test_pattern(void)
     T_EQ_INT(sca_join(&w.s, "28R", -1, SCA_DOWNWIND_LEG, &x), 0);
 }
 
+/* The rows of choices about its circuit: every one has what holds, lit, and what would change it. */
+static int lit(int row, const char *line, size_t want)
+{
+    static sca_action c[SCA_CHOICES];
+    size_t n = sca_circuit(&w.s, row, c), i, on = 0, is = n;
+    T_EQ_INT((int)n, (int)want);
+    for (i = 0; i < n; i++) {
+        T_ASSERT(c[i].kind == SCT_ON || c[i].kind == SCT_PLAIN);
+        T_ASSERT(c[i].label[0] != '\0' && c[i].line[0] != '\0');
+        if (c[i].kind == SCT_ON) {
+            on++;
+            is = i;
+        }
+    }
+    return on == 1 && strcmp(c[is].line, line) == 0;
+}
+
+static int chooses(int row, const char *line)
+{
+    static sca_action c[SCA_CHOICES];
+    size_t n = sca_circuit(&w.s, row, c), i;
+    for (i = 0; i < n; i++)
+        if (strcmp(c[i].line, line) == 0)
+            return 1;
+    return 0;
+}
+
+static void test_circuit(void)
+{
+    static sca_action c[SCA_CHOICES];
+    int row;
+    one(SBX_ST_DOWNWIND);
+    vfr(0);
+    memcpy(w.a.runway, "28R", 4);
+    w.a.traffic = 1;
+    w.a.alt_ft = NAV_WORLD_ELEV + 1000;
+    nose(180);
+    for (row = 0; row < SCA_ROWS; row++)
+        T_EQ_INT((int)sca_circuit(&w.s, row, c), 0); /* an older server does not say what holds: buttons instead */
+    T_ASSERT(button("msa") > 0);
+    w.a.circuit_nm10 = 10;
+    T_EQ_INT((int)button("msa"), 0);
+    T_ASSERT(lit(SCA_ROW_RUNWAY, "rwy 28r", 6) && lit(SCA_ROW_SIDE, "rwy 28r right", 2));
+    T_ASSERT(lit(SCA_ROW_APPROACH, "mna", 2) && lit(SCA_ROW_SIZE, "ps 1", 5));
+    T_ASSERT(chooses(SCA_ROW_RUNWAY, "rwy 10l") && chooses(SCA_ROW_RUNWAY, "rwy 16") && chooses(SCA_ROW_SIDE, "rwy 28r left"));
+    T_ASSERT(chooses(SCA_ROW_APPROACH, "msa") && chooses(SCA_ROW_SIZE, "ps 0.5") && chooses(SCA_ROW_SIZE, "ps 3"));
+    w.a.circuit = V2_SBX_CIRCUIT_SHORT;
+    w.a.circuit_nm10 = 15;
+    w.a.traffic = -1;
+    T_ASSERT(lit(SCA_ROW_APPROACH, "msa", 2) && lit(SCA_ROW_SIZE, "ps 1.5", 5) && lit(SCA_ROW_SIDE, "rwy 28r left", 2));
+    w.a.circuit_nm10 = 12; /* told by hand: none of these */
+    T_ASSERT(!lit(SCA_ROW_SIZE, "ps 1", 5));
+    /* low on final there is only the way over to the one beside it */
+    w.a.circuit_nm10 = 10;
+    w.a.st = SBX_ST_FINAL;
+    nose(0);
+    out_on("28R", 1.0);
+    w.a.alt_ft = NAV_WORLD_ELEV + 300;
+    T_ASSERT(lit(SCA_ROW_RUNWAY, "rwy 28r", 2) && chooses(SCA_ROW_RUNWAY, "rwy 28l"));
+    T_EQ_INT((int)sca_circuit(&w.s, SCA_ROW_APPROACH, c), 0); /* it is on final already */
+    w.a.alt_ft = NAV_WORLD_ELEV + 900;
+    T_ASSERT(lit(SCA_ROW_RUNWAY, "rwy 28r", 6));
+    /* not in one: on a stand, and on its way through */
+    one(SBX_ST_PARKED);
+    for (row = 0; row < SCA_ROWS; row++)
+        T_EQ_INT((int)sca_circuit(&w.s, row, c), 0);
+    one(SBX_ST_FLYING);
+    for (row = 0; row < SCA_ROWS; row++)
+        T_EQ_INT((int)sca_circuit(&w.s, row, c), 0);
+}
+
 /* ---- landing behind another one ------------------------------------------------------------- */
 
 static v2_sbx_aircraft crowd[3]; /* the first one is the aircraft itself */
@@ -1012,6 +1083,8 @@ void suite_gui_sbxact(void)
     test_ground();
     T_CASE("sbxact: the pattern");
     test_pattern();
+    T_CASE("sbxact: the choices about the circuit");
+    test_circuit();
     T_CASE("sbxact: landing behind another one");
     test_land_behind();
     T_CASE("sbxact: by a flight plan");

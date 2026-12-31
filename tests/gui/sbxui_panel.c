@@ -56,11 +56,13 @@ static void world(void)
 
 static float scale = 1.0f; /* of the screen */
 
+static int win_w = 1360, win_h = 800;
+
 static void begin(int data)
 {
     char err[200] = "";
     v2_sbx_session *s;
-    bn_open(1360, 800, scale, "");
+    bn_open(win_w, win_h, scale, "");
     refused = 0;
     desk_scene(0);
     desk_fly(1.0);
@@ -417,6 +419,14 @@ static void nothing_refused(const char *name, const char *cs)
     m = sca_actions(&s, v);
     m += (size_t)sca_go_around(&s, &v[m]);
     m += sca_landings(&s, &v[m]);
+    for (which = 0; which < SCA_ROWS; which++) { /* what can be chosen about its circuit: all but what it does already */
+        static sca_action c[SCA_CHOICES];
+        k = sca_circuit(&s, which, c);
+        CHECK(k <= SCA_CHOICES);
+        for (i = 0; i < k; i++)
+            if (c[i].kind != SCT_ON)
+                offered(name, cs, &c[i]);
+    }
     for (i = 0; i < n + m; i++) { /* the menu, and the panel */
         const sca_action *a = i < n ? &all[i] : &v[i - n];
         offered(name, cs, a);
@@ -676,9 +686,10 @@ static int there(const sca_action *a)
     return bn_find(asks_more(a->line) || a->what == SCA_ENTERS ? bn_ask(a->label) : a->label, 1, 0, &x);
 }
 
-/* The most buttons and fields that there may be, the head and the foot with them; a row that one chooses from is one, and so are a
- * number and its cross. Texts that can be clicked are two: the squawk, and the last instruction. */
+/* The most buttons and fields that there may be, the head and the foot with them, and those in the circuit, where four rows say what it
+ * flies there; a row that one chooses from is one, and so are a number and its cross. Texts that can be clicked are two: the squawk, and the last instruction. */
 #define MOST 14 /* the heading of the flight plan and its text are two of them, with every aircraft */
+#define MOST_ROUND 18
 
 static void look(const char *name, const char *cs, int state)
 {
@@ -705,8 +716,8 @@ static void look(const char *name, const char *cs, int state)
     for (i = 0; i < n; i++)
         first += v[i].kind == SCT_FIRST;
     CHECK(first <= 1);
-    CHECK(p->controls <= MOST && p->words <= 2);
-    if (getenv("SBXUI_COUNT") != NULL || p->controls > MOST)
+    CHECK(p->controls <= (rec(cs)->circuit_nm10 > 0 ? MOST_ROUND : MOST) && p->words <= 2);
+    if (getenv("SBXUI_COUNT") != NULL || p->controls > MOST_ROUND)
         printf("%-28s %2d controls, %2d with each choice of a row, %d texts, %u buttons, first: %s\n", name, p->controls, p->singles, p->words, (unsigned)n,
                first ? v[0].label : "-");
     for (i = 0; i < n; i++) /* all are there, no wheel is needed, and none has its command written on it */
@@ -1705,7 +1716,7 @@ static void press(const char *z, int row, float dx, float dy)
     bn_text x;
     int i, ok = 0;
     for (i = 0; !ok && bn_find(z, 1, i, &x); i++)
-        ok = row ? x.r.x < 330.0f : x.r.x > 1060.0f;
+        ok = row ? x.r.x < 330.0f : x.r.x > (float)win_w - (win_w > 1100 ? 300.0f : 270.0f);
     if (!ok)
         printf("no \"%s\" to press\n", z);
     CHECK(ok);
@@ -1856,8 +1867,52 @@ static void tasks(void)
     CHECK(until(cs, SCA_MISSED, 60));
     bn_wait(0.5);
     button(T(gui_sweatbox_action_right_traffic));
-    took("go around, then the circuit, an airliner", cs, "mrt", 3, 0);
+    took("go around, then the circuit, an airliner", cs, "rwy 28l right", 3, 0);
+    CHECK(rec(cs)->traffic > 0);
     end();
+}
+
+/* The card of the circuit: what holds is lit and a press on it sends nothing; anything else is one press, and is lit once it is so. */
+static void around(void)
+{
+    static const int SIZE[][2] = {{1360, 800}, {1024, 640}};
+    char cs[12], z[60];
+    int i, n;
+    for (i = 0; i < 2; i++) {
+        win_w = SIZE[i][0];
+        win_h = SIZE[i][1];
+        begin(1);
+        add("add v s p 28l 4 c172", cs);
+        say(cs, "erd 28l");
+        CHECK(until(cs, SCA_DOWNWIND, 400));
+        pick(cs);
+        bn_wait(0.5);
+        CHECK(rec(cs)->traffic > 0 && rec(cs)->circuit_nm10 > 0 && bn_cut_text() == 0);
+        n = desk_sent();
+        CHECK(bn_click_on(T(gui_sweatbox_action_right_traffic)) && bn_click_on(T(gui_sweatbox_action_normal_approach)));
+        bn_wait(0.5);
+        CHECK(desk_sent() == n);
+        button(T(gui_sweatbox_action_short_approach));
+        CHECK(sent(cs, "msa") && (rec(cs)->circuit & V2_SBX_CIRCUIT_SHORT));
+        button(T(gui_sweatbox_action_normal_approach));
+        CHECK(sent(cs, "mna") && !(rec(cs)->circuit & V2_SBX_CIRCUIT_SHORT));
+        text_snprintf(z, sizeof z, T(gui_sweatbox_action_circuit_miles), 1.5);
+        if (i == 0) { /* there is room for it */
+            button(z);
+            CHECK(sent(cs, "ps 1.5") && rec(cs)->circuit_nm10 == 15);
+            CHECK(bn_says(T(gui_sweatbox_action_circuit)));
+        } else
+            CHECK(!bn_says(z));
+        button(T(gui_sweatbox_action_left_traffic));
+        CHECK(sent(cs, "rwy 28l left") && rec(cs)->traffic < 0 && strcmp(rec(cs)->runway, "28L") == 0);
+        button("28R");
+        CHECK(sent(cs, "rwy 28r") && strcmp(rec(cs)->runway, "28R") == 0);
+        CHECK(until(cs, SCA_V_FINAL, 900)); /* and there it comes in */
+        CHECK(strcmp(rec(cs)->runway, "28R") == 0);
+        end();
+    }
+    win_w = 1360;
+    win_h = 800;
 }
 
 /* Everything there is was seen, and every command was tried. */
@@ -1935,6 +1990,7 @@ void panel_of_one(const char *dir)
     plan_and_numbers(1024, 640, 1.5f, 150);
     the_rest();
     tasks();
+    around();
     to_come();
     buf_free(&saved);
     sbx_apt_free(&apt);

@@ -90,6 +90,11 @@ size_t sca_actions(const sca_seen *s, sca_action out[SCA_BUTTONS]);
 int sca_go_around(const sca_seen *s, sca_action *out);        /* 1: it can */
 /* The four ways to end an approach, one of them SCT_ON; 0: they do not matter now (they are said to who flies by sight). */
 size_t sca_landings(const sca_seen *s, sca_action out[4]);
+/* In the circuit, or on its way into it, everything about that is a choice in one of these rows, and what holds is SCT_ON: whose runway, the ends
+ * that it can change to now; the side; the approach, unless it is too late for that; the size. 0: not in one, or an older server. */
+enum { SCA_ROW_RUNWAY = 0, SCA_ROW_SIDE, SCA_ROW_APPROACH, SCA_ROW_SIZE, SCA_ROWS };
+#define SCA_CHOICES 40u
+size_t sca_circuit(const sca_seen *s, int row, sca_action out[SCA_CHOICES]);
 /* Into the circuit at this runway: on which side (-1 left, 1 right), and where it begins. 0: not now. */
 enum { SCA_CROSSWIND_LEG = 0, SCA_DOWNWIND_LEG, SCA_BASE_LEG, SCA_STRAIGHT_IN, SCA_PARTS };
 int sca_join(const sca_seen *s, const char *runway, int side, int part, sca_action *out);

@@ -739,6 +739,9 @@ static int straight(const facts *k)
     return fabs(sbx_angle(to, k->off)) < 20.0;
 }
 
+/* In the circuit of a runway, or on its way into it. An older server does not say so. */
+static int rounds(const facts *k) { return k->air && k->has_rw && k->a->traffic != 0 && k->a->circuit_nm10 > 0 && !k->spot; }
+
 static int turned_lately(const facts *k)
 {
     return told(k, "ml3", 150.0) || told(k, "mr3", 150.0) || told(k, "m2", 110.0) || told(k, "mls", 90.0) || told(k, "mrs", 90.0);
@@ -749,10 +752,15 @@ static int may_360(const facts *k, const char *arg) { return may_circle_here(k, 
 static int may_270(const facts *k, const char *arg)
 {
     (void)arg;
-    return k->air && one_of(k->a->st, LEGS & ~ST(FINAL)) && !k->a->app_cleared && straight(k) && !turned_lately(k);
+    return k->air && one_of(k->a->st, LEGS & ~ST(FINAL)) && !k->a->app_cleared && straight(k) && !turned_lately(k) &&
+           !(k->a->circuit & V2_SBX_CIRCUIT_270);
 }
 
-static int may_no_270(const facts *k, const char *arg) { return (void)arg, k->air && told(k, "m2", 60.0) && one_of(k->a->st, LEGS & ~ST(FINAL)); }
+static int may_no_270(const facts *k, const char *arg)
+{
+    (void)arg;
+    return k->air && one_of(k->a->st, LEGS & ~ST(FINAL)) && (rounds(k) ? (k->a->circuit & V2_SBX_CIRCUIT_270) != 0 : told(k, "m2", 60.0));
+}
 
 static int may_s_turns(const facts *k, const char *arg)
 {
@@ -783,7 +791,8 @@ static int may_base(const facts *k, const char *arg) /* once it is past the thre
 static int may_shorten(const facts *k, const char *arg)
 {
     (void)arg;
-    return k->air && k->a->traffic != 0 && one_of(k->a->st, ST(CROSSWIND) | ST(DOWNWIND) | ST(BASE)) && !turns_in(k);
+    return k->air && k->a->traffic != 0 && !turns_in(k) &&
+           (one_of(k->a->st, ST(CROSSWIND) | ST(DOWNWIND) | ST(BASE)) || (rounds(k) && k->a->st != SBX_ST_FINAL));
 }
 
 static int may_size(const facts *k, const char *arg) { return (void)arg, k->air && k->a->traffic != 0 && one_of(k->a->st, LEGS | ST(DEPARTING)); }
@@ -1021,10 +1030,39 @@ static int may_procedures(const facts *k, const char *arg)
 }
 static int may_departure(const facts *k, const char *arg) { return may_procedures(k, arg) && has_procs(k, SBX_NP_SID) && k->a->dep[0] != '\0' && (!k->air || k->a->st == SBX_ST_DEPARTING || (k->leg != NULL && k->leg->sec == 1)); }
 static int may_arrival(const facts *k, const char *arg) { return may_procedures(k, arg) && k->air && has_procs(k, SBX_NP_STAR) && (k->f != NULL ? k->f->arr[0] : k->a->arr[0]) != '\0'; }
+/* In the circuit, "28r" or "28r left": into that of another runway, or the same to the other side. */
+static int may_change_circuit(const facts *k, const char *arg)
+{
+    char rw[SBX_NAME_MAX + 1];
+    size_t n = strcspn(arg, " "), i;
+    int side;
+    sbx_runway r;
+    if (n == 0) { /* to any at all? */
+        const sbx_apt *p = k->s->apt;
+        for (i = 0; i < 2u * p->ns; i++)
+            if (p->s[i / 2u].kind == SBX_RUNWAY && may_change_circuit(k, i % 2u ? p->s[i / 2u].name2 : p->s[i / 2u].name))
+                return 1;
+        return 0;
+    }
+    for (i = 0; i < n && i < SBX_NAME_MAX; i++)
+        rw[i] = (char)(arg[i] >= 'a' && arg[i] <= 'z' ? arg[i] - 'a' + 'A' : arg[i]);
+    rw[i] = '\0';
+    if (n > SBX_NAME_MAX || sbx_apt_runway(k->s->apt, rw, &r) != 0)
+        return 0;
+    arg += n + strspn(arg + n, " ");
+    side = arg[0] == '\0' ? 0 : low(arg[0]) == 'l' ? -1 : 1;
+    if (r.surface == k->rw.surface && r.end == k->rw.end)
+        return side != 0 && side != k->a->traffic;
+    return fabs(sbx_angle(r.course, k->rw.course)) < 15.0 || k->agl > 480.0 || /* low it only goes on straight ahead */
+           one_of(k->a->st, ST(DEPARTING) | ST(UPWIND) | ST(CROSSWIND) | ST(DOWNWIND) | ST(BASE));
+}
+
 /* The runway of its plan: of the airport that it leaves, and in the air of the one that it goes to. */
 static int may_change_runway(const facts *k, const char *arg)
 {
     char v[1][4];
+    if (rounds(k))
+        return may_change_circuit(k, arg);
     if (k->f == NULL || !may_procedures(k, arg))
         return 0;
     return !k->air || (k->f->arr[0] != '\0' && (lands_here(k) || (k->s->nav != NULL && sbn_app_runways(k->s->nav, k->f->arr, v, 1) > 0)));
@@ -1573,6 +1611,7 @@ static int make(const facts *k, int i, text_ref label, sca_action *out)
 enum { NOT_FIRST = 0, FIRST = 1, IF_OFF = 2 /* only when it does not do so already */, IF_FIRST = 4 /* only when nothing is before it */,
        IF_NEAR = 8 /* within 12 miles of the airport: before that it is not this controller's to say */,
        SIDE = 16 /* the circuit that it flies after a go-around, when it has no missed approach: both sides, and which one is on */,
+       NO_CHOICE = 64 /* only where sca_circuit has no choices, which have the same */,
        IF_GIVEN = 32 /* a hold that it was told: one that is published belongs to its approach, and is in the menu */ };
 typedef struct {
     int item;
@@ -1608,16 +1647,16 @@ static const pick
     VECTORS[] = {{I_APP, FIRST, NULL}, {I_LOC, 0, NULL}, {I_DIRECT, 0, NULL}, {I_REJOIN, IF_OFF, NULL}, {-1, 0, NULL}},
     APPROACH[] = {{I_LAND, FIRST | IF_NEAR | IF_OFF, NULL}, {I_CAPP, 0, NULL}, {I_DIRECT, 0, NULL}, {I_CIRCLE, 0, NULL}, {-1, 0, NULL}},
     HOLDS[] = {{I_XHOLD, FIRST, NULL}, {I_EFC, 0, NULL}, {I_DIRECT, 0, NULL}, {I_APP, 0, NULL}, {-1, 0, NULL}},
-    MISSED[] = {{I_APP, FIRST, NULL}, {I_LEFT_PATTERN, SIDE, NULL}, {I_RIGHT_PATTERN, SIDE, NULL}, {I_DIRECT, 0, NULL}, {I_REJOIN, IF_OFF, NULL}, {-1, 0, NULL}},
+    MISSED[] = {{I_APP, FIRST, NULL}, {I_LEFT_PATTERN, SIDE | NO_CHOICE, NULL}, {I_RIGHT_PATTERN, SIDE | NO_CHOICE, NULL}, {I_DIRECT, 0, NULL}, {I_REJOIN, IF_OFF, NULL}, {-1, 0, NULL}},
     FINAL[] = {{I_LAND, FIRST | IF_OFF, NULL}, {I_EXIT, 0, NULL}, {I_TAXI, 0, L(then_taxi)}, {I_SIDESTEP, 0, NULL}, {-1, 0, NULL}},
-    V_CLIMBS[] = {{I_CROSSWIND, FIRST, NULL}, {I_EXTEND, 0, NULL}, {I_LEFT_PATTERN, IF_OFF, NULL}, {I_RIGHT_PATTERN, IF_OFF, NULL}, {I_DIRECT, 0, NULL},
+    V_CLIMBS[] = {{I_CROSSWIND, FIRST, NULL}, {I_EXTEND, 0, NULL}, {I_LEFT_PATTERN, IF_OFF | NO_CHOICE, NULL}, {I_RIGHT_PATTERN, IF_OFF | NO_CHOICE, NULL}, {I_DIRECT, 0, NULL},
                   {I_RETURN, 0, NULL}, {-1, 0, NULL}},
     V_FLIES[] = {{I_ERD, FIRST, NULL}, {I_ELD, FIRST, NULL}, {I_EF, FIRST, NULL}, {I_ENTER, 0, NULL}, {I_LAND_HERE, 0, NULL}, {I_DIRECT, 0, NULL}, {I_RETURN, 0, NULL}, {I_CIRCLE_L, 0, NULL}, {I_CIRCLE_R, 0, NULL},
                  {-1, 0, NULL}},
-    CROSSWIND[] = {{I_DOWNWIND, FIRST, NULL}, {I_EXTEND, 0, NULL}, {I_LEFT_360, 0, NULL}, {I_RIGHT_360, 0, NULL}, {-1, 0, NULL}},
-    DOWNWIND[] = {{I_BASE, FIRST, NULL}, {I_EXTEND, 0, NULL}, {I_SHORT, 0, NULL}, {I_LEFT_360, 0, NULL}, {I_RIGHT_360, 0, NULL}, {I_FOLLOW, 0, NULL},
+    CROSSWIND[] = {{I_DOWNWIND, FIRST, NULL}, {I_EXTEND, 0, NULL}, {I_270, 0, NULL}, {I_NO_270, 0, NULL}, {I_LEFT_360, 0, NULL}, {I_RIGHT_360, 0, NULL}, {-1, 0, NULL}},
+    DOWNWIND[] = {{I_BASE, FIRST, NULL}, {I_EXTEND, 0, NULL}, {I_SHORT, NO_CHOICE, NULL}, {I_270, 0, NULL}, {I_NO_270, 0, NULL}, {I_LEFT_360, 0, NULL}, {I_RIGHT_360, 0, NULL}, {I_FOLLOW, 0, NULL},
                   {-1, 0, NULL}},
-    BASE[] = {{I_LAND, FIRST | IF_OFF, NULL}, {I_SHORT, 0, NULL}, {I_LEFT_360, 0, NULL}, {I_RIGHT_360, 0, NULL}, {-1, 0, NULL}},
+    BASE[] = {{I_LAND, FIRST | IF_OFF, NULL}, {I_SHORT, NO_CHOICE, NULL}, {I_270, 0, NULL}, {I_NO_270, 0, NULL}, {I_LEFT_360, 0, NULL}, {I_RIGHT_360, 0, NULL}, {-1, 0, NULL}},
     V_FINAL[] = {{I_LAND, FIRST | IF_OFF, NULL}, {I_EXIT, 0, NULL}, {I_TAXI, 0, L(then_taxi)}, {I_S_LEFT, 0, L(s_turns)}, {-1, 0, NULL}},
     SPOT[] = {{I_PRESENT, 0, NULL}, {-1, 0, NULL}};
 
@@ -1698,14 +1737,14 @@ size_t sca_actions(const sca_seen *s, sca_action out[SCA_BUTTONS])
     look(s, &k);
     for (p = list_of(&k); p->item >= 0 && n < SCA_BUTTONS; p++) {
         if (((p->how & IF_OFF) && already(&k, p->item)) || ((p->how & IF_FIRST) && n > 0) || ((p->how & IF_NEAR) && from_field(&k) > 12.0) ||
-            ((p->how & SIDE) && k.f != NULL && k.a->missed) || ((p->how & IF_GIVEN) && ((l = hold_ahead(&k)) == NULL || !(l->flags & V2_SBX_L_HERE))) ||
+            ((p->how & SIDE) && k.f != NULL && k.a->missed) || ((p->how & NO_CHOICE) && rounds(&k)) || ((p->how & IF_GIVEN) && ((l = hold_ahead(&k)) == NULL || !(l->flags & V2_SBX_L_HERE))) ||
             wrong_side(&k, p->item) || !make(&k, p->item, p->label, &out[n]))
             continue;
         if (n > 0 && strcmp(out[n].line, out[n - 1u].line) == 0)
             continue;
         if (n == 0 && (p->how & FIRST))
             out[n].kind = SCT_FIRST;
-        if ((p->how & SIDE) && already(&k, p->item))
+        if (((p->how & SIDE) && already(&k, p->item)) || (p->item == I_EXTEND && rounds(&k) && (k.a->circuit & V2_SBX_CIRCUIT_EXTENDS)))
             out[n].kind = SCT_ON;
         n++;
     }
@@ -1728,7 +1767,7 @@ size_t sca_landings(const sca_seen *s, sca_action out[4])
     look(s, &k);
     if (k.ifr && k.a->traffic == 0)
         return 0;
-    switch (state(&k)) {
+    switch (rounds(&k) ? SCA_DOWNWIND : state(&k)) {
     case SCA_DOWNWIND:
     case SCA_BASE:
     case SCA_V_FINAL:
@@ -1741,6 +1780,68 @@ size_t sca_landings(const sca_seen *s, sca_action out[4])
         out[i].kind = k.a->landing == KIND[i] ? SCT_ON : SCT_PLAIN;
     }
     return 4;
+}
+
+/* One of the choices: what is on it, and its line. */
+static void choice(sca_action *out, const char *label, const char *cmd, const char *value, const char *rest, int on)
+{
+    gm_str z;
+    memset(out, 0, sizeof *out);
+    copy(out->label, sizeof out->label, label);
+    gm_str_init(&z, out->line, sizeof out->line);
+    gm_str_puts(&z, cmd);
+    gm_str_puts(&z, value);
+    gm_str_puts(&z, rest);
+    out->group = SCA_G_PATTERN;
+    out->kind = on ? SCT_ON : SCT_PLAIN;
+}
+
+size_t sca_circuit(const sca_seen *s, int row, sca_action out[SCA_CHOICES])
+{
+    static const struct {
+        unsigned nm10;
+        const char *value;
+    } SIZE[] = {{5, "0.5"}, {10, "1"}, {15, "1.5"}, {20, "2"}, {30, "3"}};
+    char rw[SBX_NAME_MAX + 1], z[40];
+    size_t n = 0, i;
+    facts k;
+    int e;
+    look(s, &k);
+    if (!rounds(&k))
+        return 0;
+    copy_low(rw, sizeof rw, k.a->runway);
+    switch (row) {
+    case SCA_ROW_RUNWAY:
+        for (i = 0; i < s->apt->ns; i++)
+            for (e = 0; e < 2 && s->apt->s[i].kind == SBX_RUNWAY && n < SCA_CHOICES; e++) {
+                const char *name = e ? s->apt->s[i].name2 : s->apt->s[i].name;
+                int on = same(name, k.a->runway);
+                if (name[0] == '\0' || (!on && !may_change_circuit(&k, name)))
+                    continue;
+                copy_low(rw, sizeof rw, name);
+                choice(&out[n++], name, "rwy ", rw, "", on);
+            }
+        break;
+    case SCA_ROW_SIDE:
+        choice(&out[n++], T(gui_sweatbox_action_left_traffic), "rwy ", rw, " left", k.a->traffic < 0);
+        choice(&out[n++], T(gui_sweatbox_action_right_traffic), "rwy ", rw, " right", k.a->traffic > 0);
+        break;
+    case SCA_ROW_APPROACH:
+        e = (k.a->circuit & V2_SBX_CIRCUIT_SHORT) != 0;
+        if (!may_shorten(&k, ""))
+            break;
+        choice(&out[n++], T(gui_sweatbox_action_normal_approach), "mna", "", "", !e);
+        choice(&out[n++], T(gui_sweatbox_action_short_approach), "msa", "", "", e);
+        break;
+    case SCA_ROW_SIZE:
+        for (i = 0; i < sizeof SIZE / sizeof SIZE[0] && may_size(&k, ""); i++) {
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_action_circuit_miles), SIZE[i].nm10 / 10.0);
+            choice(&out[n++], z, "ps ", SIZE[i].value, "", k.a->circuit_nm10 == SIZE[i].nm10);
+        }
+        break;
+    default: break;
+    }
+    return n;
 }
 
 int sca_join(const sca_seen *s, const char *runway, int side, int part, sca_action *out)
