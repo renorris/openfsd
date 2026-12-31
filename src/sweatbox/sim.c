@@ -459,12 +459,16 @@ static void snap_push(sbx_sim *s)
 {
     if (s->nsnap > 0 && snap_at(s, s->nsnap - 1u)->st.ms == s->st.ms) {
         s->nsnap--; /* back again, or commands since */
+        s->told |= snap_at(s, s->nsnap)->told;
         snap_free(s, snap_at(s, s->nsnap));
     }
-    if (s->nsnap == SNAPS)
+    while (s->nsnap == SNAPS || (s->nsnap > 1u && s->st.ms - snap_at(s, 0)->st.ms > SBX_REWIND_S * 1000u))
         snap_oldest(s);
-    if (snap_make(s, snap_at(s, s->nsnap)) == 0)
+    if (snap_make(s, snap_at(s, s->nsnap)) == 0) {
+        snap_at(s, s->nsnap)->told = s->told;
         s->nsnap++;
+        s->told = 0;
+    }
     while (s->past > s->cfg.history_bytes && s->nsnap > 1u)
         snap_oldest(s);
 }
@@ -785,8 +789,10 @@ int sbx_sim_delete(sbx_sim *s, uint32_t id)
     if (c == NULL)
         return -1;
     c->dead = 1;
-    if (s->depth == 0)
+    if (s->depth == 0) {
+        s->told = 1;
         sim_remove_dead(s);
+    }
     return 0;
 }
 
@@ -798,8 +804,10 @@ void sbx_sim_delete_all(sbx_sim *s)
     for (i = 0; i < s->st.nw; i++)
         waitdef_drop(s->st.w[i].def);
     s->st.nw = 0;
-    if (s->depth == 0)
+    if (s->depth == 0) {
+        s->told = 1;
         sim_remove_dead(s);
+    }
 }
 
 size_t sbx_sim_waiting(const sbx_sim *s, int *next_s)
@@ -892,8 +900,10 @@ int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, co
     int n = 0, filed;
     if (c == NULL)
         return -1;
-    if (s->depth == 0)
+    if (s->depth == 0) {
+        s->told = 1;
         s->looks = NAV_WORK_MAX;
+    }
     sim_about(s, c);
     if (type != NULL) {
         copy_text(clean, sizeof clean, type);
@@ -1808,7 +1818,7 @@ int sim_advance(sbx_sim *s, sbx_more_fn more, void *ctx, int paused_too)
             sim_say(s, SBX_SAY_NOTICE, NULL, "%s", TL(s->cfg.lang, sweatbox_refused_too_old));
             return 1;
         }
-        if (st->ms % SNAP_MS == 0 || s->nsnap == 0) /* the beginning too, whenever that was */
+        if (st->ms % SNAP_MS == 0 || s->nsnap == 0 || s->told) /* the beginning too, whenever that was */
             snap_push(s);
         st->ms += SBX_STEP_MS;
         st->open = 1; /* it will end, whatever `p` says in between */
@@ -1836,25 +1846,41 @@ static int plan_same(const sbx_ac *a, const sbx_ac *b)
            a->cruise_ft == b->cruise_ft && strcmp(a->route, b->route) == 0 && strcmp(a->remarks, b->remarks) == 0;
 }
 
+/* The state to go back to for that time: the nearest one that has all that was told until then, and nothing that was told later. -1: there
+ * is none before now. */
+static int snap_for(sbx_sim *s, uint32_t to)
+{
+    size_t i;
+    int best = -1;
+    for (i = 0; i < s->nsnap; i++) {
+        const snap *p = snap_at(s, i);
+        if (p->st.ms >= s->st.ms)
+            break;
+        if (p->st.ms > to) {
+            if (best < 0 || (!p->told && p->st.ms - to < to - snap_at(s, (size_t)best)->st.ms))
+                best = (int)i;
+            break;
+        }
+        best = (int)i;
+    }
+    return best;
+}
+
 int sbx_sim_rewind(sbx_sim *s, int seconds)
 {
-    size_t i, best = 0;
+    size_t i, best;
+    int at;
     uint32_t to, now = s->st.ms;
     state old, st;
-    double off = 1e18;
     unsigned worked;
     if (seconds < 0)
         seconds = 0;
     to = (uint32_t)seconds < now / 1000u ? now - (uint32_t)seconds * 1000u : 0;
-    for (i = 0; i < s->nsnap; i++) {
-        double d = fabs((double)snap_at(s, i)->st.ms - (double)to);
-        if (snap_at(s, i)->st.ms < now && d < off) {
-            off = d;
-            best = i;
-        }
-    }
-    if (off > 1e17 || snap_open(snap_at(s, best), &st) != 0)
+    at = snap_for(s, to);
+    if (at < 0 || snap_open(snap_at(s, (size_t)at), &st) != 0)
         return -1;
+    best = (size_t)at;
+    s->told = 0;
     worked = snap_at(s, best)->worked;
     while (s->nsnap > best + 1u) {
         s->nsnap--;

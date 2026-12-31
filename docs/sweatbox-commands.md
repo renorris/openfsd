@@ -617,8 +617,10 @@ helps. Its status says *Right downwind 28L, follows EIN123*.
 - **`delall`** (*new*): delete all aircraft, those of a scenario that are still to come too. Example: `delall`.
 - **`in SECONDS COMMAND`** (*new*): give a command later, up to a day (86400). It can be for an aircraft or for none.
   If it is refused then, you get a notice. Example: `in 30 cto`.
-- **`back SECONDS`** (*new*): go back in time and pause there, at most 15 minutes and in steps of 10 seconds. With
-  several hundred aircraft it is less: a session keeps 32 MB of its past. Example: `back 60`.
+- **`back SECONDS`** (*new*): go back in time and pause there, at most 15 minutes. It goes to the nearest moment that the
+  session has kept, one every 10 seconds and one after each command, and the answer says how far that was. What you told an aircraft before
+  that time stays, what you told it later is undone. With several hundred aircraft or many commands it is less than 15 minutes: a session
+  keeps 32 MB of its past, and 90 commands. Example: `back 60`.
 - **`skip SECONDS`** (*new*): go forward at once, at most 30 minutes. Example: `skip 120`.
 - **`wind [AIRPORT|ALTITUDE] [real|none|DIRECTION/KNOTS]`** (*new*): the wind of the session, [real or as you set it](sweatbox.md#wind).
   Directions are magnetic, as a tower says them.

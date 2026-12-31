@@ -554,13 +554,14 @@ typedef struct {
 
 /* A state put away: the same, without the unused room in the texts. */
 #define SNAP_MS 10000u
-#define SNAPS (SBX_REWIND_S * 1000u / SNAP_MS + 1u)
+#define SNAPS (SBX_REWIND_S * 1000u / SNAP_MS + 1u + 90u) /* every SNAP_MS, and when something was told: so often in that time */
 typedef struct {
     state st;             /* a, w and l are in mem */
     unsigned char *mem;
     size_t bytes;
     unsigned fields;      /* the airports that anything in it belongs to: a bit for each slot */
     unsigned worked;      /* and those that were worked then */
+    int told;             /* somebody had just told something */
 } snap;
 
 /* An airport, its file and its taxi graph. Never changes once it is made; counted. */
@@ -597,6 +598,7 @@ struct sbx_sim {
     snap ring[SNAPS];
     size_t nsnap, snap0;  /* snap0 is the oldest */
     size_t past;          /* bytes of all of them, with what they share */
+    int told;             /* something was told or changed since the last one: that moment is kept too */
     int depth;            /* commands inside commands */
     int queued;           /* the command is one that has waited */
     uint32_t lines;       /* transmissions so far (sbx_sim_next_line) */

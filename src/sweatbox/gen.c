@@ -1943,6 +1943,7 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
         sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "%s", TL(lang, sweatbox_refused_no_airport));
         return 0;
     }
+    s->told = 1;
     s->st.paused = 1;
     k = sim_slot(s, air->airport);
     own = k >= 0 ? (unsigned)k : s->primary;

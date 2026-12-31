@@ -2338,6 +2338,17 @@ static void now_yours(call *k)
     sim_yours(k->s, c, at_goal && c->plan != NULL && c->plan->arr[0] != '\0' && (c->nav == NAV_FMS || c->fms.join) ? c->plan->arr : k->s->f->apt.icao);
 }
 
+/* Somebody who goes back in time wants to find it as it was after this command: not of those that only say something, or are about time. */
+static int tells(const sbx_cmd *c)
+{
+    static const char *const NOT[] = {"p", "un", "back", "skip", "ops"};
+    size_t i;
+    for (i = 0; i < sizeof NOT / sizeof NOT[0]; i++)
+        if (strcmp(c->name, NOT[i]) == 0)
+            return 0;
+    return (c->flags & (SBX_C_LISTS | SBX_C_LOOKS)) == 0;
+}
+
 static int obey(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx)
 {
     call k;
@@ -2446,6 +2457,8 @@ static int obey(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void 
         }
         sim_remove_dead(s);
         sim_waits(s);
+        if (rc == 0 && !s->queued && tells(k.cmd)) /* one that waited its time comes again by itself */
+            s->told = 1;
     }
     return rc;
 }

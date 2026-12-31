@@ -327,9 +327,10 @@ typedef struct {
 void sbx_sim_get_state(const sbx_sim *s, sbx_sim_state *out);
 void sbx_sim_set_paused(sbx_sim *s, int paused);
 
-/* Go back up to that many seconds (steps are kept for SBX_REWIND_S, about every
- * 10 s, or for less when that is more than history_bytes): everything is as it was, and paused. Returns the seconds gone back,
- * -1 if there is nothing to go back to. (The command `back`.) */
+/* Go back about that many seconds: everything is as it was, and paused. A moment is kept every 10 s and after each command, for
+ * SBX_REWIND_S, or for less when that is more than history_bytes or 90 commands. It goes to the nearest one with all that was told until
+ * the time asked for, and nothing that was told later. Returns the seconds gone back, -1 if there is nothing to go back to. (The
+ * command `back`.) */
 #define SBX_REWIND_S 900
 int sbx_sim_rewind(sbx_sim *s, int seconds);
 
