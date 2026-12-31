@@ -89,6 +89,34 @@ static void by_traffic(void)
     sbx_sim_free(s);
 }
 
+/* The runway is looked at every 5 s: a session that is saved between two looks, as at every restart of the server, does not turn. */
+static void saved_between(void)
+{
+    sbx_sim *s = play_start(7), *t;
+    sbx_sim_config cfg;
+    char err[200] = "";
+    buf x, y;
+    T_CASE("a session that is loaded has the runways that it was saved with, and the reason");
+    play_run(s, 6);
+    (void)play_add(s, "i l j 10R 8 A320");
+    IS("28R 28L 34", SBX_ACTIVE_CALM); /* nobody has looked since */
+    buf_init(&x, 1u << 22);
+    buf_init(&y, 1u << 22);
+    T_EQ_INT(sbx_sim_save(s, &x), 0);
+    memset(&cfg, 0, sizeof cfg);
+    t = sbx_sim_new(&cfg);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), 0);
+    is(t, "", "28R 28L 34", SBX_ACTIVE_CALM, __FILE__, __LINE__);
+    T_EQ_INT(sbx_sim_save(t, &y), 0);
+    T_ASSERT(x.len == y.len && memcmp(x.p, y.p, x.len) == 0);
+    sbx_sim_free(t);
+    buf_free(&x);
+    buf_free(&y);
+    play_run(s, 6);
+    IS("10L 10R 16", SBX_ACTIVE_TRAFFIC); /* the next look */
+    sbx_sim_free(s);
+}
+
 static void by_hand(void)
 {
     sbx_sim *s = play_start(5), *t;
@@ -193,6 +221,7 @@ void suite_sbx_active(void)
 {
     by_wind();
     by_traffic();
+    saved_between();
     by_hand();
     names();
     two_airports();

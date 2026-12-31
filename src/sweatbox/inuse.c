@@ -145,6 +145,15 @@ static void names_change(sbx_sim *s, unsigned slot)
     sim_about_slot(s, at);
 }
 
+/* The ends that go with the active runway, once that is known. was: how it was before. */
+static void ends_change(sbx_sim *s, unsigned slot, const inuse *was)
+{
+    inuse *u = &s->st.use[slot];
+    u->ends = u->from != 0 ? ends_with(s, slot, u) : 0;
+    if (was->ends != u->ends || (was->from == 0) != (u->from == 0))
+        names_change(s, slot);
+}
+
 void use_now(sbx_sim *s, unsigned slot)
 {
     inuse *u = &s->st.use[slot], was = *u;
@@ -165,12 +174,23 @@ void use_now(sbx_sim *s, unsigned slot)
             (void)choose(s, slot, u);
         }
     }
-    u->ends = u->from != 0 ? ends_with(s, slot, u) : 0;
     if (was.from == SBX_ACTIVE_WIND && u->from == SBX_ACTIVE_WIND && s->slot[slot].worked && s->st.ms > 0 &&
         (was.surf != u->surf || was.end != u->end))
         sim_say(s, SBX_SAY_NOTICE, NULL, TL(s->cfg.lang, sweatbox_notice_active_turns), f->apt.icao, rw_name(&f->g, u->surf, u->end));
-    if (was.ends != u->ends || (was.from == 0) != (u->from == 0))
-        names_change(s, slot);
+    ends_change(s, slot, &was);
+}
+
+/* A session that was saved goes on with the runways it had: the next look decides, as if it had not been away. */
+void use_loaded(sbx_sim *s, unsigned read)
+{
+    unsigned k;
+    for (k = 0; k < SBX_SIM_FIELDS; k++) {
+        const inuse was = s->st.use[k];
+        if ((read >> k & 1u) && s->slot[k].f != NULL && was.from != 0)
+            ends_change(s, k, &was);
+        else
+            use_now(s, k);
+    }
 }
 
 void use_all(sbx_sim *s)

@@ -814,6 +814,7 @@ double follow_kt(const ac *c, double kt, double slow); /* its speed, down to `sl
 
 void use_now(sbx_sim *s, unsigned slot); /* which runway is the active one there now */
 void use_all(sbx_sim *s);
+void use_loaded(sbx_sim *s, unsigned read); /* read: a bit for each slot whose active runway was saved */
 void use_look(sbx_sim *s);               /* the same every 5 s */
 uint64_t use_ends(const sbx_sim *s, unsigned slot);
 uint64_t rw_ends(const net *g, const char *active);                  /* from "28L 34"; NULL: from nothing */
