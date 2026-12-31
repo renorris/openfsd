@@ -1406,7 +1406,7 @@ static void test_navdata(void)
     v2_sbx_record r;
     uint64_t arr = v2fx_session("AAL365");
     uint32_t id, gen;
-    size_t i, n = 0;
+    size_t i, n = 0, done, all;
     if (f == NULL || big == NULL) {
         free(f);
         free(big);
@@ -1448,9 +1448,11 @@ static void test_navdata(void)
     LIVE("EIDW 2601", big, 9000, 0, 7000);
     f_run(f, 100);
     T_ASSERT(sbxc_nav(f->s) == SBXC_NAVDATA_COMING && v->navdata_gen == gen);
+    T_ASSERT(sbxc_nav_progress(f->s, &done, &all) && done == 7000 && all == 9000);
     LIVE("EIDW 2601", big, 9000, 7000, 2000);
     f_run(f, 100);
     T_ASSERT(sbxc_nav(f->s) == SBXC_NAVDATA_HERE && v->navdata_len == 9000 && v->navdata_gen == gen + 1u);
+    T_ASSERT(!sbxc_nav_progress(f->s, &done, &all));
     T_ASSERT(v->navdata != NULL && memcmp(v->navdata, big, 9000) == 0);
     T_EQ_STR(v->airport, "{\"icao\": \"EIDW\"}"); /* that is another file */
     LIVE("EIDW 2602", big + 100, 8000, 0, 7000); /* the one before is over with the first piece of the next */
@@ -1569,6 +1571,7 @@ static void test_airports(void)
     const sbxc_airport *a;
     v2_sbx_record r;
     uint32_t gen, first, many;
+    size_t done = 0, all = 0;
     int i;
     if (f == NULL)
         return;
@@ -1601,9 +1604,12 @@ static void test_airports(void)
     f_live(f, "XXDB", "{\"icao\": \"XXDB\", \"name\": 1}", 0, 20);
     f_run(f, 100);
     T_ASSERT(v->airports[1].gen == first && v->airports[1].len == 16); /* the one before, until all of it is here */
+    T_ASSERT(sbxc_layout_progress(f->s, "XXDB", &done, &all) && done == 20 && all == 27);
+    T_ASSERT(!sbxc_layout_progress(f->s, "EIDW", &done, &all) && !sbxc_layout_progress(f->s, "XXDC", &done, &all));
     f_live(f, "XXDB", "{\"icao\": \"XXDB\", \"name\": 1}", 20, 7);
     f_run(f, 100);
     T_ASSERT(v->airports[1].gen != first && v->airports[1].len == 27 && v->airport_gen == 1);
+    T_ASSERT(!sbxc_layout_progress(f->s, "XXDB", &done, &all));
     gen = v->airports[1].gen;
     f_live(f, "XXDB", SECOND, 0, 10);
     f_live(f, "EIDW", "{\"icao\":  \"EIDW\"}", 0, 17); /* the server thought better of it */
@@ -1741,7 +1747,10 @@ static void test_airports(void)
     snprintf(r.u.session.icao, sizeof r.u.session.icao, "XXDB"); /* `airport NAME` there */
     snprintf(r.u.session.airport, sizeof r.u.session.airport, "Bravo easy");
     f_record(f, &r);
-    f_live(f, "Bravo easy", SECOND, 0, 16);
+    f_live(f, "Bravo easy", SECOND, 0, 10);
+    f_run(f, 100);
+    T_ASSERT(sbxc_layout_progress(f->s, "XXDB", &done, &all) && done == 10 && all == 16); /* the only one, by its name in the library */
+    f_live(f, "Bravo easy", SECOND, 10, 6);
     f_run(f, 100);
     T_ASSERT(v->nairports == 1 && v->airport_gen == gen + 1u && v->airport != NULL && strcmp(v->airport, SECOND) == 0);
     T_EQ_STR(v->airports[0].r.icao, "XXDB");

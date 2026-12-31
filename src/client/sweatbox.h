@@ -135,6 +135,10 @@ uint32_t sbxc_download(sbxc *s, v2c *c, int kind, const char *name, long long no
 int sbxc_take(sbxc *s, uint32_t cmd, char **data, size_t *n);   /* 1, or 0: not there (yet) */
 /* Bytes done and in all of a transfer, 0 when it is not one that is running. */
 int sbxc_progress(const sbxc *s, uint32_t cmd, size_t *done, size_t *all);
+/* The same for what the server sends by itself: the layout of this airport of the session ("": the primary one), and the
+ * session's navigation data. 0: no piece of it is here yet, or all are. */
+int sbxc_layout_progress(const sbxc *s, const char *icao, size_t *done, size_t *all);
+int sbxc_nav_progress(const sbxc *s, size_t *done, size_t *all);
 /* Give up a transfer: its last line is an error that says so, and the next one
  * begins. What the server still says about it is ignored. 0, or -1: it is not
  * running, or all of it has been sent and the server's answer decides. (The

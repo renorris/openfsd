@@ -313,6 +313,25 @@ int sbxc_progress(const sbxc *s, uint32_t cmd, size_t *done, size_t *all)
     return 0;
 }
 
+static int live_progress(const live *l, size_t *done, size_t *all)
+{
+    if (l->p == NULL)
+        return 0;
+    *done = l->have;
+    *all = l->n;
+    return 1;
+}
+
+int sbxc_layout_progress(const sbxc *s, const char *icao, size_t *done, size_t *all)
+{
+    const sbxc_airport *a = sbxc_airport_of(s, icao);
+    if (a == NULL || (s->v.server.max_airports != 0 && strcmp(a->r.icao, s->apt_of) != 0)) /* else it is the only one, by its name in the library */
+        return 0;
+    return live_progress(&s->apt, done, all);
+}
+
+int sbxc_nav_progress(const sbxc *s, size_t *done, size_t *all) { return live_progress(&s->navdata, done, all); }
+
 static int was_dropped(const sbxc *s, uint32_t cmd)
 {
     size_t i;
