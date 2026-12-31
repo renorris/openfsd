@@ -744,7 +744,9 @@ static void no_airport(airtab *t, struct nk_rect r)
         (void)text_snprintf(z, sizeof z, t->want ? T(gui_scenario_map_fetching) : T(gui_scenario_map_needed), code);
     else
         gw_copy(z, sizeof z, T(gui_scenario_map_which));
-    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, w - 32.0f, 22.0f), z, k->f.f->bold, GW_TEXT, 0);
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, w - (t->want ? 58.0f : 32.0f), 22.0f), z, k->f.f->bold, GW_TEXT, 0);
+    if (t->want)
+        gw_spinner(k->cv, b.x + w - 24.0f, b.y + 21.0f, 6.5f, k->f.now, GW_ACCENT);
     (void)edk_wrap(k->cv, k->f.f->small, T(gui_scenario_map_needed_about),
                    b.x + 16.0f, b.y + 36.0f, w - 32.0f, 2, GW_DIM, 1);
     q = nk_rect(b.x + 16.0f, b.y + 84.0f, w - 32.0f, 28.0f);

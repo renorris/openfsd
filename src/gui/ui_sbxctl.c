@@ -96,6 +96,7 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_place_none),
     TR(gui_sweatbox_off_wind),
     TR(gui_sweatbox_off_clearance), TR(gui_sweatbox_off_cleared),
+    TR(gui_sweatbox_off_loading),
 };
 
 int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }
@@ -119,8 +120,11 @@ void ctl_grey(ctl *t, struct nk_rect r, int look)
         return;
     t->why_next = why;
     t->why_at_next = r;
-    if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && nk_input_has_mouse_click_in_rect(in, NK_BUTTON_LEFT, r))
+    if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && nk_input_has_mouse_click_in_rect(in, NK_BUTTON_LEFT, r)) {
         sbw_say(t->w, SBW_NOTE, text_get(text_lang_now, why_off[why]));
+        if (why == OFF_LOADING)
+            t->wait.said = sbw_say_no(t->w);
+    }
 }
 
 const char *ctl_reason(int look)
@@ -334,6 +338,15 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         room = r.w - 4.0f;
     }
     left = r.w < 46.0f || (shown[0] == '\0' && lw < room) ? r.x + (r.w - lw - tail) / 2.0f : r.x + CTL_IN; /* in the middle */
+    if (look & LOOK_WAIT) {
+        struct nk_rect x;
+        (void)nk_widget(&x, ctx);
+        nk_fill_rect(cv, r, 5.0f, GW_ACCENT_DIM);
+        nk_stroke_rect(cv, r, 5.0f, 1.0f, GW_ACCENT);
+        ctl_spinner(t, r.x + r.w / 2.0f, r.y + r.h / 2.0f, 6.5f, GW_TEXT);
+        t->whom = 0;
+        return 0;
+    }
     if (look & LOOK_OFF) {
         struct nk_rect x;
         (void)nk_widget(&x, ctx);
@@ -529,6 +542,8 @@ uint32_t ctl_send(ctl *t, uint64_t ac, const char *line, int why, int file, cons
     s->why = why;
     s->file = file;
     s->say = t->say;
+    s->at = t->now;
+    t->wait.spins = 1; /* the next frame shows that it is waited for */
     gw_copy(s->line, sizeof s->line, why == FOR_NOTHING ? line : name);
     if (why == FOR_NOTHING && ac == 0)
         ctl_ground_told(t, line);
@@ -634,13 +649,14 @@ static void news(ctl *t)
                 continue;
             if (s.why == FOR_NOTHING) {
                 const sbx_cmd *c = sbx_cmd_find(s.line, strcspn(s.line, " "));
+                const int begins = sbxc_current(sbw_box(t->w)) == NULL; /* the page goes when the session is here */
                 if (s.ac != 0)
                     ctl_was_told(t, s.ac, s.line, s.say);
                 if (c != NULL && strcmp(c->name, "scenario") == 0) {
                     briefing_of(t, s.line);
-                    if (t->desk == DESK_SCENARIOS) /* the aircraft and the briefing are on the map */
+                    if (t->desk == DESK_SCENARIOS && !begins) /* the aircraft and the briefing are on the map */
                         t->desk = DESK_SHUT;
-                } else if (c != NULL && strcmp(c->name, "resume") == 0 && t->desk == DESK_SAVED)
+                } else if (c != NULL && strcmp(c->name, "resume") == 0 && t->desk == DESK_SAVED && !begins)
                     t->desk = DESK_SHUT;
             } else
                 ctl_fetched(t, &s);
@@ -1441,6 +1457,7 @@ static void parts(ctl *t, const sbw_frame *f)
     t->s = sbxc_current(sbw_box(t->w));
     t->can = sbw_can_send(t->w) && t->s != NULL && t->s->mine;
     ctl_ground_frame(t);
+    ctl_wait_frame(t);
     if (t->s != NULL && t->s->id != t->kept_of) { /* another session: other aircraft */
         t->kept_of = t->s->id;
         drop_kept(t);
@@ -1654,11 +1671,13 @@ static void ctl_frame(void *p, const sbw_frame *f)
 static double ctl_next(void *p, double now)
 {
     const ctl *t = p;
-    double at = t->moving ? now + 1.0 / 60.0 : ctl_nav_busy(t) ? now + 0.1 : t->s != NULL ? now + 0.5 : -1.0;
+    double at = t->moving ? now + 1.0 / 60.0 : t->wait.spins ? now + GW_SPIN_S : ctl_nav_busy(t) ? now + 0.1 : t->s != NULL ? now + 0.5 : -1.0;
     if (t->why != OFF_NOTHING && now - t->why_since < EDK_TIP_S && (at < 0.0 || t->why_since + EDK_TIP_S < at))
         at = t->why_since + EDK_TIP_S;
     if (t->tip_next[0] != '\0' && now - t->tip_since < EDK_TIP_S && (at < 0.0 || t->tip_since + EDK_TIP_S < at))
         at = t->tip_since + EDK_TIP_S;
+    if (t->wait.wake > 0.0 && (at < 0.0 || t->wait.wake < at))
+        at = NK_MAX(t->wait.wake, now);
     return at;
 }
 

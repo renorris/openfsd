@@ -1657,6 +1657,8 @@ typedef struct {
     int bad;                 /* why it cannot be done */
     int send;                /* there is something to send */
     int mode;                /* MAP_* */
+    char wait[200];          /* what is on its way to the map: `what` is that, and there is nothing to click yet. "" nothing */
+    int percent;             /* so much of it is here, < 0 not known */
 } saying;
 
 /* The names of the places where the way of the line holds short: "A, 28L". */
@@ -1692,14 +1694,38 @@ static void say_way(const ctl *t, int push, saying *o)
     }
 }
 
+/* The map has not got yet what it is to show, and a click there would do nothing. 1: that is what the banner says, 0 it is not so,
+ * -1: it is too early to say so, or anything else. */
+static int on_its_way(ctl *t, saying *o)
+{
+    double since;
+    int is;
+    if (o->mode != MAP_SELECTS && (o->mode != MAP_ADD || t->add_how == ADD_ROUTE))
+        return 0;
+    is = ctl_wait_map(t, o->wait, sizeof o->wait, &o->percent, &since);
+    if (is != 2) {
+        o->wait[0] = '\0';
+        return -is;
+    }
+    o->what = o->brief = o->wait;
+    o->send = 0;
+    if (o->percent < 0)
+        gw_copy(o->so_far, sizeof o->so_far, ctl_wait_long(t, since));
+    return 1;
+}
+
 /* 1, or 0: a click only selects, and the map is there to be looked at. */
-static int what_to_do(const ctl *t, saying *o)
+static int what_to_do(ctl *t, saying *o)
 {
     const char *more = t->line + strcspn(t->line, " ");
     const int mode = ctl_map_mode(t);
+    int early;
     memset(o, 0, sizeof *o);
     o->mode = mode;
     o->send = more[strspn(more, " ")] != '\0';
+    early = on_its_way(t, o);
+    if (early > 0)
+        return 1;
     switch (mode) {
     case MAP_TAXI:
         say_way(t, 0, o);
@@ -1730,7 +1756,7 @@ static int what_to_do(const ctl *t, saying *o)
     case MAP_ADD:
         if (t->add_how == ADD_ROUTE) {
             o->what = t->nav->along.shows ? T(gui_sweatbox_map_banner_route) : t->nav->set != NULL ? T(gui_sweatbox_map_banner_no_route)
-                      : T(gui_sweatbox_navigation_banner_none);
+                      : t->nav->coming[0] != '\0' ? t->nav->coming : T(gui_sweatbox_navigation_banner_none);
             o->brief = t->nav->along.shows ? T(gui_sweatbox_map_banner_route_short) : o->what;
             o->send = 0;
             break;
@@ -1748,7 +1774,7 @@ static int what_to_do(const ctl *t, saying *o)
         break;
     }
     default:
-        if (sbc_airports(t->c) > 0)
+        if (early < 0 || sbc_airports(t->c) > 0)
             return 0;
         o->what = T(gui_sweatbox_map_banner_no_airport);
         o->brief = T(gui_sweatbox_map_banner_no_airport_short);
@@ -1764,6 +1790,8 @@ static int what_to_do(const ctl *t, saying *o)
 #define BANNER_LEAST 400.0f
 static float banner_buttons(const ctl *t) { return ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f) + ctl_fit(t, T(gui_sweatbox_control_send), 0, 0.0f) + 6.0f; }
 
+static float banner_lead(const saying *o) { return o->wait[0] != '\0' ? 24.0f : 0.0f; } /* what goes round is before the words */
+
 static struct nk_rect banner_at(const ctl *t, struct nk_rect map, const saying *o)
 {
     const struct nk_rect corner = tool_at(t, map, -1);
@@ -1774,7 +1802,7 @@ static struct nk_rect banner_at(const ctl *t, struct nk_rect map, const saying *
     }
     w = w > BANNER_W ? BANNER_W : w;
     if (o->so_far[0] != '\0')
-        h = 27.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, o->so_far, 0, 0, w - banner_buttons(t) - 3.0f * GW_EDGE - (o->bad ? 14.0f : 0.0f),
+        h = 27.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, o->so_far, 0, 0, w - banner_buttons(t) - 3.0f * GW_EDGE - banner_lead(o) - (o->bad ? 14.0f : 0.0f),
                              GW_DIM, 0);
     return nk_rect(map.x + GW_EDGE, y, w, h < 40.0f ? 40.0f : h);
 }
@@ -1795,13 +1823,20 @@ static void banner(ctl *t, const saying *o)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const struct nk_rect r = t->banner;
-    const float both = banner_buttons(t), stop = ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f), room = r.w - both - 3.0f * GW_EDGE,
-                x = r.x + GW_EDGE, right = r.x + r.w - GW_EDGE, y = r.y + (r.h > 60.0f ? 8.0f : (r.h - 26.0f) / 2.0f);
+    const float both = banner_buttons(t), stop = ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f), lead = banner_lead(o),
+                room = r.w - both - 3.0f * GW_EDGE - lead, x = r.x + GW_EDGE + lead, right = r.x + r.w - GW_EDGE,
+                y = r.y + (r.h > 60.0f ? 8.0f : (r.h - 26.0f) / 2.0f);
     const struct nk_user_font *ui = t->f->f->ui;
+    const float line = r.y + (o->so_far[0] != '\0' ? 5.0f : (r.h - ui->height) / 2.0f - (o->wait[0] != '\0' && o->percent >= 0 ? 3.0f : 0.0f));
     ctl_card(cv, r);
     if (o->mode != MAP_SELECTS)
         nk_stroke_rect(cv, r, 6.0f, 1.0f, GW_ACCENT);
-    ctl_text(t, x, r.y + (o->so_far[0] != '\0' ? 5.0f : (r.h - ui->height) / 2.0f), room, gw_text_w(ui, o->what) <= room ? o->what : o->brief, ui, GW_TEXT);
+    ctl_text(t, x, line, room, gw_text_w(ui, o->what) <= room ? o->what : o->brief, ui, GW_TEXT);
+    if (o->wait[0] != '\0') {
+        ctl_spinner(t, r.x + GW_EDGE + 7.0f, r.y + r.h / 2.0f, 6.5f, GW_ACCENT);
+        if (o->percent >= 0)
+            gw_part(cv, nk_rect(x, r.y + r.h - 9.0f, o->mode == MAP_SELECTS ? right - x : room, 3.0f), o->percent, GW_ACCENT);
+    }
     if (o->so_far[0] != '\0') {
         if (o->bad)
             gw_dot(cv, x + 4.0f, r.y + 28.0f, 3.5f, GW_ERR);

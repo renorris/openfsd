@@ -1009,7 +1009,10 @@ static int next_of(const v2_sbx_fms *f, sbx_pt *at)
 }
 
 /* What the popover says when there is nothing to be shown. */
-static const char *no_layers(const ctl *t) { return sbxc_has_nav(t->s) ? T(gui_sweatbox_navdata_private_other) : T(gui_sweatbox_navigation_no_data); }
+static const char *no_layers(const ctl *t)
+{
+    return t->nav->coming[0] != '\0' ? t->nav->coming : sbxc_has_nav(t->s) ? T(gui_sweatbox_navdata_private_other) : T(gui_sweatbox_navigation_no_data);
+}
 
 /* Below the button: the switches, side by side where the map is low; or what to do about it that there are none. */
 static struct nk_rect popover(ctl *t, struct nk_rect map)
@@ -1043,6 +1046,8 @@ const char *ctl_nav_banner(const ctl *t, const char **brief, const char **why)
         return ctl_nav_mode(t) == NAV_MODE_FIX ? T(gui_sweatbox_navigation_banner_fix) : T(gui_sweatbox_navigation_banner_route);
     if (next_of(f, &at)) /* those the map has */
         return T(gui_sweatbox_navigation_banner_planned);
+    if (t->nav->coming[0] != '\0')
+        return *brief = t->nav->coming;
     what = sbxc_has_nav(t->s) ? T(gui_sweatbox_navigation_banner_type) : T(gui_sweatbox_navigation_banner_none);
     *why = sbxc_has_nav(t->s) ? T(gui_sweatbox_navigation_banner_type_why) : T(gui_sweatbox_navigation_banner_none_why);
     *brief = what;

@@ -25,6 +25,7 @@
 #define SAY_ERROR_S 20.0
 #define TWICE_S 0.5     /* a second press at the same place in this time belongs to the first */
 #define FRESH_S 0.25    /* a question that just appeared does not take a click meant for something else */
+#define LOADS_S 0.25    /* a file that comes sooner than this needs no word about it */
 #define CONF_MAX 96
 #define CONF_BYTES (256u * 1024u)
 #define CONF_VALUE 2000u
@@ -55,8 +56,13 @@ struct sbw {
     int help;
     double dot_at;        /* since when the mouse is on the network's dot, < 0: it is not; and where that is */
     struct nk_rect dot;
+    uint32_t loads;       /* sbw_loading: the download, the tab it is for, since when, and the file's name */
+    int loads_tab;
+    double loads_at;
+    char loads_name[V2_SBX_FILENAME_MAX + 1];
     /* the status line */
     int say_level;
+    uint32_t say_no;
     char say[600];
     double say_at;
     int say_new;
@@ -369,8 +375,11 @@ void sbw_say(sbw *w, int level, const char *text)
     w->say_level = level;
     gw_copy(w->say, sizeof w->say, text);
     w->say_new = 1;
+    w->say_no++;
     w->changes++;
 }
+
+uint32_t sbw_say_no(const sbw *w) { return w->say_no; }
 
 const char *sbw_said(sbw *w, int *level)
 {
@@ -984,6 +993,46 @@ void sbw_title(const sbw *w, char *out, size_t cap)
     sct_title(out, cap, what, t->unsaved != NULL && t->unsaved(w->t[w->tab], z, sizeof z), sbw_net_name(w));
 }
 
+void sbw_loading(sbw *w, int tab, uint32_t cmd, const char *name)
+{
+    w->loads = cmd;
+    w->loads_tab = tab;
+    w->loads_at = w->now;
+    gw_copy(w->loads_name, sizeof w->loads_name, name);
+}
+
+/* Is the tab in front waiting for its file? */
+static int loads(const sbw *w) { return w->loads != 0 && w->loads_tab == w->tab && sbxc_pending(w->x, w->loads); }
+
+#define LOADS_W 380.0f
+#define LOADS_H 64.0f
+static struct nk_rect loads_at(struct nk_rect a)
+{
+    const float lw = a.w - 40.0f < LOADS_W ? a.w - 40.0f : LOADS_W;
+    return nk_rect((float)(int)(a.x + (a.w - lw) / 2.0f), (float)(int)(a.y + (a.h - LOADS_H) * 0.42f), lw, LOADS_H);
+}
+
+static void draw_loads(const sbw *w, struct nk_context *ctx, const gui_fonts *f, struct nk_rect r)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
+    size_t done, all;
+    int part = -1;
+    char z[V2_SBX_FILENAME_MAX + 200], fits[sizeof z];
+    if (sbxc_progress(w->x, w->loads, &done, &all) && all > 0)
+        part = (int)(done * 100u / all);
+    if (part >= 0)
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_wait_file_part), w->loads_name, part);
+    else
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_wait_file), w->loads_name);
+    gw_fit(f->ui, z, r.w - 72.0f, fits, sizeof fits);
+    nk_push_scissor(cv, r);
+    nk_fill_rect(cv, r, 8.0f, GW_CARD);
+    nk_stroke_rect(cv, nk_rect(r.x + 0.5f, r.y + 0.5f, r.w - 1.0f, r.h - 1.0f), 8.0f, 1.0f, GW_LINE);
+    gw_spinner(cv, r.x + 29.0f, r.y + r.h / 2.0f, 7.5f, w->now, GW_ACCENT);
+    gw_text(cv, r.x + 52.0f, r.y + 16.0f, fits, f->ui, GW_TEXT);
+    gw_part(cv, nk_rect(r.x + 52.0f, r.y + 42.0f, r.w - 72.0f, 4.0f), part, GW_ACCENT);
+}
+
 double sbw_next(sbw *w, double now)
 {
     double n = tabs[w->tab]->next != NULL ? tabs[w->tab]->next(w->t[w->tab], now) : -1.0,
@@ -992,6 +1041,8 @@ double sbw_next(sbw *w, double now)
         n = until;
     if (w->dot_at >= 0.0 && now - w->dot_at < EDK_TIP_S && (n < 0.0 || w->dot_at + EDK_TIP_S < n))
         n = w->dot_at + EDK_TIP_S;
+    if (loads(w) && (n < 0.0 || now + GW_SPIN_S < n))
+        n = now + GW_SPIN_S;
     return n;
 }
 
@@ -1122,7 +1173,7 @@ static void begin_with(sbw *w)
         return; /* it is open */
     gw_copy(w->begun, sizeof w->begun, name != NULL ? name : a->r.icao);
     if (name != NULL)
-        w->begin = sbw_download(w, V2_SBX_F_AIRPORT, name);
+        sbw_loading(w, SBW_AIRPORT, w->begin = sbw_download(w, V2_SBX_F_AIRPORT, name), name);
     else
         sbw_open_text(w, SBW_AIRPORT, a->r.icao, slice_make(a->file, a->len));
 }
@@ -1348,9 +1399,9 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
 {
     static const nk_flags flags = (nk_flags)NK_WINDOW_NO_SCROLLBAR | (nk_flags)NK_WINDOW_BACKGROUND;
     struct nk_rect all = nk_rect(0, 0, width, height);
-    int was = sbw_modal(w), tab_chord = 0, tab;
-    gw_mute m;
-    m.used = 0;
+    int was = sbw_modal(w), tab_chord = 0, tab, waits;
+    gw_mute m, under;
+    m.used = under.used = 0;
     w->now = now;
     w->net_ms = w->l.c != NULL ? w->l.net_ms : w->net_ms + (uint32_t)(uint64_t)((now - w->net_at) * 1000.0); /* it goes on */
     w->net_at = now;
@@ -1397,7 +1448,15 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
         fr.typing = w->focused;
         fr.live = !was;
         fields_begin(w, me);
+        waits = loads(w) && now - w->loads_at >= LOADS_S;
+        if (waits && gw_in_rect(loads_at(fr.area), ctx->input.mouse.pos.x, ctx->input.mouse.pos.y))
+            gw_mute_begin(ctx, &under, 0); /* the card is over the rest */
         tabs[w->tab]->frame(w->t[w->tab], &fr);
+        gw_mute_end(ctx, &under);
+        if (waits) {
+            draw_loads(w, ctx, f, loads_at(fr.area));
+            nk_push_scissor(nk_window_get_canvas(ctx), all);
+        }
         fields_end(w, me);
         dot_tip(w, ctx, f, width, height);
         gw_mute_end(ctx, &m);

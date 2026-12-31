@@ -103,6 +103,7 @@ typedef struct ctl_nav {
     uint32_t for_gen;        /* sbxc_view.navdata_gen */
     unsigned for_kept;
     int picked;              /* the choice of the set was made once */
+    char coming[160];        /* the session's data is on its way, and there is none to be shown until then: that, in words. "": it is not so */
     sbn *map;                /* of set, on the map's plane */
     sbt *tries;
     const sbx_nav *try_set;  /* what tries has (no reference: only compared) */

@@ -1931,6 +1931,8 @@ static double next(void *p, double now)
     double a = edk_next(&t->k, now), b = edd_next(&t->d), c = -1.0;
     if (t->d.open && (t->e.checked != t->e.rev || t->e.checked_gen != t->e.apt_gen))
         c = t->changed_at + CHECK_S;
+    if (t->want && t->e.apt == NULL) /* something goes round on the card in the middle */
+        c = c < 0.0 ? now + GW_SPIN_S : fmin(c, now + GW_SPIN_S);
     a = a < 0.0 || (b >= 0.0 && b < a) ? b : a;
     return a < 0.0 || (c >= 0.0 && c < a) ? c : a;
 }

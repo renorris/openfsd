@@ -41,8 +41,7 @@ const char *ctl_airport_name(const ctl *t, const char *icao)
 
 int ctl_airports_known(const ctl *t) { return t->v->server.max_airports > 0; }
 
-/* The one in the session that this is the code or the file's name of. */
-static const sbxc_airport *named(const ctl *t, const char *name)
+const sbxc_airport *ctl_airport_named(const ctl *t, const char *name)
 {
     size_t i;
     for (i = 0; i < t->v->nairports && name[0] != '\0'; i++) {
@@ -55,7 +54,7 @@ static const sbxc_airport *named(const ctl *t, const char *name)
 
 int ctl_airport_here(const ctl *t, const char *name)
 {
-    const sbxc_airport *a = named(t, name);
+    const sbxc_airport *a = ctl_airport_named(t, name);
     return a != NULL && a->file != NULL;
 }
 
@@ -185,7 +184,7 @@ void ctl_ground_fit(ctl *t) { sbc_fit_airport(t->c); }
 static void arrive(ctl *t)
 {
     ctl_ground *g = &t->ground;
-    const sbxc_airport *a = named(t, g->go);
+    const sbxc_airport *a = ctl_airport_named(t, g->go);
     const int here = a != NULL && a->file != NULL && sbc_airport_gen(t->c, a->r.icao) == a->gen;
     if (g->go[0] == '\0')
         return;
@@ -197,7 +196,7 @@ static void arrive(ctl *t)
     }
     if (here && same(sbc_at(t->c), a->r.icao))
         g->fit = FIT_FRAMES;
-    if (here || t->now - g->go_since > GO_S)
+    if (here || (t->now - g->go_since > GO_S && t->wait.what != WAIT_AIRPORT)) /* the server is still at it */
         g->go[0] = '\0';
 }
 

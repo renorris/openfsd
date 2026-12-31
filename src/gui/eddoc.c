@@ -1378,8 +1378,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     if (id > 0 && (size_t)id <= d->nlib) {
         gw_copy(d->down_name, sizeof d->down_name, d->lib[id - 1]);
         d->down = sbw_download(d->w, d->o->kind, d->down_name);
-        if (d->down)
-            say(d, SBW_NOTE, T(gui_edit_server_fetching), d->down_name);
+        sbw_loading(d->w, is_airport(d) ? SBW_AIRPORT : SBW_SCENARIO, d->down, d->down_name);
     }
     return nk_rect(x, r.y, right - x, r.h);
 }

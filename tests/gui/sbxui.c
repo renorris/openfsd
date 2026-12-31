@@ -1201,7 +1201,7 @@ static void test_states(void)
     bn_net(SBW_CONNECTING, NULL);
     bn_frames(3);
     shot("state-connecting");
-    CHECK(bn_sees(T(gui_sweatbox_nothing_connecting)) && still());
+    CHECK(bn_sees(T(gui_sweatbox_nothing_connecting)) && !still()); /* something goes round */
     bn_net(SBW_FAILED, "Wrong password for account 1000001.");
     bn_frames(3);
     shot("state-failed");
@@ -2588,7 +2588,7 @@ static void test_sizes(void)
             CHECK(bn_crossed() == 0);
             if (state[k].go != st_offers && state[k].go != st_taxi && state[k].go != st_file && state[k].go != st_error &&
                 state[k].go != st_commands && state[k].go != st_places)
-                CHECK(still()); /* the others have a cursor that blinks, or a message that goes */
+                CHECK(still() == (state[k].go != st_lost)); /* the others have a cursor that blinks, or a message that goes */
             CHECK(state[k].then());
             if (bn_fails > fails)
                 printf("  in %s\n", z);
@@ -2860,6 +2860,7 @@ static void part_panel(void) { panel_of_one(shots); }
 static void part_map(void) { the_map(shots); }
 static void part_world(void) { many_airports(shots); }
 static void part_places(void) { several_airports(shots); }
+static void part_busy(void) { it_takes_a_while(shots); }
 static void part_along(void) { routes_to_begin_on(shots); }
 
 /* All that there is. None needs what another did: they can run side by side. */
@@ -2870,7 +2871,7 @@ static const struct {
             {"lost", part_lost}, {"xp", part_xp}, {"nav", navigation_data}, {"fms", part_fms}, {"manual", part_manual},
             {"draw", part_draw}, {"any", anything}, {"frame", part_frame}, {"wind", part_wind}, {"clear", part_clear}, {"panel", part_panel},
             {"moment", at_the_wrong_moment}, {"map", part_map}, {"places", part_places}, {"press", presses},
-            {"along", part_along}, {"world", part_world}, {"page", part_page}};
+            {"along", part_along}, {"world", part_world}, {"page", part_page}, {"busy", part_busy}};
 #define PARTS (int)(sizeof part / sizeof part[0])
 
 int main(int argc, char **argv)

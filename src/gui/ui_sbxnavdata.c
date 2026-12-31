@@ -399,6 +399,20 @@ static void lay(ctl *t)
     n->npt = 0;
 }
 
+/* Is the session's data on its way? It can be large. */
+static void say_coming(ctl *t)
+{
+    ctl_nav *n = t->nav;
+    size_t done, all;
+    n->coming[0] = '\0';
+    if (n->set != NULL || t->s == NULL || sbxc_nav(sbw_box(t->w)) != SBXC_NAVDATA_COMING)
+        return;
+    if (sbxc_nav_progress(sbw_box(t->w), &done, &all) && all > 0)
+        (void)text_snprintf(n->coming, sizeof n->coming, T(gui_sweatbox_wait_navdata_part), (int)(done * 100u / all));
+    else
+        gw_copy(n->coming, sizeof n->coming, T(gui_sweatbox_wait_navdata));
+}
+
 void ctl_nav_frame(ctl *t)
 {
     ctl_nav *n = t->nav;
@@ -408,6 +422,7 @@ void ctl_nav_frame(ctl *t)
     gw_copy(n->preview_id, sizeof n->preview_id, n->preview_id_next);
     n->preview_kind_next = PICK_NONE;
     choose_set(t);
+    say_coming(t);
     if (n->set == NULL)
         return;
     lay(t);
@@ -554,6 +569,8 @@ static float session_part(ctl *t, float x, float y, float w)
         r.look = SCT_PLAIN | ctl_off(t);
         if (sbxc_nav(sbw_box(t->w)) == SBXC_NAVDATA_PRIVATE && n->set == NULL)
             say = T(gui_sweatbox_navdata_private_other);
+        else if (n->coming[0] != '\0')
+            say = n->coming;
     }
     r.name_w = gw_text_w(f->ui, name) + 2.0f * GW_EDGE; /* one row: what is known of it is right behind it, */
     if (gw_text_w(f->small, r.facts) > (r.button != NULL ? w - bw - CTL_GAP : w) - r.name_w - 2.0f * GW_EDGE) {

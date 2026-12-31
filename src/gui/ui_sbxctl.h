@@ -7,6 +7,7 @@
  *   ui_sbxwind.c  the wind, under its button in that row
  *   ui_sbxground.c the airports of the session: where the map is, and which one the rest is about
  *   ui_sbxplace.c the airports that one can go to: the list under the airport button, and the field a session begins with
+ *   ui_sbxwait.c  what was asked of the server and is not here yet, and how that looks
  *   ui_sbxmap.c   the map: aircraft, taxi routes and new aircraft by clicking
  *   ui_sbxlist.c  the list of aircraft
  *   ui_sbxpanel.c the aircraft selected; ui_sbxmenu.c every instruction for one (ui_sbxact.h)
@@ -47,6 +48,7 @@ typedef struct {
     int why;                 /* FOR_* */
     int file;                /* V2_SBX_F_*, of a file */
     uint32_t say;            /* the same for all that one ctl_say sent */
+    double at;               /* when it was sent */
     char line[SBX_LINE_MAX + 1]; /* as typed; or the file's name */
 } ctl_sent;
 #define SENT_MAX 64
@@ -174,9 +176,23 @@ typedef struct {
     spl_row row[PLACES_MAX];
     int n, on;               /* the row that the keys are at */
     uint32_t gen;            /* sbxc_view.gen when it was searched */
+    double asked;            /* and since when that is looked for */
     int fresh;               /* it was opened */
     nk_uint x, y;
 } ctl_places;
+/* What is waited for: ui_sbxwait.c. */
+enum { WAIT_NOTHING = 0, WAIT_SKIP, WAIT_AIRPORT, WAIT_SCENARIO, WAIT_SAVED, WAIT_JOIN, WAIT_OPEN };
+typedef struct {
+    int what;                /* WAIT_*: what was asked, until the server's last word about it, or until the session that it begins is here */
+    uint32_t cmd;            /* that command, and the name in it */
+    char name[SBX_LINE_MAX + 1];
+    double since, done;      /* when it was asked; and when the server said yes, 0: not yet */
+    char at[V2_SBX_FILENAME_MAX + 1]; /* the layout of this airport is on its way to the map, "" none; and since when */
+    double at_since;
+    uint32_t said;           /* sbw_say_no of what a grey button said about it, 0 nothing */
+    double wake;             /* something is to be said then, 0: nothing */
+    int spins;               /* something goes round: draw on */
+} ctl_wait;
 enum { LOG_ALL = 0, LOG_THIS, LOG_REPORTS, LOG_ERRORS, LOG_FILTERS };
 enum { DESK_SHUT = 0, DESK_SESSIONS, DESK_SCENARIOS, DESK_SAVED, DESK_SETTINGS, DESK_COMMANDS, DESK_NAVDATA };
 
@@ -232,6 +248,7 @@ typedef struct {
     uint32_t kept_of;        /* of this session */
     ctl_ground ground;
     ctl_places places;
+    ctl_wait wait;
     float col_list, col_side; /* how wide the list and the panel are in this frame, or would be: the row at the top has the same edges */
     /* the menus */
     int menu, menu_on;       /* MENU_*; the item chosen with the keys */
@@ -380,14 +397,14 @@ void ctl_send_line(ctl *t);                    /* send what is in the command li
 /* or'ed to look: red; it cannot be pressed; a dialog follows ("…"); it stays where it is whatever it says (a switch, "Add" with the
  * next stand), so a second press is meant for it too */
 /* QUIET: its command is only in the hint, not on it; SMALL: in the small letters; DROP: something hangs down from it, which an arrow
- * behind its words says */
-enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIET = 128, LOOK_SMALL = 1 << 16, LOOK_DROP = 1 << 17 };
+ * behind its words says; WAIT: it was pressed, and what it does takes a while: something goes round in place of its words */
+enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIET = 128, LOOK_SMALL = 1 << 16, LOOK_DROP = 1 << 17, LOOK_WAIT = 1 << 18 };
 #define CTL_DROP_W 15.0f /* what the arrow takes */
 /* A button that is grey says why, on hover and in the status line when it is clicked all the same: LOOK_WHY(OFF_*) in its
  * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
 enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
        OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY, OFF_SENDING,
-       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_CODE, OFF_WIND, OFF_CLEARANCE, OFF_CLEARED, OFF_REASONS };
+       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_CODE, OFF_WIND, OFF_CLEARANCE, OFF_CLEARED, OFF_LOADING, OFF_REASONS };
 #define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
 int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
 int ctl_off_net(const ctl *t); /* 0, or why the server takes none */
@@ -422,8 +439,21 @@ void ctl_ground_told(ctl *t, const char *line); /* a line was sent: "airport KSF
 void ctl_ground_fit(ctl *t);                   /* all of the airport that the map is at */
 const char *ctl_airport_of(const ctl *t, const v2_sbx_aircraft *a); /* the code of the one that an aircraft belongs to */
 const char *ctl_airport_name(const ctl *t, const char *icao); /* "San Diego Intl", "" not known */
+const sbxc_airport *ctl_airport_named(const ctl *t, const char *name); /* the one in the session that this is the code or the file's name of */
 int ctl_airport_here(const ctl *t, const char *name); /* the session has it, and its layout is here */
 int ctl_airports_known(const ctl *t);          /* 0: the server knows one airport in a session, as older ones do */
+
+/* ---- ui_sbxwait.c ---- */
+void ctl_wait_frame(ctl *t);                   /* once in a frame, behind ctl_ground_frame */
+int ctl_waits_for(const ctl *t, int what, const char *name); /* this is what was asked: WAIT_*, and the name in the command */
+int ctl_fetches(const ctl *t, int kind, const char *name); /* this file of the server is on its way to an editor */
+int ctl_off_load(const ctl *t);                /* 0, or why no session can begin and no scenario be loaded now */
+int ctl_wait_shown(ctl *t, double since);      /* it takes longer than a moment, so it is shown; else there is another frame when it is */
+void ctl_spinner(ctl *t, float cx, float cy, float r, struct nk_color c);
+void ctl_wait_words(ctl *t, char *z, size_t cap); /* what was asked, for the page that a session begins with */
+const char *ctl_wait_long(ctl *t, double since); /* how long it can be, once it has been long. "": it has not */
+/* What the map waits for, in words; how much of it is here, < 0 not known; and since when. 0: nothing, 1: it is too early to say so, 2. */
+int ctl_wait_map(ctl *t, char *z, size_t cap, int *percent, double *since);
 
 /* ---- ui_sbxplace.c ---- */
 void ctl_places_open(ctl *t, struct nk_rect under); /* the list hangs from there */

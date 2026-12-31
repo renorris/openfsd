@@ -592,6 +592,10 @@ What the window has is for all airports together:
 - **In a command**, the code stands in front of a name at another airport: `eick/16`, `@eick/12`. The window writes it where it is
   needed.
 
+**While something is loaded**, the window says so. The button that you pressed shows a circle that goes round, and below the field or on the map is
+what is loaded and how much of it is here. Most airports are there at once. One that the server has to fetch first can take up to a minute.
+Until a session has begun, the other buttons that begin one are grey.
+
 **Where airports come from.** The server has them, and you need no other program. The files on the server come first, and of several for one airport
 your own. For all others there are the airports of the world from X-Plane 12, which an administrator adds to the server once. While there
 are none, or while the server is fetching them, the list says so.
@@ -1081,6 +1085,7 @@ password in the key store if the network says so.
 | `sbxpose.c` | where the map draws each aircraft: the motion contract's model from its newest record, blended from the one before. No I/O | `tests/unit/test_sbx_motion.c`: flights of the real simulation at 60 frames a second, compared with the simulation |
 | `sbxplace.c` | finds airports by code or name, in the session and in what the server found; and which one somebody looks at. No I/O | `tests/unit/test_gui_sbxplace.c` |
 | `ui_sbxplace.c`, `sbxground.c`, `ui_sbxground.c` | the airport's button, its list and the field of the first page; the session's airports, read as they come; the aircraft's own one, and going to one with the map | `make sbx-check` (`sbxui_world.c`: sessions of one and of five airports, and how many clicks each task takes) |
+| `ui_sbxwait.c` | what was asked of the server and is not here yet, and how that looks: on the button, below the field, on the map | `make sbx-check` (`sbxui_busy.c`: a server that is slow, that refuses, that is silent) |
 | `sbxcanvas.c` | a map to scale of all airports of a session, or of one for the editors | `make sbx-check` (`sbxui_places.c`: several airports) |
 | `ui_sbxair*.c`, `airedit.c`, `ui_sbxapt.c`, `aptedit.c`, `edkit.c`, `eddoc.c`, `edsave.c` | the editors: their screens, the documents with undo (`airedit.c`, `aptedit.c`: no I/O), and what both share | `make sbx-check`, `test_gui_airedit.c`, `test_gui_aptedit.c` |
 | `filebox.c`, `filelist.c` | the dialog to open and save files, and its lists | `make sbx-check`, `test_gui_filelist.c` |

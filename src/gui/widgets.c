@@ -4,6 +4,7 @@
 /* The GUI client's look and its own widgets (widgets.h). */
 #include "gui/widgets.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "crypto/aead.h"
@@ -568,6 +569,31 @@ int gw_row(struct nk_context *ctx, float h, int selected, struct nk_rect *r)
 void gw_dot(struct nk_command_buffer *cv, float cx, float cy, float r, struct nk_color c)
 {
     nk_fill_circle(cv, nk_rect(cx - r, cy - r, 2.0f * r, 2.0f * r), c);
+}
+
+#define SPIN_POINTS 25
+#define SPIN_TURN_S 0.9
+
+void gw_spinner(struct nk_command_buffer *cv, float cx, float cy, float r, double now, struct nk_color c)
+{
+    const double turn = now / SPIN_TURN_S;
+    const float from = (float)((turn - floor(turn)) * 2.0 * 3.14159265358979), step = 4.712f / (float)(SPIN_POINTS - 1); /* 270 degrees */
+    float at[2 * SPIN_POINTS];
+    int i;
+    for (i = 0; i < SPIN_POINTS; i++) {
+        at[2 * i] = cx + r * cosf(from + step * (float)i);
+        at[2 * i + 1] = cy + r * sinf(from + step * (float)i);
+    }
+    nk_stroke_polyline(cv, at, SPIN_POINTS, r < 7.0f ? 1.5f : 2.0f, c);
+}
+
+void gw_part(struct nk_command_buffer *cv, struct nk_rect r, int percent, struct nk_color c)
+{
+    const int part = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    nk_fill_rect(cv, r, r.h / 2.0f, GW_FIELD);
+    r.w *= (float)part / 100.0f;
+    if (r.w >= r.h)
+        nk_fill_rect(cv, r, r.h / 2.0f, c);
 }
 
 /* Lines that are longer than the box go on in the next one: the blank there becomes a break, so that every

@@ -31,7 +31,8 @@ extern int desk_slow;          /* after a reset the aircraft come that many fram
 extern int desk_silent;        /* it does not answer (0) */
 extern int desk_old;           /* it does not say where an aircraft goes after the way that it is on, nor knows clearances, as older servers (0) */
 extern int desk_flood;         /* so many lines come after the next answers, at once */
-extern int desk_hold;          /* everything takes its time: what was asked is answered once this is 0 */
+extern int desk_hold;          /* everything takes its time: what was asked is answered once this is 0. 2: and it says now and then that it is at it */
+extern int desk_late;          /* only so many percent of a file come (0: all). The rest: 0, then desk_tell */
 
 void desk_reset(void);         /* a server that is on, with no session */
 /* A session joined at the made-up airport of desk_apt, and n aircraft in

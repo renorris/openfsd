@@ -124,6 +124,11 @@ int gw_row(struct nk_context *ctx, float h, int selected, struct nk_rect *r);
 
 /* A filled circle: status dots. */
 void gw_dot(struct nk_command_buffer *cv, float cx, float cy, float r, struct nk_color c);
+/* Something is waited for: a ring with a gap that goes round. now: in seconds. Whoever draws it draws again after GW_SPIN_S. */
+#define GW_SPIN_S (1.0 / 30.0)
+void gw_spinner(struct nk_command_buffer *cv, float cx, float cy, float r, double now, struct nk_color c);
+/* How much of something is done, 0 to 100, as a thin bar. */
+void gw_part(struct nk_command_buffer *cv, struct nk_rect r, int percent, struct nk_color c);
 /* A rounded pill with text, at (x, y): its width. */
 float gw_pill(struct nk_command_buffer *cv, float x, float y, const char *z, const struct nk_user_font *f,
               struct nk_color bg, struct nk_color fg);

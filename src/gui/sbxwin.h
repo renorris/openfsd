@@ -118,6 +118,7 @@ void sbw_say(sbw *w, int level, const char *text);
 /* For a tab without that line: what it would have now, and *level; NULL: nothing. And it was seen. */
 const char *sbw_said(sbw *w, int *level);
 void sbw_unsay(sbw *w);
+uint32_t sbw_say_no(const sbw *w); /* another number with every sbw_say: is it still the one that I said? */
 void sbw_help(sbw *w); /* as F1 */
 
 /* The file dialog. One question or dialog at a time: a second one while one is
@@ -211,6 +212,8 @@ uint32_t sbw_send(sbw *w, uint64_t aircraft, const char *line);
 uint32_t sbw_upload(sbw *w, int kind, const char *name, const char *data, size_t n);
 uint32_t sbw_download(sbw *w, int kind, const char *name);
 int sbw_take(sbw *w, uint32_t cmd, char **data, size_t *n);
+/* This download is for the tab SBW_*: until it is over, a card there says what is loaded and how much of it is here. */
+void sbw_loading(sbw *w, int tab, uint32_t cmd, const char *name);
 long long sbw_utc(const sbw *w);                /* seconds since 1970: is something expired? */
 uint32_t sbw_cid(const sbw *w);                 /* the account that is signed in, 0 not known */
 /* Try to connect again now (SBW_LOST, SBW_FAILED). */

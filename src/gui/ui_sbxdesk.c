@@ -27,13 +27,13 @@ static const struct nk_color C_NONE = {0, 0, 0, 0};
 static const struct nk_color C_GREY = {74, 84, 98, 255};
 
 static const struct {
-    int desk, kind;
+    int desk, kind, wait;
     const char *name, *command; /* words of the commands */
     text_ref title, text, start, none;
 } FILES[2] = {
-    {DESK_SCENARIOS, V2_SBX_F_SCENARIO, "scenario", "scenario ", TR(gui_sweatbox_desk_nav_scenarios), TR(gui_sweatbox_desk_scenarios_text),
+    {DESK_SCENARIOS, V2_SBX_F_SCENARIO, WAIT_SCENARIO, "scenario", "scenario ", TR(gui_sweatbox_desk_nav_scenarios), TR(gui_sweatbox_desk_scenarios_text),
      TR(gui_sweatbox_desk_scenarios_text_start), TR(gui_sweatbox_desk_scenarios_none)},
-    {DESK_SAVED, V2_SBX_F_SAVED, "saved", "resume ", TR(gui_sweatbox_desk_nav_saved), TR(gui_sweatbox_desk_saved_text), TR(gui_sweatbox_desk_saved_text),
+    {DESK_SAVED, V2_SBX_F_SAVED, WAIT_SAVED, "saved", "resume ", TR(gui_sweatbox_desk_nav_saved), TR(gui_sweatbox_desk_saved_text), TR(gui_sweatbox_desk_saved_text),
      TR(gui_sweatbox_desk_saved_none)},
 };
 enum { K_SCENARIO = 0, K_SAVED };
@@ -46,6 +46,7 @@ static ctl_sent *expect(ctl *t, uint32_t cmd, int why, int file, const char *nam
     s->cmd = cmd;
     s->why = why;
     s->file = file;
+    s->at = t->now;
     gw_copy(s->line, sizeof s->line, name);
     return s;
 }
@@ -103,7 +104,8 @@ static void use_file(ctl *t, int k, const char *name)
     ctl_select(t, 0, 0);
     t->starting = t->s == NULL;
     say2(t, FILES[k].command, name);
-    ctl_desk_go(t, DESK_SHUT);
+    if (t->s != NULL) /* else the page stays, with what was pressed, until the session is here */
+        ctl_desk_go(t, DESK_SHUT);
 }
 
 static const v2_sbx_file *file_of(const ctl *t, int kind, const char *name)
@@ -483,22 +485,25 @@ static void facts_of_file(const v2_sbx_file *e, int k, int full, char *out, size
 /* The files of a kind, with who stored them, and what else can be done with them while the mouse is there. */
 static void files(ctl *t, float x, float *y, float w, int k)
 {
-    int off = ctl_off_net(t), use_off = off ? off : k == K_SAVED || t->s == NULL || t->s->mine ? 0 : LOOK_WHY(OFF_WATCH), n = 0;
+    int off = ctl_off_net(t), use_off = ctl_off_load(t) ? ctl_off_load(t) : k == K_SAVED || t->s == NULL || t->s->mine ? 0 : LOOK_WHY(OFF_WATCH), n = 0;
     size_t i;
     for (i = 0; i < t->v->nfiles; i++) {
         const v2_sbx_file *e = &t->v->files[i];
         float top = *y, dw = ctl_fit(t, T(gui_sweatbox_desk_delete), 0, ctl_fit(t, T(gui_sweatbox_desk_edit), 0, 64.0f)),
               dx = x + w - ctl_row_button_w(t) - CTL_GAP - dw; /* they lie over the end of its row */
+        const int loads = ctl_waits_for(t, FILES[k].wait, e->name), fetched = ctl_fetches(t, e->kind, e->name);
         ctl_item r;
         char z[300];
         if (e->kind != FILES[k].kind)
             continue;
         facts_of_file(e, k, 1, z, sizeof z);
+        if (loads || fetched)
+            gw_copy(z, sizeof z, loads ? T(gui_sweatbox_wait_row) : T(gui_sweatbox_wait_edit));
         memset(&r, 0, sizeof r);
         r.name = e->name;
         r.facts = z;
         r.button = k == K_SAVED ? T(gui_sweatbox_desk_saved_go_on) : t->s == NULL ? T(gui_sweatbox_desk_start) : T(gui_sweatbox_desk_use);
-        r.look = use_off ? use_off : t->s == NULL && n == 0 ? SCT_FIRST : SCT_PLAIN;
+        r.look = loads ? LOOK_WAIT : use_off ? use_off : t->s == NULL && n == 0 ? SCT_FIRST : SCT_PLAIN;
         r.more = 2.0f * (dw + CTL_GAP);
         if (ctl_entry(t, x, y, w, &r)) {
             char name[V2_SBX_FILENAME_MAX + 1];
@@ -507,9 +512,11 @@ static void files(ctl *t, float x, float *y, float w, int k)
             return;
         }
         n++;
+        if (fetched)
+            (void)ctl_button(t, nk_rect(dx - CTL_GAP - dw, top, dw, ROW_H), "", "", LOOK_WAIT);
         if (!ctl_over_row(t, x, top, w))
             continue;
-        if (k != K_SAVED && ctl_button(t, nk_rect(dx - CTL_GAP - dw, top, dw, ROW_H), T(gui_sweatbox_desk_edit), "", SCT_PLAIN | off))
+        if (k != K_SAVED && !fetched && ctl_button(t, nk_rect(dx - CTL_GAP - dw, top, dw, ROW_H), T(gui_sweatbox_desk_edit), "", SCT_PLAIN | off))
             (void)ctl_send(t, 0, "", FOR_EDIT, e->kind, e->name);
         if (ctl_button(t, nk_rect(dx, top, dw, ROW_H), T(gui_sweatbox_desk_delete), "",
                        LOOK_DANGER | (off ? off : e->mine ? 0 : LOOK_WHY(OFF_OWNER))))
@@ -575,13 +582,21 @@ static void join(ctl *t, const v2_sbx_session *e)
     t->starting = 0;
     t->first_at[0] = '\0';
     ctl_say(t, 0, line);
-    ctl_desk_go(t, DESK_SHUT);
+    if (t->s != NULL)
+        ctl_desk_go(t, DESK_SHUT);
+}
+
+static int joins(const ctl *t, const v2_sbx_session *e)
+{
+    char id[12];
+    ctl_num(id, sizeof id, (long long)e->id, 0);
+    return ctl_waits_for(t, WAIT_JOIN, id);
 }
 
 static void others(ctl *t, float x, float *y, float w)
 {
     size_t i;
-    int off = ctl_off_net(t);
+    int off = ctl_off_load(t);
     char z[400];
     for (i = 0; i < t->v->nsessions; i++) {
         const v2_sbx_session *e = &t->v->sessions[i];
@@ -593,7 +608,7 @@ static void others(ctl *t, float x, float *y, float w)
         r.name = e->name;
         r.facts = z;
         r.button = T(gui_sweatbox_desk_sessions_join);
-        r.look = off;
+        r.look = joins(t, e) ? LOOK_WAIT : off;
         if (ctl_entry(t, x, y, w, &r)) {
             join(t, e);
             return;
@@ -603,7 +618,7 @@ static void others(ctl *t, float x, float *y, float w)
 
 static void new_session(ctl *t, float x, float *y, float w)
 {
-    int off = ctl_off_net(t);
+    int off = ctl_off_load(t);
     struct nk_rect edit, open = beside_field(t, x, *y, w, &edit);
     gw_at(t->f->ctx, edit);
     if ((sbw_edit(t->f, EDIT_NEW_NAME, t->new_name, (int)sizeof t->new_name, nk_filter_default, T(gui_sweatbox_desk_sessions_name),
@@ -632,7 +647,7 @@ static int tile(ctl *t, float x, float *y, float w, const char *name, const char
 /* One of the parts below the field: what runs, the scenarios, what was saved. Nothing is drawn of one without entries. */
 static void start_part(ctl *t, int k, float x, float *y, float w)
 {
-    const int off = ctl_off_net(t), all = k < 0 ? (int)t->v->nsessions : count_of(t, k), most = k < 0 ? all : FEW;
+    const int off = ctl_off_load(t), all = k < 0 ? (int)t->v->nsessions : count_of(t, k), most = k < 0 ? all : FEW;
     int n = 0;
     size_t i;
     char z[400];
@@ -640,8 +655,9 @@ static void start_part(ctl *t, int k, float x, float *y, float w)
         return;
     ctl_section(t, x, y, w, k < 0 ? T(gui_sweatbox_desk_sessions_running) : text_get(text_lang_now, FILES[k].title), all > most ? all : 0, k < 0 ? 0 : FILES[k].desk);
     for (i = 0; k < 0 && i < t->v->nsessions; i++) {
+        const int waits = joins(t, &t->v->sessions[i]);
         facts_of(&t->v->sessions[i], z, sizeof z);
-        if (tile(t, x, y, w, t->v->sessions[i].name, z, T(gui_sweatbox_desk_sessions_join), SCT_PLAIN | off)) {
+        if (tile(t, x, y, w, t->v->sessions[i].name, waits ? T(gui_sweatbox_wait_join) : z, T(gui_sweatbox_desk_sessions_join), waits ? LOOK_WAIT : SCT_PLAIN | off)) {
             join(t, &t->v->sessions[i]);
             return;
         }
@@ -649,12 +665,15 @@ static void start_part(ctl *t, int k, float x, float *y, float w)
     for (i = 0; k >= 0 && i < t->v->nfiles && n < most; i++) {
         const v2_sbx_file *e = &t->v->files[i];
         char name[V2_SBX_FILENAME_MAX + 1];
+        int waits;
         if (e->kind != FILES[k].kind)
             continue;
         n++;
         facts_of_file(e, k, 0, z, sizeof z);
         gw_copy(name, sizeof name, e->name);
-        if (tile(t, x, y, w, name, z, k == K_SAVED ? T(gui_sweatbox_desk_saved_go_on) : T(gui_sweatbox_desk_start), SCT_PLAIN | off)) {
+        waits = ctl_waits_for(t, FILES[k].wait, name);
+        if (tile(t, x, y, w, name, waits ? T(gui_sweatbox_wait_row) : z, k == K_SAVED ? T(gui_sweatbox_desk_saved_go_on) : T(gui_sweatbox_desk_start),
+                 waits ? LOOK_WAIT : SCT_PLAIN | off)) {
             use_file(t, k, name);
             return;
         }
@@ -1185,8 +1204,9 @@ void ctl_briefing(ctl *t, struct nk_rect r)
 
 /* ---- nothing to steer ----------------------------------------------------------------------------- */
 
-/* A card in the middle: what is the matter, and what can be done. Returns 1 when its button was pressed. */
-static int card(ctl *t, struct nk_rect a, struct nk_color dot, const char *title, const char *text, const char *button)
+/* A card in the middle: what is the matter, and what can be done. busy: something is being done about it, so that goes round in place of a
+ * dot. Returns 1 when its button was pressed. */
+static int card(ctl *t, struct nk_rect a, struct nk_color dot, int busy, const char *title, const char *text, const char *button)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const gui_fonts *f = t->f->f;
@@ -1195,7 +1215,10 @@ static int card(ctl *t, struct nk_rect a, struct nk_color dot, const char *title
     struct nk_rect r = nk_rect((float)(int)(a.x + (a.w - w) / 2.0f), (float)(int)(a.y + (a.h - h) * 0.42f), w, h);
     nk_fill_rect(cv, r, 10.0f, GW_CARD);
     nk_stroke_rect(cv, r, 10.0f, 1.0f, GW_LINE);
-    gw_dot(cv, r.x + 33.0f, r.y + 34.0f, 4.5f, dot);
+    if (busy)
+        ctl_spinner(t, r.x + 34.0f, r.y + 34.0f, 6.5f, dot);
+    else
+        gw_dot(cv, r.x + 33.0f, r.y + 34.0f, 4.5f, dot);
     ctl_text(t, r.x + 48.0f, r.y + 24.0f, w - 76.0f, title, f->title, GW_TEXT);
     (void)gw_lines(cv, f->ui, text, r.x + 28.0f, r.y + 60.0f, w - 56.0f, GW_DIM, 1);
     return button != NULL && ctl_button(t, nk_rect(r.x + 28.0f, r.y + h - 54.0f, w - 56.0f, 32.0f), button, "", SCT_FIRST);
@@ -1209,15 +1232,15 @@ int ctl_nothing(ctl *t, struct nk_rect r)
     const char *name = sbw_net_name(t->w);
     switch (net) {
     case SBW_NO_NET:
-        if (card(t, r, GW_FAINT, T(gui_sweatbox_nothing_no_network), T(gui_sweatbox_nothing_no_network_text), T(gui_sweatbox_nothing_edit)))
+        if (card(t, r, GW_FAINT, 0, T(gui_sweatbox_nothing_no_network), T(gui_sweatbox_nothing_no_network_text), T(gui_sweatbox_nothing_edit)))
             sbw_go(t->w, SBW_SCENARIO);
         return 1;
     case SBW_CONNECTING:
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_nothing_connecting_named), name);
-        (void)card(t, r, GW_WARN, T(gui_sweatbox_nothing_connecting), name[0] ? z : T(gui_sweatbox_nothing_connecting_text), NULL);
+        (void)card(t, r, GW_WARN, 1, T(gui_sweatbox_nothing_connecting), name[0] ? z : T(gui_sweatbox_nothing_connecting_text), NULL);
         return 1;
     case SBW_FAILED:
-        if (card(t, r, GW_ERR, T(gui_sweatbox_nothing_failed), why[0] ? why : T(gui_sweatbox_nothing_no_answer), T(gui_sweatbox_nothing_retry)))
+        if (card(t, r, GW_ERR, 0, T(gui_sweatbox_nothing_failed), why[0] ? why : T(gui_sweatbox_nothing_no_answer), T(gui_sweatbox_nothing_retry)))
             sbw_retry(t->w);
         return 1;
     default: break;
@@ -1225,7 +1248,7 @@ int ctl_nothing(ctl *t, struct nk_rect r)
     if (net == SBW_LOST || state == SBXC_UNKNOWN) {
         if (t->s != NULL)
             return 0; /* what was is still shown, under a card */
-        if (card(t, r, GW_WARN, net == SBW_LOST ? T(gui_sweatbox_nothing_lost) : T(gui_sweatbox_nothing_asking),
+        if (card(t, r, GW_WARN, 1, net == SBW_LOST ? T(gui_sweatbox_nothing_lost) : T(gui_sweatbox_nothing_asking),
                  net == SBW_LOST ? T(gui_sweatbox_nothing_lost_text) : T(gui_sweatbox_nothing_asking_text),
                  net == SBW_LOST ? T(gui_sweatbox_nothing_retry) : NULL))
             sbw_retry(t->w);
@@ -1233,13 +1256,13 @@ int ctl_nothing(ctl *t, struct nk_rect r)
     }
     if (state == SBXC_UNSUPPORTED) {
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_nothing_unsupported_named), name);
-        if (card(t, r, GW_FAINT, T(gui_sweatbox_nothing_unsupported), name[0] ? z : T(gui_sweatbox_nothing_unsupported_text), T(gui_sweatbox_nothing_edit)))
+        if (card(t, r, GW_FAINT, 0, T(gui_sweatbox_nothing_unsupported), name[0] ? z : T(gui_sweatbox_nothing_unsupported_text), T(gui_sweatbox_nothing_edit)))
             sbw_go(t->w, SBW_SCENARIO);
         return 1;
     }
     if (state == SBXC_OFF) {
         const v2_sbx_server *g = &t->v->server;
-        if (card(t, r, GW_FAINT, T(gui_sweatbox_nothing_off),
+        if (card(t, r, GW_FAINT, 0, T(gui_sweatbox_nothing_off),
                  g->forced ? T(gui_sweatbox_nothing_off_forced) : g->may_admin ? T(gui_sweatbox_nothing_off_admin) : T(gui_sweatbox_nothing_off_text),
                  g->may_admin && !g->forced ? T(gui_sweatbox_nothing_switch_on) : NULL))
             (void)sbw_send(t->w, 0, "sweatbox on");
@@ -1248,7 +1271,7 @@ int ctl_nothing(ctl *t, struct nk_rect r)
     if (state == SBXC_FORBIDDEN) {
         sct_rating(t->v->server.min_rating, rating);
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_nothing_forbidden_text), rating);
-        (void)card(t, r, GW_WARN, T(gui_sweatbox_nothing_forbidden), z, NULL);
+        (void)card(t, r, GW_WARN, 0, T(gui_sweatbox_nothing_forbidden), z, NULL);
         return 1;
     }
     return 0;
@@ -1259,7 +1282,7 @@ void ctl_lost(ctl *t, struct nk_rect r)
 {
     nk_fill_rect(nk_window_get_canvas(t->f->ctx), r, 0.0f, nk_rgba(14, 18, 24, 170));
     if (sbw_net(t->w, NULL) != SBW_LOST)
-        (void)card(t, r, GW_WARN, T(gui_sweatbox_nothing_asking), T(gui_sweatbox_nothing_asking_text), NULL);
-    else if (card(t, r, GW_WARN, T(gui_sweatbox_nothing_lost), T(gui_sweatbox_nothing_lost_session), T(gui_sweatbox_nothing_retry)))
+        (void)card(t, r, GW_WARN, 1, T(gui_sweatbox_nothing_asking), T(gui_sweatbox_nothing_asking_text), NULL);
+    else if (card(t, r, GW_WARN, 1, T(gui_sweatbox_nothing_lost), T(gui_sweatbox_nothing_lost_session), T(gui_sweatbox_nothing_retry)))
         sbw_retry(t->w);
 }

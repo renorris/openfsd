@@ -43,6 +43,8 @@ static void search(ctl *t)
         return;
     if (same && p->on >= 0 && p->on < p->n)
         gw_copy(at, sizeof at, p->row[p->on].icao);
+    if (!same || p->fresh)
+        p->asked = t->now;
     gw_copy(p->searched, sizeof p->searched, p->find);
     p->gen = t->v->gen;
     x = sbxc_found(sbw_box(t->w), SBW_FIND_GO, &of);
@@ -80,7 +82,7 @@ static int meant(const ctl *t)
 }
 
 /* Why this one cannot be chosen: 0, or LOOK_WHY. The map goes to one of the session without asking anybody. */
-static int off(const ctl *t, const spl_row *r) { return r->here && r->worked ? 0 : t->s == NULL ? ctl_off_net(t) : ctl_off(t); }
+static int off(const ctl *t, const spl_row *r) { return r->here && r->worked ? 0 : t->s == NULL ? ctl_off_load(t) : ctl_off(t); }
 
 /* Go there. look: only that, nobody works it because of this. */
 static void choose(ctl *t, const spl_row *r, int look)
@@ -92,8 +94,14 @@ static void choose(ctl *t, const spl_row *r, int look)
         return;
     look = look && t->s != NULL && ctl_airports_known(t);
     t->menu = MENU_SHUT;
-    sbw_focus(t->w, 0, 0);
-    ctl_desk_go(t, DESK_SHUT);
+    if (t->s != NULL) {
+        sbw_focus(t->w, 0, 0);
+        ctl_desk_go(t, DESK_SHUT);
+    } else { /* the page stays until the session is here, and says what is loaded; if that is refused, something else can be typed */
+        gw_copy(t->places.find, sizeof t->places.find, name);
+        gw_copy(t->places.put, sizeof t->places.put, name);
+        sbw_focus(t->w, EDIT_PLACE, 1);
+    }
     if (to.here && (to.worked || look)) {
         ctl_ground_go(t, to.icao);
         return;
@@ -143,6 +151,15 @@ static int looking(const ctl *t)
 {
     const char *of = "";
     return ctl_airports_known(t) && !ctl_off_net(t) && (sbxc_found(sbw_box(t->w), SBW_FIND_GO, &of) == NULL || strcmp(of, t->places.find) != 0);
+}
+
+/* ... and that has been so for a while: it is shown in its field. */
+static int looks_long(ctl *t, struct nk_rect at)
+{
+    if (t->places.find[0] == '\0' || !looking(t) || !ctl_wait_shown(t, t->places.asked))
+        return 0;
+    ctl_spinner(t, at.x + at.w - 18.0f, at.y + at.h / 2.0f, 5.5f, GW_DIM);
+    return 1;
 }
 
 /* How high that is under a list so wide, 0: there is nothing to say. */
@@ -283,6 +300,7 @@ void ctl_places_draw(ctl *t)
         keys(t, h - 48.0f - under);
     enter = field(t, nk_rect(r.x + GW_EDGE, r.y + 10.0f, r.w - 2.0f * GW_EDGE, 28.0f), T(gui_sweatbox_place_find));
     search(t);
+    (void)looks_long(t, nk_rect(r.x + GW_EDGE, r.y + 10.0f, r.w - 2.0f * GW_EDGE, 28.0f));
     if (enter && meant(t) >= 0) {
         choose(t, &p->row[meant(t)], in->keyboard.keys[NK_KEY_SHIFT].down);
         return;
@@ -347,21 +365,24 @@ struct nk_rect ctl_start_field(ctl *t, float x, float *y, float w)
     const struct nk_rect at = nk_rect(x, *y, w - bw - 8.0f, 36.0f);
     const char *about;
     const spl_row *r;
-    char z[300];
-    int enter, i;
+    char z[300], waits[300];
+    const int off_load = ctl_off_load(t), pressed = t->wait.what == WAIT_AIRPORT || t->wait.what == WAIT_OPEN;
+    int enter, i, looks;
+    float h;
     propose(t);
     if (t->f->live && sbw_focused(t->w) == EDIT_PLACE)
         keys(t, ROW_H * (float)START_ROWS);
     enter = field(t, at, T(gui_sweatbox_place_start_hint));
     search(t);
+    looks = looks_long(t, at);
     i = meant(t);
     r = i >= 0 ? &p->row[i] : NULL;
     if (r != NULL && !ctl_start_listed(t) && r->name[0] != '\0' && !slice_eq(slice_cstr(r->name), slice_cstr(p->find))) { /* what that is */
         const float from = at.x + 14.0f + gw_text_w(f->ui, p->find) + 14.0f;
-        ctl_text(t, from, at.y + (at.h - f->ui->height) / 2.0f, at.x + at.w - 10.0f - from, r->name, f->ui, GW_DIM);
+        ctl_text(t, from, at.y + (at.h - f->ui->height) / 2.0f, at.x + at.w - (looks ? 32.0f : 10.0f) - from, r->name, f->ui, GW_DIM);
     }
-    if ((ctl_button(t, nk_rect(x + w - bw, *y, bw, 36.0f), T(gui_sweatbox_desk_start), "", (ctl_off_net(t) ? ctl_off_net(t) : p->find[0] != '\0' && i < 0 ? LOOK_WHY(OFF_CODE) : SCT_FIRST) | LOOK_STAYS)) ||
-        (enter && !ctl_off_net(t))) {
+    if ((ctl_button(t, nk_rect(x + w - bw, *y, bw, 36.0f), T(gui_sweatbox_desk_start), "", (pressed ? LOOK_WAIT : off_load ? off_load : p->find[0] != '\0' && i < 0 ? LOOK_WHY(OFF_CODE) : SCT_FIRST) | LOOK_STAYS)) ||
+        (enter && !off_load)) {
         if (r != NULL)
             choose(t, r, 0);
         else if (p->find[0] == '\0') { /* a session whose airport comes later */
@@ -374,7 +395,12 @@ struct nk_rect ctl_start_field(ctl *t, float x, float *y, float w)
     about = source(t, z, sizeof z);
     if (about == NULL)
         about = t->v->source.state == V2_SBX_SOURCE_READY ? T(gui_sweatbox_place_start_text) : T(gui_sweatbox_place_start_library);
-    *y += gw_lines(cv, f->ui, about, x, *y, w, GW_DIM, 1);
+    h = gw_lines(cv, f->ui, about, x, *y, w, GW_DIM, t->wait.what == WAIT_NOTHING);
+    if (t->wait.what != WAIT_NOTHING) { /* in the place of that, so that nothing below it moves */
+        ctl_wait_words(t, waits, sizeof waits);
+        h = NK_MAX(h, gw_lines(cv, f->ui, waits, x, *y, w, GW_TEXT, 1));
+    }
+    *y += h;
     return at;
 }
 

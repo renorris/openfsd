@@ -8278,6 +8278,8 @@ wind = "The field with the yellow edge is wrong. A direction is 0 to 360, and gu
 # The form for an IFR clearance: one of its fields is wrong; or it says nothing that the aircraft does not know already.
 clearance = "The field with the red edge is wrong or missing."
 cleared = "Nothing here is new to the aircraft. Change something first."
+# Something else was chosen, and the server is still loading that.
+loading = "Something is being loaded. Wait until it is here."
 
 # Steering aircraft: the row at the top and the command line at the bottom.
 [gui.sweatbox.control]
@@ -8419,6 +8421,28 @@ start_library = "An airport of this server's library."
 off = "This server has only the airports of its library. An administrator can add all others in the server's web settings."
 coming = "The server is fetching the airports of the world: {percent:d} %. Until then it has those of its library."
 failed = "The server could not get the airports of the world. It tries again by itself. Until then it has those of its library."
+
+# What the server was asked for and is not here yet. Beside each of them something goes round.
+[gui.sweatbox.wait]
+# {airport}: "KSFO", or the name of a file of the server's library. {percent}: so much of it is here.
+airport = "Loading {airport}…"
+airport_part = "Loading {airport}… {percent:d} %"
+scenario = "Loading the scenario \"{name}\"…"
+saved = "Loading the saved session \"{name}\"…"
+join = "Joining the session…"
+open = "Starting a session…"
+# The exercise goes on by a few minutes, as fast as the server can.
+skip = "Going forward in time…"
+# Behind or below one of the others, after a few seconds.
+long = "This can take up to a minute."
+# In the row of a scenario or a saved session, in place of its facts: it is loaded; it is fetched, and opens in the editor then.
+row = "Loading…"
+edit = "Opening in the editor…"
+navdata = "Loading the navigation data…"
+navdata_part = "Loading the navigation data… {percent:d} %"
+# Over an editor. {name}: a file of the server's library.
+file = "Loading \"{name}\"…"
+file_part = "Loading \"{name}\"… {percent:d} %"
 
 # Why a line that was typed is not sent.
 [gui.sweatbox.line]
@@ -10245,7 +10269,6 @@ name_bad = "1 to 48 letters, digits, spaces or . _ - ( ). No space or dot at the
 not_yours = "{name} on the server belongs to somebody else. Enter another file name under \"On the server\"."
 saved = "{name} is saved on the server."
 used = "{name} is loaded into the session."
-fetching = "Loading {name} from the server…"
 
 # {why}: why the server refused it, a sentence of the server's.
 save_refused = "Not saved on the server: {why}"
