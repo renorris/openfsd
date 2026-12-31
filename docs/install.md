@@ -157,7 +157,7 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl health` | for monitoring: `healthy` and exit status 0, or what is wrong and 1 |
 | `openfsdctl logs [-f] [-n LINES]` | what the server wrote, also when it writes to a file (`OPENFSD_LOG_FILE`) |
 | `openfsdctl performance [SERVER]` | [how the server does](#performance), live; with a name, another server of the network |
-| `openfsdctl link`, `openfsdctl key`, `openfsdctl version` | the join link, the server's public key, its version |
+| `openfsdctl link`, `openfsdctl key`, `openfsdctl version` | the join link and the server's public key (both only as root), its version |
 | `openfsdctl start`, `openfsdctl stop`, `openfsdctl restart [--force]` | `--force`: also when the other servers of its group cannot spare it |
 | `openfsdctl settings [WORD] [--changed] [--json]` | every setting with its value; with a word, those about it, explained |
 | `openfsdctl get NAME` | one value; empty: not set, the default applies |

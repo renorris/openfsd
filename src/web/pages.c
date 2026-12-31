@@ -630,6 +630,7 @@ void pages_free(web *w)
 static void overview_finish(wreq *q)
 {
     static const char *const get_client[2] = {CLIENT_LINK, "</a>"};
+    static const char *const sign_in[2] = {"<a href=\"/login\">", "</a>"};
     buf *b = &q->out, count;
     const char *part[2] = {NULL, NULL};
     int sup = viewer_at_least(&q->v, FSD_RATING_SUPERVISOR);
@@ -645,9 +646,14 @@ static void overview_finish(wreq *q)
     buf_free(&count);
     put_html(q, "</div><div class=\"muted\"><span id=\"live-state\">{}</span> <a href=\"/\">{}</a></div></section>",
              TR(web_overview_no_script), TR(web_overview_refresh));
-    if (q->w->dep.v2 && v2srv_join_link(q->w->dep.v2)[0]) {
-        /* the link opens the openfsd client (docs/client.md); openfsdctl reads its text */
-        buf link;
+    /* The join link has the server's public key, and whoever has that gets answers on the v2 port
+     * (transport/knock.c): it is only for people who are signed in. */
+    if (q->w->dep.v2 && !q->v.authed) {
+        buf_puts(b, "<div class=\"join\"><p class=\"muted\">");
+        put_marked(q, sign_in, TL(q->lang, web_overview_join_sign_in), MARK_1, MARK_2);
+        buf_puts(b, "</p></div>");
+    } else if (q->w->dep.v2 && v2srv_join_link(q->w->dep.v2)[0]) {
+        buf link; /* it opens the openfsd client (docs/client.md) */
         buf_puts(b, "<div class=\"join\"><a class=\"button\" id=\"join\" href=\"");
         html_put(b, v2srv_join_link(q->w->dep.v2));
         put_html(q, "\">{}</a><p class=\"muted\">{} ", TR(web_overview_join), TR(web_overview_join_opens));

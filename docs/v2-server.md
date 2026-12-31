@@ -32,7 +32,8 @@ threads.
 
 On first start the server creates its static key (X25519) and stores it beside the database as
 `openfsd-v2.key` (on a member of a cluster, in its `--cluster-dir`), readable by its owner only. It loads that key on every later start. The server
-logs the **join link** at each start, and the web overview shows it:
+logs the **join link** at each start. The website shows it on its first page to everybody who is signed in, and to nobody else;
+`sudo openfsdctl link` prints it:
 
 ```
 openfsd://fsd.example.org:6810#qPnKiWkKfxvWZkcwaHbsYGzhBabVM___Udy7B-QixnE
@@ -144,6 +145,8 @@ nothing runs. Users notice nothing: the proof is in the first packet that their 
   update an older server must still be able to connect. Once all of them have a newer release, and
   the clients too, set it to `on` on each. The port of the core group itself (`--cluster-listen`) always answers:
   open it in the firewall for the other members only.
+- **The website shows the join link only to people who are signed in.** Whoever has the link has the key, so send it to your
+  users and do not publish it. It cannot be taken back: that takes a new key for the server, and a new link for everybody.
 - **The firewall must drop, not reject.** If it rejects packets to closed ports (firewalld does by default; ufw
   and the firewalls of cloud providers drop them), the one port that stays silent stands out. And while openfsd is not
   running, the operating system itself reports the port as closed.

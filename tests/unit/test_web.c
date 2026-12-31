@@ -837,13 +837,22 @@ static void live_metrics(void)
     stack_stop(&st);
 }
 
-/* The overview offers the network's join link: as a link to click, and as
- * text (openfsdctl reads that from the page). */
+/* The overview offers the network's join link, as a link to click and as text,
+ * to people who are signed in. Nobody else gets it, or the public key in it,
+ * from any page or answer. */
 static void join_button(void)
 {
+    static const char *const open_to_all[] = {
+        "/", "/login", "/healthz", "/readyz", "/metrics", "/metrics/live", "/api/v1/online", "/api/v1/users", "/api/v1/config/load",
+        "/api/v1/data/openfsd-data.json", "/api/v1/data/status.txt", "/api/v1/data/status.json",
+        "/api/v1/data/openfsd-servers.txt", "/api/v1/data/openfsd-servers.json", "/api/v1/data/all-servers.json",
+        "/api/v1/data/sweatbox-servers.json", "/settings", "/account", "/users", "/tokens", "/flightplans", "/nothing-here"};
     static char r[262144];
     stack st;
-    char want[400];
+    store_user u;
+    char want[400], cookie[200], h[240];
+    const char *key;
+    size_t i;
     T_CASE("web: the overview's join link");
     with_v2 = 1;
     if (stack_start(&st) != 0 || st.v2 == NULL) {
@@ -852,12 +861,37 @@ static void join_button(void)
         return;
     }
     with_v2 = 0;
-    T_ASSERT(req(&st, "GET", "/", NULL, NULL, r, sizeof r) > 0);
     T_ASSERT(strncmp(v2srv_join_link(st.v2), "openfsd://fly.example.net:", 26) == 0);
+    key = strchr(v2srv_join_link(st.v2), '#');
+    T_ASSERT(key != NULL && strlen(key) == 44);
+    for (i = 0; key != NULL && i < sizeof open_to_all / sizeof open_to_all[0]; i++) {
+        T_ASSERT(req(&st, "GET", open_to_all[i], NULL, NULL, r, sizeof r) > 0);
+        T_ASSERT(strstr(r, key + 1) == NULL && strstr(r, "openfsd://") == NULL && strstr(r, "id=\"join") == NULL);
+    }
+    T_ASSERT(req(&st, "GET", "/", NULL, NULL, r, sizeof r) > 0);
+    T_EQ_INT(status_of(r), 200);
+    T_ASSERT(strstr(r, "<div class=\"join\"><p class=\"muted\">") != NULL && strstr(r, "<a href=\"/login\">") != NULL);
+    /* a session that never was */
+    req(&st, "GET", "/", "Cookie: " SESSION_COOKIE "=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    T_ASSERT(strstr(r, "openfsd://") == NULL);
+
+    T_CASE("web: the overview's join link, signed in");
+    T_EQ_INT(page_login(&st, 2, "pilotpass", cookie, sizeof cookie), 0);
+    snprintf(h, sizeof h, "Cookie: %s\r\n", cookie);
+    T_ASSERT(req(&st, "GET", "/", h, NULL, r, sizeof r) > 0);
+    T_ASSERT(strstr(r, "Cache-Control: no-store") != NULL); /* no proxy keeps it for others */
     snprintf(want, sizeof want, "<a class=\"button\" id=\"join\" href=\"%s\">", v2srv_join_link(st.v2));
     T_ASSERT(strstr(r, want) != NULL);
     snprintf(want, sizeof want, "id=\"join-link\">%s<", v2srv_join_link(st.v2));
     T_ASSERT(strstr(r, want) != NULL);
+
+    T_CASE("web: no join link for an account that is suspended while it is signed in");
+    T_EQ_INT(store_user_get(st.d, 2, &u), 0);
+    u.network_rating = 0;
+    T_EQ_INT(store_user_update(st.d, &u), 0);
+    T_ASSERT(req(&st, "GET", "/", h, NULL, r, sizeof r) > 0);
+    T_ASSERT(strstr(r, "openfsd://") == NULL);
     stack_stop(&st);
     if (stack_start(&st) == 0) { /* no v2 server: nothing to join with */
         T_ASSERT(req(&st, "GET", "/", NULL, NULL, r, sizeof r) > 0);

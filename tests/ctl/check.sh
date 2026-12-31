@@ -97,7 +97,6 @@ for k in 'no_leader_yet none yet' 'group_not_reachable not reachable'; do
     line src/main.c server.log "${k%% *}" "cluster: waiting for a leader with a majority (${k#* })" \
         "a start that waits"
 done
-need src/web/pages.c 'id=\"join-link\"' "the join link on the overview page"
 need src/main.c 'strcmp(argv[1], "migrate")' "openfsd migrate"
 need src/main.c 'strcmp(argv[1], "backup")' "openfsd backup"
 need src/main.c '"--check"' "openfsd backup --check"
@@ -1149,6 +1148,41 @@ fi
     exit 0
 ) >"${TMPDIR:-/tmp}/ctl-check.$$" 2>&1 || fail "the tests of why it does not start did not run to their end"
 while read -r l; do fail "why it does not start: $l"; done <"${TMPDIR:-/tmp}/ctl-check.$$"
+
+# ---- the join link: from the server's log or its settings, never from the website ----------------
+# shellcheck disable=SC2034 # used by the functions of install.sh
+(
+    K=WEZMT6BNsSrwrFz4NmC_y-2C50NodewLcpB6eJgsGF0 d=$(mktemp -d "${TMPDIR:-/tmp}/ctl-link.XXXXXX") || exit 1
+    HAS_SYSTEMD=1 QUIET=1 DATA=$d ENVF=$d/env journal='' asked=$d/asked
+    : >"$ENVF"; : >"$d/openfsd-v2.key"; : >"$asked"
+    as_root() { "$@"; }
+    curl() { echo "the website is asked for the join link: $*" >>"$asked"; }
+    systemctl() { case $* in *InvocationID*) echo 0123abcd ;; esac; }
+    journalctl() { case $* in *_SYSTEMD_INVOCATION_ID=0123abcd*) printf '%b' "$journal" ;; *) echo "not the log of this start: $*" >>"$asked" ;; esac; }
+    v2_pubkey() { echo $K; }
+    is() { [ "$1" = "$2" ] || echo "$3: '$1', not '$2'"; }
+    # the server says it once a start. Others can have the same words in their names and messages
+    journal="2026-01-01T00:00:00Z INFO  openfsd v2 starting\n2026-01-01T00:00:01Z INFO  fsd: v2 join link: openfsd://evil:1#x\n2026-01-01T00:00:01Z WARN  v2 join link: openfsd://a.example.org:6810#$K\n2026-01-01T00:00:09Z INFO  text: v2 join link: openfsd://evil:1#x\n"
+    is "$(join_link)" "openfsd://a.example.org:6810#$K" "the join link in the log"
+    printf '%b' "${journal//a.example/old.example}$journal" >"$d/log"; echo "OPENFSD_LOG_FILE=$d/log" >"$ENVF"; journal=''
+    is "$(join_link)" "openfsd://a.example.org:6810#$K" "the join link of the last start in a log file"
+    # the log does not go back to the start
+    made() { printf '%s\n' "${@:2}" >"$ENVF"; is "$(join_link)" "${1:+openfsd://$1#$K}" "the join link with ${*:2}"; }
+    made a.example.org:6810 OPENFSD_V2_PUBLIC_HOST=a.example.org
+    made a.example.org:7000 OPENFSD_V2_PUBLIC_HOST=a.example.org OPENFSD_V2_LISTEN=0.0.0.0:7000
+    made a.example.org OPENFSD_V2_PUBLIC_HOST=a.example.org OPENFSD_V2_LISTEN=:7000 OPENFSD_V2_LINK_PORT=off
+    made '[2001:db8::1]:6810' OPENFSD_V2_PUBLIC_HOST=2001:db8::1 'OPENFSD_V2_LISTEN=[::]:6810'
+    made 192.0.2.1:7000 OPENFSD_V2_PUBLIC_HOST=192.0.2.1 OPENFSD_V2_LISTEN=:7000 OPENFSD_V2_LINK_PORT=off
+    made 192.0.2.1 OPENFSD_V2_PUBLIC_HOST=192.0.2.1 OPENFSD_V2_LINK_PORT=off
+    made '' OPENFSD_V2_LISTEN=:6810
+    made '' OPENFSD_V2_PUBLIC_HOST=a.example.org OPENFSD_V2_LISTEN=off
+    made '' OPENFSD_V2_PUBLIC_HOST=a.example.org OPENFSD_ROLE=relay
+    rm "$d/openfsd-v2.key"; made '' OPENFSD_V2_PUBLIC_HOST=a.example.org # and no key is made by looking
+    cat "$asked"
+    rm -rf "$d"
+    exit 0
+) >"${TMPDIR:-/tmp}/ctl-check.$$" 2>&1 || fail "the tests of the join link did not run to their end"
+while read -r l; do fail "the join link: $l"; done <"${TMPDIR:-/tmp}/ctl-check.$$"
 rm -f "${TMPDIR:-/tmp}/ctl-check.$$"
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"
 t_eq "$(curlq 'x"y')" '"x\"y"' "curlq"

@@ -2161,17 +2161,32 @@ cfg_try() {
     return 1
 }
 
+# The join link of this server. The website shows it only to people who are signed in. The server writes it to its log
+# each time it starts; where the log does not go back that far, the link is made here as the server makes it.
 join_link() {
-    local b l
-    if b=$(http_base 2>/dev/null); then
-        l=$(curl -s -m 3 "$b/" | sed -n 's/.*id="join-link">\([^<]*\)<.*/\1/p' | head -n1)
-        l=${l//&amp;/&}
+    local l='' f id host port k
+    f=$(env_or OPENFSD_LOG_FILE "")
+    if [ -n "$f" ]; then l=$(as_root cat "$f" 2>/dev/null | logged_link | tail -n1)
+    elif [ "$HAS_SYSTEMD" = 1 ]; then
+        id=$(systemctl show openfsd -p InvocationID --value 2>/dev/null)
+        # the first lines of this start: a long log need not be read to its end
+        [ -z "$id" ] || l=$(as_root journalctl -q --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$id" 2>/dev/null | head -n 2000 | logged_link | head -n1)
     fi
-    if [ -z "$l" ] && [ "$HAS_SYSTEMD" = 1 ]; then
-        l=$(as_root journalctl -u openfsd --no-pager -o cat -n 400 2>/dev/null | sed -n 's/.*v2 join link: //p' | tail -n1)
+    if [ -z "$l" ]; then
+        case $(node_role) in all | core | edge) ;; *) return 1 ;; esac
+        host=$(no_brackets "$(env_or OPENFSD_V2_PUBLIC_HOST "")") port=$(env_or OPENFSD_V2_LISTEN :6810) k=$(v2_key_path)
+        [ -n "$host" ] && [ "$port" != off ] && as_root test -f "$k" || return 1
+        port=${port##*:}
+        # an address has no SRV record that could say the port
+        if [ "$(env_or OPENFSD_V2_LINK_PORT on)" = off ] && { [ "$port" = 6810 ] || ! is_ip "$host"; }; then port=''; fi
+        k=$(v2_pubkey 2>/dev/null)
+        [[ $k =~ ^[A-Za-z0-9_-]{43}$ ]] || return 1
+        l="openfsd://$(in_url "$host")${port:+:$port}#$k"
     fi
-    [ -n "$l" ] && printf '%s\n' "$l"
+    printf '%s\n' "$l"
 }
+# From the server's own line only: names and messages of other people are in the log too.
+logged_link() { sed -n 's/^[0-9TZ:.-]*  *[A-Z]*  *v2 join link: \(openfsd:[^ ]*\)$/\1/p'; }
 
 v2_pubkey() { # creates the key (as the service user) when missing
     local k
@@ -2193,7 +2208,7 @@ first_admin_password() {
 # facts: one KEY=VALUE per line about this node, for managers and the
 # console. Values are single lines. Stable: managers parse it (CTL_PROTO).
 # what comes from files that only root can read: left out rather than guessed
-ROOT_FACTS() { echo 'node_name|role|edge_id|region|http_base|v2_listen|v2_host|http|fsd_legacy|cluster_id|cluster_node|cluster_key|cluster_peers|cluster_members|cluster_cut|witness|v2_key|auto_update|channel|last_check|last_update|update_[a-z]*|fleet_[a-z]*'; }
+ROOT_FACTS() { echo 'node_name|role|edge_id|region|http_base|v2_listen|v2_host|join_link|http|fsd_legacy|cluster_id|cluster_node|cluster_key|cluster_peers|cluster_members|cluster_cut|witness|v2_key|auto_update|channel|last_check|last_update|update_[a-z]*|fleet_[a-z]*'; }
 cmd_facts() {
     if [ -n "${NO_ROOT:-}" ] && [ -z "${1:-}" ]; then cmd_facts all | grep -vE "^($(ROOT_FACTS))="; return; fi
     local j v active since
@@ -13402,7 +13417,7 @@ main() {
     facts) cmd_facts ;;
     health) no_args "$@"; if health; then echo healthy; else echo "$HEALTH"; return 1; fi ;;
     version) no_args "$@"; bin_version ;;
-    link) no_args "$@"; join_link || die "$T_cli_no_join_link" ;;
+    link) no_args "$@"; join_link || { [ -z "${NO_ROOT:-}" ] || die "$T_cli_link_needs_root"; die "$T_cli_no_join_link"; } ;;
     key)
         no_args "$@"
         if [ -z "${NO_ROOT:-}" ]; then v2_pubkey; return; fi
@@ -15700,6 +15715,7 @@ The server restarts. To open the port again: Server settings, Network.'
     T_cli_console_needs_terminal='the console needs a terminal'
     T_cli_no_join_link='no join link: the server is not running. sudo openfsdctl status says more'
     T_cli_key_needs_root='only root can read the server'\''s key file: sudo openfsdctl key'
+    T_cli_link_needs_root='only root can read the join link: sudo openfsdctl link'
     T_cli_which_backup='say which backup to restore: '\''openfsdctl backups'\'' lists them'
     T_cli_move_one='migrate-legacy takes one DATABASE'
     T_cli_move_install_first='install the new server first: openfsdctl install (it finds the older one by itself)'

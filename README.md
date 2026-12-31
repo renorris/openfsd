@@ -70,7 +70,7 @@ Each user needs an account (create them on the website, or in `sudo openfsdctl` 
 
 1. They install the **openfsd client** from the
    [releases page](https://github.com/renorris/openfsd/releases), for Windows, macOS or Linux.
-2. They press **Join this network** on your network's web page, or paste its join link into the client.
+2. They sign in on your network's web page and press **Join this network**, or paste the join link you sent them into the client.
 3. They sign in once, and press the button of the pilot or controller client they already have.
 
 The client keeps itself and its adapters up to date. It has a live traffic map too, which works

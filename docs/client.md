@@ -132,7 +132,7 @@ the line says that, and the button opens the window's editors. *The sweatbox win
 
 | Field | |
 |---|---|
-| Join link | `openfsd://host:port#key` or `openfsd://host#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
+| Join link | `openfsd://host:port#key` or `openfsd://host#key`, as the network's staff or its web page gives it to you. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
 | Name | what the launcher, the maps and the clients started from it call the network (*A network's name* below). Type your own, or leave it empty for the network's |
 | Direct connections | *Off*, *Group* (with a group code) or *Nearby*: [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept. With *Group* or *Nearby* the client also asks a few public STUN servers for its address and the home router for a port ([what choosing it sends](p2p.md#the-users-choice)) |
 
@@ -154,7 +154,7 @@ clicked join link never shows a name: nobody has checked anything by then.
 
 #### Join links
 
-A network's web page has a **Join this network** button. It opens the client with that network filled
+A network's web page has a **Join this network** button for people who are signed in there. It opens the client with that network filled
 in: the Windows installer, the macOS app and the Linux package register `openfsd://` links for you.
 A client that updated itself from a version without them adds them at its next start (Windows and Linux). If the client runs already, that
 one comes to the front; there is only ever one launcher per settings directory.

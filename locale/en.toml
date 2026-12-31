@@ -3069,6 +3069,9 @@ no_script = "The map and the tables update by themselves only when JavaScript is
 # A link that loads the page again (verb).
 refresh = "Refresh"
 
+# In the place of the button and the texts below, for people who are not signed in.
+# The words from {link_start} to {link_end} are a link to the page to sign in.
+join_sign_in = "To join this network as a pilot or controller, {link_start}sign in{link_end}."
 # Button: opens the openfsd client, a program, which connects to this network.
 join = "Join this network"
 # Three sentences beside that button.
@@ -19219,6 +19222,7 @@ no_terminal_fleet = "the menus need a terminal. For the commands: openfsdctl hel
 console_needs_terminal = "the console needs a terminal"
 no_join_link = "no join link: the server is not running. sudo openfsdctl status says more"
 key_needs_root = "only root can read the server's key file: sudo openfsdctl key"
+link_needs_root = "only root can read the join link: sudo openfsdctl link"
 which_backup = "say which backup to restore: 'openfsdctl backups' lists them"
 
 # openfsdctl migrate-legacy: brings over the accounts and settings of an older openfsd server on this machine.
