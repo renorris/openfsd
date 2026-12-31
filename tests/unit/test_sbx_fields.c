@@ -229,6 +229,7 @@ static const struct {
     {"add i l j 28L 14", "add i l j xxdc/28L 14"}, {"add i l j 28R 18", "add i l j xxdc 28R 18"}, {"add i l j @S1", "add i l j @xxdc/S1"}, {"add v s p -120 7 2000", "add v s p xxdc/-120 7 2000"},
     {"departures 1", "departures xxdc 1"}, {"arrivals 28r 2 5", "arrivals xxdc/28r 2 5"}, {"ops", "ops xxdc"}, {"procs", "procs xxdc"}, {"procs 28L", "procs xxdc/28L"},
     {"chart ils28l", "chart xxdc/ils28l"}, {"topalt lumi 7000", "topalt xxdc/lumi 7000"}, {"topalt", "topalt xxdc"},
+    {"active 28L", "active xxdc/28L"}, {"active 28R", "active xxdc 28R"}, {"active auto", "active xxdc auto"}, {"active", "active xxdc"},
 };
 #define ALONE (sizeof alone / sizeof *alone)
 

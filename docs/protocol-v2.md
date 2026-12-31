@@ -540,6 +540,8 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 79 | `atc_cruise_ft` | vu | The final altitude that a controller entered for it last, feet; 0: none. |
 | 80 | `at` | str TEXT, 0..7 bytes | The ICAO code of the airport it belongs to. Empty, or left out at the end of the record, while that is the primary one, the `icao` of `SESSION`. |
 | 81 | `tod_nm10` | svu | While it cruises along its flight plan: how far it is to its top of descent, where it has to begin its descent or does so by itself, tenths of a nautical mile along the plan. Below 0: it is past that point and waits to be told to descend. Left out or 0: there is none, or an older server. |
+| 82 | `circuit` | vu | In the traffic circuit, what it was told about this round, added up: 1 it makes a short approach, 2 it extends the leg that it is on until it is told to turn, 4 it will turn to the next leg by a 270. Left out or 0: nothing of that, or an older server. |
+| 83 | `circuit_nm10` | vu | In the traffic circuit, the size of that: how far beside the runway its downwind is, tenths of a nautical mile (jets fly wider). Left out or 0: it is in none, or an older server. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 
@@ -753,13 +755,16 @@ An airport of the session the operator is in: new, or changed. Only to a client 
 | | `winds[].dir` | vu | Where it blows from, magnetic, 1 to 360; 0: calm. |
 | | `winds[].kt` | vu | Knots. |
 | | `winds[].hand` | u8 | 1: set by hand for this altitude. |
+| 20 | `runways` | str TEXT, 0..95 bytes | The ends of its runways that are in use, with a blank between them: the active runway, then the end in use of each other one. Empty: there is no layout yet. |
+| 21 | `runway_from` | u8 | Why that runway is the active one: 1 set by hand (`active 28L`), 2 the wind, 3 the traffic there while the wind is light, 4 neither: it stays as it was, at first the longest. 0: there is none. |
 
 Example (`sweatbox.tsv`, `airport-primary`): The primary airport of a session, from the library.
 
 ```text
-hex 0d 40 04 45 49 44 57 06 44 75 62 6c 69 6e 1f d7 71 88 fc 43 42 38 e4 03
+hex 0d 4c 04 45 49 44 57 06 44 75 62 6c 69 6e 1f d7 71 88 fc 43 42 38 e4 03
 hex 1d 02 01 01 01 04 45 49 44 57 01 09 02 01 09 32 37 30 2f 31 35 47 32 35
-hex 02 22 02 06 b8 17 98 02 19 00 07 b0 ea 01 a2 02 5a 01
+hex 02 22 02 06 b8 17 98 02 19 00 07 b0 ea 01 a2 02 5a 01 0a 32 38 4c 20 32
+hex 38 52 20 33 34 02
 ```
 
 #### Record 14 AIRPORT_GONE

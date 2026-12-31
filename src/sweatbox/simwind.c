@@ -52,6 +52,7 @@ void wind_edited(sbx_sim *s)
     b->blows = b->w.have_all || b->w.nlevel > 0 || (b->w.real && (b->w.g[0] != NULL || b->w.g[1] != NULL));
     for (i = 0; i < b->w.nst && !b->blows; i++)
         b->blows = (b->w.st[i].have & SBX_BLOW_HAND) || (b->w.real && b->w.st[i].have != 0);
+    use_all(s);
 }
 
 int wind_here(const sbx_sim *s, sbx_pt p, double alt, sbx_air_now *out)

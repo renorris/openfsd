@@ -112,7 +112,7 @@ static void test_flight(void)
     T_ASSERT(fabs(rw_w(&rv, c->p)) - c->t->length_ft / 2.0 > 60.0);
     OK(id, "taxi b4 b f m g1 @GA2");
     UNTIL(id, SBX_ST_HOLD_SHORT, 400);
-    T_EQ_STR(play_at(s, id)->hold_short, "16");
+    T_EQ_STR(play_at(s, id)->hold_short, "34");
     OK(id, "cross 34");
     OK(0, "autodel on");
     for (i = 0; i < 2000 && sbx_sim_get(s, id) != NULL; i++)

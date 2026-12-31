@@ -196,7 +196,7 @@ static void test_finds(void)
     b = play_add(s, "i l j @102 A320");
     OK(b, "taxi f m @GA10");
     UNTIL(b, SBX_ST_HOLD_SHORT, 400);
-    T_EQ_STR(play_at(s, b)->hold_short, "16");
+    T_EQ_STR(play_at(s, b)->hold_short, "34");
 
     T_CASE("the same way as somebody would name it");
     b = play_add(s, "i l j @103 A320");
@@ -469,7 +469,7 @@ static void test_manual(void)
     id = play_add(s, "i l j @618r");
     OK(id, "taxi @311l");
     UNTIL(id, SBX_ST_HOLD_SHORT, 400);
-    T_EQ_STR(play_at(s, id)->hold_short, "16");
+    T_EQ_STR(play_at(s, id)->hold_short, "34");
     OK(id, "cross 16");
     T_CASE("along 16 to 28L, which meet: before 16, and on 16 before 28L");
     {
@@ -480,17 +480,18 @@ static void test_manual(void)
             rwview rv, on;
             const ac *c;
             xy nose;
+            OK(0, "active 28l"); /* whatever the others have flown until now */
             snprintf(add, sizeof add, "i l j @619c1 %s", TYPES[i]);
             id = play_add(s, add);
             OK(id, "taxi 28l");
             T_EQ_INT(sbx_sim_way(s, id, &w), 1);
             T_EQ_INT(w.nhold, 2);
-            T_EQ_STR(w.hold[0].name, "16");
+            T_EQ_STR(w.hold[0].name, "34");
             T_EQ_STR(w.hold[1].name, "28L");
-            T_ASSERT(strstr(play_at(s, id)->todo, " 16 ") != NULL);
+            T_ASSERT(strstr(play_at(s, id)->todo, " 34 ") != NULL);
             UNTIL(id, SBX_ST_HOLD_SHORT, 900);
-            T_EQ_STR(play_at(s, id)->hold_short, "16");
-            NO(id, "pos", play_text(TE(sweatbox_refused_pos_not_there), "16", "16")); /* that alone does not let it onto 16 */
+            T_EQ_STR(play_at(s, id)->hold_short, "34");
+            NO(id, "pos", play_text(TE(sweatbox_refused_pos_not_there), "34", "34")); /* that alone does not let it onto 16 */
             OK(id, "cross 16");
             UNTIL(id, SBX_ST_TAXI, 5);
             UNTIL(id, SBX_ST_HOLD_SHORT, 900);
@@ -925,7 +926,7 @@ static void test_exit_and_taxi(void)
             UNTIL(id, SBX_ST_LANDING, 300);
         OK(id, "taxi n6 m");
         UNTIL(id, SBX_ST_STOPPED, 300);
-        T_EQ_STR(play_at(s, id)->hold_short, "16");
+        T_EQ_STR(play_at(s, id)->hold_short, "34");
         T_ASSERT(sim_get(s, id)->pend[0] != '\0');
         OK(id, "res");
         play_heard[0] = '\0';
@@ -1007,7 +1008,7 @@ static void test_shown_off_the_runway(void)
         for (k = 0; k < sizeof TO / sizeof TO[0]; k++) {
             sbx_sim *s = play_start_on(&a, 271);
             uint32_t id = play_add(s, ADD[i]);
-            char line[40], err[200];
+            char line[40], err[200], active[64];
             const sbx_ac *c;
             sbx_route_ac who;
             sbx_route r;
@@ -1021,6 +1022,8 @@ static void test_shown_off_the_runway(void)
             who.type = c->type;
             who.on = c->on;
             who.landing = 1;
+            who.active = active; /* without it a runway on the way may be named by its other end */
+            (void)sbx_sim_active(s, "", active, sizeof active);
             rc = sbx_route_plan(&a, who.from, &who, 0, TO[k], &r, TEXT_ENGLISH, err, sizeof err);
             snprintf(line, sizeof line, "taxi %s", TO[k]);
             t_checks++;

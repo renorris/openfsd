@@ -114,7 +114,8 @@ static const field f_aircraft[] = {
     F_VU(v2_sbx_aircraft, ias_kt),      F_U8(v2_sbx_aircraft, clearance),
     F_STR(v2_sbx_aircraft, clr),        F_VU(v2_sbx_aircraft, atc_squawk),
     F_VU(v2_sbx_aircraft, atc_temp_ft), F_VU(v2_sbx_aircraft, atc_cruise_ft),
-    F_STR(v2_sbx_aircraft, at),         F_SVU(v2_sbx_aircraft, tod_nm10), /* lone_end, both */
+    F_STR(v2_sbx_aircraft, at),         F_SVU(v2_sbx_aircraft, tod_nm10),
+    F_VU(v2_sbx_aircraft, circuit),     F_VU(v2_sbx_aircraft, circuit_nm10), /* lone_end, all four */
 };
 static const field f_route[] = {
     F_U64(v2_sbx_route, session),       F_VU(v2_sbx_route, way),
@@ -179,6 +180,7 @@ static const field f_airport[] = {
     F_VU(v2_sbx_airport, waiting),
     F_STR(v2_sbx_airport, wind),        F_U8(v2_sbx_airport, wind_from),
     F_SVU(v2_sbx_airport, report_min),  F_LIST(R_WINDS, v2_sbx_airport, aloft),
+    F_STR(v2_sbx_airport, runways),     F_U8(v2_sbx_airport, runway_from),
 };
 static const field f_airport_gone[] = {F_STR(v2_sbx_airport, icao)};
 static const field f_source[] = {F_U8(v2_sbx_source, state), F_U8(v2_sbx_source, percent), F_U8(v2_sbx_source, places)};
@@ -362,11 +364,11 @@ static void put_fields(buf *b, const field *f, size_t n, const char *base)
     }
 }
 
-/* The last field of these came with sessions of several airports, and another one of an aircraft with its top of descent. At the end of
+/* The last field of these came with sessions of several airports, and more of an aircraft with its top of descent and its circuit. At the end of
  * a record they are left out when they say nothing, and it is what it was before that. n: the fields; returns how many are written. */
 static size_t lone_end(uint8_t kind, const field *f, size_t n, const char *base)
 {
-    size_t some = kind == V2_SBX_K_AIRCRAFT ? 2u : kind == V2_SBX_K_SERVER || kind == V2_SBX_K_SESSION || kind == V2_SBX_K_CURRENT ? 1u : 0u;
+    size_t some = kind == V2_SBX_K_AIRCRAFT ? 4u : kind == V2_SBX_K_SERVER || kind == V2_SBX_K_SESSION || kind == V2_SBX_K_CURRENT ? 1u : 0u;
     for (; some > 0; some--, n--) {
         const field *last = &f[n - 1u];
         if (last->kind == R_STR ? base[last->off] != '\0' : *(const uint32_t *)(const void *)(base + last->off) != 0)

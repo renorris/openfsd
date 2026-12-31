@@ -33,6 +33,8 @@ int obey_no(call *k, text_ref why);           /* refused: -1 */
 int obey_no_now(call *k, text_ref why);       /* the same, with what the aircraft is doing now in front */
 int obey_turn(call *k, double hdg, int dir);  /* to a true heading, dir as in ac.want_dir; on its take-off roll: for then */
 int obey_altitude(call *k, double alt);       /* what `cm` does with a number */
+int obey_in_circuit(const ac *c);                                /* also on its way into one */
+int obey_circuit(call *k, const rwview *rv, int side);           /* into the circuit of another runway, side 0: as it fits */
 int obey_downwind(call *k, const rwview *rv, int side); /* into the pattern of that runway; side -1 left, 1 right */
 int obey_final(call *k, const rwview *rv);    /* `app` without navigation data: to the final by its own way */
 #if defined(__GNUC__)
@@ -60,6 +62,11 @@ void clr_in_step(const call *k, ac *c);       /* another command was obeyed that
 /* ---- simwind.c ---------------------------------------------------------------------- */
 
 int wind_obey(call *k);                       /* the command `wind` */
+
+/* ---- inuse.c ------------------------------------------------------------------------ */
+
+int use_obey(call *k);                        /* the command `active` */
+int use_word(const call *k, char rw[SBX_NAME_MAX + 1]); /* the active runway, where an aircraft was told none. -1: it does not go here, or there is none */
 
 /* ---- obeynav.c ----------------------------------------------------------------------- */
 

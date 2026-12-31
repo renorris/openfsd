@@ -467,7 +467,8 @@ static void test_air(void)
     j = play_add(s, "i l j -100 14 4000 A320");
     OK(j, "fh 250");
     NO(j, "app 99", TE(sweatbox_refused_runway));
-    NO(j, "app", play_text(TE(sweatbox_refused_runway_which), "app"));
+    OK(j, "app"); /* to the active runway */
+    T_EQ_STR(play_at(s, j)->runway, "28R");
     OK(j, "app 28r");
     UNTIL(j, SBX_ST_FINAL, 900);
     UNTIL(j, SBX_ST_LANDING, 900);
@@ -1457,6 +1458,11 @@ static void test_taxi_speed(void)
     T_ASSERT(sim_get(t, id)->s == sim_get(s, id)->s && play_at(t, id)->gs_kt == play_at(s, id)->gs_kt);
     sbx_sim_free(t);
     buf_free(&saved);
+
+    T_CASE("active: which runway, for all");
+    OK(0, "active 10r");
+    NO(0, "active 05", play_text(TE(sweatbox_refused_no_runway), "05"));
+    OK(0, "active auto");
 
     T_CASE("normal, and the others");
     OK(id, "tspd normal");

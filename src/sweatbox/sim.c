@@ -451,8 +451,11 @@ void snaps_new(sbx_sim *s, unsigned slot)
 {
     size_t i;
     memset(s->st.ops[slot], 0, sizeof s->st.ops[slot]);
-    for (i = 0; i < s->nsnap; i++)
+    memset(&s->st.use[slot], 0, sizeof s->st.use[slot]);
+    for (i = 0; i < s->nsnap; i++) {
         memset(snap_at(s, i)->st.ops[slot], 0, sizeof s->st.ops[slot]);
+        memset(&snap_at(s, i)->st.use[slot], 0, sizeof s->st.use[slot]);
+    }
 }
 
 static void snap_push(sbx_sim *s)
@@ -1426,7 +1429,7 @@ static void after_landing(const sbx_sim *s, wording *t, const ac *c)
     text_lang l = t->lang;
     landing_word(t, c);
     if (c->lahso >= 0)
-        add(t, TL(l, sweatbox_remark_hold_short), rw_name(&s->f->g, c->lahso, 0));
+        add(t, TL(l, sweatbox_remark_hold_short), use_name(s, c->slot, c->lahso));
     if (c->exit_to >= 0)
         add(t, TL(l, sweatbox_remark_exit_at), s->f->apt.s[c->exit_to].name);
     else if (c->exit_side != 0)
@@ -1438,7 +1441,7 @@ static void todo_line(const sbx_sim *s, const ac *c, wording *t)
     text_lang l = t->lang;
     if (c->pub.on_ground) {
         if (c->way != NULL && c->way->todo[0] != '\0' && !(c->way->req.kind == W_PUSH && c->pend[0] != '\0'))
-            way_todo(c->way, c->pub.way_held, l, t->s, sizeof c->pub.todo);
+            way_todo(&s->f->g, use_ends(s, c->slot), c->way, c->pub.way_held, l, t->s, sizeof c->pub.todo);
         else if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED)
             after_landing(s, t, c);
         else if (c->pend[0] != '\0')
@@ -1584,11 +1587,12 @@ void ac_refresh(sbx_sim *s, ac *c)
     copy_str(c->pub.runway, sizeof c->pub.runway, c->rw_surf >= 0 ? rw_name(&s->f->g, c->rw_surf, c->rw_end) : "");
     if (!c->pub.on_ground && obey_lands_at(s, c)[0] != '\0') /* the one that it took off from is behind it */
         copy_str(c->pub.runway, sizeof c->pub.runway, obey_lands_at(s, c));
+    pattern_said(s, c);
     c->pub.hold_short[0] = '\0';
     if (c->pub.st == SBX_ST_HOLD_SHORT && h >= 0 && !(c->way->hold[h].flags & H_CLEAR))
-        copy_str(c->pub.hold_short, sizeof c->pub.hold_short, c->way->hold[h].name);
+        copy_str(c->pub.hold_short, sizeof c->pub.hold_short, use_hold_of(s, c, &c->way->hold[h]));
     else if (c->pub.st == SBX_ST_STOPPED && c->lahso >= 0)
-        copy_str(c->pub.hold_short, sizeof c->pub.hold_short, rw_name(&s->f->g, c->lahso, 0));
+        copy_str(c->pub.hold_short, sizeof c->pub.hold_short, use_name(s, c->slot, c->lahso));
     if (c->pub.on_ground && c->at_park >= 0)
         copy_str(c->pub.on, sizeof c->pub.on, s->f->apt.s[c->at_park].name);
     else if (c->pub.on_ground && c->surf >= 0) {
@@ -1759,6 +1763,7 @@ static void move(sbx_sim *s)
     s->ahead = WAY_WORK_MAX;
     s->looks = NAV_WORK_MAX;
     sim_look(s);
+    use_look(s);
     for (i = 0; i < st->n; i++)
         sim_belongs(s, &st->a[i]);
     if (sim_have(s))
@@ -1889,6 +1894,7 @@ int sbx_sim_rewind(sbx_sim *s, int seconds)
     old = s->st;
     s->st = st;
     s->st.paused = 1;
+    s->names++;
     sim_find_airports(s);
     for (i = 0; i < s->st.n; i++) {
         ac *c = &s->st.a[i];

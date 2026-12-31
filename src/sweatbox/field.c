@@ -157,10 +157,12 @@ void sim_use_field(sbx_sim *s, sbx_field *f)
         sbx_field_drop(s->slot[i].f);
     memset(s->slot, 0, sizeof s->slot);
     memset(s->st.ops, 0, sizeof s->st.ops);
+    memset(s->st.use, 0, sizeof s->st.use);
     s->primary = s->here = 0;
     s->nfield = f != NULL;
     s->slot[0].f = f;
     s->slot[0].worked = f != NULL;
+    use_now(s, 0);
     sim_rest(s);
 }
 
@@ -425,6 +427,8 @@ int sbx_sim_add_field(sbx_sim *s, sbx_field *f, char *err, size_t cap)
         snaps_clear(s);
         sbx_field_drop(s->slot[k].f);
         s->slot[k].f = sbx_field_keep(f);
+        memset(&s->st.use[k], 0, sizeof s->st.use[k]);
+        use_now(s, (unsigned)k);
         sim_rest(s);
         return 0;
     }
@@ -439,6 +443,7 @@ int sbx_sim_add_field(sbx_sim *s, sbx_field *f, char *err, size_t cap)
     s->slot[k].used = s->looked;
     s->nfield++;
     snaps_new(s, (unsigned)k);
+    use_now(s, (unsigned)k);
     sim_find_airports(s);
     return 0;
 }

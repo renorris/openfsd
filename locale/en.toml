@@ -4000,7 +4000,7 @@ sid = "Fly a departure, with a transition behind a dot. It fits itself to the ru
 star = "Fly an arrival, with a transition behind a dot. It fits itself to the runway."
 
 # max 120
-rwy = "Another runway: its departure or arrival and its approach change with it."
+rwy = "Another runway: its departure, arrival and approach change with it. In the traffic circuit, into that of the runway."
 
 # sid, star and app are words to type.
 # max 120
@@ -4269,6 +4269,10 @@ skip = "Go forward in time at once, at most 1800 seconds."
 # AIRPORT, ALTITUDE, DIRECTION and KNOTS are parameters of the command, "real" and "none" words to type.
 # max 120
 wind = "The wind: real weather, none, or your own, everywhere, at one airport or at an altitude. Alone: what it is now."
+
+# RUNWAY is the parameter of the command, "auto" a word to type.
+# max 120
+active = "The active runway of an airport: RUNWAY, or auto: the one that fits the wind. Alone: which one it is."
 
 # "spacing on" does this, "spacing off" ends it.
 # max 120
@@ -4624,6 +4628,10 @@ turning_in = "It is turning to final already."
 pattern_size = "The size of the circuit is 0.5 to 20 NM, for example: ps 1.5"
 pattern_small = "The smallest circuit is 0.5 NM."
 pattern_large = "The largest circuit is 20 NM."
+# rwy, for an aircraft in the traffic circuit. {runway}: 28L
+rwy_circuit = "It flies the circuit of {runway} already."
+# the same on final
+rwy_low = "It is too low to change to that runway. Tell it to go around first."
 # ml3, mr3, mls, mrs. A 360: a full circle.
 making_360 = "It is making a 360 already."
 making_270 = "It is making a 270 already."
@@ -4668,6 +4676,9 @@ exit_too_late = "It cannot slow down in time for taxiway {taxiway}."
 
 # {command}: taxispeed or tspd. "normal" is a word to type.
 taxi_speed = "A taxi speed is {least:d} to {most:d} kt or normal, for example: {command} 15"
+
+# "active" and "auto" are words to type.
+active = "Write one runway, or auto for the one that fits the wind, for example: active 28L"
 
 # wind. All words are to be typed.
 wind = "Write the wind as direction and speed, for example: wind 270/15g25, wind fl300 280/90, wind real or wind none"
@@ -4853,6 +4864,14 @@ wind_aircraft = "Wind at {altitude}: {wind}. Temperature: {celsius:d} °C."
 wind_runway = "The best runway in this wind: {runway}. Headwind {head:d} kt, no crosswind."
 wind_runway_left = "The best runway in this wind: {runway}. Headwind {head:d} kt, crosswind {across:d} kt from the left."
 wind_runway_right = "The best runway in this wind: {runway}. Headwind {head:d} kt, crosswind {across:d} kt from the right."
+# active. {airport}: EIDW. {runway}: 28L, the runway that is in use there: what pilots and commands call runways follows it
+active_hand = "The active runway at {airport} is {runway}, as set by an instructor. To let it follow the wind, type: active auto"
+active_wind = "The active runway at {airport} is {runway}, because of the wind."
+# There is hardly any wind, and most aircraft take off and land in that direction.
+active_traffic = "The active runway at {airport} is {runway}, because of the traffic. There is little wind."
+# There is hardly any wind, and no aircraft uses a runway: it is the longest one, or the one that was active before.
+active_calm = "The active runway at {airport} is {runway}. There is little wind and no traffic that asks for another one."
+active_none = "{airport} has no runway."
 wind_real = "The session has real weather from now on."
 # The same on a server that gets no weather from the internet.
 wind_no_source = "There is no wind now, because this server does not get real weather. Set one yourself, for example: wind 270/15"
@@ -5940,6 +5959,8 @@ on_course = "No vectors received. On course, joins at {fix}."
 
 # What the simulation says by itself to all who use the session. {callsign}: the aircraft.
 [sweatbox.notice]
+# {airport}: EIDW, {runway}: 10R
+active_turns = "The wind at {airport} has turned: the active runway is now {runway}."
 # A controller has changed the flight plan. The SID or the altitude that it was cleared for do not fit it.
 clearance_gone = "{callsign} needs a new IFR clearance: the one it has does not fit its new flight plan."
 # It arrived, and arrivals are deleted then (the switch "autodel").

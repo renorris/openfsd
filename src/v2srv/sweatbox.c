@@ -1170,6 +1170,8 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *fir
     if (p->last.have)
         v2_sbx_motion_put(r, &p->m);
     r->fms_leg = r->next_nm10 = r->next_s = -1;
+    r->circuit = ac->circuit;
+    r->circuit_nm10 = (uint32_t)clamp(ac->circuit_nm * 10.0 + 0.5, 1000.0);
     if (p->fms_chg == 0) /* no plan, or none that its operators could have been told */
         return;
     r->fms = ac->fms;
@@ -1214,8 +1216,9 @@ static void plane_route(sb_plane *p, const sbx_ac *ac)
 {
     v2_sbx_route *r = p->route;
     uint64_t id = p->s != NULL ? p->s->id : 0;
+    uint32_t names = sbx_sim_names(p->ss->sim);
     sbx_way w;
-    if (p->route_chg != 0 && r->way == ac->way && p->route_then == ac->then && r->session == id)
+    if (p->route_chg != 0 && r->way == ac->way && p->route_then == ac->then && r->session == id && p->route_names == names)
         return;
     if (ac->way == 0 && ac->then == 0 && (p->route_chg == 0 || r->way != 0)) { /* `way` of the aircraft says that it is over */
         p->route_chg = 0;
@@ -1240,6 +1243,7 @@ static void plane_route(sb_plane *p, const sbx_ac *ac)
         r->nthen = put_way(&w, r->then, r->then_hold, &r->nthen_hold);
     }
     p->route_then = ac->then;
+    p->route_names = names;
     p->route_chg = ++p->ss->seq;
 }
 

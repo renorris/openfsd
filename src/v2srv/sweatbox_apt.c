@@ -847,6 +847,7 @@ static void record(const sb_sess *ss, const sb_place *p, const sbx_sim_place *at
         sbx_wind_view v;
         r->nwind = (uint32_t)sb_wind_at(ss->sim, p->icao, v2s_unix_ms(ss->b->v) / 1000, &v, r->wind, &r->wind_from, &r->report_min, r->aloft);
     }
+    r->runway_from = (uint8_t)sbx_sim_active(ss->sim, p->icao, r->runways, sizeof r->runways);
 }
 
 void sb_apt_records(sb_sess *ss)

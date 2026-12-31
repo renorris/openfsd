@@ -193,7 +193,8 @@ typedef struct {
 } waypt;
 
 enum { H_ASKED = 1, H_DEPARTURE = 2, H_CLEAR = 4, H_LET = 8 /* it may cross there, as the instruction itself says */,
-       H_ENDS = 16 /* the way off a runway ends on that one: only a route leads over it */ };
+       H_ENDS = 16 /* the way off a runway ends on that one: only a route leads over it */,
+       H_NAMED = 32 /* the operator said which end: that is its name. Else a runway has that of its end in use, inuse.c */ };
 typedef struct {
     double s;             /* stop here... */
     double at;            /* ...because of what is there */
@@ -216,6 +217,7 @@ typedef struct {
     int rw_surf, rw_end;  /* the runway it has landed on and is leaving, or -1 */
     uint32_t point;       /* W_EXIT: the taxiway's point where it leaves the runway */
     int step;             /* ...and which way along the taxiway from there: 1 or -1 */
+    uint64_t ends;        /* the end of each runway that is in use: rw_used. Only for what is said about it; not saved */
     char type[8];
     char path[SBX_LINE_MAX + 1]; /* W_TAXI: "A B 27 CROSS 16 HS 33L"; W_PUSH: "F 270", "A B FACING EAST", "" */
 } wayreq;
@@ -287,6 +289,7 @@ void corner_add(corners *c, xy p, int surf);
 xy surfaces_meet(const xy *before, xy i, xy j, const xy *after);
 
 #define ROUTE_VIA_MAX 40u
+#define VIA_RUNWAY '\1'
 typedef struct {
     corners c;
     int straight;         /* from one stand to the next: no pavement between */
@@ -296,7 +299,7 @@ typedef struct {
     xy first;
     unsigned npoint;
     int loose;            /* the first name is not where it is: it found how to get there */
-    char via[ROUTE_VIA_MAX][SBX_NAME_MAX + 1]; /* what it takes, as people read it; "" points */
+    char via[ROUTE_VIA_MAX][SBX_NAME_MAX + 1]; /* what it takes, as people read it; "" points; VIA_RUNWAY and a runway's first name */
     unsigned nvia;
     char gap[2][SBX_NAME_MAX + 1]; /* two names that do not meet, although one was said after the other; "" none */
 } taxiroute;
@@ -327,7 +330,7 @@ int way_in_time(const way *w);
 way *way_join(const way *a, double from, double to, const way *b);
 way *way_keep(way *w);
 void way_drop(way *w);
-void way_todo(const way *w, unsigned held, text_lang l, char *out, size_t cap); /* held: the holds that still stop it, a bit each */
+void way_todo(const net *g, uint64_t ends, const way *w, unsigned held, text_lang l, char *out, size_t cap); /* held: the holds that still stop it, a bit each */
 /* Where it is at s. *i: remembers the place, start with 0. */
 xy way_xy(const way *w, double s, size_t *i);          /* where: the same as way_at, and quicker */
 void way_at(const way *w, double s, size_t *i, waypt *out);
@@ -532,6 +535,13 @@ typedef struct {          /* the wind (simwind.c). States share one until it is 
     sbx_wind w;           /* it has a reference to each grid */
 } windbox;
 
+typedef struct {          /* the active runway of an airport (inuse.c) */
+    char hand[SBX_NAME_MAX + 1]; /* set by the instructor, "": it follows the wind */
+    int surf, end;
+    uint8_t from;         /* SBX_ACTIVE_*; 0: there is none, and the rest says nothing */
+    uint64_t ends;        /* a bit for each of net.rw: 1 when its second end is in use with that */
+} inuse;
+
 /* All that changes with time. */
 typedef struct {
     ac *a;
@@ -551,6 +561,7 @@ typedef struct {
     size_t ntop;
     unsigned arrivals, departures;
     unsigned ops[SBX_SIM_FIELDS][2]; /* the same at each airport */
+    inuse use[SBX_SIM_FIELDS]; /* and its active runway */
     windbox *wind;        /* counted; NULL: there is none */
 } state;
 
@@ -590,6 +601,7 @@ struct sbx_sim {
     unsigned nfield;      /* how many there are */
     unsigned primary;     /* the number of the first one */
     unsigned here;        /* and of the one that a command is about which names neither an aircraft nor an airport */
+    uint32_t names;       /* +1 each time that other ends of runways are in use: what is called after them has another name */
     uint32_t looked;      /* +1 each time that it is seen to who belongs where */
     state st;
     uint32_t next_id;
@@ -768,7 +780,7 @@ void ground_taxi_later(ac *c, const char *path); /* once it is clear of the runw
 int ground_push(sbx_sim *s, ac *c, const char *where, char *err, size_t cap); /* "F 270", "": 0 or -1 */
 /* It keeps its way, and stops before those runways, taxiways and holding points on it. While it is pushed back, or lands: on the way
  * that it was told for after that. 0, or -1 and nothing has changed. */
-const char *ground_next_runway(const net *g, const way *w, double from); /* the next one on that way, NULL: none */
+const char *ground_next_runway(const net *g, uint64_t ends, const way *w, double from); /* the next one on that way, NULL: none */
 int ground_cross_later(sbx_sim *s, ac *c, int surf, int *dep);
 int ground_hold_short(sbx_sim *s, ac *c, const char *names, char *err, size_t cap);
 int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap); /* off the runway there: 0 or -1 */
@@ -797,6 +809,19 @@ void follow_begin(sbx_sim *s, ac *c, const ac *o); /* after follow_can */
 void follow_no_more(ac *c);
 void follow_step(sbx_sim *s, ac *c);     /* before each step of one that has `after` */
 double follow_kt(const ac *c, double kt, double slow); /* its speed, down to `slow` when it comes too close */
+
+/* ---- inuse.c -------------------------------------------------------------- */
+
+void use_now(sbx_sim *s, unsigned slot); /* which runway is the active one there now */
+void use_all(sbx_sim *s);
+void use_look(sbx_sim *s);               /* the same every 5 s */
+uint64_t use_ends(const sbx_sim *s, unsigned slot);
+uint64_t rw_ends(const net *g, const char *active);                  /* from "28L 34"; NULL: from nothing */
+int rw_used(const net *g, uint64_t ends, int surf);                  /* the end of that runway that is in use: 0 or 1 */
+const char *use_name(const sbx_sim *s, unsigned slot, int surf);     /* and what it is called */
+const char *use_hold(const net *g, uint64_t ends, const wayhold *h); /* what it holds short of there */
+const char *use_hold_of(const sbx_sim *s, const ac *c, const wayhold *h);
+int use_view(const sbx_sim *s, unsigned slot, rwview *out);          /* the active runway. 0 or -1 */
 
 /* ---- airspeed.c ----------------------------------------------------------- */
 
@@ -893,6 +918,7 @@ void pattern_go_around(sbx_sim *s, ac *c, int why); /* AROUND_*: the pilot says 
 void pattern_geometry(sbx_sim *s, ac *c);         /* where its legs are, from its type and pattern size */
 double pattern_alt(const sbx_sim *s, const ac *c);
 int in_pattern(const ac *c);
+void pattern_said(const sbx_sim *s, ac *c); /* sbx_ac.circuit */
 int on_final(const ac *c);
 double final_speed(const ac *c, double nm);       /* what it flies that far out */
 double aim_ft(const rwview *rv, const sbx_type *t); /* from the threshold to where the glide path ends */

@@ -282,7 +282,7 @@ static int hold_short_next(call *k)
         w = c->then;
         from = 0.0;
     }
-    next = w != NULL ? ground_next_runway(&k->s->f->g, w, from) : NULL;
+    next = w != NULL ? ground_next_runway(&k->s->f->g, use_ends(k->s, k->s->at), w, from) : NULL;
     if (next != NULL) {
         copy_str(name, sizeof name, next);
         if (hold_short(k, name) != 0)
@@ -806,7 +806,7 @@ static int do_pos(call *k)
     if (h >= 0 && !(c->way->hold[h].flags & H_DEPARTURE)) {
         if (c->way->hold[h].flags & H_CLEAR)
             return no(k, TR(sweatbox_refused_pos_clear_first));
-        tell(k, TL(lang(k), sweatbox_refused_pos_not_there), c->way->hold[h].name, c->way->hold[h].name);
+        tell(k, TL(lang(k), sweatbox_refused_pos_not_there), use_hold_of(k->s, c, &c->way->hold[h]), use_hold_of(k->s, c, &c->way->hold[h]));
         return -1;
     }
     c->line_up = 1;
@@ -1112,9 +1112,9 @@ static int do_dct(call *k)
 
 static int find_runway(call *k, rwview *rv)
 {
-    char w[16];
+    char w[SBX_NAME_MAX + 1];
     next_word(k->args, w, sizeof w);
-    if (w[0] == '\0')
+    if (w[0] == '\0' && use_word(k, w) != 0) /* nobody said which one: the active runway */
         return NO_EXAMPLE(k, sweatbox_refused_runway_which);
     if (rw_find(&k->s->f->g, w, rv) != 0) {
         tell(k, TL(lang(k), sweatbox_refused_runway), w);
@@ -1143,6 +1143,66 @@ static int enter_for(call *k, const rwview *rv, int side, int leg)
         ground_any_exit(c);
     if (pattern_enter(k->s, c, rv, side != 0 ? side : c->pub.traffic, leg) != 0)
         return no(k, TR(sweatbox_refused_unable));
+    return 0;
+}
+
+/* The way there, tried on a copy: how much it turns, and how long it is. */
+static double enters_ft(const call *k, const rwview *rv, int side, int leg, double *turns)
+{
+    ac c = *k->c;
+    if (pattern_enter(k->s, &c, rv, side, leg) != 0)
+        return 1e18;
+    *turns = c.path.a1 + c.path.a2;
+    return c.path.total;
+}
+
+int obey_in_circuit(const ac *c)
+{
+    return !c->pub.on_ground && c->pub.traffic != 0 && c->rw_surf >= 0 &&
+           (c->nav == NAV_LEG || (c->nav == NAV_PATH && c->leg >= SBX_ST_UPWIND && c->leg <= SBX_ST_FINAL));
+}
+
+/* From the circuit of its runway into that of another one, or to the other side of its own. side 0: nobody said which. Beside the runway
+ * it had, that is the side away from it, so that the two circuits have nothing to do with each other; else the shorter way. */
+int obey_circuit(call *k, const rwview *rv, int side)
+{
+    ac *c = k->c;
+    rwview its;
+    double turns = 0.0, dummy, beside, most;
+    int same_way, same, leg, was = c->pub.traffic, late;
+    const int now = c->nav == NAV_PATH && c->pub.st == SBX_ST_BASE ? SBX_ST_BASE : c->leg; /* a short approach is on its base */
+    if (ground_rolling_view(k->s, c, &its) != 0)
+        return no(k, TR(sweatbox_refused_unable));
+    same = its.surf == rv->surf && its.end == rv->end;
+    same_way = fabs(sbx_angle(its.course, rv->course)) < 15.0;
+    beside = rw_w(&its, rw_at(rv, rv->thr, 0.0));
+    if (same && (side == 0 || side == was)) {
+        tell(k, TL(lang(k), sweatbox_refused_rwy_circuit), rw_name(&k->s->f->g, rv->surf, rv->end));
+        return -1;
+    }
+    if (side == 0 && same_way)
+        side = beside >= 0.0 ? 1 : -1;
+    else if (side == 0)
+        side = enters_ft(k, rv, -1, SBX_ST_DOWNWIND, &dummy) <= enters_ft(k, rv, 1, SBX_ST_DOWNWIND, &dummy) ? -1 : 1;
+    late = c->nav == NAV_LEG && now == SBX_ST_DOWNWIND && rw_u(&its, c->p) < its.thr; /* past the threshold it goes on to land */
+    if (same && (now == SBX_ST_FINAL || now == SBX_ST_UPWIND)) { /* that is for the round after this one */
+        c->pub.traffic = side;
+        return 0;
+    }
+    if (same_way && (now == SBX_ST_BASE || now == SBX_ST_FINAL || late)) {
+        most = now == SBX_ST_FINAL ? 75.0 : now == SBX_ST_BASE ? 170.0 : 230.0;
+        leg = !same && enters_ft(k, rv, was, SBX_ST_FINAL, &turns) < 1e17 && turns < most ? SBX_ST_FINAL : SBX_ST_DOWNWIND;
+    } else
+        leg = same_way && now == SBX_ST_UPWIND ? SBX_ST_CROSSWIND : SBX_ST_DOWNWIND;
+    if (leg != SBX_ST_FINAL && now == SBX_ST_FINAL && agl(k) < 400.0) {
+        if (!same_way)
+            return no(k, TR(sweatbox_refused_rwy_low));
+        leg = SBX_ST_CROSSWIND;
+    }
+    if (enter_for(k, rv, side, leg) != 0)
+        return -1;
+    c->pub.traffic = side;
+    c->land_rw = 0;
     return 0;
 }
 
@@ -1458,10 +1518,10 @@ static int do_tb(call *k) { return turn_leg(k, SBX_ST_DOWNWIND, TR(sweatbox_refu
 static int do_msa(call *k)
 {
     ac *c = k->c;
-    if (!in_pattern(c))
+    if (!obey_in_circuit(c) && !in_pattern(c))
         return no_now(k, TR(sweatbox_refused_not_in_pattern));
     if (c->leg == SBX_ST_FINAL)
-        return no(k, TR(sweatbox_refused_already_on_final));
+        return no(k, c->nav == NAV_PATH && c->pub.st == SBX_ST_BASE ? TR(sweatbox_refused_turning_in) : TR(sweatbox_refused_already_on_final));
     c->short_app = 1;
     c->extend = 0;
     follow_no_more(c);
@@ -1474,7 +1534,7 @@ static int do_mna(call *k)
     ac *c = k->c;
     if (c->nav == NAV_PATH && c->leg == SBX_ST_FINAL && c->pub.st == SBX_ST_BASE)
         return no(k, TR(sweatbox_refused_turning_in));
-    if (!in_pattern(c))
+    if (!obey_in_circuit(c) && !in_pattern(c))
         return no_now(k, TR(sweatbox_refused_not_in_pattern));
     c->short_app = 0;
     return 0;
@@ -1948,7 +2008,7 @@ static int too_many_words(call *k, const sbx_cmd *cmd, const char *args)
     static const char *const one[] = {
         "fh", "fhn", "tl", "tr", "tld", "trd", "elc", "eld", "elb", "erc", "erd", "erb", "ef", "sg", "ps", "sq", "sqi", "back", "skip",
         "taxispeed", "tspd", "seed", "rename", "sln", "spacing", "autodel", "reports", "appmode", "setairline", "orbit", "mls", "mrs",
-        "xalt", "xspd", "fix", "loc", "circle", "sidestep", "ctopp", "cto", "m2", "cl", "lahso", "rwy",
+        "xalt", "xspd", "fix", "loc", "circle", "sidestep", "ctopp", "cto", "m2", "cl", "lahso",
         NULL};
     char w[24];
     int n = 0, most = is_named(cmd, none) ? 0 : is_named(cmd, one) ? 1 : -1;
@@ -2278,6 +2338,7 @@ static const struct {
     {"no270", do_no270},     {"mls", do_mls},           {"mrs", do_mrs},
     {"lahso", do_lahso},     {"el", do_el},             {"er", do_er},
     {"exit", do_exit},       {"tspd", do_tspd},         {"taxispeed", do_taxispeed},
+    {"active", use_obey},
     {"sq", do_sq},           {"sqi", do_sqi},           {"id", do_id},
     {"sn", do_sn},           {"ss", do_ss},             {"say", do_say},
     {"fp", do_fp},           {"vp", do_vp},             {"remarks", do_remarks},

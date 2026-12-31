@@ -83,6 +83,16 @@ static double size_ft(const sbx_sim *s, const ac *c)
     return clampd(p, 0.5, 20.0) * NM_FT;
 }
 
+void pattern_said(const sbx_sim *s, ac *c)
+{
+    const int in = !c->pub.on_ground && c->pub.traffic != 0 && c->rw_surf >= 0 && (c->nav == NAV_LEG || c->nav == NAV_PATH);
+    c->pub.circuit = !in ? 0u : (c->short_app ? SBX_CIRCUIT_SHORT : 0u) | (c->extend ? SBX_CIRCUIT_EXTENDS : 0u) |
+                                (c->want_270 ? SBX_CIRCUIT_270 : 0u);
+    if (in && c->nav == NAV_PATH && c->leg == SBX_ST_FINAL && c->pub.st == SBX_ST_BASE)
+        c->pub.circuit |= SBX_CIRCUIT_SHORT; /* it is on its way round */
+    c->pub.circuit_nm = in ? size_ft(s, c) / NM_FT : 0.0;
+}
+
 /* Feet of flight to lose that height, as steeply as it comfortably does, at that speed over the ground. */
 static double descent_ft(const ac *c, double h, double kt)
 {

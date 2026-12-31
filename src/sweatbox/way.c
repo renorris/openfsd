@@ -860,7 +860,7 @@ static int runway_holds(const net *g, way *w, const rwords *k, const sbx_type *t
             at = comes_onto(w, &v, from, half);
             while (at >= 0.0 && at < upto) {
                 double left = leaves_runway(w, &v, at, half), again = left < w->len ? comes_onto(w, &v, left, half) : -1.0, s;
-                const char *name = dep ? rw_name(g, rw, w->dep_end) : rw_name(g, rw, 0);
+                const char *name = dep ? rw_name(g, rw, w->dep_end) : rw_name(g, rw, rw_used(g, w->req.ends, rw));
                 if (w->nhold >= SBX_MAX_HOLDS)
                     return -1;
                 s = runway_line(g, w, rw, from, at, t);
@@ -890,8 +890,10 @@ static void place_holds(const net *g, way *w, const rwords *k, const sbx_type *t
             if (w->hold[j].surf == h->surf) {
                 found = 1;
                 w->hold[j].flags |= H_ASKED;
-                if (w->dep_surf != h->surf) /* "hs 34": not of 16 */
+                if (w->dep_surf != h->surf) { /* "hs 34": not of 16 */
                     copy_str(w->hold[j].name, sizeof w->hold[j].name, h->name);
+                    w->hold[j].flags |= H_NAMED;
+                }
             }
         if (h->kind == SBX_HOLD) {
             double q, d = 150.0, dq = fmax(4.0, w->len / 20000.0);
@@ -944,7 +946,7 @@ static void let_cross(const net *g, way *w, const rwords *k, text_lang lang)
         if (h < w->nhold)
             w->hold[h].flags |= H_LET;
         else
-            add_name(missed, sizeof missed, ", ", rw_name(g, k->cross[i], 0));
+            add_name(missed, sizeof missed, ", ", rw_name(g, k->cross[i], rw_used(g, w->req.ends, k->cross[i])));
     }
     if (missed[0] != '\0' && w->note[0] == '\0') {
         text_snprintf(w->note, sizeof w->note, TL(lang, sweatbox_route_not_crossed), missed);
@@ -1399,7 +1401,29 @@ static double into_stand(const net *g, curve *tail, const curve *d, double s0, p
 
 /* What it was told, for people, with those of its holds that still stop it: a bit each. A way that is too long loses names at its
  * end: where it goes to and what it holds short of are what counts. */
-void way_todo(const way *w, unsigned held, text_lang l, char *out, size_t cap)
+/* The names along the way, with each runway called after its end in use. */
+static void use_along(const net *g, uint64_t ends, const char *names, char *out, size_t cap)
+{
+    size_t n = 0;
+    while (*names != '\0' && n + 1u < cap) {
+        char one[SBX_NAME_MAX + 1];
+        size_t k = 0;
+        int rw;
+        if (*names != VIA_RUNWAY) {
+            out[n++] = *names++;
+            continue;
+        }
+        for (names++; *names != '\0' && *names != ' ' && k < SBX_NAME_MAX; names++)
+            one[k++] = *names;
+        one[k] = '\0';
+        rw = sbx_apt_find(g->apt, SBX_RUNWAY, one, NULL);
+        copy_str(out + n, cap - n, rw >= 0 ? rw_name(g, rw, rw_used(g, ends, rw)) : one);
+        n += strlen(out + n);
+    }
+    out[n] = '\0';
+}
+
+void way_todo(const net *g, uint64_t ends, const way *w, unsigned held, text_lang l, char *out, size_t cap)
 {
     char via[sizeof w->via + sizeof SBXT_MORE + 1], holds[SBX_MAX_HOLDS * (SBX_NAME_MAX + 1) + 1] = "";
     unsigned i;
@@ -1412,9 +1436,9 @@ void way_todo(const way *w, unsigned held, text_lang l, char *out, size_t cap)
         const wayhold *h = &w->hold[i];
         if (!(held & (1u << i)) || !(h->flags & H_ASKED) || (i > 0 && (held & (1u << (i - 1u))) && w->hold[i - 1u].surf == h->surf))
             continue;
-        add_name(holds, sizeof holds, " ", h->name);
+        add_name(holds, sizeof holds, " ", use_hold(g, ends, h));
     }
-    copy_str(via, sizeof via, w->via);
+    use_along(g, ends, w->via, via, sizeof w->via);
     for (;;) {
         char *cut;
         if (w->place[0] == '\0' && holds[0] == '\0')
@@ -1443,7 +1467,7 @@ void way_todo(const way *w, unsigned held, text_lang l, char *out, size_t cap)
     sbxt_mend(out, cap);
 }
 
-static void say_todo(way *w, const rwords *k, const taxiroute *o, text_lang l)
+static void say_todo(const net *g, way *w, const rwords *k, const taxiroute *o, text_lang l)
 {
     const rstep *last = &k->st[k->n - 1];
     unsigned i, held = 0;
@@ -1453,7 +1477,7 @@ static void say_todo(way *w, const rwords *k, const taxiroute *o, text_lang l)
         add_name(w->via, sizeof w->via, " ", o->via[i][0] != '\0' ? o->via[i] : TL(l, sweatbox_todo_points));
     for (i = 0; i < w->nhold; i++)
         held |= w->hold[i].flags & H_LET ? 0 : 1u << i;
-    way_todo(w, held, l, w->todo, sizeof w->todo);
+    way_todo(g, w->req.ends, w, held, l, w->todo, sizeof w->todo);
 }
 
 /* Feet of the way until the tail is clear of the runway it has landed on. */
@@ -1798,7 +1822,7 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     let_cross(g, w, &k, lang);
     if (*w->work < 0)
         goto much;
-    say_todo(w, &k, &o, lang);
+    say_todo(g, w, &k, &o, lang);
     if (o.gap[0][0] != '\0' && w->note[0] == '\0') {
         text_snprintf(w->note, sizeof w->note, TL(lang, sweatbox_route_gap), o.gap[0], o.gap[1], w->todo);
         sbxt_mend(w->note, sizeof w->note);
@@ -2696,7 +2720,7 @@ static int route_of(const net *g, const way *w, sbx_route *out)
             way_at(w, w->hold[h].s, &wi, &q);
             if (!(w->hold[h].flags & (H_CLEAR | H_LET))) {
                 out->hold[out->nhold].at = n;
-                copy_str(out->hold[out->nhold].name, sizeof out->hold[0].name, w->hold[h].name);
+                copy_str(out->hold[out->nhold].name, sizeof out->hold[0].name, use_hold(g, w->req.ends, &w->hold[h]));
                 out->nhold++;
             }
             out->pt[n++] = sbx_from_xy(&g->pl, q.p);
@@ -2872,6 +2896,7 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const sbx_route_ac *who, int b
     } else {
         double best = 200.0;
         size_t i, k;
+        r.ends = rw_ends(&g, who->active);
         r.from.h = sbx_norm360(who->hdg_true);
         r.any_heading = who->hdg_true < 0.0;
         r.v = who->gs_kt * KT;
@@ -2911,7 +2936,7 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const sbx_route_ac *who, int b
 
 /* The points of a way that say where it is, within `off` feet: from one on as long as one direction passes all that
  * follow. Returns 0, or -1: too many. */
-static int outline(const net *g, const way *w, double off, sbx_way *o)
+static int outline(const net *g, uint64_t ends, const way *w, double off, sbx_way *o)
 {
     xy a = w->p[0].p, last = a;
     double lo = 0.0, hi = 0.0, far = 0.0, mid = 0.0;
@@ -2969,7 +2994,7 @@ static int outline(const net *g, const way *w, double off, sbx_way *o)
         }
         if (must == 2) {
             o->hold[o->nhold].at = o->npt - 1u;
-            copy_str(o->hold[o->nhold].name, sizeof o->hold[0].name, w->hold[h].flags & H_CLEAR ? "" : w->hold[h].name);
+            copy_str(o->hold[o->nhold].name, sizeof o->hold[0].name, w->hold[h].flags & H_CLEAR ? "" : use_hold(g, ends, &w->hold[h]));
             o->nhold++;
             h++;
         } else if (must && w->back > 0.0 && fabs(q.s - w->back) < 0.02)
@@ -2983,7 +3008,7 @@ static int seen_way(const sbx_sim *s, const ac *c, const way *w, sbx_way *out)
     double off = 1.5;
     if (w == NULL || w->n < 2)
         return 0;
-    while (outline(&sim_field_of(s, c->slot)->g, w, off, out) != 0)
+    while (outline(&sim_field_of(s, c->slot)->g, use_ends(s, c->slot), w, off, out) != 0)
         off *= 2.0;
     out->no = w->no;
     out->push = w->req.kind == W_PUSH;

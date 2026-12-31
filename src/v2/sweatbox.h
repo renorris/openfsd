@@ -174,7 +174,11 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     char at[8];                  /* the ICAO of the airport it belongs to. "": the primary one, v2_sbx_session.icao (or an older server) */
     int32_t tod_nm10;            /* while it cruises along its plan: tenths of a mile to its top of descent, where it has to begin to go
                                   * down, or does so by itself. < 0: it is past it and waits to be told. 0: none, or an older server */
+    uint32_t circuit;            /* in the traffic circuit: V2_SBX_CIRCUIT_* together, what it was told about this round */
+    uint32_t circuit_nm10;       /* and the size of that, tenths of a mile. 0: it is in none, or an older server */
 } v2_sbx_aircraft;
+enum { V2_SBX_CIRCUIT_SHORT = 1 /* a short approach */, V2_SBX_CIRCUIT_EXTENDS = 2 /* this leg, until it is told to turn */,
+       V2_SBX_CIRCUIT_270 = 4 /* it will turn to the next leg by a 270 */ };
 
 enum { V2_SBX_CLR_OLD = 0,       /* an older server, which has no IFR clearances */
        V2_SBX_CLR_NONE = 1,      /* it needs none, or none any more */
@@ -282,6 +286,9 @@ typedef struct {                 /* FILE of the server's library */
 enum { V2_SBX_APT_COMING = 1, V2_SBX_APT_HERE = 2, V2_SBX_APT_NOBODY = 3 /* nobody has it */ };
 enum { V2_SBX_FROM_LIBRARY = 1, V2_SBX_FROM_SERVER = 2 /* its airport data: SOURCE */,
        V2_SBX_FROM_FILE = 3 /* a scenario or a saved session brought it along */ };
+#define V2_SBX_RUNWAYS_MAX 96
+enum { V2_SBX_RUNWAY_HAND = 1 /* the command `active` */, V2_SBX_RUNWAY_WIND, V2_SBX_RUNWAY_TRAFFIC /* in a light wind */,
+       V2_SBX_RUNWAY_CALM /* and without any: as before, or the longest */ };
 typedef struct {                 /* AIRPORT of the session joined, only to a client that says `airports`. AIRPORT_GONE: only icao */
     char icao[8];
     char name[48];               /* "" not known */
@@ -304,6 +311,9 @@ typedef struct {                 /* AIRPORT of the session joined, only to a cli
     int32_t report_min;
     uint32_t nwind;
     v2_sbx_wind aloft[V2_SBX_WINDS];
+    /* The ends of its runways that are in use, the active runway first: "28L 28R 34". "": no layout yet, or an older server */
+    char runways[V2_SBX_RUNWAYS_MAX];
+    uint8_t runway_from;         /* why that one is active: V2_SBX_RUNWAY_*, 0 there is none */
 } v2_sbx_airport;
 
 enum { V2_SBX_SOURCE_NONE = 0 /* this server cannot have them */, V2_SBX_SOURCE_OFF = 1 /* no administrator has added them */,

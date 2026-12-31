@@ -248,7 +248,8 @@ static const phrase phrases[] = {
     P(0, "circle (to) (land) <r>", "circle $r"),
     P(0, "sidestep (to) <r>", "sidestep $r"),
     P(0, "change (to) <r>", "rwy $r"),
-    P(0, "change runway (to) <r>", "rwy $r"),
+    P(0, "change|switch (to) runway (to) <r>", "rwy $r"),
+    P(0, "change|switch (to) runway (to) <r> (make|enter|join) <s> (hand) (closed) traffic|downwind", "rwy $r $s"),
     P('L', "(execute|fly) missed approach (as) (published)", "missed"),
     P('L', "go missed", "missed"),
     P(0, "goaround", "ga"),
@@ -809,7 +810,7 @@ static const char reserved[] =
     "hold holding i ident immediate immediately in inbound increase intercept into is join knots land landing leave leaving left legs "
     "less level lineup localizer lowapproach mach maintain make maximum mile miles minimum minutes missed monitor more nav nm normal north not now "
     "of off on once onto option or out outbound over own passing point position present proceed published push pushback radial radar rate reaching "
-    "reduce rejoin report restrictions resume return right route runway short sid sidestep slow slowest south speed squawk star stop "
+    "reduce rejoin report restrictions resume return right route runway short sid sidestep slow slowest south speed squawk star stop switch "
     "straightin sturns taxi taxiway there this through to touchgo traffic transition turn turnoff turns until up vacate vector "
     "vectors via visual wait way west when will wind with without yield flightplan "
     "ils rnav rnp gps gls vor ndb lda sdf igs tacan";

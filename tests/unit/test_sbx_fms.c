@@ -105,7 +105,7 @@ static void as_before(void)
 {
     uint64_t h = digest();
 #if defined(__APPLE__) && defined(__aarch64__) /* the last digits depend on the machine and its sin() */
-    T_ASSERT(h == UINT64_C(0x1d4bb6b4ceb0b69d)); /* since nobody turns before the end of the runway */
+    T_ASSERT(h == UINT64_C(0x07f52b7b9c96d9aa)); /* since a short approach can be asked for on the way in */
 #else
     T_ASSERT(h == digest());
 #endif

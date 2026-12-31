@@ -785,7 +785,9 @@ SBX_RECORDS = [
         S("atc_cruise_ft", "vu", "The final altitude that a controller entered for it last, feet; 0: none."),
         S("at", T(0, 7), "The ICAO code of the airport it belongs to. Empty, or left out at the end of the record, while that is the primary one, the `icao` of `SESSION`."),
         S("tod_nm10", "svu", "While it cruises along its flight plan: how far it is to its top of descent, where it has to begin its descent or does so by itself, tenths of a nautical mile along the plan. Below 0: it is past that point and waits to be told to descend. Left out or 0: there is none, or an older server."),
-    ], lone_end=2),
+        S("circuit", "vu", "In the traffic circuit, what it was told about this round, added up: 1 it makes a short approach, 2 it extends the leg that it is on until it is told to turn, 4 it will turn to the next leg by a 270. Left out or 0: nothing of that, or an older server."),
+        S("circuit_nm10", "vu", "In the traffic circuit, the size of that: how far beside the runway its downwind is, tenths of a nautical mile (jets fly wider). Left out or 0: it is in none, or an older server."),
+    ], lone_end=4),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
     ]),
@@ -890,6 +892,8 @@ SBX_RECORDS = [
         S("wind_from", "u8", "Where `wind` is from, as in `SESSION`."),
         S("report_min", "svu", "Minutes since its weather report was made; -1: there is none."),
         sbx_winds("The wind above it, as in `SESSION`. None while there is no layout. What is the same for the whole session is only there: `wind_base`, `wind_lack`, `forecast_min`."),
+        S("runways", T(0, 95), "The ends of its runways that are in use, with a blank between them: the active runway, then the end in use of each other one. Empty: there is no layout yet."),
+        S("runway_from", "u8", "Why that runway is the active one: 1 set by hand (`active 28L`), 2 the wind, 3 the traffic there while the wind is light, 4 neither: it stays as it was, at first the longest. 0: there is none."),
     ]),
     Record(14, "AIRPORT_GONE", "The session does not have that airport any more.", [
         S("icao", T(0, 7), "Its ICAO code."),
@@ -1441,6 +1445,13 @@ def build_sweatbox_fixtures():
            **no_fms, motion=1, mflags=0, t0=4294967295, alt_cm=-335, hdg16=65535, pitch16=-364, bank16=-3641, vn=465, ve=-3311,
            vu=-356, yaw_rate=-7646, roll_rate=-10923, pitch_rate=1456, acc_along=-51, acc_vert=20,
            **no_exit, **no_wait, cleared_land=1, contact="", **no_rest))
+    sbx_fx("aircraft-circuit", "Another one on downwind, one and a half miles beside the runway: it makes a short approach.", "AIRCRAFT", dict(
+           session="GBOZI", callsign="GBOZI", type="C172/G", engine=ord("P"), weight=ord("S"), rules=ord("V"),
+           dep="EIDW", arr="EIDW", cruise_ft=0, route="", remarks="", squawk=1200, xpdr=1,
+           lat_e7=533900000, lon_e7=-62700000, alt_ft=1242, vs_fpm=0, gs_kt=88, hdg=103, track=101, on_ground=0, st=12,
+           status="Left downwind for 28L, short approach", todo="Touch and go", runway="28L", hold_short="", on="", want_hdg=-1, want_alt=-1,
+           want_kt=-1, landing=1, cleared_takeoff=0, traffic=-1, helo=0, way=0, way_ft=0, way_held=0,
+           **no_fms, **no_motion, **no_exit, **no_wait, cleared_land=0, contact="", **no_rest, at="", tod_nm10=0, circuit=1, circuit_nm10=15))
     arrival = dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
            dep="EGLL", arr="XXDB", cruise_ft=24000, route="DCT ALPHO ALPHO1X", remarks="", squawk=2141, xpdr=1,
@@ -1524,17 +1535,20 @@ def build_sweatbox_fixtures():
     sbx_fx("airport-primary", "The primary airport of a session, from the library.", "AIRPORT", dict(
            icao="EIDW", name="Dublin", lat_e7=534213000, lon_e7=-62701000, field_ft=242, var10=-15, state=2, primary=1, worked=1,
            source=1, file="EIDW", gen=1, aircraft=9, inbound=2, waiting=1, wind="270/15G25", wind_from=2, report_min=17,
-           winds=[dict(ft=3000, dir=280, kt=25, hand=0), dict(ft=30000, dir=290, kt=90, hand=1)]))
+           winds=[dict(ft=3000, dir=280, kt=25, hand=0), dict(ft=30000, dir=290, kt=90, hand=1)],
+           runways="28L 28R 34", runway_from=2))
     sbx_fx("airport-second", "A made-up one below sea level that runs by itself, from the server's airport data.", "AIRPORT", dict(
            icao="XXDB", name="Bravo Field", lat_e7=530000000, lon_e7=-55000000, field_ft=-11, var10=125, state=2, primary=0, worked=0,
            source=2, file="", gen=300, aircraft=3, inbound=0, waiting=0, wind="", wind_from=0, report_min=-1,
-           winds=[dict(ft=3000, dir=0, kt=0, hand=0)]))
+           winds=[dict(ft=3000, dir=0, kt=0, hand=0)], runways="09", runway_from=4))
     sbx_fx("airport-coming", "Its layout is on its way.", "AIRPORT", dict(
            icao="XXDC", name="", lat_e7=0, lon_e7=0, field_ft=0, var10=0, state=1, primary=0, worked=1, source=0, file="", gen=0,
-           aircraft=0, inbound=1, waiting=0, wind="", wind_from=0, report_min=-1, winds=[]))
+           aircraft=0, inbound=1, waiting=0, wind="", wind_from=0, report_min=-1, winds=[],
+           runways="", runway_from=0))
     sbx_fx("airport-nobody", "Nobody has it.", "AIRPORT", dict(
            icao="XXDC", name="", lat_e7=0, lon_e7=0, field_ft=0, var10=0, state=3, primary=0, worked=0, source=0, file="", gen=0,
-           aircraft=0, inbound=1, waiting=0, wind="", wind_from=0, report_min=-1, winds=[]))
+           aircraft=0, inbound=1, waiting=0, wind="", wind_from=0, report_min=-1, winds=[],
+           runways="", runway_from=0))
     sbx_fx("airport-gone", "Nobody has needed it for a while.", "AIRPORT_GONE", dict(icao="XXDB"))
     sbx_fx("source-off", "A server that has only the airports of its library.", "SOURCE", dict(state=1, percent=0, places=0))
     sbx_fx("source-coming", "The others are on their way.", "SOURCE", dict(state=2, percent=42, places=0))

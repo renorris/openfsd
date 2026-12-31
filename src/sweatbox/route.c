@@ -1429,6 +1429,15 @@ static void show(taxiroute *o, const char *name)
         copy_str(o->via[o->nvia++], sizeof o->via[0], name);
 }
 
+/* What it taxies along that nobody has said. A runway is marked: it is called after its end in use, which changes (way_todo). */
+static void show_along(const planner *q, int surf)
+{
+    const sbx_surface *s = &q->g->apt->s[surf];
+    char z[SBX_NAME_MAX + 1] = {VIA_RUNWAY, '\0'};
+    copy_str(z + 1, sizeof z - 1u, s->name);
+    show(q->out, s->kind == SBX_RUNWAY ? z : s->name);
+}
+
 typedef struct {
     uint32_t p;
     unsigned layer;
@@ -1492,9 +1501,9 @@ static int trace(planner *q, search *s, const begin *b)
             const layer *l = &s->l[v[i].layer];
             ft = g->head[g->surf[z]] == g->head[f] ? ft + sbx_xy_dist(g->p[z], g->p[a]) : 0.0;
             if (l->any && ft > 60.0 && f != q->r->rw_surf) /* the runway it has landed on needs no name */
-                show(q->out, g->apt->s[f].name);
+                show_along(q, f);
         } else if (s->l[v[i].layer].any && sbx_xy_dist(s->seed[seed].q, g->p[a]) > 60.0 && f != q->r->rw_surf)
-            show(q->out, g->apt->s[f].name);
+            show_along(q, f);
         if (!s->l[v[i].layer].any && (g->apt->s[f].kind != SBX_RUNWAY || (int)f != s->dep)) {
             unsigned j;
             for (j = 0; j < q->w->n && q->w->st[j].surf != g->head[f]; j++) {}
@@ -1537,7 +1546,7 @@ static int trace(planner *q, search *s, const begin *b)
         q->out->led = t->led;
         q->out->lead = t->lead;
         if (s->l[s->end_layer].any && out->n >= 2 && sbx_xy_dist(out->v[out->n - 2].p, t->q) > 60.0)
-            show(q->out, g->apt->s[g->surf[t->a]].name);
+            show_along(q, g->surf[t->a]);
     }
     for (i = 0; i < s->on.n; i++)
         corner_add(out, s->on.v[i].p, s->on.v[i].surf);

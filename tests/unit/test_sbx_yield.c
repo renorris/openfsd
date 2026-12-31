@@ -117,9 +117,9 @@ static void test_hold_short_alone(void)
     T_ASSERT(!play_at(s, id)->cleared_takeoff);
     NO(id, "hs", TE(sweatbox_refused_hs_when));
     T_EQ_INT(play_say(s, id, "hold short"), 0);
-    T_EQ_STR(play_said, play_text(TE(sweatbox_answer_short_of), "16"));
+    T_EQ_STR(play_said, play_text(TE(sweatbox_answer_short_of), "34"));
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
-    T_EQ_STR(next_stop(s, id, 600), "16"); /* M crosses it, and it would not have stopped */
+    T_EQ_STR(next_stop(s, id, 600), "34"); /* M crosses it, and it would not have stopped */
     T_EQ_INT(play_say(s, id, "hold short"), 1);
     OK(id, "res");
     play_run(s, 60);

@@ -153,6 +153,8 @@
     X(sbx_along)        \
     X(sbx_return)       \
     X(sbx_climbout)     \
+    X(sbx_circuit)      \
+    X(sbx_active)       \
     X(sbx_back)         \
     X(sbx_planned)      \
     X(sbx_phrase)       \

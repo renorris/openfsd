@@ -1050,7 +1050,8 @@ static void test_visual(void)
     id = play_add(s, "i l j -60 11 3000 B738");
     NO(id, "visual 28l behind nobody", play_text(TE(sweatbox_navcmd_no_leader), "NOBODY"));
     NO(id, "visual 05", "");
-    NO(id, "visual", "");
+    OK(id, "visual"); /* to the active runway */
+    T_EQ_STR(play_at(s, id)->runway, "28R");
     OK(id, "cva 28r");
     T_CASE("circle, sidestep: to another runway");
     NO(id, "circle 16", TE(sweatbox_fms_none_expected));

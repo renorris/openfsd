@@ -53,6 +53,9 @@ typedef enum {
     SBX_ST_COUNT
 } sbx_status;
 
+enum { SBX_CIRCUIT_SHORT = 1 /* a short approach */, SBX_CIRCUIT_EXTENDS = 2 /* this leg, until it is told to turn */,
+       SBX_CIRCUIT_270 = 4 /* it will turn to the next leg by a 270 */ };
+
 enum { SBX_XPDR_STANDBY = 0, SBX_XPDR_NORMAL = 1, SBX_XPDR_IDENT = 2 };
 enum { SBX_LAND_FULL_STOP = 0, SBX_LAND_TOUCH_GO = 1, SBX_LAND_STOP_GO = 2, SBX_LAND_LOW_APP = 3 };
 
@@ -109,6 +112,8 @@ typedef struct {
     int landing;             /* SBX_LAND_* */
     int cleared_takeoff;
     int traffic;             /* -1 left, 1 right, 0 not in the pattern */
+    unsigned circuit;        /* in the pattern: SBX_CIRCUIT_* together, what it was told about this round */
+    double circuit_nm;       /* and its size (`ps`), 0: it is not in one */
     char on[SBX_NAME_MAX + 1]; /* the parking space, taxiway or runway it is on, ""; a runway it uses is
                                 * "28L", one it only crosses or stands on "10R/28L" */
     /* the way it drives along (sbx_sim_way): */
@@ -412,6 +417,16 @@ typedef struct {
 } sbx_wind_view;
 void sbx_sim_wind_view(const sbx_sim *s, const char *icao, sbx_wind_view *out); /* icao: as sbx_sim_wind_text */
 
+/* ---- the active runway (inuse.c) ------------------------------------------------ */
+
+/* Which runway is the active one at an airport, and why. */
+enum { SBX_ACTIVE_HAND = 1,  /* the command `active` */
+       SBX_ACTIVE_WIND, SBX_ACTIVE_TRAFFIC /* in a light wind */, SBX_ACTIVE_CALM /* without any: as before, or the longest */ };
+/* "28L 28R 34": the active runway, and of every other one the end that is in use with it: what does not fit into cap is left out.
+ * icao: "" the first airport. Returns why, 0: there is none. */
+int sbx_sim_active(const sbx_sim *s, const char *icao, char *ends, size_t cap);
+uint32_t sbx_sim_names(const sbx_sim *s); /* another number: what a way holds short of (sbx_sim_way) can have another name now */
+
 /* ---- the way that an aircraft drives along ---------------------------------- */
 
 #define SBX_WAY_POINTS 240
@@ -524,6 +539,7 @@ typedef struct {             /* who would taxi there */
     const char *on;          /* the taxiway or runway it is on, "" */
     int parked;              /* it stands on a stand, or somewhere beside the pavement */
     int landing;             /* 1: it has landed and rolls along the runway `on`, or is on its way off it, on the taxiway `on` */
+    const char *active;      /* the ends of the runways that are in use, as sbx_sim_active says them; NULL or "": not known */
 } sbx_route_ac;
 /* Where "taxi PATH" (or, push: "push PATH") would lead: 0, or -1 with the reason in err. ac NULL is for the airport
  * editor: from `from`, on or near a surface, by nothing but the names: each has to meet the next one ("A and C do not

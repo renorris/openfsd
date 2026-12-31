@@ -403,8 +403,8 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
   filed. With this the climb does not end at the top altitude of the departure. Also `as filed`, `cleared as filed`. Example: `asfiled`.
 - **`return [RUNWAY|APPROACH] [FIX] [at ALTITUDE]`**, also `rtb` (*new*): give up its route and come back to the airport where it took off,
   wherever it was to go. One that was added in the air comes to the airport it belongs to. It flies to where the approach begins, at an altitude that suits that place, and holds there until `app`. The
-  answer says which approach, where it waits and how high. Without `RUNWAY` it is the runway in use: the one that it has taken off
-  from, or that others are landing on. Also in words: `return to the field`, `return to the airport`, `clear flight plan`.
+  answer says which approach, where it waits and how high. Without `RUNWAY` it is the [active runway](sweatbox.md#the-active-runway),
+  or one beside it: the one that others are landing on, or that it has taken off from. Also in words: `return to the field`, `return to the airport`, `clear flight plan`.
   Example: `return 28l`.
   - On its takeoff roll and right after it, it takes off and climbs first, and the answer says so. To stop it on the runway: `ctoc`.
     What you say before it turns back counts: with `cm 5000` it holds at 5000, `app` clears it for that approach, and with a
@@ -430,8 +430,9 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
   Example: `sid lumix1a.tevka 28l`.
 - **`star STAR [RUNWAY]`** (*new*): fly this arrival. In the air it goes direct to its first fix, or joins it where it is.
   Example: `star banor2r.lumix 28l`.
-- **`rwy RUNWAY`** (*new*): another runway for the landing, or for the takeoff while it is on the ground. The part of the
-  procedures that is for the runway changes with it. Example: `rwy 28r`.
+- **`rwy RUNWAY [left|right]`** (*new*): another runway for the landing, or for the takeoff while it is on the ground. The part of the
+  procedures that is for the runway changes with it. An aircraft in the traffic circuit changes to
+  [the circuit of that runway](#another-runway-in-the-circuit). Example: `rwy 28r`.
 - **`procs [sid|star|app] [RUNWAY]`**, also `procedures` (*new*): the procedures of the airport, with their transitions.
   This and `chart` answer at once, not with `in` or `at`. Example: `procs star 28l`.
 - **`chart SID|STAR|APPROACH`** (*new*): the legs of one of them, with courses, altitudes and speeds. A transition behind the name
@@ -484,7 +485,7 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
 - **`app [RUNWAY|APPROACH] [FIX|vectors|straight]`** (*new*): cleared approach, and then it lands. Without a second word it
   begins at the initial fix that fits its way best. `FIX` names another one. `vectors` means from its heading: it keeps the
   heading until it meets the final, as after radar vectors, and its altitude until the glide path. `straight` leaves out a
-  turn around on the way. Alone, `app` clears the approach it expects. On its departure, or on the way to a fix that leads away,
+  turn around on the way. Alone, `app` clears the approach it expects, and without one that of the [active runway](sweatbox.md#the-active-runway). On its departure, or on the way to a fix that leads away,
   it turns to the approach at once. When its heading does not lead to the final with `vectors`, the answer says so. Without navigation data it is always the way with
   `vectors`, and a heading that does not lead to the final is answered with that, and it turns there at once.
   Example: `app 28r`.
@@ -495,10 +496,10 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
   Example: `expect ils28l`.
 - **`ptac HEADING [ALTITUDE] RUNWAY|APPROACH`** (*new*): turn, altitude and approach clearance in one, for the last vector.
   `ptac l 250` turns left. Without `ALTITUDE` it keeps the one it has. Example: `ptac 250 3000 ils28l`.
-- **`loc RUNWAY`**, also `jloc` (*new*): join the localizer from this heading, and keep the altitude. `app` then clears the
-  rest. Example: `loc 28l`.
+- **`loc [RUNWAY]`**, also `jloc` (*new*): join the localizer from this heading, and keep the altitude. `app` then clears the
+  rest. Without `RUNWAY` it is the one that it expects, else the [active runway](sweatbox.md#the-active-runway). Example: `loc 28l`.
 - **`visual [RUNWAY] [behind CALLSIGN]`**, also `cva` (*new*): cleared visual approach, by its own way. Without `RUNWAY` to the one
-  it expects. With `behind` it waits on its heading until there is room behind that aircraft. Example: `visual 28l behind ein123`.
+  it expects, else to the [active runway](sweatbox.md#the-active-runway). With `behind` it waits on its heading until there is room behind that aircraft. Example: `visual 28l behind ein123`.
 - **`circle RUNWAY`** (*new*): fly the approach it has, then circle to land on this runway. Example: `circle 34`.
 - **`sidestep RUNWAY`** (*new*): change to the runway beside, and land there, also on the final until 1.6 miles before the runway.
   Example: `sidestep 28r`.
@@ -508,16 +509,16 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
 ## Traffic circuit and landing
 
 Downwind is flown one pattern size beside the runway, at the airport's pattern altitude, and the final is that long.
-Jets fly wider, because they cannot turn that tightly.
+Jets fly wider, because they cannot turn that tightly. Without `RUNWAY` it is the [active runway](sweatbox.md#the-active-runway).
 
-- **`elc RUNWAY`**: enter the left crosswind of this runway. It works from anywhere: it flies there, joins the pattern
+- **`elc [RUNWAY]`**: enter the left crosswind of this runway. It works from anywhere: it flies there, joins the pattern
   and lands. Example: `elc 28l`.
-- **`eld RUNWAY`**: enter the left downwind. Example: `eld 28l`.
-- **`elb RUNWAY`**: enter the left base. Example: `elb 28l`.
-- **`erc RUNWAY`**: enter the right crosswind. Example: `erc 28r`.
-- **`erd RUNWAY`**: enter the right downwind. Example: `erd 28r`.
-- **`erb RUNWAY`**: enter the right base. Example: `erb 28r`.
-- **`ef RUNWAY`**: enter the final. Example: `ef 28r`.
+- **`eld [RUNWAY]`**: enter the left downwind. Example: `eld 28l`.
+- **`elb [RUNWAY]`**: enter the left base. Example: `elb 28l`.
+- **`erc [RUNWAY]`**: enter the right crosswind. Example: `erc 28r`.
+- **`erd [RUNWAY]`**: enter the right downwind. Example: `erd 28r`.
+- **`erb [RUNWAY]`**: enter the right base. Example: `erb 28r`.
+- **`ef [RUNWAY]`**: enter the final. Example: `ef 28r`.
 - **`mlt`**: make left traffic. Given while taxiing, taking off, on the upwind or on final, for what comes after.
   Example: `mlt`.
 - **`mrt`**: the same to the right. Example: `mrt`.
@@ -534,7 +535,8 @@ Jets fly wider, because they cannot turn that tightly.
 - **`tc`**, also `tcn`: turn crosswind now, from the upwind. Example: `tc`.
 - **`td`**, also `tdn`: turn downwind now, from the crosswind. Example: `td`.
 - **`tb`**, also `tbn`: turn base now, from the downwind. It has to be past the threshold. Example: `tb`.
-- **`msa`**: make a short approach, straight for the threshold instead of round the corners. Example: `msa`.
+- **`msa`**: make a short approach: abeam the threshold it turns in one tight turn to a very short final. Given on any leg before the
+  final, also on the way into the circuit, for this round. Example: `msa`.
 - **`mna`**: make a normal approach after all. Example: `mna`.
 - **`ps MILES`**: pattern size for this aircraft, 0.5 to 20. Example: `ps 1.5`.
 - **`ml3`**, also `ml360`: make a left 360, then go on as before. Not below 300 feet above the ground. Example: `ml3`.
@@ -561,6 +563,20 @@ Jets fly wider, because they cannot turn that tightly.
   over another runway before it is clear of this one, it holds short of that. By itself it takes such a taxiway only when there is no
   other. The landing becomes a full stop. The last one of `el`, `er` and `exit` counts, and a `taxi` that begins with another way off the runway.
   Example: `exit e6`.
+
+### Another runway in the circuit
+
+`rwy 28r` takes an aircraft from the circuit of its runway into that of 28R, on any leg. It keeps on making touch and goes, or whatever it was
+told. Controllers say "change to runway 28R, make right traffic", and that is understood, too.
+
+- **The side.** `rwy 28r right` makes right traffic. When you name no side, it is the side away from the runway that it had: from 28L to 28R it
+  is the right one, so that the two circuits stay apart. For a runway in another direction it is the shorter way.
+- **The way.** From upwind it goes on to the crosswind of the new runway. From crosswind and downwind it goes to the new downwind, over the middle of the
+  runway when that is on the other side. On base and final it goes over to the final of a runway beside its own. When there is no
+  room left for that, it climbs back to a new downwind.
+- **On a low final** it is refused for a runway in another direction: say `ga` first.
+- A clearance to land was for the other runway. It is needed again.
+- `rwy 28l right`, with the runway that it has, only changes the side.
 
 ### Behind another aircraft
 
@@ -641,6 +657,9 @@ helps. Its status says *Right downwind 28L, follows EIN123*.
   - `wind 270 at 15`, or a wind together with a clearance (`wind 270/15, cleared to land 28L`), is what a controller tells a pilot. It
     changes nothing.
   Example: `wind 270/15g25`.
+- **`active [RUNWAY|auto]`** (*new*): the [active runway](sweatbox.md#the-active-runway) of an airport. `active 28l` sets it, and it stays,
+  whatever the wind does. `auto`, as at first: the one that fits the wind. Alone it says which one it is, and why. With another
+  airport: `active eick 16`. Example: `active 28l`.
 - **`spacing [on|off]`** (*new*): on at first: aircraft on the ground wait behind others by themselves. Without `on` or
   `off`, this command, `autodel` and `reports` say what is set. Example: `spacing off`.
 - **`taxispeed [KNOTS|normal]`** (*new*): how fast aircraft taxi at most, 5 to 40 kt, for all but those with a

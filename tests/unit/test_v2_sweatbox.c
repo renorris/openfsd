@@ -286,10 +286,14 @@ static void test_golden(void)
     T_EQ_STR(r.u.airport.wind, "270/15G25");
     T_ASSERT(r.u.airport.wind_from == V2_SBX_WIND_REPORT && r.u.airport.report_min == 17 && r.u.airport.nwind == 2);
     T_ASSERT(r.u.airport.aloft[1].ft == 30000 && r.u.airport.aloft[1].dir == 290 && r.u.airport.aloft[1].kt == 90 && r.u.airport.aloft[1].hand == 1);
+    T_EQ_STR(r.u.airport.runways, "28L 28R 34");
+    T_EQ_INT(r.u.airport.runway_from, V2_SBX_RUNWAY_WIND);
     r = rec_of("airport-second");
     T_ASSERT(r.u.airport.field_ft == -11 && r.u.airport.var10 == 125 && !r.u.airport.primary && !r.u.airport.worked);
     T_ASSERT(r.u.airport.source == V2_SBX_FROM_SERVER && r.u.airport.gen == 300 && r.u.airport.aircraft == 3 && r.u.airport.inbound == 0);
     T_ASSERT(r.u.airport.wind[0] == '\0' && r.u.airport.report_min == -1 && r.u.airport.nwind == 1 && r.u.airport.aloft[0].kt == 0);
+    T_EQ_STR(r.u.airport.runways, "09");
+    T_ASSERT(r.u.airport.runway_from == V2_SBX_RUNWAY_CALM && rec_of("airport-coming").u.airport.runways[0] == '\0');
     T_ASSERT(rec_of("airport-coming").u.airport.state == V2_SBX_APT_COMING && rec_of("airport-nobody").u.airport.state == V2_SBX_APT_NOBODY);
     T_EQ_STR(rec_of("airport-gone").u.airport.icao, "XXDB");
     T_ASSERT(rec_of("source-off").u.source.state == V2_SBX_SOURCE_OFF && rec_of("source-ready").u.source.state == V2_SBX_SOURCE_READY);
@@ -343,6 +347,9 @@ static void test_top_of_descent(void)
     T_EQ_INT(r.u.ac.waits, V2_SBX_WAITS_YOU);
     T_ASSERT(memcmp(g.p + g.n - 3u, "\x00\x92\x02", 3) == 0); /* no airport; 137, zigzag */
     T_EQ_INT(rec_of("aircraft-cruise-past").u.ac.tod_nm10, -22);
+    T_ASSERT(rec_of("aircraft-cruise-past").u.ac.circuit == 0 && rec_of("aircraft-cruise-past").u.ac.circuit_nm10 == 0);
+    T_ASSERT(rec_of("aircraft-circuit").u.ac.circuit == V2_SBX_CIRCUIT_SHORT && rec_of("aircraft-circuit").u.ac.circuit_nm10 == 15);
+    T_ASSERT(rec_of("aircraft-circuit").u.ac.tod_nm10 == 0 && rec_of("aircraft-circuit").u.ac.at[0] == '\0');
     T_EQ_STR(rec_of("aircraft-cruise-past").u.ac.at, "XXDB");
     T_EQ_INT(rec_of("aircraft-arrival").u.ac.tod_nm10, 0); /* an older server, or it has none */
     T_EQ_INT(rec_of("aircraft-elsewhere").u.ac.tod_nm10, 0);

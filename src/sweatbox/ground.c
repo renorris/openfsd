@@ -105,9 +105,9 @@ void ground_drive(sbx_sim *s, ac *c, way *w)
 
 void ground_make_req(const sbx_sim *s, const ac *c, wayreq *r)
 {
-    (void)s;
     memset(r, 0, sizeof *r);
     r->kind = W_TAXI;
+    r->ends = use_ends(s, c->slot);
     r->from.p = c->p;
     r->from.h = c->pub.hdg;
     r->v = ac_fps(c);
@@ -706,12 +706,12 @@ static int hold_later(sbx_sim *s, ac *c, rwords *x, char *err, size_t cap)
 }
 
 /* The next runway on that way, from there on: there is a line for each, also where it may cross. NULL: none. */
-const char *ground_next_runway(const net *g, const way *w, double from)
+const char *ground_next_runway(const net *g, uint64_t ends, const way *w, double from)
 {
     unsigned k;
     for (k = 0; k < w->nhold; k++)
         if (w->hold[k].surf >= 0 && w->hold[k].s >= from - 1.0 && g->apt->s[g->head[w->hold[k].surf]].kind == SBX_RUNWAY)
-            return w->hold[k].name;
+            return use_hold(g, ends, &w->hold[k]);
     return NULL;
 }
 
@@ -732,7 +732,7 @@ int ground_cross_later(sbx_sim *s, ac *c, int surf, int *dep)
             *dep = 1;
             continue;
         }
-        if ((size_t)snprintf(path, sizeof path, "%s CROSS %s", c->pend, rw_name(&s->f->g, surf, 0)) >= sizeof path)
+        if ((size_t)snprintf(path, sizeof path, "%s CROSS %s", c->pend, use_name(s, c->slot, surf)) >= sizeof path)
             return -1;
         set_pend(c, path);
         return 0;
@@ -945,7 +945,7 @@ static void way_state(sbx_sim *s, ac *c)
         } else {
             c->pub.st = SBX_ST_HOLD_SHORT;
             if (was != SBX_ST_HOLD_SHORT)
-                sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), w->hold[i].name);
+                sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), use_hold_of(s, c, &w->hold[i]));
         }
         return;
     }
@@ -1579,7 +1579,7 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
         if (c->lahso >= 0) {
             c->pub.st = SBX_ST_STOPPED;
             c->waiting_go = 1;
-            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), rw_name(&s->f->g, c->lahso, 0));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), use_name(s, c->slot, c->lahso));
         } else if (!back_track(s, c)) {
             c->pub.st = SBX_ST_STOPPED;
             c->waiting_go = 1;

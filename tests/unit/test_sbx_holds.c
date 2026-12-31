@@ -357,7 +357,7 @@ static void pushed_back(void)
     T_EQ_INT(play_say(s, id, "taxi f m @GA10, cross 16"), 0);
     play_run(s, 3);
     OK(id, "hs 16");
-    STOPS(id, "16");
+    STOPS(id, "34");
     sbx_sim_free(s);
 }
 

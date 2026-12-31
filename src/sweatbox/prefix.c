@@ -12,7 +12,7 @@
 /* These have a list for a whole airport, or no place in front of the number: its code can stand alone. */
 static int code_alone(const char *cmd)
 {
-    static const char *const C[] = {"ops", "procs", "chart", "topalt", "arrivals", "departures", "return"};
+    static const char *const C[] = {"ops", "procs", "chart", "topalt", "arrivals", "departures", "return", "active"};
     size_t i;
     for (i = 0; i < sizeof C / sizeof *C && strcmp(C[i], cmd) != 0; i++) {
     }

@@ -1157,6 +1157,21 @@ static int do_rwy(call *k)
         return -1;
     }
     w.i++;
+    if (obey_in_circuit(k->c)) {
+        rwview rv;
+        int side = 0;
+        skip(&w, "make");
+        if (w.i < w.n && is_one(now(&w), "l left r right"))
+            side = w.v[w.i++][0] == 'l' ? -1 : 1;
+        skip(&w, "hand closed traffic pattern");
+        if (no_more(k, &w) != 0)
+            return -1;
+        if (rw_find(&k->s->f->g, rw, &rv) != 0) {
+            tell(k, TL(lang(k), sweatbox_refused_runway), rw);
+            return -1;
+        }
+        return obey_circuit(k, &rv, side);
+    }
     if (no_more(k, &w) != 0)
         return -1;
     if (!k->c->pub.on_ground && has_airport(k, 1) != 0)
@@ -1538,10 +1553,16 @@ int nav_app(call *k)
     wanted o;
     rwview rv;
     double v;
+    char active[SBX_NAME_MAX + 1];
     ac *c = k->c;
     split(&w, k->args);
     if (approach_words(k, &w, &o) != 0)
         return -1;
+    if (w.n == 0 && c->expects[0] == '\0' && (c->plan == NULL || c->plan->app[0] == '\0') && use_word(k, active) == 0) {
+        split(&w, active); /* nobody said which one: the active runway */
+        if (approach_words(k, &w, &o) != 0)
+            return -1;
+    }
     if (k->s->nav == NULL && o.rw[0] == '\0' && plain_number(w.v[0], &v) == 0) { /* no runway has that number */
         tell(k, TL(lang(k), sweatbox_refused_runway), w.v[0]);
         return -1;
@@ -1743,8 +1764,10 @@ static int do_loc(call *k)
 {
     fms_answer a = nothing();
     words w;
-    char rw[4] = "";
+    char rw[4] = "", active[SBX_NAME_MAX + 1];
     split(&w, k->args);
+    if (w.n == 0 && (k->c->plan == NULL || k->c->plan->rwy_arr[0] == '\0') && use_word(k, active) == 0)
+        split(&w, active);
     if (w.n > 0 ? one_runway(k, &w, rw) != 0 : k->c->plan == NULL || k->c->plan->rwy_arr[0] == '\0')
         return w.n > 0 ? -1 : missing(k);
     return answered(k, fms_localizer(k->s, k->c, rw[0] != '\0' ? rw : NULL, &a), &a);
@@ -1793,15 +1816,16 @@ static int do_visual(call *k)
 {
     words w;
     rwview rv;
-    char rw[4], v, line[24], code[9];
+    char rw[4], v, line[24], code[9], active[SBX_NAME_MAX + 1];
     const ac *o;
     split(&w, k->args);
     skip(&w, "approach runway rwy app");
     if (w.i >= w.n) { /* the one it expects */
         const fplan *p = k->c->plan;
         copy_str(rw, sizeof rw, visual_expected(k->c)[0] != '\0' ? visual_expected(k->c) : p != NULL && !fms_not_here(k->s, p) ? p->rwy_arr : "");
-        if (rw_find(&k->s->f->g, rw, &rv) != 0)
+        if (rw_find(&k->s->f->g, rw, &rv) != 0 && (use_word(k, active) != 0 || rw_find(&k->s->f->g, active, &rv) != 0))
             return missing(k);
+        copy_str(rw, sizeof rw, rw_name(&k->s->f->g, rv.surf, rv.end));
     } else {
         if (!runway_word(now(&w), rw, &v) || v != '\0' || rw_find(&k->s->f->g, rw, &rv) != 0) {
             tell(k, TL(lang(k), sweatbox_refused_runway), now(&w));
@@ -3304,14 +3328,16 @@ void nav_watch(sbx_sim *s)
 
 #define FIRST_FT 400.0       /* above the airport: lower than that nobody turns after a take-off */
 
-/* The runway that is in use: the one that others land on, or are about to; else the one that it took off from itself; else a long one,
- * with an approach, that is not at the far side for it. */
+/* The runway that is in use: in the direction of the active one that which others land on, or are about to; else the one that it took
+ * off from itself; else the active one. The one that the instructor has set before all others. Without any, a long one, with an
+ * approach, that is not at the far side for it. */
 static int runway_in_use(call *k, rwview *out)
 {
     const sbx_sim *s = k->s;
     const ac *me = k->c;
     double best = -1e18, back = sbx_bearing(me->pub.pos, s->f->g.pl.o);
-    int surf, end, found = -1;
+    rwview use;
+    int surf, end, found = -1, active = use_view(s, s->at, &use) == 0;
     size_t i;
     for (surf = 0; (size_t)surf < s->f->apt.ns; surf++)
         for (end = 0; end < 2; end++) {
@@ -3322,6 +3348,10 @@ static int runway_in_use(call *k, rwview *out)
             score = cos(sbx_angle(v.course, back) * RAD) + v.len / 10000.0 + (fapp_find(k->s, s->f->apt.icao, rw_name(&s->f->g, surf, end)) != NULL ? 2.0 : 0.0);
             if (sim_from_rw(s, me) == 1 + 2 * surf + end)
                 score += 1000.0;
+            if (active && cos(sbx_angle(v.course, use.course) * RAD) > 0.5)
+                score += 1e6;
+            if (active && surf == use.surf && end == use.end)
+                score += s->st.use[s->at].from == SBX_ACTIVE_HAND ? 1e7 : 500.0;
             for (i = 0; i < s->st.n; i++) {
                 const ac *x = &s->st.a[i];
                 if (x == me || x->pub.on_ground || x->slot != s->at)

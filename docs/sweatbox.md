@@ -12,6 +12,8 @@ looking things up.
 - [A first session](#a-first-session)
 - [Commands](#commands)
 - [Sessions](#sessions)
+- [Wind](#wind)
+- [The active runway](#the-active-runway)
 - [Files](#files)
 - [What students see](#what-students-see)
 - [Limits and settings](#limits-and-settings)
@@ -115,10 +117,10 @@ group, and `help COMMAND` explains one with an example.
 | `air` | `fh 120`, `cm 14000`, `spd 210`, `dct 28r` |
 | `navigation` | `clr sid lumix1a cvia 10000 sq 4321` (the [IFR clearance](sweatbox-commands.md#the-ifr-clearance)), `dct dub`, `on course`, `return 28l` (back to this airport), `rte dub x7 banor`, `star banor2r 28l`, `dvia`, `hfix dub 280 l`, `at dub fh 120`: by [fixes and procedures](sweatbox-commands.md#navigation) |
 | `approaches` | `app ils28l`, `expect 28l`, `ptac 250 3000 28l`, `circle 34`, `missed` |
-| `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `cl 28l`, `lahso 34`, `exit e6` (leave the runway at E6) |
+| `pattern` | `eld 28l` (into the left downwind), `tg`, `ga`, `ext`, `msa` (short approach), `rwy 28r` ([over to another runway](sweatbox-commands.md#another-runway-in-the-circuit)), `mls 3`, `cl 28l`, `lahso 34`, `exit e6` (leave the runway at E6) |
 | `radio` | `sq 3401`, `id`, `contact tower 118.6`, `say 118.600 ready for departure` |
 | `plan` | `fp`, `vp`, `remarks`, `rename` |
-| `simulation` | `p`, `un`, `wind 270/15g25`, `in 30 cto`, `back 60`, `skip 120`, `autodel on`, `taxispeed 15` (nobody taxies faster) |
+| `simulation` | `p`, `un`, `wind 270/15g25`, `active 28l` (the [active runway](#the-active-runway)), `in 30 cto`, `back 60`, `skip 120`, `autodel on`, `taxispeed 15` (nobody taxies faster) |
 | `session` | `list`, `info`, `stands free`, `sessions`, `join 2`, `allow EIDW_I_GND`, `who` |
 | `files` | `files`, `airport`, `scenario`, `save`, `resume`, `rm` |
 
@@ -310,8 +312,7 @@ What it does to aircraft:
 
 - **Gusts** shake the speed a little and no more than that.
 
-You choose the runway. `wind EIDW` says which one suits the wind there best. Only when an aircraft has to choose by itself, as with
-`return` or a route that names no runway, does the wind count.
+Which runway is in use follows the wind, unless you set it: [the active runway](#the-active-runway). `wind EIDW` says which one suits the wind there best.
 
 `back` brings back the wind of that time too, and a saved session keeps what you set in it. One from before openfsd had wind gets the real one.
 A session that was paused or put away for more than an hour goes on with the weather of now: the wind changes to it within five
@@ -320,6 +321,34 @@ minutes. What you set yourself stays.
 The winds aloft come from the National Oceanic and Atmospheric Administration (NOAA) of the United States, which gives them
 away for any use. openfsd makes them coarser; NOAA has nothing to do with openfsd. Where they come from, how often, and how
 to turn it off: [Winds aloft](operations.md#winds-aloft).
+
+## The active runway
+
+Every airport of a session has an active runway: the one for take-offs and landings now. It stands on the button at the top of
+[the window](client.md#the-sweatbox-window), before the wind: `28L · 270/15G25`.
+
+**It follows the wind** at first:
+
+- **5 kt of wind or more:** the runway with the most wind from ahead. A long one comes before a short one. When the wind turns, the active runway
+  changes only when another one is clearly better, and the session is told.
+- **Less wind:** the one where most aircraft take off and land.
+- **No wind and no traffic:** it stays as it was. At first it is the longest one.
+
+**To set it yourself**, click the wind at the top of the window and choose the runway. It stays, also when the wind turns, until
+you press *Automatic*. The command is `active 28l`, and `active auto` lets it follow the wind again. `active` alone says which one it is, and why.
+Every airport has its own, a saved session keeps it, and `back` brings back the one of that time.
+
+**What goes by it:**
+
+- **What a runway is called.** A runway has two names, one for each direction. An aircraft that has to cross it holds short of the one that is
+  in use: *Holding short of 17*, not of 35, and the button says *Cross 17*. The other runways go with the active one: they are used in the
+  direction nearest to it, or, when they cross it, in the one that the wind is for. You can always write either name: `cross 35` is the same runway.
+- **Commands without a runway.** `eld`, `loc`, `visual`, `app` and `return` mean the active runway, unless the aircraft expects another one.
+- **Clicks on a runway.** A taxi route that ends on a runway is for a take-off in the direction in use, wherever on it you click. For the
+  other direction, click its other end, or its name.
+- **What the window fills in** for new aircraft, for flight plans and for the traffic circuit.
+
+An aircraft that has its clearance keeps it. When the active runway changes, tell those that are on their way: `rwy 10r`.
 
 ## Files
 

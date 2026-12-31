@@ -334,6 +334,14 @@ static void rec_state(io *f, state *st, uint32_t *next_id, char *nav, size_t nav
     f_str(f, "nav", nav, nav_cap);
 }
 
+/* The active runway of an airport, "": the first one. */
+static void rec_active(io *f, char *icao, size_t icap, char *rw, size_t rcap, int *hand)
+{
+    f_str(f, "icao", icao, icap);
+    f_str(f, "runway", rw, rcap);
+    f_int(f, "hand", hand, 0, 1);
+}
+
 static void rec_top(io *f, sidtop *t)
 {
     f_str(f, "apt", t->apt, sizeof t->apt);
@@ -1427,6 +1435,16 @@ static int write_all(const sbx_sim *s, buf *out, layouts *l)
         buf_puts(out, "\ntop");
         rec_top(&f, &t);
     }
+    for (i = 0; i < SBX_SIM_FIELDS; i++)
+        if (s->slot[i].f != NULL && s->st.use[i].from != 0 && (i == s->primary || (l->several && (l->how < LAY_USED || (l->used & 1u << i))))) {
+            const inuse *u = &s->st.use[i];
+            char icao[8], rw[SBX_NAME_MAX + 1];
+            int hand = u->from == SBX_ACTIVE_HAND;
+            copy_str(icao, sizeof icao, i == s->primary ? "" : s->slot[i].f->apt.icao);
+            copy_str(rw, sizeof rw, rw_name(&s->slot[i].f->g, u->surf, u->end));
+            buf_puts(out, "\nactive");
+            rec_active(&f, icao, sizeof icao, rw, sizeof rw, &hand);
+        }
     write_wind(out, s);
     for (i = 0; i < s->st.nw; i++) {
         waiting w = s->st.w[i];
@@ -2074,6 +2092,22 @@ static void read_top(sbx_sim *t, io *f)
         wrong_record(f, WHY_TOO_MANY);
 }
 
+static void read_active(sbx_sim *t, io *f)
+{
+    char icao[8], rw[SBX_NAME_MAX + 1];
+    int hand = 0, k;
+    rwview v;
+    rec_active(f, icao, sizeof icao, rw, sizeof rw, &hand);
+    k = icao[0] == '\0' ? (int)t->primary : sim_slot(t, icao);
+    if (f->bad == NULL && k >= 0 && rw_find(&sim_field_of(t, (unsigned)k)->g, rw, &v) == 0) { /* else its layout is gone */
+        inuse *u = &t->st.use[k];
+        copy_str(u->hand, sizeof u->hand, hand ? rw : "");
+        u->surf = v.surf;
+        u->end = v.end;
+        u->from = hand ? SBX_ACTIVE_HAND : SBX_ACTIVE_CALM; /* the reason is looked for again */
+    }
+}
+
 static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecasts *w, loading *n, char *err, size_t cap)
 {
     text_lang l = t->cfg.lang;
@@ -2132,6 +2166,8 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, forecas
             seen_state = 1;
         } else if (strcmp(name, "top") == 0) {
             read_top(t, &f);
+        } else if (strcmp(name, "active") == 0) {
+            read_active(t, &f);
         } else if (strcmp(name, "wind") == 0) {
             sbx_wind *x = wind_edit(t);
             if (x != NULL)
@@ -2305,6 +2341,7 @@ int sbx_sim_load_with(sbx_sim *s, slice text, sbx_layout_fn layout, void *ctx, c
         sim_about(s, &s->st.a[i]);
         ac_refresh(s, &s->st.a[i]); /* with the navigation data that this one has */
     }
+    use_all(s);
     give_way_loaded(s);
     sim_waits(s);
     sim_rest(s);
