@@ -885,7 +885,7 @@ static void copies(void)
     run(&w, 15 * SEC);
     T_EQ_INT(info(&w).copies, 1);
     T_ASSERT(info(&w).loss >= 15 && info(&w).loss <= 100);
-    T_ASSERT(v->twos > 900);
+    T_ASSERT(v->twos > 800); /* of 400 seeds one in eleven has fewer than 900, the fewest are 816 */
     w.cn->out.loss = 0;
     run(&w, 12 * SEC); /* the slowest: 10.5 s */
     T_EQ_INT(info(&w).copies, 0);

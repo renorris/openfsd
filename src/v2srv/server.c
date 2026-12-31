@@ -35,6 +35,7 @@ void v2srv_config_defaults(v2srv_config *c)
 {
     memset(c, 0, sizeof *c);
     c->listen = ":6810";
+    c->hidden = 1;
     c->edge_id = 1;
     c->server_version = "openfsd";
     c->network_name = "";
@@ -2402,6 +2403,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     tp_config_default(&tc);
     tc.static_key = v->cfg.key;
     tc.accept_incoming = 1;
+    tc.hidden = v->cfg.hidden;
     tc.on_event = on_event;
     tc.on_accept = on_accept;
     tc.on_voice = v2s_voice_on(v) ? v2s_voice_frame : NULL;
@@ -2743,6 +2745,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->hs_refused = es.rx_refused;
     out->half_open_ended = es.half_open_ended;
     out->rx_conn_limited = es.rx_conn_limited;
+    out->hs_no_key = es.rx_no_key;
     out->hs_bad_cookie = es.rx_bad_cookie;
     out->hs_replies_dropped = es.stateless_dropped;
     out->max_sessions = v->cfg.max_sessions;

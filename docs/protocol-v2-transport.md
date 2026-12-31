@@ -17,6 +17,7 @@ that use it come later.
 ## Overview
 
 - Every packet is one UDP datagram of at most **1200 bytes** of payload. Nothing is fragmented.
+- A server answers only whoever has its public key: the first packet carries a [knock](#the-knock).
 - A connection starts with a **stateless cookie exchange** (INITIAL, RETRY), then a **Noise IK**
   handshake (`Noise_IK_25519_ChaChaPoly_BLAKE2b`) in one round trip. Each Noise message carries an
   opaque application payload: the client's hello and the server's reply.
@@ -74,8 +75,16 @@ Used only before a connection is established.
 **INITIAL.** The datagram MUST be exactly 1200 bytes; the padding after message 1 MUST be zero, and a
 server MUST drop an INITIAL that is shorter or has non-zero padding. The destination CID is 0 (the
 client does not know the server's yet); the source CID is the CID the client wants packets sent to.
-The first INITIAL a client sends to a server carries no token and no Noise message
-(`token_len` = 0, `msg1_len` = 0). Fixture `initial-no-token` (first 48 of 1200 bytes):
+The first INITIAL a client sends to a server carries a [knock](#the-knock) as its token and no Noise
+message (`msg1_len` = 0). Fixture `initial-knock` (first 48 of 1200 bytes; the server's public key is
+`20`…`3f`):
+
+```
+80 00 00 00 01 00 00 00 00 00 00 00 00 01 02 03 04 05 06 07 08 11 01 b0 fe 7b c1 27 75 9f 39 74
+1e 8b 71 70 26 b3 12 00 00 00 00 00 00 00 00 00 ...
+```
+
+Clients of releases up to v2.0.0-rc.1 send neither (`token_len` = 0). Fixture `initial-no-token`:
 
 ```
 80 00 00 00 01 00 00 00 00 00 00 00 00 01 02 03 04 05 06 07 08 00 00 00 00 00 00 00 00 00 00 00 ...
@@ -134,8 +143,9 @@ two bytes) and `short-header-pn1` (packet number 7 in one byte):
 
 ### UNKNOWN
 
-A server's answer to a short-header packet whose destination CID it does not have: it was restarted,
-or gave the client up while that was away.
+A server's answer to a short-header packet whose destination CID it does not have, but gave out: it was
+restarted, or gave the client up while that was away. For a CID that it never gave out a hidden server
+says nothing ([The knock](#the-knock)).
 
 | Offset | Size | Field |
 |---|---|---|
@@ -180,19 +190,64 @@ the floor; an attacker can therefore only make old packets unacceptable, never a
 
 ```
 client                                        server
-INITIAL(token=∅, msg1=∅)          ──────────▶  (no state; reply is smaller)
+INITIAL(token=knock, msg1=∅)      ──────────▶  check knock (no state; reply is smaller)
                                   ◀──────────  RETRY(token = cookie)
 INITIAL(token, msg1(hello))       ──────────▶  check cookie, then Noise; half-open state
                                   ◀──────────  HANDSHAKE(msg2(reply))
 short packets                     ──────────▶  connection established (key confirmation)
 ```
 
+### The knock
+
+A server that is hidden (openfsd: [`--v2-hidden`](v2-server.md#a-port-that-nobody-sees)) sends nothing to
+anybody who has not shown that they have its static public key. To a scanner the port looks like one
+whose packets a firewall drops. The token of a client's first INITIAL shows it:
+
+| Size | Field |
+|---|---|
+| 1 | kind, `01` |
+| 16 | MAC |
+| 0–47 | reserved: a client sends nothing here; a server includes it in the MAC and otherwise ignores it |
+
+```
+key = BLAKE2b-256("openfsd-v2 knock" (16 bytes) · server's static public key (32))
+MAC = BLAKE2b-128 keyed with key, over: the 21 bytes of the long header · kind · reserved bytes
+```
+
+The header holds the version and the client's CID, so a knock is good for one CID. A client MUST send it
+in every INITIAL that has no cookie. It costs no round trip: it is in the packet that was sent before too.
+Its place and format are the same in every version of the protocol, because the VERSION answer depends on
+it as well.
+
+A hidden server answers a packet of nobody it has a connection with in these cases only:
+
+| Packet | Condition | Answer |
+|---|---|---|
+| INITIAL, another version | a valid knock | VERSION |
+| INITIAL without a valid cookie | a valid knock, or a cookie that this server made and that is too old, or from another address, or from before a restart | RETRY |
+| short header, a CID it does not have | the CID is one that this server gave out | UNKNOWN |
+
+To know its own cookies and CIDs after a restart, openfsd puts a mark into them: a keyed BLAKE2b under a
+key made from its static private key. A cookie ends with 8 bytes of it. A server's CID is 3 random bytes
+and 5 bytes of mark, so a guessed CID is answered once in 2^40 tries. For clients both are opaque.
+
+What the knock is not:
+
+- Not a secret per user. Whoever has the join link has the key. The login decides who may come in.
+- Not fresh. Somebody who can read a client's packets on their way can send one again and gets a RETRY. They
+  see the server's traffic anyway.
+- No help against an address that is simply flooded.
+
+A server that is not hidden answers an INITIAL without a knock with RETRY, and every CID it does not have
+with UNKNOWN. It treats a knock like any token that is not a valid cookie, so a client that
+knocks can connect to every server, also to those of older releases.
+
 **Cookie.** Until a client returns a valid cookie the server keeps no state for it and every
 response is smaller than the datagram it answers (a RETRY or VERSION answers a 1200-byte INITIAL with
 at most 96 bytes), so the server cannot be used to amplify traffic towards a spoofed address. The
-openfsd cookie is 21 bytes: key id (1), seconds since the server started (4, big-endian), and a
+openfsd cookie is 29 bytes: key id (1), seconds since the server started (4, big-endian), a
 16-byte `cookie_mac` (keyed BLAKE2b) over the client's address family, 16-byte address, port, key id
-and timestamp. The server rotates its secret every 60 s and accepts cookies made with the current or
+and timestamp, and the server's mark (8, [above](#the-knock)). The server rotates its secret every 60 s and accepts cookies made with the current or
 previous secret, at most 120 s old. The cookie format is private to the server; clients treat it as
 opaque. A client follows at most 8 RETRYs per server.
 
@@ -220,8 +275,10 @@ and message 2's is the server's CID (8 bytes) followed by up to 600 bytes of app
 
 **Server processing of an INITIAL**, in this order:
 
-1. Unknown version: answer with VERSION (only for full-size INITIALs).
-2. No token, or a token that is not a valid cookie for the source address: answer with RETRY.
+1. Unknown version: answer with VERSION (only for full-size INITIALs, and from a hidden server only to a
+   valid knock).
+2. No token, or a token that is not a valid cookie for the source address: answer with RETRY. A hidden
+   server does so only for a valid knock or a cookie of its own; otherwise it drops the packet.
 3. A message 1 whose ephemeral key belongs to a live connection: if that connection is still waiting
    for the client's first short packet and the address matches, resend the HANDSHAKE; otherwise
    drop it (replay). A message 1 whose ephemeral belongs to a recently ended connection is dropped.
@@ -601,7 +658,8 @@ but it is subject to the budget.
 ## Versions
 
 Long headers carry the version. A server that receives a full-size INITIAL with a version it does
-not support answers with VERSION listing what it supports (and keeps no state). A client that
+not support answers with VERSION listing what it supports (and keeps no state); a hidden server needs a
+[knock](#the-knock) for it, which is the same in every version. A client that
 receives a VERSION packet for its CID that does not list its own version stops (no common version);
 it MUST ignore a VERSION packet that lists its version (a forgery or a stale answer). Version
 `0x00000000` is reserved for VERSION packets. The version is also in the Noise prologue, so a
@@ -612,7 +670,7 @@ handshake cannot be downgraded.
 | What | Limit |
 |---|---|
 | UDP payload | 1200 bytes; INITIAL exactly 1200 |
-| Token | 64 bytes (openfsd cookies are 21) |
+| Token | 64 bytes (openfsd cookies are 29, a knock is 17) |
 | Hello / reply payload | 600 bytes each |
 | Resume token | 128 bytes |
 | Reliable message | 16384 bytes |

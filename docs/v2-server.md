@@ -108,6 +108,7 @@ the website. On a computer without IPv6 it uses IPv4 alone.
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database; on a cluster member in `--cluster-dir` ([clustering](clustering.md)) | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--v2-link-port on\|off` | `OPENFSD_V2_LINK_PORT` | `on` | `off`: the join link has no port ([below](#a-join-link-without-a-port)) |
+| `--v2-hidden on\|off` | `OPENFSD_V2_HIDDEN` | `on`; `off` in a network of several servers | `on`: only programs that have the server's public key get an answer ([below](#a-port-that-nobody-sees)) |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` for each handshake thread there can be (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
 | `--p2p on\|off` | `OPENFSD_P2P` | `off` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
@@ -128,6 +129,24 @@ the website. On a computer without IPv6 it uses IPv4 alone.
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
 
 Why port 6810: it is next to FSD's 6809, so it is easy to remember, and no common service uses it.
+
+### A port that nobody sees
+
+The server answers on its UDP port only when the other side has shown that it has the server's public key,
+which is in the join link. A scanner that tries the port hears nothing, the same as from an address where
+nothing runs. Users notice nothing: the proof is in the first packet that their client sends anyway
+([the protocol](protocol-v2-transport.md#the-knock)).
+
+- **Old programs.** Clients and servers of v2.0.0-rc.1 and older do not send the proof, so a hidden server
+  does not answer them; for their users it looks as if the server were off. `--v2-hidden off` lets them in.
+  `openfsd_v2_handshakes_dropped_total{reason="no_key"}` counts their packets, and those of scanners.
+- **Several servers.** Edges, relays and members of a core group have it off by default, because during a rolling
+  update an older server must still be able to connect. Once all of them have a newer release, and
+  the clients too, set it to `on` on each. The port of the core group itself (`--cluster-listen`) always answers:
+  open it in the firewall for the other members only.
+- **The firewall must drop, not reject.** If it rejects packets to closed ports (firewalld does by default; ufw
+  and the firewalls of cloud providers drop them), the one port that stays silent stands out. And while openfsd is not
+  running, the operating system itself reports the port as closed.
 
 ### Demo traffic
 
@@ -616,7 +635,7 @@ resident; with nobody on it, no CPU and 6.4 MiB.
   disconnects, packets, bytes, STATE records, tick, build and interest pass times (the pass and
   its longest step), visible pairs, and the handshake and receive overload counters
   ([capacity](#capacity)), with handshakes dropped by reason
-  (`openfsd_v2_handshakes_dropped_total{reason}`: per-address rate, limits, bad cookies) and
+  (`openfsd_v2_handshakes_dropped_total{reason}`: per-address rate, limits, no public key, bad cookies) and
   the session limit (`openfsd_v2_max_sessions`).
 - Refused logins are logged at info with the address, the account and the reason, never what
   was sent (at most 10 lines every 10 s, then a count of the rest):

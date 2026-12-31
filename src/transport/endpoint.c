@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The endpoint: demultiplexes datagrams by connection ID, runs the
- * handshake (stateless cookie, then Noise IK), enforces connection limits,
+ * handshake (knock, stateless cookie, then Noise IK), enforces connection limits,
  * schedules timers and hands out packets to send. */
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +14,9 @@
 
 #define PROLOGUE_LABEL "openfsd-v2"
 #define PROLOGUE_MAX (15u + V2_MAX_TOKEN)
-#define COOKIE_LEN 21u
+#define COOKIE_MAC_END 21u /* key id, time, a MAC over them and the address */
+#define COOKIE_LEN 29u     /* and our mark on all that */
+#define CID_RANDOM 3u      /* bytes of a server's connection ID; the other five are our mark on them */
 #define MAX_RETRIES 8u
 
 /* ---- helpers ------------------------------------------------------------------ */
@@ -73,6 +75,7 @@ void tp_config_default(tp_config *c)
 {
     memset(c, 0, sizeof *c);
     c->version = V2_VERSION;
+    c->hidden = 1;
     c->max_conns = 4096;
     c->max_half_open = 1024;
     c->handshake_rate = 10.0;
@@ -237,6 +240,31 @@ uint64_t ep_new_cid(tp_endpoint *ep)
         if (cid != 0 && find_cid(ep, cid) == NULL)
             return cid;
     }
+}
+
+/* A connection ID that this server knows again after a restart: then it can tell
+ * the client at once (UNKNOWN), and need not answer everybody who sends it a
+ * packet. A guess is right once in 2^40. */
+static uint64_t new_marked_cid(tp_endpoint *ep)
+{
+    unsigned i;
+    for (i = 0; i < 64u; i++) {
+        uint8_t b[8];
+        uint64_t cid;
+        ep_random(ep, b, CID_RANDOM);
+        mark_make(b + CID_RANDOM, sizeof b - CID_RANDOM, ep->marks, TP_MARK_CID, b, CID_RANDOM);
+        cid = load_be64(b);
+        if (cid != 0 && find_cid(ep, cid) == NULL)
+            return cid;
+    }
+    return ep_new_cid(ep); /* many millions of connections: this one waits longer after a restart */
+}
+
+static int cid_ours(const tp_endpoint *ep, uint64_t cid)
+{
+    uint8_t b[8];
+    store_be64(b, cid);
+    return mark_ok(b + CID_RANDOM, sizeof b - CID_RANDOM, ep->marks, TP_MARK_CID, b, CID_RANDOM);
 }
 
 /* ---- timer wheel and ready list -------------------------------------------------- */
@@ -519,6 +547,15 @@ static void cookie_make(tp_endpoint *ep, uint64_t now, const tp_addr *a, uint8_t
     cookie_input(d, a, ep->ck_kid[0], ts);
     memcpy(out, d + 19, 5); /* kid, ts */
     cookie_mac(out + 5, ep->ck_secret[0], d, sizeof d);
+    mark_make(out + COOKIE_MAC_END, COOKIE_LEN - COOKIE_MAC_END, ep->marks, TP_MARK_COOKIE, out, COOKIE_MAC_END);
+}
+
+/* A cookie that is not valid now, but that we made: it is too old, its bearer
+ * has another address now, or this server was restarted. */
+static int cookie_ours(const tp_endpoint *ep, const uint8_t *tok, size_t len)
+{
+    return len == COOKIE_LEN &&
+           mark_ok(tok + COOKIE_MAC_END, COOKIE_LEN - COOKIE_MAC_END, ep->marks, TP_MARK_COOKIE, tok, COOKIE_MAC_END);
 }
 
 static int cookie_valid(const tp_endpoint *ep, uint64_t now, const tp_addr *a, const uint8_t *tok, size_t len)
@@ -806,6 +843,8 @@ tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
         tp_endpoint_free(ep);
         return NULL;
     }
+    knock_key(ep->knock, cfg->static_key.pub);
+    mark_key(ep->marks, cfg->static_key.priv);
     ep->start = now;
     ep->now = now;
     ep->tw_cursor = now / TP_WHEEL_US;
@@ -833,6 +872,7 @@ void tp_endpoint_free(tp_endpoint *ep)
     free(ep->iptab);
     free(ep->retired);
     crypto_wipe_mem(ep->ck_secret, sizeof ep->ck_secret);
+    crypto_wipe_mem(ep->marks, sizeof ep->marks);
     crypto_wipe_mem(&ep->cfg.static_key, sizeof ep->cfg.static_key);
     free(ep);
 }
@@ -861,11 +901,14 @@ int tp_endpoint_any(const tp_endpoint *ep, int (*is)(const void *user))
 /* ---- client handshake ---------------------------------------------------------------- */
 
 /* Start (or restart, on failover) the handshake with the current server:
- * INITIALs without a cookie and without message 1 until a RETRY arrives. */
+ * INITIALs with a knock and without message 1 until a RETRY brings a cookie. */
 static int client_begin_handshake(tp_conn *c, uint64_t now)
 {
-    c->addr = c->servers[c->server_idx].addr;
-    c->token_len = 0;
+    const tp_peer *srv = &c->servers[c->server_idx];
+    c->addr = srv->addr;
+    if (knock_make(c->token, srv->pub, c->ep->cfg.version, c->local_cid) != 0)
+        return -1;
+    c->token_len = TP_KNOCK_LEN;
     c->retries = 0;
     c->hs_blob_len = 0;
     if (c->hs != NULL)
@@ -1120,7 +1163,8 @@ static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const
 
 /* A packet of a connection that is not here: the server was restarted, or gave
  * the client up. Say so, shorter than what was asked, and never more than
- * unknown_per_s and part of the queue, which RETRY needs too. */
+ * unknown_per_s and part of the queue, which RETRY needs too. A stranger, who
+ * made the connection ID up, hears nothing. */
 static void send_unknown(tp_endpoint *ep, uint64_t now, const tp_addr *from, uint64_t cid)
 {
     uint8_t pkt[V2_UNKNOWN_LEN];
@@ -1136,6 +1180,8 @@ static void send_unknown(tp_endpoint *ep, uint64_t now, const tp_addr *from, uin
         ep->unk_tokens = burst;
     ep->unk_refill = now;
     if (ep->unk_tokens < 1.0)
+        return;
+    if (ep->cfg.hidden && !cid_ours(ep, cid))
         return;
     ep->unk_tokens -= 1.0;
     n = v2_write_unknown(pkt, sizeof pkt, cid);
@@ -1296,7 +1342,24 @@ void tp_endpoint_handshake_done(tp_endpoint *ep, uint64_t now, tp_hs_job *j)
 
 /* ---- server handshake: the INITIAL ------------------------------------------------------------- */
 
-static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
+/* No valid cookie: may its sender have one? Whoever has our public key may, and
+ * whoever had a cookie from us before. */
+static void server_no_cookie(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h,
+                             const uint8_t *data, size_t len)
+{
+    if (!knock_ok(ep->knock, data, len)) {
+        if (ep->cfg.hidden && !cookie_ours(ep, h->token, h->token_len)) {
+            ep->st.rx_no_key++; /* not a word */
+            return;
+        }
+        if (h->token_len)
+            ep->st.rx_bad_cookie++;
+    }
+    send_retry(ep, now, from, h);
+}
+
+static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h, const uint8_t *data,
+                           size_t len)
 {
     tp_conn *c, *old;
     tp_hs_job *j;
@@ -1311,9 +1374,7 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
     /* The cookie comes first: nothing in message 1 is even looked at, and
      * no state exists, until the client has shown it receives at its address. */
     if (h->token_len == 0 || !cookie_valid(ep, now, from, h->token, h->token_len)) {
-        if (h->token_len)
-            ep->st.rx_bad_cookie++;
-        send_retry(ep, now, from, h);
+        server_no_cookie(ep, now, from, h, data, len);
         return;
     }
     if (h->body_len < NOISE_IK_MSG1_OVERHEAD + 9u || h->body_len > sizeof j->msg) {
@@ -1356,7 +1417,7 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
     ep->st.handshakes_started++;
     /* The connection waits (half-open, in the tables, so retransmits and
      * replays of this INITIAL are recognized) while the key work runs. */
-    c->local_cid = ep_new_cid(ep);
+    c->local_cid = new_marked_cid(ep);
     c->remote_cid = h->scid;
     c->addr = *from;
     memcpy(c->eph, h->body, 32);
@@ -1446,8 +1507,13 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
     }
     if (h.version != ep->cfg.version) {
         ep->st.rx_bad_version++;
-        /* Answer only full-size INITIALs, and with fewer bytes. */
-        if (ep->cfg.accept_incoming && h.type == V2_PKT_INITIAL && len >= V2_INITIAL_SIZE) {
+        /* Answer only full-size INITIALs, with fewer bytes, and only with a
+         * knock: that is the same in every version. */
+        if (!ep->cfg.accept_incoming || h.type != V2_PKT_INITIAL || len < V2_INITIAL_SIZE)
+            return;
+        if (ep->cfg.hidden && !knock_ok(ep->knock, data, len)) {
+            ep->st.rx_no_key++;
+        } else {
             uint8_t pkt[TP_STATELESS_MAX];
             uint32_t v = ep->cfg.version;
             size_t n = v2_write_version(pkt, sizeof pkt, h.scid, h.dcid, &v, 1);
@@ -1460,7 +1526,7 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
     }
     switch (h.type) {
     case V2_PKT_INITIAL:
-        server_initial(ep, now, from, &h);
+        server_initial(ep, now, from, &h, data, len);
         break;
     case V2_PKT_RETRY:
         c = find_cid(ep, h.dcid);

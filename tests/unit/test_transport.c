@@ -259,6 +259,14 @@ static void pair_free(pair *p)
     sim_free(&p->s);
 }
 
+/* A first INITIAL to the server with this public key. */
+static size_t knocking(uint8_t out[V2_INITIAL_SIZE], const uint8_t pub[32], uint32_t version, uint64_t scid)
+{
+    uint8_t tok[TP_KNOCK_LEN];
+    T_EQ_INT(knock_make(tok, pub, version, scid), 0);
+    return v2_write_initial(out, V2_INITIAL_SIZE, version, 0, scid, tok, sizeof tok, NULL, 0);
+}
+
 static int both_up(void *ud)
 {
     pair *p = ud;
@@ -1189,7 +1197,7 @@ static void test_replay(void)
         if (fresh == NULL)
             return;
         /* the attacker gets a genuine cookie for its own address */
-        n = v2_write_initial(probe, sizeof probe, V2_VERSION, 0, 0x4242, NULL, 0, NULL, 0);
+        n = knocking(probe, p.scfg.static_key.pub, V2_VERSION, 0x4242);
         tp_endpoint_receive(fresh, p.s.now, &evil, probe, n);
         rn = tp_endpoint_send(fresh, p.s.now, retry, sizeof retry, &to);
         T_ASSERT(rn > 0 && tp_addr_eq(&to, &evil));
@@ -1341,6 +1349,7 @@ static void test_amplification(void)
     tp_config_default(&cfg);
     key_from(&cfg.static_key, 1);
     cfg.accept_incoming = 1;
+    cfg.hidden = 0; /* it answers the most then */
     cfg.random = sim_random_cb;
     cfg.random_ud = &s;
     ep = tp_endpoint_new(&cfg, now);
@@ -2381,7 +2390,8 @@ static void test_unknown(void)
         restart_pair(&p, 770 + (uint64_t)i, 20000.0, 50 * MS);
         p.ns->out.loss = p.nc->out.loss = 0.5;
         t0 = p.s.now;
-        sim_run(&p.s, t0 + 60 * SEC, up_again, &p);
+        /* A try in five comes through, one every 3 s: a minute is too short for one seed in thirty. */
+        sim_run(&p.s, t0 + 600 * SEC, up_again, &p);
         T_EQ_INT(p.ca.established, 2);
         pair_free(&p);
     }
@@ -2454,6 +2464,7 @@ static void test_unknown(void)
     pair_free(&p);
     pair_init(&p, 764);
     p.scfg.unknown_per_s = 100.0;
+    p.scfg.hidden = 0;
     pair_start(&p, 0);
     memset(pkt, 0, sizeof pkt);
     pkt[0] = 0x40;
@@ -2666,6 +2677,195 @@ static void test_close(void)
         tp_endpoint_get_stats(p.cli, &b);
         T_EQ_INT(a.conns, 0);
         T_EQ_INT(b.conns, 0);
+    }
+    pair_free(&p);
+}
+
+/* ---- a port that nobody can see ------------------------------------------------------- */
+
+/* What an endpoint says to one datagram: bytes, the first packet of them in out. */
+static size_t says(tp_endpoint *ep, uint64_t now, const tp_addr *from, const uint8_t *pkt, size_t len,
+                   uint8_t out[V2_MAX_PACKET])
+{
+    uint8_t more[V2_MAX_PACKET];
+    tp_addr to;
+    size_t n, all;
+    tp_endpoint_receive(ep, now, from, pkt, len);
+    all = n = tp_endpoint_send(ep, now, out, V2_MAX_PACKET, &to);
+    while (n > 0)
+        all += n = tp_endpoint_send(ep, now, more, sizeof more, &to);
+    return all;
+}
+
+static void test_hidden(void)
+{
+    static const size_t sizes[] = {1, 9, 21, 22, 27, 60, 300, 1199, 1200};
+    static const uint32_t versions[] = {V2_VERSION, 0, 0x7a7a7a7a};
+    static uint8_t pkt[V2_MAX_PACKET + 1u], out[V2_MAX_PACKET], tok[V2_MAX_TOKEN], msg[200];
+    tp_addr a = sim_addr4(66, 6, 6, 6, 666), b = sim_addr4(66, 6, 6, 7, 666);
+    uint64_t now = 5 * SEC;
+    uint8_t other[32], real[V2_INITIAL_SIZE];
+    tp_config cfg;
+    tp_endpoint *ep;
+    tp_endpoint_stats st;
+    v2_header h;
+    size_t n, bit;
+    sim s;
+    int i;
+
+    T_CASE("hidden: not a byte for whoever does not have the public key");
+    sim_init(&s, 45);
+    tp_config_default(&cfg);
+    T_EQ_INT(cfg.hidden, 1);
+    key_from(&cfg.static_key, 1);
+    cfg.accept_incoming = 1;
+    cfg.random = sim_random_cb;
+    cfg.random_ud = &s;
+    ep = tp_endpoint_new(&cfg, now);
+    /* every first byte, in every kind of size, with our version, none and another, random or empty */
+    for (i = 0; i < 256 * 9 * 3 * 2; i++) {
+        uint32_t ver = versions[i / (256 * 9) % 3];
+        memset(pkt, 0, sizeof pkt);
+        if (i >= 256 * 9 * 3)
+            sim_random_cb(&s, pkt, sizeof pkt);
+        pkt[0] = (uint8_t)i;
+        pkt[1] = (uint8_t)(ver >> 24);
+        pkt[2] = (uint8_t)(ver >> 16);
+        pkt[3] = (uint8_t)(ver >> 8);
+        pkt[4] = (uint8_t)ver;
+        T_EQ_INT(says(ep, now += 100, &a, pkt, sizes[i / 256 % 9], out), 0);
+    }
+    /* well-formed INITIALs: no token, tokens of every length, with and without a message 1 */
+    for (i = 0; i <= (int)V2_MAX_TOKEN * 2 + 1; i++) {
+        sim_random_cb(&s, tok, sizeof tok);
+        sim_random_cb(&s, msg, sizeof msg);
+        tok[0] = i & 4 ? tok[0] : TP_KNOCK_KIND;
+        n = v2_write_initial(pkt, sizeof pkt, V2_VERSION, 0, 77, tok, (size_t)i / 2u, msg, i & 1 ? sizeof msg : 0u);
+        T_EQ_INT(n, V2_INITIAL_SIZE);
+        T_EQ_INT(says(ep, now += 100, &a, pkt, n, out), 0);
+    }
+    /* the knock for another server */
+    memcpy(other, cfg.static_key.pub, 32);
+    other[31] ^= 1u;
+    n = knocking(pkt, other, V2_VERSION, 77);
+    T_EQ_INT(says(ep, now += 100, &a, pkt, n, out), 0);
+    n = knocking(pkt, other, 0x7a7a7a7a, 77);
+    T_EQ_INT(says(ep, now += 100, &a, pkt, n, out), 0);
+    /* a real one with any bit of its header or token changed */
+    n = knocking(real, cfg.static_key.pub, V2_VERSION, 78);
+    for (bit = 0; bit < (V2_LONG_HEADER_LEN + 1u + TP_KNOCK_LEN) * 8u; bit++) {
+        memcpy(pkt, real, n);
+        pkt[bit / 8u] ^= (uint8_t)(1u << bit % 8u);
+        T_EQ_INT(says(ep, now += 100, &a, pkt, n, out), 0);
+    }
+    T_EQ_INT(says(ep, now += 100, &a, real, n - 1u, out), 0);
+    tp_endpoint_get_stats(ep, &st);
+    T_EQ_INT(st.tx_packets + st.retries_sent + st.versions_sent + st.unknown_sent + st.handshakes_started, 0);
+    T_EQ_INT(st.aead_opens, 0);
+    T_ASSERT(st.rx_no_key > 200);
+    T_EQ_INT(st.rx_bad_cookie, 0);
+
+    T_CASE("hidden: with the key there is an answer, smaller than the question");
+    n = says(ep, now += 100, &a, real, n, out);
+    T_ASSERT(n > 0 && n <= TP_MAX_RAW);
+    T_EQ_INT(v2_parse_header(out, n, &h), 0);
+    T_EQ_INT(h.type, V2_PKT_RETRY);
+    T_ASSERT(h.dcid == 78);
+    n = knocking(pkt, cfg.static_key.pub, 0x7a7a7a7a, 79);
+    n = says(ep, now += 100, &a, pkt, n, out);
+    T_ASSERT(n > 0 && n <= TP_MAX_RAW);
+    T_EQ_INT(v2_parse_header(out, n, &h), 0);
+    T_EQ_INT(h.type, V2_PKT_VERSION);
+
+    T_CASE("hidden: a cookie of this server that is no longer valid brings a new one, a forged one nothing");
+    n = says(ep, now += 100, &a, real, V2_INITIAL_SIZE, out);
+    T_EQ_INT(v2_parse_header(out, n, &h), 0);
+    memcpy(tok, h.token, h.token_len);
+    bit = h.token_len;
+    n = v2_write_initial(pkt, sizeof pkt, V2_VERSION, 0, 80, tok, bit, msg, sizeof msg);
+    T_EQ_INT(says(ep, now, &a, pkt, n, out), 0); /* valid, and the message 1 is not: nothing */
+    T_ASSERT(says(ep, now, &b, pkt, n, out) > 0); /* its bearer has another address now */
+    T_EQ_INT(v2_parse_header(out, n = 51, &h), 0);
+    T_EQ_INT(h.type, V2_PKT_RETRY);
+    T_ASSERT(says(ep, now + 600 * SEC, &a, pkt, n = V2_INITIAL_SIZE, out) > 0); /* it is ten minutes old */
+    tp_endpoint_free(ep);
+    ep = tp_endpoint_new(&cfg, now); /* restarted */
+    T_ASSERT(says(ep, now += 100, &a, pkt, n, out) > 0);
+    for (i = 0; i < (int)bit * 8; i++) {
+        tok[i / 8] ^= (uint8_t)(1u << i % 8);
+        n = v2_write_initial(pkt, sizeof pkt, V2_VERSION, 0, 80, tok, bit, msg, sizeof msg);
+        T_EQ_INT(says(ep, now += 100, &a, pkt, n, out), 0);
+        tok[i / 8] ^= (uint8_t)(1u << i % 8);
+    }
+    tp_endpoint_free(ep);
+    key_from(&cfg.static_key, 9); /* another server */
+    ep = tp_endpoint_new(&cfg, now);
+    n = v2_write_initial(pkt, sizeof pkt, V2_VERSION, 0, 80, tok, bit, msg, sizeof msg);
+    T_EQ_INT(says(ep, now += 100, &a, pkt, n, out), 0);
+    tp_endpoint_free(ep);
+    sim_free(&s);
+}
+
+/* A person notices nothing of all that: no round trip more, also when the server
+ * starts anew in the middle, and a restarted server says so to its own clients only. */
+static void test_hidden_people(void)
+{
+    static pair p;
+    static uint8_t out[V2_MAX_PACKET];
+    tp_endpoint_stats st;
+    uint8_t pkt[64];
+    uint64_t t0, cid;
+    tp_addr evil = sim_addr4(66, 6, 6, 6, 666);
+    int i;
+
+    T_CASE("hidden: the server is restarted between its cookie and the client's answer: no failover");
+    pair_init(&p, 800);
+    pair_start(&p, 0);
+    p.ns->out.delay_us = p.nc->out.delay_us = 50 * MS;
+    t0 = p.s.now;
+    pair_connect(&p);
+    sim_run(&p.s, t0 + 120 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(st.retries_sent, 1);
+    T_EQ_INT(st.handshakes_started, 0);
+    p.ns->ep = NULL;
+    tp_endpoint_free(p.srv);
+    p.srv = tp_endpoint_new(&p.scfg, sim_node_now(p.ns));
+    p.ns->ep = p.srv;
+    T_EQ_INT(sim_run(&p.s, t0 + 5 * SEC, both_up, &p), 1);
+    T_ASSERT(p.s.now - t0 <= 400 * MS);
+    T_EQ_INT(p.ca.failovers, 0);
+
+    T_CASE("hidden: after a restart its own connection IDs are answered, others are not");
+    cid = learn_cid(&p);
+    p.ns->ep = NULL;
+    tp_endpoint_free(p.srv);
+    p.srv = tp_endpoint_new(&p.scfg, sim_node_now(p.ns));
+    p.ns->ep = p.srv;
+    for (i = 0; i < 64; i++) {
+        memset(pkt, 0, sizeof pkt);
+        v2_write_short_header(pkt, sizeof pkt, cid ^ (uint64_t)1 << i, 5, 1);
+        T_EQ_INT(says(p.srv, sim_node_now(p.ns), &evil, pkt, sizeof pkt, out), 0);
+    }
+    for (i = 0; i < 20000; i++) {
+        sim_random_cb(&p.s, pkt, sizeof pkt);
+        pkt[0] = 0x40;
+        T_EQ_INT(says(p.srv, sim_node_now(p.ns), &evil, pkt, sizeof pkt, out), 0);
+    }
+    v2_write_short_header(pkt, sizeof pkt, cid, 5, 1);
+    T_EQ_INT(says(p.srv, sim_node_now(p.ns), &evil, pkt, sizeof pkt, out), V2_UNKNOWN_LEN);
+    pair_free(&p);
+
+    T_CASE("not hidden: a client of a release before the knock gets its cookie");
+    pair_init(&p, 801);
+    p.scfg.hidden = 0;
+    pair_start(&p, 0);
+    i = (int)v2_write_initial(out, sizeof out, V2_VERSION, 0, 5, NULL, 0, NULL, 0);
+    {
+        static uint8_t first[V2_MAX_PACKET];
+        memcpy(first, out, sizeof first);
+        T_ASSERT(says(p.srv, sim_node_now(p.ns), &evil, first, (size_t)i, out) > 0);
+        T_EQ_INT(out[0], 0x81);
     }
     pair_free(&p);
 }
@@ -3763,10 +3963,11 @@ static uint64_t compat_hash(int voice)
     return r.h;
 }
 
-/* What the release before voice sent in this session. It tells that voice
- * changed nothing for connections without it; whoever changes on purpose
- * what the transport sends, or when, puts the new number here. */
-#define COMPAT_HASH 0xef6e14df9bde10c0ull
+/* What an endpoint without voice sends in this session. At first it was what the
+ * release before voice sent, to tell that voice changed nothing for connections
+ * without it; whoever changes on purpose what the transport sends, or when,
+ * puts the new number here (the last time: the knock, and marked cookies and IDs). */
+#define COMPAT_HASH 0xe4a1825f2de34bbcull
 
 static void test_voice_compat(void)
 {
@@ -4875,6 +5076,8 @@ void suite_transport(void)
     test_time_sync();
     test_failover();
     test_close();
+    test_hidden();
+    test_hidden_people();
     test_version();
     test_limits();
     test_flooded();

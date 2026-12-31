@@ -466,6 +466,8 @@ struct tp_endpoint {
     uint64_t hs_refill;
     double unk_tokens;    /* unknown_per_s bucket */
     uint64_t unk_refill;
+    uint8_t knock[32];    /* key of the knocks at this endpoint (knock_key) */
+    uint8_t marks[32];    /* key of its marks on what it gives out (mark_key) */
     uint8_t ck_secret[2][32];
     uint8_t ck_kid[2];
     uint64_t ck_rotated;
@@ -491,6 +493,24 @@ static inline void ep_clock(tp_endpoint *ep, uint64_t now)
         ep->back = now;
     ep->now = now;
 }
+
+/* knock.c: who gets an answer without a connection. A knock is the token of a
+ * client's first INITIAL: a MAC of its header, under a key that anybody can work
+ * out who has the server's public key. */
+#define TP_KNOCK_KIND 0x01u
+#define TP_KNOCK_LEN 17u /* kind, MAC. What follows in the token is for later, and covered by the MAC */
+void knock_key(uint8_t key[32], const uint8_t server_pub[32]);
+int knock_make(uint8_t out[TP_KNOCK_LEN], const uint8_t server_pub[32], uint32_t version, uint64_t scid);
+/* A whole datagram, of any version: is it an INITIAL with a knock for this key? */
+int knock_ok(const uint8_t key[32], const uint8_t *pkt, size_t len);
+/* Marks on what this server gave out: whoever brings one back got it from us, also
+ * before a restart, because the key comes from the static private key. At most 16
+ * bytes of mark, and V2_MAX_TOKEN of data. */
+#define TP_MARK_COOKIE 1u
+#define TP_MARK_CID 2u
+void mark_key(uint8_t key[32], const uint8_t static_priv[32]);
+void mark_make(uint8_t *out, size_t out_len, const uint8_t key[32], uint8_t what, const uint8_t *data, size_t n);
+int mark_ok(const uint8_t *mark, size_t mark_len, const uint8_t key[32], uint8_t what, const uint8_t *data, size_t n);
 
 /* endpoint.c services used by conn.c */
 void ep_random(tp_endpoint *ep, void *out, size_t n);

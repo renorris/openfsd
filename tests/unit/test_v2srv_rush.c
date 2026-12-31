@@ -15,6 +15,7 @@
 #include "harness.h"
 #include "suites.h"
 #include "text/server.h"
+#include "transport/internal.h"
 #include "transport/transport.h"
 #include "v2/packet.h"
 #include "v2srv/internal.h"
@@ -271,8 +272,14 @@ static void flood(net *w)
         bad_addr *b = &w->bad[w->bad_next++ % w->nbad];
         size_t n;
         rnd_cb(w, msg, sizeof msg);
-        n = v2_write_initial(out, sizeof out, V2_VERSION, rnd(w), rnd(w) | 1u, b->token, b->token_len, msg,
-                             b->token_len ? sizeof msg : 0u);
+        if (b->token_len) {
+            n = v2_write_initial(out, sizeof out, V2_VERSION, rnd(w), rnd(w) | 1u, b->token, b->token_len, msg, sizeof msg);
+        } else { /* it has the join link */
+            uint8_t knock[TP_KNOCK_LEN];
+            uint64_t scid = rnd(w) | 1u;
+            T_EQ_INT(knock_make(knock, w->cfg.key.pub, V2_VERSION, scid), 0);
+            n = v2_write_initial(out, sizeof out, V2_VERSION, 0, scid, knock, sizeof knock, NULL, 0);
+        }
         post(w, &b->a, &w->saddr, out, n);
     }
 }

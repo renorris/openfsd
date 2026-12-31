@@ -445,6 +445,7 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
     tp_config_default(&tc);
     tc.static_key = *key;
     tc.accept_incoming = 1;
+    tc.hidden = o->hidden;
     tc.on_event = ctl_tp_event;
     tc.on_accept = ctl_tp_accept;
     tc.on_voice = ctl_tp_voice;

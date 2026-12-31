@@ -10,7 +10,8 @@ safe, and what a change to openfsd has to do to keep it so.
 
 Nothing, normally. Each server restarts once; v2 clients fail over or resume within seconds and
 keep their sessions; classic FSD clients, which are [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported),
-have to reconnect. Clients never have to update when servers do.
+have to reconnect. Clients never have to update when servers do,
+with [one exception](#a-port-that-nobody-sees) for those of v2.0.0-rc.1 and older.
 
 Behind that, every server knows its **compatibility level**, a number that goes up when a
 release adds something older servers would not understand: a new kind of replicated write, a
@@ -68,6 +69,20 @@ online there stays until they leave.
 
 Either release takes the other's resume tokens. There is one exception: for a day after an account changed, newer servers refuse
 the tokens that an older one gives it. Its client then logs in with the password by itself, and has a new session.
+
+### A port that nobody sees
+
+Servers newer than v2.0.0-rc.1 [answer only programs that show that they have the server's public key](v2-server.md#a-port-that-nobody-sees).
+Older ones do not show it:
+
+| Client, or server that connects | Server | What happens |
+|---|---|---|
+| newer | older | they connect as before |
+| older | newer, `--v2-hidden off` (the default in a network of several servers) | they connect as before |
+| older | newer, `--v2-hidden on` (the default of a server on its own) | no answer, as if the server were off, until the client is updated |
+
+This is the one case in which clients have to update with a server. To give them time, set `--v2-hidden off` before the update,
+and `on` when `openfsd_v2_handshakes_dropped_total{reason="no_key"}` would only count scanners.
 
 ### Rollbacks
 

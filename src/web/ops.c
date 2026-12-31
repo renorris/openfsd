@@ -413,6 +413,7 @@ static void render_v2(web *w, buf *b, int scrape)
     prom_head(b, "openfsd_v2_handshakes_dropped_total", "counter", TE(web_log_metrics_v2_handshakes_dropped_total));
     labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "address_rate", v.hs_address_rate);
     labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "limit", v.hs_refused);
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "no_key", v.hs_no_key);
     labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "bad_cookie", v.hs_bad_cookie);
     labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "reply_budget", v.hs_replies_dropped);
     prom_head(b, "openfsd_v2_connections_ended_total", "counter", TE(web_log_metrics_v2_connections_ended_total));

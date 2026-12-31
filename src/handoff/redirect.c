@@ -176,7 +176,7 @@ void handoff_cannot_redirect(const char *db_path)
 }
 
 int handoff_redirect_main(const char *db_path, const char *listen, const noise_keypair *key, unsigned edge_id,
-                          volatile sig_atomic_t *stop)
+                          int hidden, volatile sig_atomic_t *stop)
 {
     redirect r;
     ho_state *st = calloc(1, sizeof *st);
@@ -204,6 +204,7 @@ int handoff_redirect_main(const char *db_path, const char *listen, const noise_k
     tp_config_default(&tc);
     tc.static_key = *key;
     tc.accept_incoming = 1;
+    tc.hidden = hidden;
     tc.max_conns = MAX_CONNS;
     tc.on_accept = on_accept;
     tc.on_event = on_event;

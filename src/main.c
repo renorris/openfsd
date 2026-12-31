@@ -767,7 +767,7 @@ static int handing_busy(const handing *h)
 }
 
 /* What is left to do for a server that was handed over. */
-static int redirect_main(const char *db_path, const char *v2_listen, const char *key_opt, unsigned edge_id)
+static int redirect_main(const char *db_path, const char *v2_listen, const char *key_opt, unsigned edge_id, int hidden)
 {
     noise_keypair key;
     char key_path[1024];
@@ -776,7 +776,7 @@ static int redirect_main(const char *db_path, const char *v2_listen, const char 
         keys_load_or_create_static(key_path, &key, &created) != 0)
         return 1;
     svc_ready(T(server_cli_service_redirecting));
-    rc = handoff_redirect_main(db_path, v2_listen, &key, edge_id, &stop_requested);
+    rc = handoff_redirect_main(db_path, v2_listen, &key, edge_id, hidden, &stop_requested);
     crypto_wipe_mem(&key, sizeof key);
     return rc;
 }
@@ -1149,6 +1149,7 @@ static int server_main(int argc, char **argv)
     const char *v2_max = env_or("OPENFSD_V2_MAX_SESSIONS", "");
     const char *v2_per_ip = env_or("OPENFSD_V2_MAX_PER_IP", "");
     const char *link_port_opt = env_or("OPENFSD_V2_LINK_PORT", "on");
+    const char *hidden_opt = env_or("OPENFSD_V2_HIDDEN", "");
     const char *p2p_opt = env_or("OPENFSD_P2P", "off");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
@@ -1225,6 +1226,7 @@ static int server_main(int argc, char **argv)
     parts pt;
     cluster_flags cf;
     roles_opts ro;
+    int hidden = 1;
     roles *rl = NULL;
     group *grp = NULL;
     int cluster_role = 0;
@@ -1271,6 +1273,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-link-port") == 0) {
             link_port_opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-hidden") == 0) {
+            hidden_opt = val;
             i++;
         } else if (val && strcmp(arg, "--update-notice") == 0) {
             notice_opt = val;
@@ -1484,6 +1489,14 @@ static int server_main(int argc, char **argv)
         v2_host6[strlen(v2_host) - 2u] = '\0';
         v2_host = v2_host6;
     }
+    /* In a network the servers of the release before may still connect without a knock. */
+    hidden = hidden_opt[0] ? strcmp(hidden_opt, "on") == 0 : ro.role == ROLE_ALL && ro.edge_keys[0] == '\0' &&
+                                                                 !cluster_enabled(&cf);
+    if (hidden_opt[0] && !hidden && strcmp(hidden_opt, "off") != 0) {
+        log_error(TE(server_log_bad_v2_hidden), hidden_opt);
+        goto out;
+    }
+    ro.hidden = hidden;
     if (ro.role != ROLE_ALL && (!v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
         log_error(TE(server_log_role_needs_v2), ro.role_text);
         return 2;
@@ -1781,6 +1794,7 @@ static int server_main(int argc, char **argv)
             crypto_wipe_mem(&vc.key, sizeof vc.key);
             goto out;
         }
+        vc.hidden = hidden;
         vc.edge_id = (unsigned)edge_id;
         if (grp) {
             /* Sessions are unique across the group (each node is an edge,
@@ -2213,7 +2227,7 @@ out:
     handoff_taker_free(ho.taker);
     mutex_destroy(&cw.mu);
     if (ho.moved && rc == 0 && !stop_requested)
-        rc = redirect_main(db_path, v2_listen, v2_key_opt, (unsigned)edge_id);
+        rc = redirect_main(db_path, v2_listen, v2_key_opt, (unsigned)edge_id, hidden);
     if (ho.again && rc == 0 && !stop_requested)
         rc = RC_AGAIN;
     sock_global_cleanup();

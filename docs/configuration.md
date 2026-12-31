@@ -16,6 +16,7 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database (on a cluster member: in `--cluster-dir`) | the server's static key, created on first run; clients pin it, so back it up |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | the listen address, else this machine's address | host named in the join link |
 | `--v2-link-port on\|off` | `OPENFSD_V2_LINK_PORT` | `on` | `off`: the join link has no port ([v2-server.md](v2-server.md#a-join-link-without-a-port)) |
+| `--v2-hidden on\|off` | `OPENFSD_V2_HIDDEN` | `on`; `off` in a network of several servers | `on`: only programs that have the server's public key get an answer ([v2-server.md](v2-server.md#a-port-that-nobody-sees)) |
 | `--update-notice PATH` | `OPENFSD_UPDATE_NOTICE` | `update-available` beside the database | a file naming a newer release, one line (openfsdctl writes it); administrators get a notice of it when they log in; `off` disables |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |

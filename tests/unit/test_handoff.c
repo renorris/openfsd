@@ -642,7 +642,7 @@ typedef struct {
 static void left_run(void *arg)
 {
     left_over *x = arg;
-    x->rc = handoff_redirect_main(x->db, x->listen, &x->key, 1, &x->stop);
+    x->rc = handoff_redirect_main(x->db, x->listen, &x->key, 1, 1, &x->stop);
 }
 
 static void test_moves(void)

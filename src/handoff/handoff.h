@@ -117,8 +117,8 @@ int handoff_check(const char *db_path);
 void handoff_killed(const char *db_path, buf *out);
 /* 1 was the answer, and this kind of server cannot redirect: says so. */
 void handoff_cannot_redirect(const char *db_path);
-/* Until *stop. 0, or 1 (logged). */
+/* Until *stop. hidden: as in v2srv_config. 0, or 1 (logged). */
 int handoff_redirect_main(const char *db_path, const char *listen, const noise_keypair *key, unsigned edge_id,
-                          volatile sig_atomic_t *stop);
+                          int hidden, volatile sig_atomic_t *stop);
 
 #endif

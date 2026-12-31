@@ -1377,6 +1377,7 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
         c->have_own_pub = 1;
         /* Peers (and only ticketed ones: v2c_p2p_accept) may connect to us. */
         tc.accept_incoming = 1;            /* refused unless a ticketed peer */
+        tc.hidden = 0;                     /* peers of releases before the knock have none */
         tc.unknown_per_s = 0;              /* strangers get no answer */
         tc.on_accept = v2c_p2p_accept;
         tc.on_event = own_event;

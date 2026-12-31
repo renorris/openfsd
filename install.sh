@@ -7004,6 +7004,7 @@ catalog() {
     cat <<CATALOG
 OPENFSD_V2_PUBLIC_HOST|Network|host|${T_setting_v2_public_host_label}|${T_setting_v2_public_host_help}|${T_setting_v2_public_host_default}
 OPENFSD_V2_LINK_PORT|Network|onoff|${T_setting_v2_link_port_label}|${T_setting_v2_link_port_help}|on
+OPENFSD_V2_HIDDEN|Network|onoff|${T_setting_v2_hidden_label}|${T_setting_v2_hidden_help}|${T_setting_v2_hidden_default}
 OPENFSD_V2_LISTEN|Network|addr|${T_setting_v2_listen_label}|${T_setting_v2_listen_help}|:6810
 OPENFSD_HTTP_ADDR|Network|addr|${T_setting_http_addr_label}|${T_setting_http_addr_help}|:8000
 OPENFSD_FSD_LEGACY|Network|addrs|${T_setting_fsd_legacy_label}|${T_setting_fsd_legacy_help}|127.0.0.1:6809
@@ -13705,6 +13706,9 @@ texts_en() {
     T_setting_v2_public_host_default='this machine'\''s address'
     T_setting_v2_link_port_label='Port in the join link'
     T_setting_v2_link_port_help='off: the join link has only the name of the server. If the client port is not 6810, the DNS needs an SRV record: the server'\''s log shows it after the restart. Old clients cannot open a link without a port.'
+    T_setting_v2_hidden_label='Hide the client port'
+    T_setting_v2_hidden_help='on: the server answers only programs that have its public key, which is in the join link. Everybody else gets no answer at all. Clients and servers of v2.0.0-rc.1 and older need off.'
+    T_setting_v2_hidden_default='on; off in a network of several servers'
     T_setting_v2_listen_label='Client port (encrypted)'
     T_setting_v2_listen_help='Where the openfsd client connects (UDP). The port is part of the join link: after a change, send everybody the new link. off: the openfsd client cannot connect.'
     T_setting_http_addr_label='Website address and port'

@@ -334,6 +334,13 @@ v2_link_port = """
 off: the join link has no port. For another port than 6810
 the DNS needs an SRV record, which the log then shows.
 Default: on. Env: OPENFSD_V2_LINK_PORT"""
+# The public key is a part of the join link: every program that has the link has the key.
+v2_hidden = """
+on: the server answers only programs that have its public
+key, which is in the join link. Everybody else gets no
+answer at all. Clients and servers of v2.0.0-rc.1 and older
+need off. Default: on, in a network of several
+servers off. Env: OPENFSD_V2_HIDDEN"""
 update_notice = """
 A file that names a newer openfsd release. openfsdctl writes
 it, and administrators are told when they connect. off: they
@@ -835,6 +842,7 @@ bad_v2_max_sessions = "--v2-max-sessions: \"{value}\" is not a whole number from
 bad_v2_max_per_ip = "--v2-max-per-ip: \"{value}\" is not a whole number from 0 to 1000000"
 bad_v2_handshakes = "--v2-handshakes-per-s: \"{value}\" is not a whole number from 0 to 1000000"
 bad_link_port = "--v2-link-port: \"{value}\" is not on or off"
+bad_v2_hidden = "--v2-hidden: \"{value}\" is not on or off"
 bad_p2p = "--p2p: \"{value}\" is not on or off"
 bad_p2p_range = "--p2p-range-nm: \"{value}\" is not a number from 0.5 to 50"
 bad_p2p_peers = "--p2p-peers: \"{value}\" is not a whole number from 1 to 16"
@@ -3708,7 +3716,7 @@ v2_handshake_threads = "Threads that set up the encryption of new v2 connections
 v2_handshake_threads_max = "The most threads that can set up the encryption of new v2 connections. 0: the main thread does it."
 v2_handshakes_pending = "New v2 connections waiting for their encryption."
 v2_handshakes_shed_total = "New v2 connections not answered because too many came at once, for all addresses together. Clients try again."
-v2_handshakes_dropped_total = "First packets of v2 connections not answered, by reason. address_rate: too many from one address; limit: too many connections, or the packet was refused; bad_cookie: the cookie was not made for this address; reply_budget: too many answers were due."
+v2_handshakes_dropped_total = "First packets of v2 connections not answered, by reason. address_rate: too many from one address; limit: too many connections, or the packet was refused; no_key: the sender did not show that it has the public key of this server; bad_cookie: the cookie was not made for this address; reply_budget: too many answers were due."
 v2_connections_ended_total = "v2 connections closed to make room for newer ones, the oldest first. half_open: the other side never finished connecting; no_login: it connected and did not log in."
 v2_packets_over_limit_total = "v2 packets dropped because one connection sent far more than any client does."
 v2_max_sessions = "Most v2 clients online allowed, --v2-max-sessions (0: no limit)."
@@ -14658,6 +14666,11 @@ v2_public_host_default = "this machine's address"
 # off is a value to type. SRV: a kind of entry in the DNS that says at which host and port a service is.
 v2_link_port_label = "Port in the join link"
 v2_link_port_help = "off: the join link has only the name of the server. If the client port is not 6810, the DNS needs an SRV record: the server's log shows it after the restart. Old clients cannot open a link without a port."
+
+# on and off are values to choose. The public key is a part of the join link.
+v2_hidden_label = "Hide the client port"
+v2_hidden_help = "on: the server answers only programs that have its public key, which is in the join link. Everybody else gets no answer at all. Clients and servers of v2.0.0-rc.1 and older need off."
+v2_hidden_default = "on; off in a network of several servers"
 
 # off is a value to type. The port of it is part of the join link.
 v2_listen_label = "Client port (encrypted)"

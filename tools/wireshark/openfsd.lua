@@ -1390,14 +1390,14 @@ local function dissect_long(tvb, pinfo, tree)
         local pad = n - (mpos + 1 + ml)
         if pad > 0 then tree:add(F.padding, tvb:range(mpos + 1 + ml, pad), pad) end
         cid_side[scid] = "client"
-        info = tl == 0 and "INITIAL (no token)" or "INITIAL (token, Noise message 1)"
+        info = tl == 0 and "INITIAL (no token)" or ml == 0 and "INITIAL (knock)" or "INITIAL (token, Noise message 1)"
         info = info .. " client CID " .. scid
     elseif typ == 1 then
         local tl = s:byte(22)
         tree:add(F.token_len, tvb:range(21, 1))
         if tl > 0 then
             local tt = tree:add(F.token, tvb:range(22, tl))
-            if tl == 21 then
+            if tl == 21 or tl == 29 then -- 29: with the server's mark behind the MAC
                 tt:add(F.cookie_key, tvb:range(22, 1))
                 tt:add(F.cookie_ts, tvb:range(23, 4))
                 tt:add(F.cookie_mac, tvb:range(27, 16))

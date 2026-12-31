@@ -2946,6 +2946,7 @@ static int fz_pair(void)
     cfg.on_event = fz_event;
     cfg.static_key = sk;
     cfg.accept_incoming = 1;
+    cfg.hidden = 0; /* says the most then */
     cfg.ud = &g_fsrv;
     g_fsrv = tp_endpoint_new(&cfg, g_fnow);
     cfg.static_key = ck;

@@ -19,7 +19,7 @@ yet; the UDP transport and the v2 server come later.
 | BLAKE2b | RFC 7693 | Monocypher `crypto_blake2b*` | `blake2b`, `blake2b_cat` |
 | HMAC-BLAKE2b | RFC 2104, block 128 | ours, over Monocypher's BLAKE2b | `hmac_blake2b`, `hmac_blake2b_cat` |
 | Noise HKDF | Noise rev. 34 section 4.3 | ours | `noise_hkdf` |
-| Cookie MAC | keyed BLAKE2b, 16-byte output | Monocypher | `cookie_mac` |
+| MAC of cookies, knocks and marks | keyed BLAKE2b, 16-byte output | Monocypher | `cookie_mac` |
 | Randomness | OS CSPRNG | `crypto_random` (`/dev/urandom` or `BCryptGenRandom`), unchanged | `noise_keypair_generate` |
 
 Monocypher 4.0.3 is vendored in `third_party/monocypher/` (version, source, checksums and licence in its
@@ -118,6 +118,15 @@ and transport messages, plus the handshake hash in cacophony's).
 output. The transport will MAC the client's address and a coarse timestamp so it can check a returned
 cookie without keeping state. Compare cookies with `crypto_ct_equal`, and rotate the secret
 periodically.
+
+The same function makes two more things of the v2 transport ([the knock](protocol-v2-transport.md#the-knock)),
+each with a key of its own:
+
+- **knocks**, by which a client shows that it has the server's public key: the key is
+  BLAKE2b-256 of the label `openfsd-v2 knock` and the public key;
+- **marks**, by which a server knows its own cookies and connection IDs after a restart: the key is BLAKE2b-256
+  of the label `openfsd-v2 marks`, keyed with the static private key. A mark is the MAC cut to 8 or 5 bytes, over a
+  byte that says what it is for, and the data.
 
 ## Key files
 

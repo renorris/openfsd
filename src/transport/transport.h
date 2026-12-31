@@ -169,6 +169,11 @@ typedef int (*tp_accept_fn)(void *ud, const tp_accept_info *info, uint8_t *reply
 typedef struct {
     noise_keypair static_key;     /* this endpoint's identity */
     int accept_incoming;          /* server role */
+    /* Server role: whoever does not show that they have this endpoint's public
+     * key gets no answer at all, as if nobody listened (default 1). 0: an
+     * INITIAL without a knock is answered too, and so is every packet of an
+     * unknown connection. Peers of releases before the knock need that. */
+    int hidden;
     uint32_t version;             /* V2_VERSION; tests may change it */
     size_t max_conns;             /* all connections, half-open included */
     size_t max_half_open;         /* past it the oldest one goes (server) */
@@ -258,6 +263,7 @@ typedef struct {
     uint64_t unknown_sent;        /* UNKNOWN replies (unknown_per_s) */
     uint64_t unknown_moves;       /* client: connections made anew because of such replies */
     uint64_t rx_malformed, rx_unknown_cid, rx_auth_failed, rx_replayed, rx_bad_version;
+    uint64_t rx_no_key;           /* INITIALs without a knock, not answered (hidden) */
     uint64_t rx_bad_cookie, rx_rate_limited, rx_refused, aead_opens;
     uint64_t rx_shed;             /* INITIALs dropped: handshakes_per_s, offload queue full, or busy */
     uint64_t rx_admit_refused;    /* INITIALs the admit callback dropped */

@@ -10,6 +10,7 @@
 #include "harness.h"
 #include "suites.h"
 
+#include "transport/internal.h"
 #include "v2/packet.h"
 
 #define FIXTURES "tests/fixtures/v2/transport.tsv"
@@ -166,6 +167,25 @@ static void test_headers(void)
     T_EQ_INT(h.token_len, 21);
     T_EQ_INT(h.body_len, 105);
     T_ASSERT(h.scid == 0x0102030405060708ull);
+    {
+        uint8_t knock[TP_KNOCK_LEN], pub[32], key[32];
+        const fixture *later;
+        for (i = 0; i < 32; i++)
+            pub[i] = (uint8_t)(0x20 + i);
+        T_EQ_INT(knock_make(knock, pub, V2_VERSION, 0x0102030405060708ull), 0);
+        n = v2_write_initial(out, sizeof out, V2_VERSION, 0, 0x0102030405060708ull, knock, sizeof knock, NULL, 0);
+        expect("initial-knock", out, n);
+        knock_key(key, pub);
+        T_ASSERT(knock_ok(key, out, n));
+        later = fx("initial-knock-later");
+        T_EQ_INT(later != NULL ? later->n : 0, V2_INITIAL_SIZE);
+        if (later != NULL)
+            memcpy(out, later->b, V2_INITIAL_SIZE);
+        T_ASSERT(knock_ok(key, out, n));
+        out[V2_LONG_HEADER_LEN + 1u + TP_KNOCK_LEN] ^= 1u; /* what follows the MAC is covered too */
+        T_ASSERT(!knock_ok(key, out, n));
+        n = v2_write_initial(out, sizeof out, V2_VERSION, 0, 0x0102030405060708ull, tok, sizeof tok, msg, sizeof msg);
+    }
     out[1199] = 1; /* padding must be zero */
     T_EQ_INT(v2_parse_header(out, n, &h), -1);
     out[1199] = 0;

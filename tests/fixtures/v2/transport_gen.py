@@ -6,6 +6,7 @@
 # docs/protocol-v2-transport.md, not from src/v2/packet.c. Writes
 # transport.tsv next to this file; --check compares instead (exit 1 on a
 # difference).
+import hashlib
 import os
 import sys
 
@@ -40,6 +41,12 @@ def short_header(dcid, pn, n):
 def initial(scid, token, msg1):
     p = long_header(0, 1, bytes(8), scid) + bytes([len(token)]) + token + len(msg1).to_bytes(2, 'big') + msg1
     return p + bytes(1200 - len(p))
+
+
+def knock(server_pub, header, later=b''):
+    """The token of a first INITIAL: kind 1, MAC, and what a later release may add."""
+    key = hashlib.blake2b(b'openfsd-v2 knock' + server_pub, digest_size=32).digest()
+    return b'\x01' + hashlib.blake2b(header + b'\x01' + later, key=key, digest_size=16).digest() + later
 
 
 # ---- frames ------------------------------------------------------------------------
@@ -79,6 +86,11 @@ def items():
         'HANDSHAKE dcid=0102030405060708 scid=5555.. msg2=56 x bb'
     yield 'initial-no-token', initial(cid, b'', b''), \
         'first INITIAL: dcid=0 scid=0102030405060708, no token, no msg1, zero padding to 1200'
+    pub = bytes(range(0x20, 0x40))
+    yield 'initial-knock', initial(cid, knock(pub, long_header(0, 1, bytes(8), cid)), b''), \
+        'first INITIAL to the server with the public key 20..3f: scid=0102030405060708, a knock, no msg1'
+    yield 'initial-knock-later', initial(cid, knock(pub, long_header(0, 1, bytes(8), cid), b'later'), b''), \
+        'the same with 5 bytes after the MAC, which a server that does not know them accepts'
     yield 'initial-token', initial(cid, token, b'\xcc' * 105), \
         'INITIAL scid=0102030405060708 with the RETRY token and msg1=105 x cc, zero padding to 1200'
     dcid = bytes(range(0x0a, 0x12))

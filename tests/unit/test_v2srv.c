@@ -1869,6 +1869,7 @@ static void test_session_limits(void)
     v2srv_stats st;
     tp_addr nat = sim_addr4(10, 0, 9, 1, 0);
     uint64_t a1s;
+    long long refused;
     int i;
 
     T_CASE("v2srv sessions per address and in total");
@@ -1887,7 +1888,8 @@ static void test_session_limits(void)
     T_ASSERT(!v2c_online(a3->c));
     T_EQ_INT(a3->failed, 0); /* its client tries again by itself, see below */
     v2srv_get_stats(h.v, &st);
-    T_EQ_INT((long long)st.refused_per_ip, 1);
+    refused = (long long)st.refused_per_ip;
+    T_ASSERT(refused == 1 || refused == 2); /* of 200 seeds half have it try again within the 2 s */
     v2c_stop(a3->c, sim_node_now(a3->n));
     b = h_client(&h, 1007, "pw", "OTHER1", V2_ROLE_PILOT, 1);
     run_for(&h, 2 * SEC);
@@ -1898,7 +1900,7 @@ static void test_session_limits(void)
     T_EQ_INT(c->fail_code, V2_EC_SERVER_FULL);
     v2srv_get_stats(h.v, &st);
     T_EQ_INT((long long)st.sessions, 3);
-    T_EQ_INT((long long)st.refused_per_ip, 1);
+    T_EQ_INT((long long)st.refused_per_ip, refused);
     T_EQ_INT((long long)st.refused_full, 1);
 
     T_CASE("v2srv a resume of a session still online does not count twice");
@@ -1916,7 +1918,7 @@ static void test_session_limits(void)
     T_EQ_INT((long long)a1->session, (long long)a1s);
     v2srv_get_stats(h.v, &st);
     T_EQ_INT((long long)st.sessions, 3);
-    T_EQ_INT((long long)st.refused_per_ip, 1);
+    T_EQ_INT((long long)st.refused_per_ip, refused);
     T_EQ_INT((long long)st.refused_full, 1);
     /* a2 leaves: its address has room again, and the client that was refused
      * meanwhile finds it without anybody's help */

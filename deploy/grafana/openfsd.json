@@ -1347,7 +1347,7 @@
           "legendFormat": "refused: {{reason}}"
         }
       ],
-      "description": "INITIALs dropped unanswered: shed (total rate, full queue, receive backlog), address_rate (per-address handshake rate), limit (connection or half-open limit), bad_cookie, reply_budget; and sessions refused for --v2-max-sessions (full) and --v2-max-per-ip (per_ip at login, per_ip_handshake before key work). Clients retry."
+      "description": "INITIALs dropped unanswered: shed (total rate, full queue, receive backlog), address_rate (per-address handshake rate), limit (connection or half-open limit), no_key (somebody without the server's public key), bad_cookie, reply_budget; and sessions refused for --v2-max-sessions (full) and --v2-max-per-ip (per_ip at login, per_ip_handshake before key work). Clients retry."
     },
     {
       "type": "timeseries",
