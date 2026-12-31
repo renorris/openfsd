@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Run another program (curl) and read what it writes.
+/* Run another program (curl, or the one of --dns) and read what it writes.
  *
  * No shell: the arguments reach the program as they are given. The child
  * gets nothing of the server's but its standard output: no sockets, no
@@ -23,6 +23,10 @@ typedef struct {
      * child gets them all (its programs do not start without some). */
     const char *const *env;
     int timeout_ms;          /* the child is killed after this long */
+    /* 1: a program that starts others, such as a script: it gets a process
+     * group of its own, and whoever is still in it is killed together with it.
+     * Windows: only the program itself is. */
+    int group;
     /* Optional, asked at least every 50 ms: 1 = kill the child now. */
     int (*stop)(void *ud);
     void *ud;

@@ -95,6 +95,8 @@ static const usage_row options[] = {
     {"--handoff on|off", 20, TR(server_help_options_handoff)},
     {"--take-over ADDR", 20, TR(server_help_options_take_over)},
     {"--take-over-as ADDR", 20, TR(server_help_options_take_over_as)},
+    {"--dns PROGRAM", 20, TR(server_help_options_dns)},
+    {"--dns-ttl D", 20, TR(server_help_options_dns_ttl)},
     {"--voice on|off", 20, TR(server_help_options_voice)},
     {"--terrain FILE", 20, TR(server_help_options_terrain)},
     {"--voice-sunspots N", 20, TR(server_help_options_voice_sunspots)},

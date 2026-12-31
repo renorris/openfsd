@@ -16,6 +16,9 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database (on a cluster member: in `--cluster-dir`) | the server's static key, created on first run; clients pin it, so back it up |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | the listen address, else this machine's address | host named in the join link |
 | `--v2-link-port on\|off` | `OPENFSD_V2_LINK_PORT` | `on` | `off`: the join link has no port ([v2-server.md](v2-server.md#a-join-link-without-a-port)) |
+| `--dns PROGRAM` | `OPENFSD_DNS` | `off` | makes the name of the join link lead to this server, also when its address changes: `route53` for Amazon's DNS service ([aws.md](aws.md)), or the full path of a program of your own ([v2-server.md](v2-server.md#a-name-that-follows-the-server)). Needs a name in `--v2-public-host` |
+| `--dns-ttl D` | `OPENFSD_DNS_TTL` | `30s` | how long others may remember the address that `--dns` has set, `1s`–`1d` |
+|  | `OPENFSD_ROUTE53_ZONE` | found by the name | with `--dns route53`: the ID of the hosted zone ([aws.md](aws.md#what-the-server-may-do)) |
 | `--v2-hidden on\|off` | `OPENFSD_V2_HIDDEN` | `on`; `off` in a network of several servers | `on`: only programs that have the server's public key get an answer ([v2-server.md](v2-server.md#a-port-that-nobody-sees)) |
 | `--update-notice PATH` | `OPENFSD_UPDATE_NOTICE` | `update-available` beside the database | a file naming a newer release, one line (openfsdctl writes it); administrators get a notice of it when they log in; `off` disables |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
@@ -32,7 +35,7 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | airports, scenarios and saved sessions kept in the database, in all, `1`–`1024`; an account may use an eighth of it |
 | `--handoff on\|off` | `OPENFSD_HANDOFF` | `off` | another machine with this server's key may [take its place](handoff.md) while people are online |
 | `--take-over HOST:PORT` | `OPENFSD_TAKE_OVER` |  | start by [taking the place](handoff.md) of the server at this v2 address |
-| `--take-over-as IP:PORT[,IP:PORT]` | `OPENFSD_TAKE_OVER_AS` | `--v2-public-host`, if it is an IP address | with `--take-over`: where clients reach this server; IPv4, IPv6 or one of each |
+| `--take-over-as IP:PORT[,IP:PORT]` | `OPENFSD_TAKE_OVER_AS` | `--v2-public-host`, if it is an IP address | with `--take-over`: where clients reach this server; IPv4, IPv6 or one of each. `auto`: the program of `--dns` says it |
 | `--fsd-legacy ADDR[,ADDR...]` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809`; `:6809` when the accounts came from an older openfsd | plaintext FSD listen addresses; `off` disables. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: any non-loopback address warns |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` |  | the same as `--fsd-legacy` (kept for compatibility) |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |

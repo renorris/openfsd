@@ -2047,6 +2047,7 @@ static void on_event(void *ud, const tp_event *ev)
             v2s_hold_on(s);
             break;
         }
+        v->fell_silent += ev->code == TP_CLOSE_IDLE && s->state == VS_ONLINE;
         v2s_close(s, ev->code == TP_CLOSE_IDLE ? V2_UNBIND_TIMEOUT : V2_UNBIND_LOGOFF,
                   ev->code == TP_CLOSE_IDLE ? TE(server_v2_log_closed_timed_out)
                                             : TE(server_v2_log_closed_connection));
@@ -2885,6 +2886,8 @@ void v2srv_open(v2srv *v, slice killed)
 
 void v2srv_save(v2srv *v) { v2s_sbx_put_away(v); }
 int v2srv_saving(const v2srv *v) { return v2s_sbx_putting_away(v); }
+
+uint32_t v2srv_fell_silent(const v2srv *v) { return v != NULL ? v->fell_silent : 0; }
 
 size_t v2srv_clients(const v2srv *v)
 {

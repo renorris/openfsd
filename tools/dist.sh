@@ -5,7 +5,7 @@
 # tools/dist.sh BIN VERSION OUT: the Linux server bundle (make dist).
 #
 # openfsd-linux-ARCH.tar.gz holds openfsd/{openfsd, install.sh, openfsd.service,
-# legacy-export.sh, LICENSE, VERSION, release.json}. install.sh (openfsdctl) installs it;
+# legacy-export.sh, dns-route53, LICENSE, VERSION, release.json}. install.sh (openfsdctl) installs it;
 # the release workflow publishes it with SHA256SUMS. release.json says from which version
 # on a server can update to this one (min_upgrade_from in deploy/release.conf; empty: any).
 set -eu
@@ -19,7 +19,8 @@ cp "$bin" "$tmp/openfsd/openfsd"
 # the bundled openfsdctl knows the version it shipped with
 sed "s/@VERSION@/$version/" "$here/install.sh" >"$tmp/openfsd/install.sh"
 cp "$here/deploy/openfsd.service" "$here/tools/legacy-export.sh" "$here/LICENSE" "$tmp/openfsd/"
-chmod 0755 "$tmp/openfsd/openfsd" "$tmp/openfsd/install.sh" "$tmp/openfsd/legacy-export.sh"
+cp "$here/deploy/dns/route53" "$tmp/openfsd/dns-route53" # what --dns route53 runs (src/app/dnsname.c looks for this name)
+chmod 0755 "$tmp/openfsd/openfsd" "$tmp/openfsd/install.sh" "$tmp/openfsd/legacy-export.sh" "$tmp/openfsd/dns-route53"
 chmod 0644 "$tmp/openfsd/openfsd.service" "$tmp/openfsd/LICENSE"
 printf '%s\n' "$version" >"$tmp/openfsd/VERSION"
 min=$(sed -n 's/^min_upgrade_from=//p' "$here/deploy/release.conf" | tr -d "\"' ")

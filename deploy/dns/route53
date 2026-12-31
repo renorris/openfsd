@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# Makes a name in Amazon Route 53 lead to this EC2 instance. openfsd runs it with --dns route53
+# (docs/v2-server.md, "A name that follows the server"; docs/aws.md says how to set it up):
+#
+#   route53 addresses                       prints this instance's public addresses, one on each line
+#   route53 point NAME PORT TTL ADDRESS...  makes NAME lead there, and waits until Route 53 says that it does
+#
+# It ends with 0 when that is so. If not, the last line it prints is the reason. To repeat it does no harm.
+#
+# The addresses come from the instance's metadata service. So do the credentials, those of the instance's role, unless
+# AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN) are set. OPENFSD_ROUTE53_ZONE is the ID of the hosted
+# zone; without it, it is the public one with the longest name that NAME ends with.
+#
+# These records are this program's from then on: A and AAAA of NAME, and SRV of _openfsd._udp.NAME, which is there while
+# PORT is not 6810.
+#
+# Needs bash 4.2, jq, and curl 7.86.0, which signs the requests. Older ones do not sign the session token that a role's
+# credentials have, as AWS asks for. Everything secret goes to curl through a pipe, as its configuration: never on a command
+# line, where every user of the machine could read it, and never into a file.
+
+case ${BASH_VERSION:-none} in
+none | [123].* | 4.[01].*)
+    echo "this program needs bash 4.2 or newer"
+    exit 1
+    ;;
+esac
+set -u
+set -o pipefail
+set +x # nobody's debugging puts a key into a log
+umask 077
+export LC_ALL=C
+
+USUAL_PORT=6810
+METADATA=(http://169.254.169.254 'http://[fd00:ec2::254]')
+API=https://route53.amazonaws.com
+API_IPV6=https://route53.global.api.aws # the same service, for a machine without IPv4
+SCHEMES='=https'
+if [ -n "${OPENFSD_ROUTE53_TEST:-}" ]; then # tests/dns: "METADATA API", two addresses of a stand-in
+    METADATA=("${OPENFSD_ROUTE53_TEST%% *}")
+    API=${OPENFSD_ROUTE53_TEST##* }
+    API_IPV6=$API
+    SCHEMES='=http'
+fi
+DEADLINE=120 # seconds for everything
+NS=https://route53.amazonaws.com/doc/2013-04-01/
+ODD="Route 53 gave an answer that is not understood"
+
+die() { # the last line on standard output is what the server's log says
+    printf '%s\n' "$1"
+    exit 1
+}
+
+# ---- requests --------------------------------------------------------------------------------
+
+quoted() { # TEXT: REPLY is it as a value in curl's configuration
+    REPLY=${1//\\/\\\\}
+    REPLY=${REPLY//\"/\\\"}
+    REPLY=${REPLY//$'\r'/}
+    REPLY=\"${REPLY//$'\n'/\\n}\"
+}
+
+# NAME VALUE...: a request by curl. Those are its options, for its configuration. STATUS and BODY are the answer; STATUS is 000
+# and WHY says more if there was none.
+request() {
+    local config='' out rc
+    while [ $# -ge 2 ]; do
+        quoted "$2"
+        config+="$1 = $REPLY"$'\n'
+        shift 2
+    done
+    out=$(printf '%s' "$config" | curl -q --silent --globoff --write-out '\n%{http_code}' --config - 2>/dev/null)
+    rc=$?
+    STATUS=${out##*$'\n'} BODY=${out%$'\n'*} WHY=''
+    [ $rc = 0 ] && [[ $STATUS =~ ^[1-5][0-9][0-9]$ ]] && return 0
+    STATUS=000 BODY=''
+    case $rc in
+    5 | 6) WHY="no address was found for it" ;;
+    7) WHY="there was no connection to it" ;;
+    28) WHY="it did not answer in time" ;;
+    35 | 60) WHY="there was no encrypted connection (TLS) to it" ;;
+    *) WHY="curl ended with exit code $rc" ;;
+    esac
+    return 1
+}
+
+pause() { # SECONDS, unless the time is up: then 1
+    [ $((SECONDS + $1)) -lt $DEADLINE ] || return 1
+    sleep "$1"
+}
+
+# ---- the instance's metadata (IMDSv2) ----------------------------------------------------------
+
+imds_token() { # TOKEN and AT, once
+    local at wait
+    [ -z "${TOKEN:-}" ] || return 0
+    for wait in 1 2 4 0; do
+        for at in "${METADATA[@]}"; do
+            request url "$at/latest/api/token" request PUT header 'X-aws-ec2-metadata-token-ttl-seconds: 300' \
+                noproxy '*' connect-timeout 2 max-time 5
+            if [ "$STATUS" = 200 ] && [[ $BODY =~ ^[A-Za-z0-9+/=_-]+$ ]]; then
+                TOKEN=$BODY AT=$at
+                return 0
+            fi
+            # 403: it is turned off for this instance
+            [ "$STATUS" != 403 ] || die "the instance's metadata service refuses to answer (HTTP status 403): it may be turned off"
+        done
+        [ "$wait" = 0 ] || pause "$wait" || break
+    done
+    die "the instance's metadata service did not answer: is this an EC2 instance? In a container it needs a hop limit of 2"
+}
+
+imds() { # PATH: BODY. 1: the instance has no such thing
+    local wait
+    imds_token
+    for wait in 1 2 4 0; do
+        request url "$AT/latest/meta-data/$1" header "X-aws-ec2-metadata-token: $TOKEN" noproxy '*' connect-timeout 2 max-time 5
+        case $STATUS in
+        200)
+            BODY=${BODY%$'\n'}
+            return 0
+            ;;
+        404) return 1 ;;
+        esac
+        [ "$wait" = 0 ] || pause "$wait" || break
+    done
+    die "the instance's metadata service gave no answer about $1 (HTTP status $STATUS)"
+}
+
+is_ipv4() {
+    local n='(0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5])'
+    [[ $1 =~ ^$n\.$n\.$n\.$n$ ]]
+}
+is_ipv6() { [[ $1 =~ ^[0-9a-fA-F:.]{2,45}$ && $1 == *:*:* ]]; }
+
+cmd_addresses() {
+    local v4='' v6=''
+    if imds public-ipv4; then
+        v4=$BODY
+        is_ipv4 "$v4" || die "the instance's metadata service gave something that is not a public IPv4 address"
+    fi
+    if imds ipv6; then
+        v6=$BODY
+        is_ipv6 "$v6" || die "the instance's metadata service gave something that is not an IPv6 address"
+    fi
+    [ -n "$v4$v6" ] || die "this instance has no public IPv4 address and no IPv6 address"
+    [ -z "$v4" ] || printf '%s\n' "$v4"
+    [ -z "$v6" ] || printf '%s\n' "$v6"
+}
+
+# ---- Route 53 ----------------------------------------------------------------------------------
+
+credentials() { # KEY_ID, KEY, SESSION
+    local role got
+    KEY_ID=${AWS_ACCESS_KEY_ID:-} KEY=${AWS_SECRET_ACCESS_KEY:-} SESSION=${AWS_SESSION_TOKEN:-}
+    [ -z "$KEY_ID" ] || [ -z "$KEY" ] || return 0
+    imds iam/security-credentials/ || die "this instance has no IAM role: attach one that may change the DNS"
+    role=${BODY%%$'\n'*}
+    [[ $role =~ ^[A-Za-z0-9+=,.@_-]+$ ]] || die "this instance has no IAM role: attach one that may change the DNS"
+    imds "iam/security-credentials/$role" || die "there are no credentials for the IAM role $role"
+    mapfile -t got < <(printf '%s' "$BODY" | jq -r 'select(.Code == "Success") | .AccessKeyId, .SecretAccessKey, .Token' 2>/dev/null)
+    [ ${#got[@]} = 3 ] && [ -n "${got[0]}" ] && [ -n "${got[1]}" ] || die "there are no credentials for the IAM role $role"
+    KEY_ID=${got[0]} KEY=${got[1]} SESSION=${got[2]}
+}
+
+curl_can_sign() {
+    local v
+    v=$(curl -q --version 2>/dev/null) || v=''
+    [[ $v =~ ^curl\ ([0-9]+)\.([0-9]+) ]] || die "the program curl does not say its version"
+    [ $((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2])) -ge 7086 ] ||
+        die "curl ${BASH_REMATCH[1]}.${BASH_REMATCH[2]} is too old: this needs 7.86.0 or newer"
+}
+
+tag() { # XML NAME: REPLY is what stands in the first element of that name. 1: there is none
+    REPLY=''
+    [[ $1 == *"<$2>"*"</$2>"* ]] || return 1
+    REPLY=${1#*"<$2>"}
+    REPLY=${REPLY%%"</$2>"*}
+}
+
+xml() { # TEXT: REPLY is it as it may stand in XML
+    REPLY=${1//&/\&amp;}
+    REPLY=${REPLY//</\&lt;}
+    REPLY=${REPLY//>/\&gt;}
+    REPLY=${REPLY//\"/\&quot;}
+}
+
+refusal() { # REPLY: what the last answer says is wrong, in one line. CODE: its code, or ""
+    local text code
+    CODE=''
+    ! tag "$BODY" Code || CODE=$REPLY
+    code=$CODE
+    [[ $BODY != *"<InvalidChangeBatch"* ]] || code=${code:-InvalidChangeBatch}
+    tag "$BODY" Message
+    text=${REPLY//[$'\n\r\t']/ }
+    text=${text//&quot;/\"} text=${text//&apos;/\'} text=${text//&lt;/<} text=${text//&gt;/>} text=${text//&amp;/\&}
+    CODE=$code
+    REPLY="HTTP status $STATUS${code:+, $code}${text:+: $text}"
+}
+
+# METHOD PATH QUERY [XML]: a signed request. BODY is the answer. 1: Route 53 refused, and CODE and REPLY say why. QUERY has its
+# parameters in the order of their names, and nothing in it that would have to be encoded: the signature is made of it as it is.
+api() {
+    local wait options
+    options=(url "$API/2013-04-01/$2${3:+?$3}" request "$1" proto "$SCHEMES" connect-timeout 5 max-time 20
+        aws-sigv4 aws:amz:us-east-1:route53 user "$KEY_ID:$KEY")
+    [ -z "$SESSION" ] || options+=(header "x-amz-security-token: $SESSION")
+    [ -z "${4:-}" ] || options+=(header 'Content-Type: application/xml' data-raw "$4")
+    for wait in 1 2 4 8 0; do
+        if request "${options[@]}"; then
+            [ "$STATUS" != 200 ] || return 0
+            refusal
+            case $STATUS:$CODE in
+            5* | 429:* | *:Throttling | *:ThrottlingException | *:PriorRequestNotComplete) ;; # later it may work
+            *) return 1 ;;
+            esac
+        else
+            CODE='' REPLY=$WHY
+        fi
+        [ "$wait" = 0 ] || pause "$wait" || break
+    done
+    die "Route 53 could not be asked: $REPLY"
+}
+
+find_zone() { # ZONE, for $NAME
+    local name=$NAME rest one id found
+    ZONE=${OPENFSD_ROUTE53_ZONE:-}
+    ZONE=${ZONE#/hostedzone/}
+    if [ -n "$ZONE" ]; then
+        [[ $ZONE =~ ^[A-Z0-9]{1,32}$ ]] || die "OPENFSD_ROUTE53_ZONE is not the ID of a hosted zone, such as Z0123456789ABCDEFGHIJ"
+        return 0
+    fi
+    while [[ $name == *.* ]]; do
+        api GET hostedzonesbyname "dnsname=$name.&maxitems=100" || die "Route 53 did not list the hosted zones: $REPLY"
+        [[ $BODY == *"<ListHostedZonesByNameResponse"* ]] || die "$ODD"
+        rest=$BODY found=''
+        while tag "$rest" HostedZone; do
+            one=$REPLY
+            rest=${rest#*"</HostedZone>"}
+            tag "$one" Name
+            [ "$REPLY" = "$name." ] || break # they come in order: no more with this name
+            tag "$one" PrivateZone
+            [ "$REPLY" = false ] || continue
+            tag "$one" Id
+            id=${REPLY#/hostedzone/}
+            [[ $id =~ ^[A-Z0-9]{1,32}$ ]] || die "$ODD"
+            [ -z "$found" ] || die "there are several public hosted zones $name: set OPENFSD_ROUTE53_ZONE to the ID of the right one"
+            found=$id
+        done
+        if [ -n "$found" ]; then
+            ZONE=$found
+            return 0
+        fi
+        name=${name#*.}
+    done
+    die "Route 53 has no public hosted zone for $NAME in this account"
+}
+
+# NAME TYPE: what is there now. HAS is none, plain or other (an alias, or one of several that Route 53 chooses from); of a
+# plain one HAS_TTL and HAS_VALUES, one on each line.
+look_up() {
+    local set rest
+    HAS=none HAS_TTL='' HAS_VALUES=''
+    api GET "hostedzone/$ZONE/rrset" "maxitems=1&name=$1.&type=$2" || die "Route 53 did not list the records of $1: $REPLY"
+    [[ $BODY == *"<ListResourceRecordSetsResponse"* ]] || die "$ODD"
+    tag "$BODY" ResourceRecordSet || return 0
+    set=$REPLY
+    tag "$set" Name
+    [ "$REPLY" = "$1." ] || return 0
+    tag "$set" Type
+    [ "$REPLY" = "$2" ] || return 0
+    HAS=other
+    [[ $set != *"<SetIdentifier>"* && $set != *"<AliasTarget>"* ]] || return 0
+    tag "$set" TTL
+    [[ $REPLY =~ ^[0-9]{1,10}$ ]] || return 0
+    HAS_TTL=$REPLY
+    rest=$set
+    while tag "$rest" Value; do
+        rest=${rest#*"</Value>"}
+        [ ${#REPLY} -le 300 ] && [[ $REPLY =~ ^[-A-Za-z0-9.:_\\\ ]+$ ]] || return 0 # (all that is possible in these three types)
+        HAS_VALUES+=$REPLY$'\n'
+    done
+    [ -z "$HAS_VALUES" ] || HAS=plain
+}
+
+change() { # ACTION NAME TYPE TTL VALUES: one more in $CHANGES
+    local value name type records=''
+    xml "$2." && name=$REPLY
+    xml "$3" && type=$REPLY
+    while IFS= read -r value; do
+        xml "$value"
+        records+="<ResourceRecord><Value>$REPLY</Value></ResourceRecord>"
+    done < <(printf '%s' "$5")
+    CHANGES+="<Change><Action>$1</Action><ResourceRecordSet><Name>$name</Name><Type>$type</Type><TTL>$4</TTL>"
+    CHANGES+="<ResourceRecords>$records</ResourceRecords></ResourceRecordSet></Change>"
+}
+
+want() { # NAME TYPE VALUE: this is the only value; "": there is no such record
+    look_up "$1" "$2"
+    if [ -n "$3" ]; then
+        [ "$HAS:$HAS_TTL:$HAS_VALUES" = "plain:$TTL:$3"$'\n' ] || change UPSERT "$1" "$2" "$TTL" "$3"$'\n'
+    elif [ "$HAS" = plain ]; then
+        change DELETE "$1" "$2" "$HAS_TTL" "$HAS_VALUES"
+    elif [ "$HAS" = other ]; then
+        die "$1 has a $2 record that leads elsewhere, and this program cannot remove its kind: delete it in Route 53"
+    fi
+}
+
+cmd_point() {
+    local v4='' v6='' srv='' a id try n label='[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?'
+    NAME=${1,,} PORT=$2 TTL=$3
+    shift 3
+    [ ${#NAME} -le 239 ] && [[ $NAME =~ ^$label(\.$label)+$ ]] || die "this cannot be a name in Route 53: $NAME"
+    [[ $PORT =~ ^[1-9][0-9]{0,4}$ ]] && [ "$PORT" -le 65535 ] || die "not a port: $PORT"
+    [[ $TTL =~ ^[0-9]{1,6}$ ]] || die "not a number of seconds: $TTL"
+    for a in "$@"; do
+        if is_ipv4 "$a" && [ -z "$v4" ]; then
+            v4=$a
+        elif is_ipv6 "$a" && [ -z "$v6" ]; then
+            v6=$a
+        else
+            die "not one address of each kind: $*"
+        fi
+    done
+    [ "$PORT" = $USUAL_PORT ] || srv="0 0 $PORT $NAME."
+    [ -n "$v4" ] || API=$API_IPV6
+    curl_can_sign
+    credentials
+    find_zone
+    for try in 1 2 3; do
+        CHANGES=''
+        want "$NAME" A "$v4"
+        want "$NAME" AAAA "$v6"
+        want "_openfsd._udp.$NAME" SRV "$srv"
+        [ -n "$CHANGES" ] || return 0 # it is so already
+        if api POST "hostedzone/$ZONE/rrset/" '' "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<ChangeResourceRecordSetsRequest xmlns=\"$NS\"><ChangeBatch><Changes>$CHANGES</Changes></ChangeBatch></ChangeResourceRecordSetsRequest>"; then
+            break
+        fi
+        # Something else may have changed the records since they were looked up.
+        [ "$CODE" = InvalidChangeBatch ] && [ "$try" != 3 ] && pause 1 || die "Route 53 did not change $NAME: $REPLY"
+    done
+    tag "$BODY" Id
+    id=${REPLY#/change/}
+    [[ $id =~ ^[A-Za-z0-9]{1,64}$ ]] || die "$ODD"
+    for ((n = 0; ; n++)); do
+        tag "$BODY" Status
+        [ "$REPLY" != INSYNC ] || return 0
+        [ "$REPLY" = PENDING ] || die "$ODD"
+        [ $n -lt 20 ] && pause 3 || die "Route 53 took the change, but not all its servers had it after a minute"
+        api GET "change/$id" '' || die "Route 53 took the change, and did not say whether its servers have it: $REPLY"
+    done
+}
+
+for tool in curl jq; do
+    command -v "$tool" >/dev/null || die "the program $tool is missing: install it"
+done
+SECONDS=0
+case ${1:-} in
+addresses) [ $# = 1 ] && cmd_addresses && exit 0 ;;
+point) [ $# -ge 5 ] && cmd_point "${@:2}" && exit 0 ;;
+esac
+die "usage: route53 addresses | route53 point NAME PORT TTL ADDRESS..."

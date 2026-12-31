@@ -41,8 +41,10 @@ WorkingDirectory=/var/lib/openfsd
 LimitNOFILE=65536
 
 # Unprivileged, with its own writable state directory and nothing else. This
-# holds for curl too, which openfsd runs to fetch weather reports: it needs
-# nothing that is closed off here (DNS and HTTPS out are allowed).
+# holds for curl too, which openfsd runs to fetch weather reports, and for the
+# program of OPENFSD_DNS: they need nothing that is closed off here (DNS and
+# HTTPS out are allowed, and so is a cloud's metadata service, 169.254.169.254).
+# With an IPAddressDeny= of your own, allow that address and the DNS provider.
 DynamicUser=yes
 StateDirectory=openfsd
 StateDirectoryMode=0700

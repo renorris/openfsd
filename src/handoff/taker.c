@@ -433,12 +433,26 @@ static void on_event(void *ud, const tp_event *ev)
     }
 }
 
+static int quitting(void *ud)
+{
+    handoff_taker *t = ud;
+    return flag(t, &t->quit);
+}
+
 static void connect_now(handoff_taker *t, long long now)
 {
     uint8_t hello[HO_HELLO_LEN];
     udp_addr ua;
     ho_hello(hello);
     t->retry_at = 0;
+    if (t->as[0] == '\0') {
+        if (t->cfg.find_as(t->cfg.find_ud, quitting, t, t->as, sizeof t->as) != 0) {
+            t->as[0] = '\0';
+            again(t, loop_now_ms());
+            return;
+        }
+        now = loop_now_ms();
+    }
     if (t->peer.addr.family == 0) {
         /* HOST may be a name, which blocks: this thread has nothing else to do. */
         char host[256];
@@ -596,7 +610,7 @@ handoff_taker *handoff_taker_new(const handoff_taker_config *cfg, int *done)
         log_error(TE(server_handoff_log_bad_from), cfg->from);
         goto out;
     }
-    if (!handoff_address_ok(cfg->as) || strlen(cfg->as) >= sizeof t->as) {
+    if (cfg->find_as == NULL && (!handoff_address_ok(cfg->as) || strlen(cfg->as) >= sizeof t->as)) {
         log_error(TE(server_handoff_log_bad_as), cfg->as);
         goto out;
     }
@@ -645,7 +659,8 @@ handoff_taker *handoff_taker_new(const handoff_taker_config *cfg, int *done)
         goto out;
     }
     t->cfg = *cfg;
-    memcpy(t->as, cfg->as, strlen(cfg->as) + 1u);
+    if (cfg->find_as == NULL)
+        memcpy(t->as, cfg->as, strlen(cfg->as) + 1u);
     t->retry_ms = RETRY_MIN_MS;
     mutex_init(&t->mu);
     if (thread_start(&t->th, taker_run, t) != 0) {

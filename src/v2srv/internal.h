@@ -298,6 +298,7 @@ struct v2srv {
     uint32_t next_bridge_ms;
     v2s_sess *closing;
     size_t nsess, nonline;  /* virtual ones are in neither */
+    uint32_t fell_silent;   /* v2srv_fell_silent */
     size_t nvirtual;        /* virtual sessions online */
     buf vq;                 /* messages for them: id (8), length (4), the message */
     size_t vq_off;          /* handled so far */

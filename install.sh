@@ -1795,7 +1795,7 @@ bundle_install() {
         as_root install -d -m 0755 "$SHARE/staged"
         as_root install -m 0755 "$d/openfsd" "$SHARE/staged/openfsd" || return 1
         as_root install -m 0644 "$d/openfsd.service" "$SHARE/staged/openfsd.service" || return 1
-        [ -f "$d/legacy-export.sh" ] && as_root install -m 0755 "$d/legacy-export.sh" "$SHARE/legacy-export.sh"
+        bundle_tools "$d"
         ctl_install_file "$d/install.sh" || return 1
         env_file_init
         rm -rf "$(dirname "$d")"
@@ -1815,7 +1815,7 @@ bundle_install() {
     as_root mv -f "$BIN.new" "$BIN" || return 1
     at upd-program
     ctl_install_file "$d/install.sh" || return 1
-    [ -f "$d/legacy-export.sh" ] && as_root install -m 0755 "$d/legacy-export.sh" "$SHARE/legacy-export.sh"
+    bundle_tools "$d"
     [ -f "$d/release.json" ] && as_root install -m 0644 "$d/release.json" "$SHARE/release.json"
     version_note
     env_file_init
@@ -1824,6 +1824,13 @@ bundle_install() {
     fi
     rm -rf "$(dirname "$d")"
     log "$(tf T_node_installed "$v")"
+}
+
+bundle_tools() { # DIR: the programs of the bundle in it that are not the server
+    local f
+    for f in legacy-export.sh dns-route53; do
+        [ ! -f "$1/$f" ] || as_root install -m 0755 "$1/$f" "$SHARE/$f"
+    done
 }
 
 version_note() { # which version this is, for when its program is damaged (ins_newer)
@@ -5088,12 +5095,12 @@ push_ctl() {
 
 # A bundle of what is installed here (binary, script, unit, tools).
 bundle_make() { # OUT (bundle_for runs it as root on its own: it may use only the functions named there)
-    local out=$1 d rc
+    local out=$1 d f rc
     d=$(mktemp -d) && mkdir "$d/openfsd" || return 1
     cp -p "$BIN" "$d/openfsd/openfsd"
     cp -p "$(self_script)" "$d/openfsd/install.sh"
     cp -p "$UNIT" "$d/openfsd/openfsd.service"
-    [ -f "$SHARE/legacy-export.sh" ] && cp -p "$SHARE/legacy-export.sh" "$d/openfsd/"
+    for f in legacy-export.sh dns-route53; do [ ! -f "$SHARE/$f" ] || cp -p "$SHARE/$f" "$d/openfsd/"; done
     bin_version >"$d/openfsd/VERSION"
     # (after a rollback the one there is of the other version)
     ! grep -qF "\"version\":\"$(bin_version)\"" "$SHARE/release.json" 2>/dev/null || cp -p "$SHARE/release.json" "$d/openfsd/"
@@ -7010,8 +7017,8 @@ airports_remove() {
 # ctl-check compares this list with the server's source). Fields:
 #   KEY|GROUP|TYPE|LABEL|HELP|DEFAULT
 # TYPE: text, int, num, dur (these with :MIN-MAX, dur in seconds, MAX may be left out), addr, addrs, host, ip,
-# latlon, metar, winds, airports, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c. DEFAULT is for people:
-# what applies while the setting is not set. A setting whose GROUP is "-" is managed by openfsdctl (roles,
+# latlon, metar, winds, airports, dns, zone, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c.
+# DEFAULT is for people: what applies while the setting is not set. A setting whose GROUP is "-" is managed by openfsdctl (roles,
 # clusters) and shown read-only. The words are in locale/ under [ctl.setting]: none of them may have a |.
 # ----------------------------------------------------------------------------
 
@@ -7019,6 +7026,9 @@ catalog() {
     cat <<CATALOG
 OPENFSD_V2_PUBLIC_HOST|Network|host|${T_setting_v2_public_host_label}|${T_setting_v2_public_host_help}|${T_setting_v2_public_host_default}
 OPENFSD_V2_LINK_PORT|Network|onoff|${T_setting_v2_link_port_label}|${T_setting_v2_link_port_help}|on
+OPENFSD_DNS|Network|dns|${T_setting_dns_label}|${T_setting_dns_help}|off
+OPENFSD_DNS_TTL|Network|dur:1-86400|${T_setting_dns_ttl_label}|${T_setting_dns_ttl_help}|30s
+OPENFSD_ROUTE53_ZONE|Network|zone|${T_setting_route53_zone_label}|${T_setting_route53_zone_help}|${T_setting_route53_zone_default}
 OPENFSD_V2_HIDDEN|Network|onoff|${T_setting_v2_hidden_label}|${T_setting_v2_hidden_help}|${T_setting_v2_hidden_default}
 OPENFSD_V2_LISTEN|Network|addr|${T_setting_v2_listen_label}|${T_setting_v2_listen_help}|:6810
 OPENFSD_HTTP_ADDR|Network|addr|${T_setting_http_addr_label}|${T_setting_http_addr_help}|:8000
@@ -7152,7 +7162,7 @@ validate() {
     dur)
         if [ "$v" = off ] || [ "$v" = 0 ]; then
             # for these the server has no "off"
-            case $k in OPENFSD_FLIGHT_PLAN_RELINK | OPENFSD_FSD_IDLE_TIMEOUT) n=0 ;; *) return 0 ;; esac
+            case $k in OPENFSD_FLIGHT_PLAN_RELINK | OPENFSD_FSD_IDLE_TIMEOUT | OPENFSD_DNS_TTL) n=0 ;; *) return 0 ;; esac
         elif [[ $v =~ ^([0-9]{1,7})([smhd]?)$ ]]; then
             n=$((10#${BASH_REMATCH[1]}))
             case ${BASH_REMATCH[2]} in m) n=$((n * 60)) ;; h) n=$((n * 3600)) ;; d) n=$((n * 86400)) ;; esac
@@ -7190,6 +7200,8 @@ validate() {
     metar) [ "$v" = off ] || is_metar "$v" || { echo "$T_validate_metar"; return 1; } ;;
     winds) [ "$v" = off ] || is_winds "$v" || { echo "$T_validate_winds"; return 1; } ;;
     airports) is_airports_url "$v" || { echo "$T_validate_airports"; return 1; } ;;
+    dns) case $v in off | route53 | /?*) ;; *) echo "$T_validate_dns"; return 1 ;; esac ;;
+    zone) [[ $v =~ ^(/hostedzone/)?[A-Z0-9]{1,32}$ ]] || { echo "$T_validate_zone"; return 1; } ;;
     tiers) is_tiers "$v" || { echo "$T_validate_tiers"; return 1; } ;;
     enum:*) list_has "${t#enum:}" "$v" || { tf_ T_validate_one_of "${t#enum:}"; echo "$R"; return 1; } ;;
     esac
@@ -13138,7 +13150,7 @@ setting_shared() { # KEY
     case $1 in
     OPENFSD_V2_PUBLIC_HOST | OPENFSD_V2_LISTEN | OPENFSD_HTTP_ADDR | OPENFSD_FSD_LEGACY | OPENFSD_FSD_ADDR | OPENFSD_TRUSTED_PROXY | \
         OPENFSD_DB | OPENFSD_STORE | OPENFSD_V2_KEY | OPENFSD_LOG_FILE | OPENFSD_BACKUP_DIR | OPENFSD_FSD_WRITE_THREADS | \
-        OPENFSD_AIRPORTS_FILE) return 1 ;;
+        OPENFSD_AIRPORTS_FILE | OPENFSD_DNS | OPENFSD_DNS_TTL | OPENFSD_ROUTE53_ZONE) return 1 ;; # (OPENFSD_DNS is for a server with a name)
     OPENFSD_DEMO_PILOTS | OPENFSD_DEMO_CENTER | OPENFSD_SWEATBOX) return 1 ;; # each flies its own, and an edge does not start with it
     esac
     [ "$(cat_field "$1" 2)" != - ]
@@ -13734,6 +13746,13 @@ texts_en() {
     T_setting_v2_public_host_default='this machine'\''s address'
     T_setting_v2_link_port_label='Port in the join link'
     T_setting_v2_link_port_help='off: the join link has only the name of the server. If the client port is not 6810, the DNS needs an SRV record: the server'\''s log shows it after the restart. Old clients cannot open a link without a port.'
+    T_setting_dns_label='Program that keeps the name (DNS)'
+    T_setting_dns_help='The public address, if it is a name, always leads to this server: at each start, and when its IP address changes, this program changes the DNS. route53: the one shipped with openfsd, for Amazon Route 53 (docs/aws.md). Or the full path of your own (docs/v2-server.md). off: you change the DNS yourself.'
+    T_setting_dns_ttl_label='Lifetime of the name'\''s address'
+    T_setting_dns_ttl_help='How long others may remember the address that the program above has set. With a short time, clients find a new address sooner.'
+    T_setting_route53_zone_label='Hosted zone in Route 53'
+    T_setting_route53_zone_help='The ID of the hosted zone that has the server'\''s name. With it, the program for Amazon Route 53 needs fewer permissions.'
+    T_setting_route53_zone_default='found by the server'\''s name'
     T_setting_v2_hidden_label='Hide the client port'
     T_setting_v2_hidden_help='on: the server answers only programs that have its public key, which is in the join link. Everybody else gets no answer at all. Clients and servers of v2.0.0-rc.1 and older need off.'
     T_setting_v2_hidden_default='on; off in a network of several servers'
@@ -13754,7 +13773,7 @@ texts_en() {
     T_setting_take_over_label='Take over from'
     T_setting_take_over_help='The address and port of the server whose place this one takes when it starts. It needs that server'\''s key.'
     T_setting_take_over_as_label='Its address after that'
-    T_setting_take_over_as_help='Where clients reach this server once it has taken over: IP address and port.'
+    T_setting_take_over_as_help='Where clients reach this server once it has taken over: IP address and port. auto: the program that keeps the name in the DNS says it.'
     T_setting_p2p_range_nm_label='Range of direct connections (NM)'
     T_setting_p2p_range_nm_help='Only pilots who are closer to each other than this can have a direct connection.'
     T_setting_p2p_peers_label='Direct connections per pilot'
@@ -13915,6 +13934,8 @@ texts_en() {
     T_validate_metar='off, or a web address with {station} in it once, after the host name, such as https://example.org/metar/{station}'
     T_validate_winds='off, or a web address with {date}, {hour} and {step} in it, after the host name, such as https://example.org/gfs.{date}/{hour}/f{step}'
     T_validate_airports='a web address that begins with https://, such as https://example.org/airports-1.bin'
+    T_validate_dns='off, route53, or the full path of a program, such as /usr/local/bin/my-dns'
+    T_validate_zone='the ID of a hosted zone, such as Z0123456789ABCDEFGHIJ'
     T_validate_tiers='default, off, or up to 8 pairs of a distance (NM) and a time (ms), each longer than the one before and * as the last distance, such as 5:400,15:1200,*:2400'
     T_validate_one_of='one of %s'
     T_nodecmd_error='%serror:%s %s'

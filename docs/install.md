@@ -104,7 +104,7 @@ one is printed. Options and values are checked first: a wrong one changes nothin
 |---|---|
 | `/usr/local/bin/openfsd`, `/usr/local/bin/openfsdctl` | the server and this script |
 | `/usr/share/bash-completion/completions/openfsdctl` | tab completion, where bash-completion is installed |
-| `/usr/local/share/openfsd/` | the previous binary (for rollback), `legacy-export.sh`, the installed release's `VERSION` |
+| `/usr/local/share/openfsd/` | the previous binary (for rollback), `legacy-export.sh`, `dns-route53` (the program of [`--dns route53`](aws.md)), the installed release's `VERSION` |
 | `/etc/openfsd/openfsd.env` | server settings ([configuration](configuration.md)) |
 | `/etc/openfsd/history/` | the last 30 versions of `openfsd.env`, for undo |
 | `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, [language](languages.md), status of the last check |
@@ -773,7 +773,7 @@ Once that is released, nothing more is published until `version` names the next 
 (`make hooks`, once per clone) asks for it before a push to `dev` or `beta` and commits the answer.
 `tools/next-version.sh` works out the names.
 
-The bundle (`make dist`) holds `openfsd`, `install.sh`, `openfsd.service`, `legacy-export.sh`,
+The bundle (`make dist`) holds `openfsd`, `install.sh`, `openfsd.service`, `legacy-export.sh`, `dns-route53`,
 `LICENSE`, `VERSION` and `release.json` (the version, and `min_upgrade_from` of `deploy/release.conf`).
 
 ## Versions and compatibility

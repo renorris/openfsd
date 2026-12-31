@@ -50,6 +50,8 @@
 #                   (python3, standard library only)
 #   make idle-check  ./openfsd with nobody on it: no wakeups, no processor time, and awake at once for whoever
 #                   comes (python3, standard library only; about half a minute)
+#   make dns-check  deploy/dns/route53 against a stand-in for AWS, and servers whose name follows them
+#                   (bash, curl, jq and python3, standard library only; about a minute)
 #   make sweatbox-check  the sweatbox over loopback: ./openfsd, an instructor on the adapter library and a
 #                   student on a plaintext client, a restart, 200 aircraft (python3, standard library only)
 #   make text       after a change to [ctl...] in locale/en.toml: its texts into install.sh (locale/README.md)
@@ -220,7 +222,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test handoff-check quiet-check idle-check fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test handoff-check quiet-check idle-check dns-check fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         clients-check-input clients-check-live clients-check-cli clients-check-launcher \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
@@ -889,6 +891,9 @@ $(BUILD)/idle-silent: $(BUILD)/tests/idle/silent.o $(ADAPTER_LIB_OBJ)
 
 idle-check: $(BIN) $(BUILD)/adapter-probe $(BUILD)/idle-silent
 	python3 tests/idle/idle_check.py ./$(BIN) $(BUILD)/adapter-probe $(BUILD)/idle-silent
+
+dns-check: $(BIN) $(BUILD)/adapter-probe
+	python3 tests/dns/check.py ./$(BIN) $(BUILD)/adapter-probe
 
 sweatbox-check: $(BIN) $(BUILD)/adapter-probe
 	python3 tests/sweatbox/e2e.py ./$(BIN) $(BUILD)/adapter-probe

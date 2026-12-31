@@ -152,6 +152,7 @@ A release that cannot run beside older servers says so, and openfsdctl then upda
 - [Operations](docs/operations.md) and [runbook](docs/runbook.md): health checks, metrics,
   backups, restore, and what to do when something fails.
 - [Deployment](docs/deployment.md) and [clustering](docs/clustering.md): networks of servers.
+- [AWS](docs/aws.md): a server on Amazon EC2 whose machine and address can change.
 - [openfsd client](docs/client.md) and [client adapters](docs/adapters.md): how users connect.
 - [Languages](docs/languages.md): how users choose theirs, and how to add one.
 - Protocols and internals: [FSD](docs/protocol.md), [v2](docs/protocol-v2.md),

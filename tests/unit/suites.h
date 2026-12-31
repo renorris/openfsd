@@ -29,6 +29,7 @@
     X(winds)            \
     X(airports)         \
     X(metar)        \
+    X(dnsname)      \
     X(migrate)      \
     X(pwmem)        \
     X(pwguard)      \
@@ -176,5 +177,6 @@ TEST_SUITES
 int metar_fake_curl(int argc, char **argv); /* test_metar.c */
 int winds_fake_curl(int argc, char **argv); /* test_winds.c */
 int airports_fake_curl(int argc, char **argv); /* test_airports.c */
+int dnsname_fake(int argc, char **argv); /* test_dnsname.c */
 
 #endif

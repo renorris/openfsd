@@ -32,4 +32,5 @@ nav:
   - 'adapters.md'
   - 'clustering.md'
   - 'deployment.md'
+  - 'aws.md'
   - 'storage.md'

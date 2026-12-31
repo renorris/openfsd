@@ -43,10 +43,14 @@ openfsd --db /var/lib/openfsd/openfsd.db --handoff on \
 - `--take-over-as` is where clients reach the new one. It takes IP addresses only. With IPv4 and IPv6, give one of each
   and a comma between them: `203.0.113.7:6810,[2001:db8::7]:6810`. Each client then stays with the kind of address
   that it uses. Without it, openfsd takes `--v2-public-host` if that is an IP address.
+- `--take-over-as auto` is for a machine that does not know its public address beforehand. The new server asks the
+  program of [`--dns`](v2-server.md#a-name-that-follows-the-server) for it, before it connects to the old one. If the
+  program has no answer yet, it asks again until there is one.
 
 That is all. The new server logs `handoff: this is the server now`, its `/readyz` answers 200, and the old one logs
-`handoff: this server was handed over`. Then point the DNS name of the join link at the new address. Both options can
-stay: once it has taken over, the server knows, and starts as usual. When it has handed over itself later, it only sends
+`handoff: this server was handed over`. Then point the DNS name of the join link at the new address. With
+[`--dns`](v2-server.md#a-name-that-follows-the-server) the new server does that itself, and the old one does not touch the name
+any more. Both options can stay: once it has taken over, the server knows, and starts as usual. When it has handed over itself later, it only sends
 clients on, and does not take the server back because of an option that is still there.
 
 Until it is the server, the new one answers nobody: no client can log in, `/readyz` says 503, and its website and API
@@ -64,7 +68,7 @@ The two servers do not have to be on different machines. Two processes on one ma
 |---|---|---|---|
 | `--handoff on\|off` | `OPENFSD_HANDOFF` | `off` | another server with the same key may take this one's place |
 | `--take-over HOST:PORT` | `OPENFSD_TAKE_OVER` | | start by taking the place of the server at this address |
-| `--take-over-as IP:PORT[,IP:PORT]` | `OPENFSD_TAKE_OVER_AS` | `--v2-public-host`, if it is an IP address | where clients reach this server |
+| `--take-over-as IP:PORT[,IP:PORT]` | `OPENFSD_TAKE_OVER_AS` | `--v2-public-host`, if it is an IP address | where clients reach this server; `auto`: the program of `--dns` says it |
 
 **The key is the permission.** While `--handoff` is on, whoever has the server's private key can get the whole database
 and all clients. The key alone is enough to pose as the server in any case, so keep it as safe as the database.
@@ -98,6 +102,7 @@ when it starts.
 | What you see | What to do |
 |---|---|
 | `handoff: cannot take over from …: …` | It says why: `--handoff` is off there, that server is of a kind that cannot, or it is newer than this one |
+| `the addresses of this machine are not known yet: …` | With `--take-over-as auto`: the program of `--dns` failed, for the reason in the line. The old server goes on as if nothing had happened. On EC2, [what to check](aws.md#when-it-does-not-work) |
 | It stays at `connecting to …` | The address, the firewall (UDP), or another key: a server does not answer a client that has the wrong key for it |
 | `there is a database at … already` | If it is this server's own database, start without `--take-over`. If not, move it away, together with the files beside it that have its name and `-wal` or `-journal` at the end: they can hold its last changes |
 | `…-wal is still here from an earlier database` | The database was moved away without this file. Put it where the database is now |

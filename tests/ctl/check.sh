@@ -29,7 +29,7 @@ bash -n "$S" || fail "bash -n $S"
 # (the lint and the moves below run beside the rest: "together", at the end)
 together=$(mktemp -d) || exit 2
 if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -S warning -s bash "$S" >"$together/lint" 2>&1 &
+    shellcheck -S warning -s bash "$S" deploy/dns/route53 >"$together/lint" 2>&1 &
     lint=$!
 else
     lint=''
@@ -128,6 +128,8 @@ need deploy/openfsd.service 'EnvironmentFile=-/etc/openfsd/openfsd.env' "the uni
 need deploy/openfsd.service 'StateDirectory=openfsd' "the unit's state directory"
 need deploy/openfsd.service 'ExecStart=/usr/local/bin/openfsd' "the unit's binary path"
 need tools/dist.sh 'openfsd-linux-' "the bundle name"
+need src/app/dnsname.c '"dns-" ROUTE53' "the program of --dns route53 in the bundle"
+need src/app/dnsname.c '"/usr/local/share/openfsd/" SHIPPED' "where the program of --dns route53 is installed"
 need .github/workflows/release.yml 'SHA256SUMS' "the release checksums"
 need .github/workflows/release.yml 'min_upgrade_from:' "min_upgrade_from in the release notes"
 
@@ -333,7 +335,7 @@ done
 # the bundle (tools/dist.sh): the files install.sh knows, and from which version it can be installed over
 ds=$together/dist
 mkdir -p "$ds"/{src/tools,src/deploy,out}
-cp install.sh LICENSE "$ds/src/"; cp tools/dist.sh tools/legacy-export.sh "$ds/src/tools/"; cp deploy/openfsd.service "$ds/src/deploy/"
+cp install.sh LICENSE "$ds/src/"; cp tools/dist.sh tools/legacy-export.sh "$ds/src/tools/"; cp deploy/openfsd.service "$ds/src/deploy/"; cp -R deploy/dns "$ds/src/deploy/dns"
 printf '#!/bin/sh\n' >"$ds/bin"; chmod +x "$ds/bin"
 for v in '' v2.5.0; do
     sed "s/^min_upgrade_from=.*/min_upgrade_from=$v/" deploy/release.conf >"$ds/src/deploy/release.conf"
@@ -799,6 +801,12 @@ takes OPENFSD_WINDS_URL ok off 'https://example.org/gfs.{date}/{hour}/f{step}' '
 takes OPENFSD_WINDS_URL no 'https://h/{date}{hour}' 'https://{date}.h/{hour}{step}' 'https://u:p@h/{date}{hour}{step}' 'ftp://h/{date}{hour}{step}' 'https:///{date}{hour}{step}' 'https://h/{date}{hour}{step} x' "https://h/{date}{hour}{step}/$(printf 'x%.0s' {1..500})"
 takes OPENFSD_AIRPORTS ok ask accept-gpl-2.0 off
 takes OPENFSD_AIRPORTS no on yes accept gpl-2.0
+takes OPENFSD_DNS ok off route53 /usr/local/bin/my-dns
+takes OPENFSD_DNS no on / route54 dns/route53 ./x 'C:\\x'
+takes OPENFSD_DNS_TTL ok 1 30s 5m 1d
+takes OPENFSD_DNS_TTL no off 0 2d x
+takes OPENFSD_ROUTE53_ZONE ok Z0123456789ABCDEFGHIJ /hostedzone/Z01
+takes OPENFSD_ROUTE53_ZONE no example.org z01 'Z 1'
 takes OPENFSD_AIRPORTS_URL ok 'https://example.org/airports-1.bin' 'http://127.0.0.1:8080/a.bin' 'http://localhost/a.bin' 'http://[::1]:8080/a.bin'
 takes OPENFSD_AIRPORTS_URL no off 'http://example.org/a.bin' 'ftp://h/a.bin' 'https:///a.bin' 'https://h' 'https://u:p@h/a.bin' 'http://localhost.example.org/a' 'https://h/a b' "https://h/$(printf 'x%.0s' {1..510})"
 takes OPENFSD_METAR_URL no 'https://h/{station}/{station}' 'https://{station}.h/x' 'https://{station}/{station}' 'https://u:p@h/{station}' 'https://h/' 'ftp://h/{station}' 'https:///{station}' 'https://h/{station} x' "https://h/{station}/$(printf 'x%.0s' {1..500})"
@@ -2857,7 +2865,7 @@ done
 for p in record import import-done db-recorded aside-wal aside-shm aside-db new-db imported put-db put-wal put-shm back-files; do
     grep -qxF "$p" "$together"/*/passed || fail "moving over: the point $p is never passed"
 done
-if [ -n "$lint" ]; then wait "$lint" || { cat "$together/lint" >&2; fail "shellcheck $S"; }; fi
+if [ -n "$lint" ]; then wait "$lint" || { cat "$together/lint" >&2; fail "shellcheck $S deploy/dns/route53"; }; fi
 rm -rf "${together:?}" /tmp/openfsdctl-run.$$.* # the second: of functions called here without main's EXIT trap
 
 # ---- terrain: fetched once, checked, and never a reason for anything to fail --------------

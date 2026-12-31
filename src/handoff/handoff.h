@@ -77,6 +77,10 @@ typedef struct {
     const char *db_path;
     const char *from;    /* HOST:PORT of the other one's v2 port */
     const char *as;      /* where clients reach this one: IP:PORT, or one of IPv4 and one of IPv6, "A:PORT,[B]:PORT" */
+    /* Instead of `as`, if it is not NULL: finds that out. Called on the taker's own thread before it connects, and again after a
+     * while when it was -1 (logged there). It may take its time, but ends soon after stop(stop_ud) has become 1. */
+    int (*find_as)(void *ud, int (*stop)(void *stop_ud), void *stop_ud, char *out, size_t cap);
+    void *find_ud;
     noise_keypair key;   /* the same as the other one's */
 } handoff_taker_config;
 

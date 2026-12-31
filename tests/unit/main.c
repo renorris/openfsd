@@ -47,6 +47,8 @@ int main(int argc, char **argv)
         return airports_fake_curl(argc, argv);
     if (argc > 1 && strcmp(argv[1], "-q") == 0) /* run by the metar and winds suites in curl's place */
         return strstr(argv[argc - 1], "//winds.test/") != NULL ? winds_fake_curl(argc, argv) : metar_fake_curl(argc, argv);
+    if (argc > 1 && (strcmp(argv[1], "addresses") == 0 || strcmp(argv[1], "point") == 0 || strcmp(argv[1], "late") == 0))
+        return dnsname_fake(argc, argv);
     if (argc == 2 && strcmp(argv[1], "--list") == 0) {
 #define X(name) puts(#name);
         TEST_SUITES

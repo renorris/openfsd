@@ -46,7 +46,8 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 - **Back up the key file.** If you lose it, every user needs a new link.
 - **Give the link a host name if you can.** Then the server can move to another address: when nobody
   answers for a second, the client looks the name up again (and then after 2 s, 4 s, up to every 30 s),
-  and goes to the new address with its session. A link with an address in it only leads there.
+  and goes to the new address with its session. A link with an address in it only leads there. The server can
+  [keep the name's address right](#a-name-that-follows-the-server) by itself.
 - A link can [do without the port](#a-join-link-without-a-port).
 - The host in the link comes from `--v2-public-host`. Without it, the server uses the listen
   address, or this machine's own address when it listens on all interfaces. In containers and
@@ -85,6 +86,79 @@ _openfsd._udp.fsd.example.org.  300  IN  SRV  0 0 7000 fsd.example.org.
 - Clients older than this option refuse a link without a port. Links with one go on working in every client, so the
   setting is `on` until you change it.
 
+### A name that follows the server
+
+Where machines are replaced and addresses change, somebody has to change the DNS each time. With `--dns` the server
+has it done. It runs a program that knows your DNS provider:
+
+| `--dns` | |
+|---|---|
+| `off` | the default: you change the DNS yourself |
+| `route53` | the program that is shipped with openfsd, for a server on Amazon EC2 with its name in Route 53. [Running openfsd on AWS](aws.md) says how to set it up |
+| `/usr/local/bin/my-dns` | your own program, by its full path, for any other provider |
+
+```
+openfsd --v2-public-host fsd.example.org --dns route53 ...
+```
+
+The name is the one in the join link, so `--v2-public-host` has to be a name and not an address. The server checks where
+it has to lead:
+
+- when it has started, and when it has [taken over](handoff.md) from another machine,
+- when clients have fallen silent, at most every 30 seconds: perhaps the machine has another address now.
+
+If the addresses are others than before, it changes the DNS, and logs `dns: fsd.example.org leads to 203.0.113.7 now, port 6810`.
+If something fails, it logs the reason and tries again after 5 seconds, then after longer and longer, up to 5 minutes.
+People can play meanwhile.
+
+- **One name, one server.** Two servers with the same name would take it from each other. In a network of several servers
+  give each one a name of its own. A relay needs none.
+- **A server that has handed over never changes the name again,** also after a restart.
+- **An address that changes while nobody is online** is not noticed: an empty server sleeps. A machine that was stopped and
+  started again is no problem, because the server starts then too. After any other change, restart the server.
+- **Only addresses that the server listens on.** With `--v2-listen 0.0.0.0:6810` the name gets no IPv6 address.
+- `--dns-ttl` (30 seconds) is how long others may remember the address. Some DNS servers remember it for longer all the same.
+
+#### A program of your own
+
+The server calls it in two ways, without a shell:
+
+```
+PROGRAM addresses
+PROGRAM point NAME PORT TTL ADDRESS...
+```
+
+- `addresses` prints the public addresses of this machine, one on each line, and nothing else. The first IPv4 address
+  and the first IPv6 address count. It has 45 seconds.
+- `point` makes the name lead to these addresses: one IPv4 address, one IPv6 address, or both. If one kind is missing, it
+  removes the record of that kind, because clients would go on trying it. `PORT` is for an
+  [SRV record](#a-join-link-without-a-port), if you want one, and `TTL` is in seconds. It has 150 seconds.
+- Exit code 0 means that it worked. With any other, the last line that it printed is the reason in the server's log. What it
+  writes to standard error is dropped.
+- It can be called again with the same values, and must do no harm then.
+- It runs as the user of the server. A server that was installed with `install.sh` can write only to its own folder, and to
+  a `/tmp` of its own.
+- It does not get all of the server's environment, which can hold passwords. It gets `PATH`, `HOME`, `TMPDIR`,
+  `CREDENTIALS_DIRECTORY`, the usual names for proxies and certificates (`HTTPS_PROXY`, `SSL_CERT_FILE` and so on),
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and `OPENFSD_ROUTE53_ZONE`. Read anything else from a file.
+
+A small one, for a server with one fixed place to ask for its address:
+
+```bash
+#!/bin/bash
+case $1 in
+addresses) curl -fsS --max-time 20 https://ip.example.org ;;
+point) # NAME PORT TTL ADDRESS...
+    curl -fsS --max-time 60 --config /etc/openfsd/my-dns.conf \
+        --data-urlencode "name=$2" --data-urlencode "ttl=$4" --data-urlencode "address=$5" \
+        https://dns.example.org/update >/dev/null || { echo "dns.example.org refused the change"; exit 1; } ;;
+*) exit 2 ;;
+esac
+```
+
+A password for the provider belongs into a file that only the server's user can read, as here, and not on a command line, where
+every user of the machine can see it.
+
 ## IPv4 and IPv6
 
 The server listens on every address the computer has, IPv4 and IPv6, on one port: UDP 6810 for clients and TCP 8000 for
@@ -109,6 +183,8 @@ the website. On a computer without IPv6 it uses IPv4 alone.
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database; on a cluster member in `--cluster-dir` ([clustering](clustering.md)) | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--v2-link-port on\|off` | `OPENFSD_V2_LINK_PORT` | `on` | `off`: the join link has no port ([below](#a-join-link-without-a-port)) |
+| `--dns PROGRAM` | `OPENFSD_DNS` | `off` | makes the name of the join link lead to this server ([below](#a-name-that-follows-the-server)): `route53`, or the full path of a program |
+| `--dns-ttl D` | `OPENFSD_DNS_TTL` | `30s` | how long others may remember the address that `--dns` has set, `1s`–`1d` |
 | `--v2-hidden on\|off` | `OPENFSD_V2_HIDDEN` | `on`; `off` in a network of several servers | `on`: only programs that have the server's public key get an answer ([below](#a-port-that-nobody-sees)) |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` for each handshake thread there can be (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |

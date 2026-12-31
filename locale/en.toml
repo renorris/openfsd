@@ -392,8 +392,20 @@ Env: OPENFSD_TAKE_OVER"""
 take_over_as = """
 With --take-over: where clients reach this server. IP:PORT,
 or one of IPv4 and one of IPv6 with a comma between them.
+auto: the program of --dns says it.
 Default: --v2-public-host, if that is an IP address.
 Env: OPENFSD_TAKE_OVER_AS"""
+
+# DNS: what gives a host name its addresses. route53: the name of the shipped program, for Amazon's DNS service.
+dns = """
+The name of --v2-public-host always leads to this server: at
+each start, and when its address changes, this program
+changes the DNS. route53: the one shipped with openfsd, for
+Amazon Route 53. The full path of a program: your own, see
+docs/v2-server.md. Default: off. Env: OPENFSD_DNS"""
+dns_ttl = """
+How long others may remember the address that --dns has set,
+from 1s to 1d. Default: 30s. Env: OPENFSD_DNS_TTL"""
 
 # NM: nautical miles.
 p2p_range_nm = """
@@ -987,6 +999,38 @@ taken_over = "handoff: this is the server now, in place of {from}"
 redirecting = "handoff: this server was handed over; it only sends clients on to {to}"
 redirected = "handoff: clients sent on: {count:lu}"
 cannot_listen = "handoff: could not listen on {address}"
+auto_needs_dns = "handoff: --take-over-as auto needs --dns, whose program says the addresses of this machine; or give the address and port where clients reach this server"
+
+# {addresses}: with ports, as --take-over-as has them. {why}: one of the reasons of [server.dns.log], or the program's own words.
+own_address = "handoff: clients will reach this server at {addresses}"
+no_own_address = "handoff: the addresses of this machine are not known yet: {why}; trying again"
+
+# The name in the join link follows the server (src/app/dnsname.c, --dns). A program changes the DNS. {name}: a host name.
+[server.dns.log]
+bad_program = "--dns: \"{value}\" is not route53, off or the full path of a program"
+needs_name = "--dns needs --v2-public-host with the name that has to lead to this server, such as fsd.example.org, not \"{value}\""
+needs_v2 = "--dns needs the v2 server, and --v2-listen is off"
+not_for_relays = "--dns is not for a relay: nobody connects to one by its name"
+bad_ttl = "--dns-ttl: \"{value}\" is not a time from 1s to 1d"
+
+# {program}: its path.
+starts = "dns: {program} makes {name} lead to this server"
+
+# {addresses}: IP addresses with commas between them.
+leads_here = "dns: {name} leads to {addresses} now, port {port:u}"
+
+# {why}: one of the reasons below, or the last line that the program printed.
+failed = "dns: could not make sure that {name} leads to this server: {why}; trying again in {seconds:d} s"
+
+why_not_started = "{program} could not be started"
+why_too_slow = "the program did not end within {seconds:d} s"
+why_too_long = "the program printed too much"
+why_stopping = "the server is stopping"
+why_crashed = "the program crashed"
+why_exit_code = "the program ended with exit code {code:d} and gave no reason"
+why_bad_line = "the program printed something that is not a public IP address"
+why_no_address = "the program found no public address that this server listens on"
+why_no_memory = "there is no memory or no thread for the program"
 
 [server.roles.log]
 too_many_cores = "--core: too many join links; at most {max:u} are possible"
@@ -14720,6 +14764,18 @@ v2_public_host_default = "this machine's address"
 v2_link_port_label = "Port in the join link"
 v2_link_port_help = "off: the join link has only the name of the server. If the client port is not 6810, the DNS needs an SRV record: the server's log shows it after the restart. Old clients cannot open a link without a port."
 
+# route53 and off are typed. DNS: what gives a host name its address. route53: the program shipped with openfsd, for
+# Amazon's DNS service.
+dns_label = "Program that keeps the name (DNS)"
+dns_help = "The public address, if it is a name, always leads to this server: at each start, and when its IP address changes, this program changes the DNS. route53: the one shipped with openfsd, for Amazon Route 53 (docs/aws.md). Or the full path of your own (docs/v2-server.md). off: you change the DNS yourself."
+dns_ttl_label = "Lifetime of the name's address"
+dns_ttl_help = "How long others may remember the address that the program above has set. With a short time, clients find a new address sooner."
+
+# A hosted zone: what Amazon Route 53 calls a domain with its entries. It has an ID, a code of letters and digits.
+route53_zone_label = "Hosted zone in Route 53"
+route53_zone_help = "The ID of the hosted zone that has the server's name. With it, the program for Amazon Route 53 needs fewer permissions."
+route53_zone_default = "found by the server's name"
+
 # on and off are values to choose. The public key is a part of the join link.
 v2_hidden_label = "Hide the client port"
 v2_hidden_help = "on: the server answers only programs that have its public key, which is in the join link. Everybody else gets no answer at all. Clients and servers of v2.0.0-rc.1 and older need off."
@@ -14759,7 +14815,7 @@ handoff_help = "on: another machine that has this server's key can take its plac
 take_over_label = "Take over from"
 take_over_help = "The address and port of the server whose place this one takes when it starts. It needs that server's key."
 take_over_as_label = "Its address after that"
-take_over_as_help = "Where clients reach this server once it has taken over: IP address and port."
+take_over_as_help = "Where clients reach this server once it has taken over: IP address and port. auto: the program that keeps the name in the DNS says it."
 
 # NM: nautical miles.
 p2p_range_nm_label = "Range of direct connections (NM)"
@@ -15058,6 +15114,12 @@ winds = "off, or a web address with {{date}}, {{hour}} and {{step}} in it, after
 
 # Where X-Plane's airports come from.
 airports = "a web address that begins with https://, such as https://example.org/airports-1.bin"
+
+# off, route53 and the path are typed.
+dns = "off, route53, or the full path of a program, such as /usr/local/bin/my-dns"
+
+# An ID that Amazon gave.
+zone = "the ID of a hosted zone, such as Z0123456789ABCDEFGHIJ"
 
 # default, off and the example are typed. NM: nautical miles. ms: milliseconds.
 tiers = "default, off, or up to 8 pairs of a distance (NM) and a time (ms), each longer than the one before and * as the last distance, such as 5:400,15:1200,*:2400"

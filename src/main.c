@@ -13,6 +13,7 @@
 #include "app/auth.h"
 #include "app/cluster_cmd.h"
 #include "app/keys.h"
+#include "app/dnsname.h"
 #include "app/metar.h"
 #include "app/airports.h"
 #include "app/winds.h"
@@ -29,6 +30,7 @@
 #include "fsd/server.h"
 #include "handoff/handoff.h"
 #include "http/http.h"
+#include "net/child.h"
 #include "net/fs.h"
 #include "net/loop.h"
 #include "net/sock.h"
@@ -658,6 +660,46 @@ static void put_status(fsd_server *fsd, health *h)
     svc_status(line);
 }
 
+/* ---- the name that follows the server (docs/v2-server.md) ---- */
+
+typedef struct {
+    const char *program, *ttl; /* --dns, --dns-ttl */
+    char path[1024];           /* "": off */
+    int ttl_s;
+    uint16_t port;             /* of the v2 server, */
+    int kind;                  /* and which addresses it listens on (dnsname_kind) */
+} dns_opts;
+
+/* 0, or -1 (logged): the server cannot start like this. */
+static int check_dns(dns_opts *o, const char *name, const char *v2_listen, int relay)
+{
+    char dir[1024], host[256];
+    long long ttl = DNSNAME_TTL_S;
+    if (o->ttl[0] && (parse_duration(o->ttl, &ttl) != 0 || ttl < 1 || ttl > DNSNAME_TTL_MAX_S)) {
+        log_error(TE(server_dns_log_bad_ttl), o->ttl);
+        return -1;
+    }
+    o->ttl_s = (int)ttl;
+    o->path[0] = '\0';
+    if (o->program[0] == '\0' || strcmp(o->program, "off") == 0)
+        return 0;
+    if (dnsname_program(o->program, fs_exe_dir(dir, sizeof dir) == 0 ? dir : NULL, o->path, sizeof o->path) != 0)
+        log_error(TE(server_dns_log_bad_program), o->program);
+    else if (relay)
+        log_error(TE(server_dns_log_not_for_relays));
+    else if (!v2_listen[0] || strcmp(v2_listen, "off") == 0 ||
+             v2srv_split_listen(v2_listen, host, sizeof host, &o->port) != 0)
+        log_error(TE(server_dns_log_needs_v2));
+    else if (!dnsname_is_name(name))
+        log_error(TE(server_dns_log_needs_name), name);
+    else {
+        o->kind = dnsname_kind(host);
+        child_setup();
+        return 0;
+    }
+    return -1;
+}
+
 /* ---- a handoff (docs/handoff.md) ---- */
 
 #define RC_AGAIN (-100) /* server_main: once more, from the start */
@@ -674,7 +716,28 @@ typedef struct {
     int moved, again;            /* why the server ends: it is elsewhere now; it was not its turn after all */
     int file;                    /* the store is a SQLite file, whoever serves from it */
     store *db;                   /* on hold until this is the server */
+    dns_opts *dns;               /* its program knows the addresses, for --take-over-as auto */
+    dnsname *name;               /* the DNS, which is not this server's to change once it has handed over */
 } handing;
+
+/* handoff_taker_config.find_as. */
+static int own_places(void *ud, int (*stop)(void *), void *stop_ud, char *out, size_t cap)
+{
+    const dns_opts *o = ud;
+    dnsname_addrs a;
+    char why[DNSNAME_WHY_MAX], text[DNSNAME_TEXT_MAX];
+    if (dnsname_ask(o->path, o->kind, stop, stop_ud, &a, why) != 0) {
+        if (!stop(stop_ud))
+            log_warn(TE(server_handoff_log_no_own_address), why);
+        return -1;
+    }
+    dnsname_places(&a, o->port, text);
+    if (strlen(text) >= cap)
+        return -1;
+    memcpy(out, text, strlen(text) + 1u);
+    log_info(TE(server_handoff_log_own_address), text);
+    return 0;
+}
 
 /* Where clients reach this server, if --take-over-as does not say. */
 static void own_address(handing *h, const char *host, const char *listen)
@@ -717,6 +780,14 @@ static int handing_begin(handing *h, const char *db_path, const char *v2_listen,
     }
     own_address(h, v2_host, v2_listen);
     memset(&tc, 0, sizeof tc);
+    if (strcmp(h->as, "auto") == 0) {
+        if (h->dns->path[0] == '\0') {
+            log_error(TE(server_handoff_log_auto_needs_dns));
+            return -1;
+        }
+        tc.find_as = own_places;
+        tc.find_ud = h->dns;
+    }
     if (v2_key_path(key_path, sizeof key_path, key_opt, db_path, NULL) != 0 || !file_exists(key_path)) {
         log_error(TE(server_handoff_log_needs_key), key_path);
         return -1;
@@ -747,6 +818,7 @@ static int handing_turn(handing *h, v2srv *v2, fsd_server *fsd, health *hl, long
     if (handoff_giver_committed(h->giver) && !h->committed) {
         h->committed = 1;
         health_set_draining(hl, 1); /* before what the step had to say goes out */
+        dnsname_give_up(h->name);   /* the name is the other one's from now on */
     }
     if (handoff_giver_moved(h->giver)) {
         if (h->leave_at == 0) {
@@ -849,6 +921,7 @@ typedef struct {
     metar *mt;
     winds *wn;
     airports *ap;
+    dnsname *dn;
     http_server *http;
     web *wb;
     backup_sched *bk;
@@ -875,6 +948,7 @@ static int wait_ms(parts *p, long long now)
     t = metar_threads_wait_ms(p->mt, now, t);
     t = winds_threads_wait_ms(p->wn, now, t);
     t = airports_threads_wait_ms(p->ap, now, t);
+    t = dnsname_wait_ms(p->dn, now, t);
     /* in every_second, which an empty server only has when it must */
     if (p->empty) {
         int s = SLEEP_MAX_MS;
@@ -942,6 +1016,7 @@ static void threads_tick(parts *p, long long now)
         metar_threads_rest(p->mt);
         winds_threads_rest(p->wn);
         airports_threads_rest(p->ap);
+        dnsname_threads_rest(p->dn);
         fsd_server_threads_rest(p->fsd);
         v2srv_threads_rest(p->v2);
     }
@@ -1283,8 +1358,13 @@ static int server_main(int argc, char **argv)
     int cluster_role = 0;
     config_watch cw;
     handing ho;
+    dns_opts dns;
 
+    memset(&dns, 0, sizeof dns);
+    dns.program = env_or("OPENFSD_DNS", "");
+    dns.ttl = env_or("OPENFSD_DNS_TTL", "");
     memset(&ho, 0, sizeof ho);
+    ho.dns = &dns;
     ho.opt = env_or("OPENFSD_HANDOFF", "");
     ho.from = env_or("OPENFSD_TAKE_OVER", "");
     ho.as = env_or("OPENFSD_TAKE_OVER_AS", "");
@@ -1366,6 +1446,12 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--take-over-as") == 0) {
             ho.as = val;
+            i++;
+        } else if (val && strcmp(arg, "--dns") == 0) {
+            dns.program = val;
+            i++;
+        } else if (val && strcmp(arg, "--dns-ttl") == 0) {
+            dns.ttl = val;
             i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
             p2p_opt = val;
@@ -1556,6 +1642,8 @@ static int server_main(int argc, char **argv)
         log_error(TE(server_log_role_needs_v2), ro.role_text);
         return 2;
     }
+    if (check_dns(&dns, v2_host, v2_listen, ro.role == ROLE_RELAY) != 0)
+        return 2;
     if (parse_demo(demo_n, demo_at, &demo_pilots, &demo_lat, &demo_lon) != 0)
         return 2;
     if (demo_pilots > 0 && (ro.role != ROLE_ALL || !v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
@@ -1878,6 +1966,8 @@ static int server_main(int argc, char **argv)
         vc.metar = fc.metar;
         vc.metar_ctx = fc.metar_ctx;
         vc.db = d;
+        if (dns.path[0] && quiet_s * 1000 > vc.held_ms) /* some have to hear of a new address first */
+            vc.held_ms = quiet_s * 1000;
         vc.fp_relink_s = (uint32_t)relink_s;
         vc.auth_gate = auth_gate;
         vc.guard = guard;
@@ -2018,6 +2108,19 @@ static int server_main(int argc, char **argv)
             goto out;
         if (ho.giver != NULL)
             handoff_giver_attach(ho.giver, v2);
+        if (dns.path[0]) {
+            dnsname_config dc;
+            memset(&dc, 0, sizeof dc);
+            dc.program = dns.path;
+            dc.name = v2_host;
+            dc.kind = dns.kind;
+            dc.port = v2srv_port(v2);
+            dc.ttl_s = dns.ttl_s;
+            ho.name = dnsname_new(l, &dc);
+            if (ho.name == NULL)
+                goto out;
+            log_info(TE(server_dns_log_starts), dns.path, v2_host);
+        }
         if (ho.file && ho.taker == NULL) {
             buf killed;
             buf_init(&killed, 1u << 16);
@@ -2152,6 +2255,7 @@ static int server_main(int argc, char **argv)
     pt.mt = mt;
     pt.wn = wn;
     pt.ap = ap;
+    pt.dn = ho.name;
     pt.http = http;
     pt.wb = wb;
     pt.bk = bk;
@@ -2209,6 +2313,7 @@ static int server_main(int argc, char **argv)
         v2srv_service(v2);
         if (v2 && handing_turn(&ho, v2, fsd, hl, now))
             break;
+        dnsname_tick(ho.name, now, !draining && !handing_busy(&ho), v2srv_fell_silent(v2));
         fsd_server_flush(fsd);
         if (http)
             http_flush(http);
@@ -2267,6 +2372,7 @@ out:
     metar_stop(mt); /* before the servers: whoever waits for weather is answered */
     winds_stop(wn);
     airports_stop(ap);
+    dnsname_stop(ho.name);
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
@@ -2281,6 +2387,7 @@ out:
         fsd_server_stop(fsd);
     metar_free(mt);
     winds_free(wn);
+    dnsname_free(ho.name);
     airports_free(ap); /* after the v2 server, which may hold a list of it */
     jobgate_free(auth_gate);
     pwg_free(guard);

@@ -407,7 +407,7 @@ typedef struct {
                                   * the ticks. 0 (default): always */
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
     int held_ms;                 /* sessions of the server before wait so long for their clients (20,000). Longer where
-                                  * these first have to hear of another address */
+                                  * these first have to hear of another address (--dns) */
     uint32_t sector_grace_ms;    /* sectors held for resume (120000) */
     uint32_t fp_relink_s;        /* a stored flight plan is attached to the next session of its
                                   * account and label within this long of its last activity:
@@ -750,6 +750,9 @@ void v2srv_save(v2srv *v);
 int v2srv_saving(const v2srv *v);
 /* Clients that are online here on a connection. */
 size_t v2srv_clients(const v2srv *v);
+/* How many were online and then said nothing any more, since the start: the
+ * way to them may be broken, or the server's own address another one now. */
+uint32_t v2srv_fell_silent(const v2srv *v);
 
 /* ---- for the control plane (src/ctl) ----------------------------------------------- */
 

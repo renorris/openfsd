@@ -295,6 +295,7 @@ static int spawn(const child_spec *c, pid_t *pid, int *rd)
     posix_spawnattr_t at;
     char *env[MAX_ENV];
     int p[2], rc;
+    short flags = c->group ? POSIX_SPAWN_SETPGROUP : 0; /* the group of its own number: the attribute's default */
     if (make_pipe(p) != 0)
         return -1;
     if (posix_spawn_file_actions_init(&fa) != 0) {
@@ -315,12 +316,13 @@ static int spawn(const child_spec *c, pid_t *pid, int *rd)
         rc = posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
     /* macOS: the kernel closes everything the actions do not name. */
-    if (rc == 0)
-        rc = posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    flags = (short)(flags | POSIX_SPAWN_CLOEXEC_DEFAULT);
 #else
     if (rc == 0)
         rc = close_rest(&fa);
 #endif
+    if (rc == 0 && flags != 0)
+        rc = posix_spawnattr_setflags(&at, flags);
     pick_env(c->env, env);
     if (rc == 0) {
         /* posix_spawn's argv is char *const[]: it does not write to them */
@@ -390,7 +392,7 @@ int child_run(const child_spec *c, buf *out)
     }
     close(rd);
     if (r == 0) {
-        kill(pid, SIGKILL);
+        kill(c->group ? -pid : pid, SIGKILL); /* it is not waited for yet, so the number is still its own */
         do
             r = waitpid(pid, &st, 0);
         while (r < 0 && errno == EINTR);
