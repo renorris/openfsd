@@ -585,7 +585,7 @@ void desk_world(int others)
 {
     unsigned x = 4711;
     int i;
-    char code[8];
+    char code[16];
     buf_free(&all_places);
     buf_init(&all_places, V2_SBX_PLACES_MAX);
     CHECK(v2_sbx_places_begin(&all_places) == 0);
