@@ -151,6 +151,7 @@
     X(sbx_fmsjoin)      \
     X(sbx_along)        \
     X(sbx_return)       \
+    X(sbx_climbout)     \
     X(sbx_phrase)       \
     X(sbx_told)         \
     X(sbx_law)          \

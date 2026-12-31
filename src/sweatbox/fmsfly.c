@@ -574,7 +574,8 @@ void fms_step(sbx_sim *s, ac *c, want *w)
     }
     if (f->way.n == 0) {
         int sid = (size_t)f->leg < c->plan->n && c->plan->v[f->leg].sec == FSEC_SID;
-        if (c->pub.st == SBX_ST_DEPARTING && c->pub.alt_ft - sim_field(s) < (sid ? FIRST_TURN_FT : c->t->engine == 'J' ? NO_SID_FT * 1.5 : NO_SID_FT)) {
+        if (c->pub.st == SBX_ST_DEPARTING &&
+            (c->pub.alt_ft - sim_field(s) < (sid ? FIRST_TURN_FT : c->t->engine == 'J' ? NO_SID_FT * 1.5 : NO_SID_FT) || fly_runway_ahead(s, c) > 0.0)) {
             /* just airborne: along the runway first */
             w->bank = fly_to_heading(c, air_nose(c, c->want), 0, bank_limit(c, 3.0));
             fms_vertical(s, c, w);

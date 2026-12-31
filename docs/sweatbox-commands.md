@@ -234,7 +234,8 @@ These work at any time from taxiing on. The aircraft remembers them.
 - **`cto [[l|r] HEADING|rh]`**: cleared for takeoff. It climbs to the airport's initial climb altitude, or to the
   [top altitude](#simulation) of the departure in its route, unless you give it another one: `cvia ALTITUDE`
   before, or `cm` from the takeoff roll on. It flies the runway's heading,
-  or turns to this one from 400 feet above the ground, the shorter way or to the side that you name. `cm`, `spd` and `fh` can come during the takeoff roll. With
+  or turns to this one, the shorter way or to the side that you name. Nobody turns before the far end of the runway, or lower than 400 feet above
+  the ground. `cm`, `spd` and `fh` can come during the takeoff roll. With
   [navigation data](#navigation) and a departure in its route, it flies that departure, with the altitudes of it. When the
   departure is not for this runway, it takes the one that is and leads to the same fix, and the answer says so. `rh`
   (runway heading) or a heading means: not the departure.

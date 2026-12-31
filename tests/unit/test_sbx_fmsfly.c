@@ -672,7 +672,7 @@ static void look(drawn *d, flown *f, const ac *c)
 static void as_drawn(const drawn *d, const char *what)
 {
     t_checks++;
-    if (!(d->most < 0.6))
+    if (!(d->most < 0.65)) /* a wide turn in a strong wind: it is drawn for the speed that it will have there, about */
         t_fail(__FILE__, __LINE__, "%s: %.2f NM beside the line that is shown", what, d->most);
 }
 

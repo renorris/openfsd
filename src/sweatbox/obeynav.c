@@ -3249,6 +3249,8 @@ static int has_come(sbx_sim *s, const ac *c, later *l)
     int is;
     switch (on->kind) {
     case WAIT_ALT:
+        if (strncmp(l->line->text, "return", 6) == 0 && fly_runway_ahead(s, c) > 0.0) /* return_later */
+            return 0;
         return fabs(c->pub.alt_ft - on->value) <= 50.0 || (on->side < 0 ? c->pub.alt_ft >= on->value : c->pub.alt_ft <= on->value);
     case WAIT_MILES:
         d = to_nm(c, on->pos);
@@ -3511,7 +3513,8 @@ static int do_return(call *k)
         comes_home(k);
         return 0;
     }
-    if (c->nav == NAV_LIFT || ((c->pub.st == SBX_ST_DEPARTING || (c->nav == NAV_LEG && c->leg == SBX_ST_UPWIND)) && c->pub.alt_ft < sim_field(k->s) + FIRST_FT))
+    if (c->nav == NAV_LIFT || ((c->pub.st == SBX_ST_DEPARTING || (c->nav == NAV_LEG && c->leg == SBX_ST_UPWIND)) && c->pub.alt_ft < sim_field(k->s) + FIRST_FT) ||
+        fly_runway_ahead(k->s, c) > 0.0)
         return return_later(k, NULL);
     if (c->pub.rules == 'V' && !o.kind && o.from[0] == '\0') { /* as everybody who flies by sight */
         size_t n = strlen(rw);

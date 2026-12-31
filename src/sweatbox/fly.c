@@ -10,6 +10,9 @@
 #include "sweatbox/fms.h"
 #include "text/sweatbox.h"
 
+#define OUT_FT 1500.0        /* so near the line of its runway, */
+#define OUT_DEG 30.0         /* and along it: it is on its way out */
+
 double roll_rate(const ac *c)
 {
     if (c->t->engine == 'H')
@@ -246,6 +249,19 @@ double initial_climb(const sbx_sim *s, const ac *c)
     return climb_from(k >= 0 ? &sim_field_of(s, (unsigned)k)->apt : &s->f->apt, c->t->engine == 'J');
 }
 
+double fly_runway_ahead(const sbx_sim *s, const ac *c)
+{
+    const sbx_field *f = sim_field_of(s, c->slot);
+    const int rw = c->pub.st == SBX_ST_DEPARTING && c->t->engine != 'H' ? field_from_rw(f, c) : 0;
+    rwview v;
+    if (rw <= 0 || rw_view(&f->g, (rw - 1) / 2, (rw - 1) % 2, &v) != 0)
+        return 0.0;
+    /* on its way out, that is: not one that comes back over the airport later in its departure */
+    if (fabs(rw_w(&v, c->p)) > OUT_FT || fabs(sbx_angle(v.course, air_way(c))) > OUT_DEG)
+        return 0.0;
+    return fmax(v.len - rw_u(&v, c->p), 0.0);
+}
+
 /* ---- helicopters --------------------------------------------------------------- */
 
 void fly_lift(sbx_sim *s, ac *c, double hdg_true)
@@ -419,7 +435,7 @@ void fly_step(sbx_sim *s, ac *c)
         if (d < ac_fps(c) * 1.5 || (d < ac_fps(c) * 4.0 && fabs(e) > 80.0)) {
             fly_heading(c, c->pub.hdg, 0);
             sim_report(s, c, TL(s->cfg.lang, sweatbox_report_passed_point), to_mag(s, c->pub.hdg));
-        } else if (!turn_leads_to(c, c->aim, e < 0.0 ? -1.0 : 1.0)) {
+        } else if (fly_runway_ahead(s, c) > 0.0 || !turn_leads_to(c, c->aim, e < 0.0 ? -1.0 : 1.0)) {
             e = 0.0; /* too close beside it: away from it first, then back */
         }
         w.bank = fly_to_heading(c, air_nose(c, sbx_norm360(trk + e)), 0, bank_limit(c, 3.0));
@@ -435,7 +451,7 @@ void fly_step(sbx_sim *s, ac *c)
         fms_step(s, c, &w);
         break;
     default:
-        if (c->pub.st == SBX_ST_DEPARTING && c->dep_hdg >= 0.0 && c->pub.alt_ft - sim_field(s) > 400.0) {
+        if (c->pub.st == SBX_ST_DEPARTING && c->dep_hdg >= 0.0 && c->pub.alt_ft - sim_field(s) > 400.0 && fly_runway_ahead(s, c) <= 0.0) {
             c->want = c->dep_hdg;
             c->want_dir = c->dep_turn;
             c->dep_hdg = -1.0;

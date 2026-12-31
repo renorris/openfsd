@@ -838,6 +838,9 @@ void air_moves(ac *c, double dir, double tas, double nose); /* ...and then it fl
 
 void fly_step(sbx_sim *s, ac *c);
 void fly_free(ac *c);                    /* nothing told: keeps heading */
+/* It has just taken off: feet to the far end of its runway. Nobody turns before that, however high they are. 0: it is past it, or it was
+ * no such take-off; always for helicopters. */
+double fly_runway_ahead(const sbx_sim *s, const ac *c);
 void fly_heading(ac *c, double true_deg, int dir);
 double bank_limit(const ac *c, double rate_dps);
 /* Feet over the ground, with that part of its usual bank at that true airspeed, on the way round from course h, deg to the right (< 0: left). */

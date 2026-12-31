@@ -180,6 +180,13 @@ static void draw(const sbx_sim *s, const ac *c, sbx_fms *o)
             how = FHOW_PLAN;
         }
         first = 0;
+    } else if (c->nav == NAV_FMS && fly_runway_ahead(s, c) > 0.0) { /* along its runway first */
+        const double left = fly_runway_ahead(s, c);
+        put_pt(o, at.p);
+        goes(s, c, left, kt_then(c, i, run, kt, alt), NO_CAP, -1.0, &kt, &alt);
+        at.p = sbx_offset(at.p, at.h, left / NM_FT);
+        put_pt(o, at.p);
+        first = 0;
     } else if (f->join) { /* from where it will meet the line */
         put_pt(o, at.p);
         if (!fms_will_join(c, &at)) { /* it does not: along its heading */

@@ -924,10 +924,10 @@ int obey_turn(call *k, double hdg, int dir)
         c->want = hdg;
         return 0;
     }
-    if (c->pub.st == SBX_ST_DEPARTING && agl(k) < 400.0) {
+    if (c->pub.st == SBX_ST_DEPARTING && (agl(k) < 400.0 || fly_runway_ahead(k->s, c) > 0.0)) {
         if (c->nav == NAV_FMS)
             fly_heading(c, air_way(c), 0);
-        c->dep_hdg = hdg; /* turns once it is high enough */
+        c->dep_hdg = hdg; /* turns once it is high enough, and past the runway */
         c->dep_turn = dir;
         return 0;
     }
