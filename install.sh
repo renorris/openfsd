@@ -600,9 +600,9 @@ ui_start() {
     [ "$UI_TTY" = 1 ] || return 1
     [ "${UI_ACTIVE:-0}" = 1 ] && return 0
     UI_STTY=$(stty -g <&3)
+    UI_ACTIVE=1 UI_RESIZED=1 # before anything is changed: a signal from here on puts it back
     stty -echo -icanon min 1 time 0 susp undef <&3 # ctrl-z would leave the shell on our screen
     printf '\e[?1049h\e[?25l\e[?7l' >&3            # ?7l: a line that is too long is cut, it cannot scroll the screen
-    UI_ACTIVE=1 UI_RESIZED=1
     trap 'UI_RESIZED=1' WINCH
     ui_size
 }
@@ -612,6 +612,13 @@ ui_stop() {
     printf '\e[?7h\e[?25h\e[?1049l' >&3
     [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" <&3
     UI_ACTIVE=0
+}
+# At the very end, and only in the EXIT trap. A signal (Ctrl-C, a lost connection) mostly comes while a key is waited for. Bash
+# then puts back what the terminal was like when that `read` began, which is without echo, and does so after the signal's own
+# trap: the shell would show nothing of what is typed. Here that is over. Another Ctrl-C must not end stty.
+ui_end() {
+    ui_stop
+    [ -z "${UI_STTY:-}" ] || (trap '' INT TERM HUP; stty "$UI_STTY" <&3) 2>/dev/null
 }
 ui_suspend() { ui_stop; }
 ui_resume() { ui_start; }
@@ -13338,7 +13345,7 @@ main() {
     W_MOVER=$$
     unset RUN NO_ROOT # ours, whatever the environment says: it is deleted at the end
     # a move from an older server that is cut short (Ctrl-C, a lost connection) brings that server back
-    trap 'ui_stop; log_clean; ins_clean; backup_clean; setup_undo; legacy_undo; run_clean' EXIT
+    trap 'ui_end; log_clean; ins_clean; backup_clean; setup_undo; legacy_undo; run_clean' EXIT
     trap 'ui_stop; stop_note; exit 130' INT TERM HUP
     local cmd=${1:-} a
     CLI_CMD=''

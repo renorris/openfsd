@@ -1116,6 +1116,12 @@ while read -r l; do fail "screens: $l"; done <"$together/scr"
 ) >"$together/win" 2>&1 || fail "small windows: status $?: $(tail -n 3 "$together/win")"
 while read -r l; do fail "small windows: $l"; done < <(sort -u "$together/win" | head -n 12)
 
+# ---- however it is left, what is typed in the shell afterwards shows ----------------------------
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I tests/ctl/tty.py "$S" "$BASH" >"$together/tty.said" 2>&1 || fail "tests/ctl/tty.py: $(tail -n 3 "$together/tty.said")"
+    while IFS= read -r l; do fail "the terminal: $l"; done <"$together/tty.said"
+fi
+
 # ---- a server that does not start: why, and a way back that works ------------------------
 # shellcheck disable=SC2034 # used by the functions of install.sh
 (
