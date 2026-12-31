@@ -178,6 +178,12 @@ static const field f_language[] = {
     D_STR(v2_language, tag, C_TOKEN, 0, V2_LANGUAGE_MAX),
     D_U8(v2_language, chosen, 0, 1),
 };
+/* SERVER_AWAY */
+static const field f_away[] = {
+    D_U8(v2_server_away, kind, 0, 2),
+    D_U16(v2_server_away, quiet_s, 0, 0xFFFF),
+    D_U16(v2_server_away, keep_s, 0, 0xFFFF),
+};
 /* HANDLE_BIND */
 static const field f_bind[] = {
     D_VU(v2_handle_bind, handle, 1, V2_MAX_HANDLE),
@@ -662,6 +668,7 @@ static const msg_desc CATALOG[] = {
     MSG(EDGE_LIST, S2C, f_edge_list, check_edge_list),
     MSG(LABEL_SET, BOTH, f_label_set, NULL),
     MSG(LANGUAGE, BOTH, f_language, NULL),
+    MSG(SERVER_AWAY, BOTH, f_away, NULL),
     MSG(HANDLE_BIND, S2C, f_bind, NULL),
     MSG(HANDLE_UNBIND, S2C, f_unbind, NULL),
     MSG(LABEL_SEARCH, C2S, f_search, NULL),

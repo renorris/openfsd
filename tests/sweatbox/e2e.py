@@ -374,7 +374,7 @@ def main():
         ins = Probe(probe, link, tmp, "EIDW_I_TWR", ins_cid, "password123", 5)
         ok("it is on again", ins.until("sweatbox", state="ready")[0])
         ss = until("the session is back", lambda: ins.list("sessions", "sweatbox-session"))
-        ok("one session, paused", ss and len(ss) == 1 and ss[0]["paused"] and ss[0]["owner"] == "EIDW_I_TWR", ss)
+        ok("one session, that goes on running", ss and len(ss) == 1 and not ss[0]["paused"] and ss[0]["owner"] == "EIDW_I_TWR", ss)
         after = until("its aircraft too", lambda: {a["callsign"]: a for a in ins.list("aircraft", "sweatbox-aircraft")}) or {}
         ok("with the aircraft where they were", after.keys() == before.keys() and
            all(abs(after[k]["lat"] - before[k]["lat"]) < 0.01 for k in after), (list(before), list(after)))

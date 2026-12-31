@@ -295,6 +295,28 @@ static void accounts_forget(sbox *b)
     }
 }
 
+/* The server was started again, or moved: they are where they were. 1 if so. */
+static int trainer_back(sbox *b, sb_client *c)
+{
+    sb_sess *ss;
+    sb_trainer t;
+    size_t i;
+    for (i = 0; i < b->ntrainers && b->trainers[i].id != c->id; i++) {
+    }
+    if (i == b->ntrainers)
+        return 0;
+    t = b->trainers[i];
+    b->trainers[i] = b->trainers[--b->ntrainers];
+    if (t.cur == 0)
+        return 1;
+    if ((ss = sb_sess_find(b, t.cur)) == NULL || !sb_may_steer(b, c, ss))
+        return 0;
+    sb_join(b, c, ss);
+    sb_works_at(c, ss, t.at);
+    c->radio_khz = t.khz;
+    return 1;
+}
+
 sb_client *sb_client_get(sbox *b, uint64_t id)
 {
     sb_client *c = sb_client_find(b, id);
@@ -333,6 +355,8 @@ sb_client *sb_client_get(sbox *b, uint64_t id)
         b->capcl = cap;
     }
     b->cl[b->ncl++] = c;
+    if (trainer_back(b, c))
+        return c;
     /* Back after a reconnect, or another client of the same person: into the
      * session they are in, or were in last. */
     if (sb_may_operate(b, c)) {
@@ -773,9 +797,13 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
     }
     sbx_sim_wind_source(ss->sim, b->v->cfg.winds != NULL);
     ss->b = b;
-    do {
-        ss->id = ++b->next_id;
-    } while (ss->id == 0 || sb_sess_find(b, ss->id) != NULL);
+    ss->id = ss->want_id;
+    if (ss->id != 0 && sb_sess_find(b, ss->id) == NULL)
+        b->next_id = ss->id > b->next_id ? ss->id : b->next_id;
+    else
+        do {
+            ss->id = ++b->next_id;
+        } while (ss->id == 0 || sb_sess_find(b, ss->id) != NULL);
     if (c != NULL) {
         v2s_strcpy(ss->owner, sizeof ss->owner, c->label);
         ss->owner_cid = c->cid;
@@ -1909,7 +1937,11 @@ static void apply(sbox *b)
 {
     int mode = b->v->cfg.sweatbox;
     int want = mode == V2SRV_SBX_ON || (mode == V2SRV_SBX_AUTO && b->stored_on);
-    if (!b->ready || b->stopping || want == b->on)
+    if (!b->ready || b->stopping || b->v->cfg.hold)
+        return;
+    if (!want)
+        b->coming = 0;
+    if (want == b->on)
         return;
     if (want) {
         b->on = 1;
@@ -2003,8 +2035,42 @@ void v2s_sbx_drain(v2srv *v)
     if (b->on)
         sb_lib_put_away(b);
     b->stopping = 1; /* nothing moves or obeys from here on */
-    for (ss = b->ss; ss; ss = ss->next)
+    for (ss = b->ss; ss; ss = ss->next) {
+        sbx_sim_state st;
+        sbx_sim_get_state(ss->sim, &st);
+        ss->ran = !st.paused;
         sbx_sim_set_paused(ss->sim, 1);
+    }
+}
+
+void v2s_sbx_opened(v2srv *v)
+{
+    v->sbx_due = 0;
+    if (v->sbx != NULL)
+        apply(v->sbx);
+}
+
+void v2s_sbx_listen(v2srv *v)
+{
+    if (v->sbx != NULL && !v->sbx->stopping)
+        sb_commands(v->sbx);
+}
+
+#define COMING_MS 4000 /* no longer than that is the door shut for them */
+
+int v2s_sbx_coming(v2srv *v)
+{
+    sbox *b = v->sbx;
+    const sb_sess *ss;
+    if (b == NULL || b->coming == 0)
+        return 0;
+    for (ss = b->ss; ss != NULL && !ss->more; ss = ss->next) {
+    }
+    if ((b->coming == 2 && ss == NULL) || b->stopping || v2_time_diff(v2s_now_ms(v), b->coming_ms) >= COMING_MS) {
+        b->coming = 0;
+        v2s_plane_ids_forget(v);
+    }
+    return b->coming != 0;
 }
 
 void v2s_sbx_free(v2srv *v)
@@ -2029,6 +2095,8 @@ void v2s_sbx_free(v2srv *v)
         l->first = j->next;
         sb_job_free(j);
     }
+    sb_moved_free(b->moved, b->nmoved);
+    free(b->trainers);
     sb_apt_stop(b);
     while (b->nacc > 0)
         free(b->acc[--b->nacc]);
@@ -2429,6 +2497,8 @@ void v2s_sbx_step(v2srv *v)
     size_t i;
     if (b == NULL || b->stopping)
         return;
+    if (v->sbx_due)
+        v2s_sbx_opened(v);
     if (b->desk_away && v2_time_diff(v->now_ms, b->desk_again) >= 0)
         b->desk_away = 0;
     if (b->desk == NULL && (b->on || b->desk_called) && !b->desk_away) {

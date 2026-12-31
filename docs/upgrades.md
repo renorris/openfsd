@@ -8,9 +8,10 @@ safe, and what a change to openfsd has to do to keep it so.
 
 ## What operators see
 
-Nothing, normally. Each server restarts once; v2 clients fail over or resume within seconds and
-keep their sessions; classic FSD clients, which are [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported),
-have to reconnect. Clients never have to update when servers do,
+Nothing, normally. Each server restarts once; v2 clients fail over or resume within seconds, keep their sessions
+and [show nothing of it](v2-server.md#restarts); classic FSD clients, which are [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported),
+have to reconnect. The update from a release that does not have [quiet restarts](v2-server.md#restarts) is the last that people see:
+the server that stops has to tell their programs. Clients never have to update when servers do,
 with [one exception](#a-port-that-nobody-sees) for those of v2.0.0-rc.1 and older.
 
 Behind that, every server knows its **compatibility level**, a number that goes up when a
@@ -121,6 +122,7 @@ clients to update. The parts that cross a version boundary, and what to do with 
 | Voice between servers (`src/ctl/vwire.h`) | Servers tell each other what they can in the hello of a link (`CTL_CAP_*` in `src/ctl/wire.h`). A server that does not announce voice is sent none, and voice goes around a relay that does not. So while a network is updated, people on servers of both kinds hear each other only once both are new; everything else goes on. Append fields to a transmission's info; a new kind of record needs a new capability. |
 | Files of the sweatbox (`src/v2srv/sweatbox_lib.c`) | Rows of the settings table that every server of a group reads. Append fields to the row about a file. An older server skips a row that it cannot read and takes its place for a free one, so a new kind of file, and one that older servers must not give to everybody, gets places of its own behind theirs (`SB_NAV_SLOTS`, `SB_OWN_SLOTS`, `SB_WORLD_SLOTS`). They do not look there. |
 | Killed sessions and changed accounts (`src/v2srv/killed.c`) | Rows of the settings table for each server (`v2.killed.<edge>` and `v2.killed.<edge>.<n>`; older servers read all that begin so, and write the first), and the text that a server hands over with. A server skips an entry that it cannot read, so a new kind of entry begins with a character that is no hexadecimal digit. The epoch in a resume token is where older servers have random bits: neither the length nor the version of the token changes. |
+| Who is online, for the next start or the server that takes over (`src/v2srv/held.c`) | Records of fields with a tag and a length each. Give a new field a new tag; a reader skips the tags that it does not know, so an update and a step back to the older release both keep people online. A field that is missing has to have a sensible meaning. |
 | v2 client protocol | New messages and fields are optional; a client that does not know them still works. Features clients may lack are negotiated through `CLIENT_INFO` / `SERVER_INFO` capabilities. |
 | Classic FSD | Unchanged lines, relayed verbatim, while the server still has it: it is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported), so nothing new is added for it and it may go away. |
 | What openfsdctl reads | `make ctl-check` fails until `install.sh` follows (docs/install.md). |

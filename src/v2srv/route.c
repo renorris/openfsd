@@ -151,7 +151,7 @@ static void deliver_in_view(v2s_sess *s, const v2_msg *m, int need_atc)
         if (!(x->flags & WE_V2))
             continue;
         t = x->user;
-        if (t == NULL || !v2s_online(t) || (need_atc && !is_atc(t)))
+        if (t == NULL || !v2s_listens(t) || (need_atc && !is_atc(t)))
             continue;
         (void)v2s_send(t, m);
     }
@@ -163,7 +163,7 @@ static void deliver_local(v2srv *v, uint64_t from, const v2_msg *m, int who)
 {
     v2s_sess *t;
     for (t = v->all; t; t = t->all_next) {
-        if (t->id == from || !v2s_online(t))
+        if (t->id == from || !v2s_listens(t))
             continue;
         if ((who == ALL_ATC && !is_atc(t)) || (who == ALL_PILOTS && t->role != V2_ROLE_PILOT) ||
             (who == ALL_SUP && !is_supervisor(t)))
@@ -177,7 +177,7 @@ static void deliver_all(v2s_sess *from, const v2_msg *m, int who)
     v2s_sess *t;
     to_remote_all(from->srv, who, m);
     for (t = from->srv->all; t; t = t->all_next) {
-        if (t == from || !v2s_online(t))
+        if (t == from || !v2s_listens(t))
             continue;
         if ((who == ALL_ATC && !is_atc(t)) || (who == ALL_PILOTS && t->role != V2_ROLE_PILOT) ||
             (who == ALL_SUP && !is_supervisor(t)))
@@ -277,7 +277,7 @@ void v2s_virtual_radio(v2s_sess *s, const v2_msg *m)
     v2s_sess *t;
     for (t = v->all; t; t = t->all_next) {
         world_ent *e;
-        if (!v2s_online(t) || t->slot == WORLD_NONE)
+        if (!v2s_listens(t) || t->slot == WORLD_NONE)
             continue;
         e = world_get(v->wd, t->slot);
         if (e != NULL && e->obs != NULL && world_obs_find_slot(e->obs, s->slot) != NULL)
@@ -595,7 +595,7 @@ static void on_kill(v2s_sess *s, v2_msg *m)
     t = v2s_find(v, k->target);
     if (t != NULL && v2s_reachable(t)) {
         log_info(TE(server_v2_log_killed), s->label, (unsigned long long)s->id, t->label, (unsigned long long)t->id);
-        (void)v2s_send(t, m);
+        v2s_say_kill(t, m);
         v->st.kicks++;
         v2s_close(t, V2_UNBIND_KILLED, TE(server_v2_log_closed_killed));
         return;
@@ -652,7 +652,7 @@ static void on_voice_mute(v2s_sess *s, v2_msg *m)
         refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->session, TL(s->lang, server_v2_voice_mute_sweatbox));
         return;
     }
-    if (t != NULL && v2s_online(t)) {
+    if (t != NULL && v2s_listens(t)) {
         if (k->minutes)
             log_info(TE(server_v2_log_voice_muted), s->label, (unsigned long long)s->id, t->label,
                      (unsigned long long)t->id, t->cid, (unsigned long)k->minutes);
@@ -838,6 +838,7 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
     s->acc_told = 0; /* someone new for plaintext clients */
     v2s_session_changed(s);
     (void)v2s_send(s, m); /* the accepted label */
+    s->fp_known = 0;
     v2s_fp_lookup(s);
 }
 
@@ -984,6 +985,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     case V2_MSG_CLIENT_INFO: break;
     case V2_MSG_LOGIN: v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, TR(server_v2_error_already_logged_in)); break;
     case V2_MSG_LOGOFF: on_logoff(s); break;
+    case V2_MSG_SERVER_AWAY: v2s_on_away(s); break;
     case V2_MSG_LABEL_SET: on_label_set(s, &m); break;
     case V2_MSG_LANGUAGE: v2s_on_language(s, &m.u.language); break;
     case V2_MSG_LABEL_SEARCH: on_label_search(s, &m); break;
@@ -1187,7 +1189,7 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
         if (m.u.kill.target == to) {
             log_info(TE(server_v2_log_killed_from_other_edge), t->label, (unsigned long long)t->id,
                      (unsigned long long)m.u.kill.from);
-            (void)v2s_send(t, &m);
+            v2s_say_kill(t, &m);
             v->st.kicks++;
             v2s_close(t, V2_UNBIND_KILLED, TE(server_v2_log_closed_killed));
             return 0;

@@ -328,7 +328,7 @@ API or with openfsdctl:
 - everybody who is online with it is disconnected and told why, on every server of the network
 - a login that is being checked at that moment does not count. The client asks again by itself, and gets the answer
   for the account as it is now
-- [resume tokens](#resume-and-restarts) from before the change are refused on every server, also after a restart and after
+- [resume tokens](#resume-tokens) from before the change are refused on every server, also after a restart and after
   the server has [moved](handoff.md)
 - the account is signed out of the website, also where somebody signed in with the old password at that moment. The
   browser in which you change your own password stays signed in
@@ -374,7 +374,38 @@ A higher rating disconnects nobody: it counts from the next login.
   engines, which FSD clients send as JSON: the server translates, and answers their requests for v2 aircraft
   ([aircraft configuration](protocol-v2.md#aircraft-configuration)).
 
-## Resume and restarts
+## Restarts
+
+**Restart the server whenever you like: the people online do not notice.** Before it ends, the server tells their programs that it will
+be back. They show what they showed before, the other aircraft fly on, and what somebody writes meanwhile arrives a moment later. When the
+server is there again, everybody goes on in the same session, with the same callsign, flight plan, sectors and voice.
+
+It works like this for every planned stop: `systemctl restart`, a new container, an update, a reboot of the machine.
+
+| How long the server is gone | What people notice |
+|---|---|
+| a second or two: a restart, an update | nothing. Whoever is talking has a gap of that length |
+| up to two minutes: a reboot | no message, and nobody disappears. But nobody can talk, and nobody can see that another aircraft turns: it flies on as it did last. When the server is back it glides to its real place, or jumps there if that is more than 5 km away |
+| longer than two minutes | their programs say that the connection is lost, and go on trying |
+
+For a reboot, or to go to another machine, [move the server](handoff.md) first: then it is never gone at all. The other machine can be a small one
+that you need for five minutes.
+
+- `--restart-quiet` (`OPENFSD_RESTART_QUIET`, 120) is the two minutes. Take more if your machine needs longer to start. With 0
+  programs say at once that the connection is lost, as they do after a crash.
+- **A stop for good.** `openfsdctl stop` and Ctrl+C in a terminal tell people that the server ends. If you stop it another way and it is
+  not to come back, send it `SIGUSR1` first (`systemctl kill -s USR1 openfsd`), and then stop it.
+- **A crash** cannot be announced. Programs say that the connection is lost, and resume by themselves.
+- **Everybody has to have a program that knows it**, and the server too. Older ones show a short drop, as before.
+- [Sweatbox](sweatbox.md) sessions that ran go on running. The seconds without a server are caught up.
+- **Plaintext FSD clients** ([officially unsupported](#plaintext-fsd-officially-unsupported)) are disconnected.
+
+The list of who was online is in `<database>.sessions` while the server is down. It has the addresses of the people and messages that wait for them, so
+only the server's user can read it. The next start reads it and deletes it. A list more than five minutes old (`--restart-quiet` and three minutes) is not used. A server
+of a [network](deployment.md) writes none, since its clients go to the other servers. A [cluster](clustering.md) member and a server with PostgreSQL do not write it either: after
+the restart people there are seen leaving and coming back by the others, while their own programs stay quiet.
+
+## Resume tokens
 
 When a client connects, the server gives it a **resume token**. The server signs the token with
 a key derived from its static key, so tokens stay valid across restarts. A token lasts 2 minutes

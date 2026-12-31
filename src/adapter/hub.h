@@ -174,7 +174,7 @@ hub_peer *hub_peer_by_id(hub *h, uint64_t id); /* there now, or NULL */
 hub_peer *hub_peer_add(hub *h, const oa_peer *info, uint64_t sid); /* not shown yet; NULL: out of memory */
 void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info);
 /* Its newest motion. 1 if it is a controller whose place is new. */
-int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms);
+int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms, int again);
 void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d);
 void hub_peer_ground(hub *h, hub_peer *p, const v2c_ground *g);
 void hub_peer_show(hub *h, hub_peer *p);

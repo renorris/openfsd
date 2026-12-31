@@ -27,7 +27,7 @@ sbxlink *sbxlink_new(const sbxlink_config *cfg, hub *h);
 void sbxlink_free(sbxlink *l);
 
 /* The session's connection: up (server_caps: SERVER_INFO's), or lost. */
-void sbxlink_online(sbxlink *l, v2c *c, uint64_t server_caps, uint64_t now);
+void sbxlink_online(sbxlink *l, v2c *c, uint64_t server_caps, uint64_t now, int quiet); /* v2c_event.quiet */
 void sbxlink_offline(sbxlink *l);
 int sbxlink_message(sbxlink *l, const v2_msg *m, uint64_t now);  /* 1: it was the sweatbox's */
 /* A call of type HUB_SBX_*: taken over. l NULL: there is no session for it,

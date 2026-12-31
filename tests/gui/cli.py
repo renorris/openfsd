@@ -527,7 +527,18 @@ def person():
     p.do("help put", text("gui.terminal.words.put"))
 
     p.type("lis")
+    p.until(lambda: p.s.here().endswith("> lis"))
+    seen = p.s.text()
     S.stop()
+    p.look(3)
+    S.start()
+    p.look(4)
+    ok("a planned restart: not a word of it", p.s.text() == seen, p.s.text())
+    p.type("t\r")
+    ok("and the line is given", p.until(lambda: re.search(r"^EIN77 \w+(, \w+)?: ", p.s.text(), re.M) is not None, 20), p.s.text())
+
+    p.type("\x0clis")
+    S.stop(signal.SIGKILL)
     ok("the connection goes: said once", p.until(text("gui.terminal.connection_retry"), 40), p.s.text())
     ok("what was typed is still there", p.until(lambda: p.s.here().endswith("> lis")), p.s.here())
     S.start()

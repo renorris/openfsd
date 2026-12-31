@@ -663,6 +663,7 @@ static void at_two(void)
 static void comes_and_goes(void)
 {
     const sbx_apt *a = desk_apt_no(1);
+    sbx_apt other = *a; /* the same one with another elevation: the same file again would change nothing */
     v2_sbx_airport *r;
     uint32_t gen;
     int i;
@@ -674,11 +675,12 @@ static void comes_and_goes(void)
     click(along(a, "G"));
     CHECK(tab()->planned == 1 && tab()->ways != NULL);
     /* another file of it, in the middle of drawing */
+    other.field_ft += 10.0;
     gen = sbc_airport_gen(tab()->c, "EIZA");
     bn_move((float)x_of(tab()->c, along(a, "G")), (float)y_of(tab()->c, along(a, "G")));
     bn_press(0, 1);
     bn_frames(2);
-    r = desk_add("EIZA", a, 1);
+    r = desk_add("EIZA", &other, 1);
     CHECK(r != NULL);
     desk_tell();
     for (i = 0; i < 30; i++) {

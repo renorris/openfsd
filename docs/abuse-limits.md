@@ -93,7 +93,9 @@ the port is open; they do not make it safe for its users.
 | Log lines about logins and resumes that were right, and about the end of those sessions | 20 logins a minute for each account, then one line with the count of the rest, when the minute is over (on a server that nobody is connected to: with the next login) | const `LOG_EACH_*` (`src/core/log.h`) | `src/v2srv/server.c:go_online` | nobody else's line is lost. More than 4096 accounts within a minute: every line is logged |
 | Logins of one account | 100 at once, then one a second, by any means | const `PWG_LOGINS` (`src/net/pwguard.h`) | `src/net/pwguard.c:account_take`, `pwg_again` | `UNAVAILABLE` "This account logs in too often.", closed; the client tries again by itself |
 | Password | 1–2047 bytes (device login exactly 96) | const | `src/v2srv/server.c:v2s_login` | AUTH_FAILED |
-| Resume token | ≤ 96 bytes, single use per node, valid 120 s after the drop | const `V2S_TOKEN_MAX`, `resume_lifetime_s` | `src/v2srv/server.c:token_check` | RESUME_EXPIRED; `openfsd_v2_resume_failures_total` |
+| Resume token | ≤ 96 bytes, single use per node, valid 120 s after the drop; for a [planned restart](v2-server.md#restarts) `--restart-quiet` and 180 s more | const `V2S_TOKEN_MAX`, `resume_lifetime_s` | `src/v2srv/server.c:token_check` | RESUME_EXPIRED; `openfsd_v2_resume_failures_total` |
+| Messages that wait for somebody whose client comes back after a restart | 64 KB for one session, 16 MB for all | const `LATER_MAX`, `LATER_ALL` | `src/v2srv/held.c:later_put` | dropped; `openfsd_v2_waiting_dropped_total` |
+| Sessions held for the clients of the server before | 20 s, and not above the limits for sessions in this table; a list older than `--restart-quiet` and 180 s is not used, and none is larger than 64 MB | const `held_ms` (`src/v2srv/server.c`), `SESSIONS_MAX` (`src/main.c`) | `src/v2srv/held.c` | the session ends |
 | Message size | 8192 bytes | const `V2_MSG_MAX` (`src/v2/msg.h`) | `src/v2srv/route.c:v2s_on_message` | refused, a strike |
 | String fields | text 4096, route 2048, remarks 1024, ATIS/notice 1024, aircraft 64, label 2–10, sector 32 bytes | const tables in `src/v2/msg.c` | decoder | refused (syntax), a strike |
 | Messages per session | 20/s, burst 100 | const `MSG_RATE_PER_S`, `MSG_BURST` | `src/v2srv/route.c:v2s_on_message` | RATE_LIMITED, a strike; `openfsd_v2_rate_limited_total` |
@@ -387,7 +389,7 @@ And 30 people who come one after the other while the flood goes on, and are onli
 
 What remains:
 
-- A resume token is good for 120 s. A flood from many more addresses than people come from, right after a restart, can
+- A resume token is good for 120 s, and after a planned restart for five minutes. A flood from many more addresses than people come from, right after a restart, can
   keep some of them out for longer than that; they then log in again.
 - Somebody at a shared address who uses a new port for every handshake looks like many people there. Then everybody who
   connects from there comes last, and waits while the server has fewer than three quarters of its handshakes free.

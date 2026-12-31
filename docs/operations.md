@@ -13,11 +13,11 @@ and a lost disk costs at most the time since the last backup.
 |---|---|---|---|---|
 | Process crash (`kill -9`, segfault, OOM kill) | the supervisor restarts it; SQLite recovers from its WAL | disconnect, reconnect (the clients' own retry) | back and ready < 5 s | ready ~10 ms after restart, no acknowledged write lost (`make crash-test`, macOS laptop) |
 | Event loop hung | systemd's watchdog misses its ping and restarts the process (Linux); elsewhere an external `/healthz` probe must do it | as for a crash, after `WatchdogSec` | `WatchdogSec` + restart | — |
-| Planned restart or upgrade (`SIGTERM`) | not ready at once, stops listening, tells every client, flushes, exits | a text message, then a disconnect | drained in ≤ 5 s | — |
+| Planned restart or upgrade (`SIGTERM`) | not ready at once, stops listening, tells every client, writes down who is online, exits; the next start has everybody online again | nothing: [restarts](v2-server.md#restarts). Plaintext FSD clients: a text message, then a disconnect | drained in ≤ 1 s, ≤ 5 s with plaintext FSD clients | no message, no jump, no text lost (`make quiet-check`) |
 | Overload | not ready (load balancers stop sending), new FSD logins refused with "Server busy" | new logins wait; nobody online is affected | — | — |
 | Disk lost or database destroyed | restore the newest backup | accounts and settings changed since that backup are gone | ≤ backup interval (6 h default) of changes | — |
 
-Resuming sessions without a disconnect is not part of the FSD protocol; a restart always drops
+Resuming sessions without a disconnect is not part of the plaintext FSD protocol: there a restart always drops
 the connections, and clients reconnect.
 
 ## Health endpoints
@@ -175,6 +175,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_password_attempts_refused_total{for="address"\|"account"}` | counter | logins, of every protocol and the website, refused before the password was looked at: too many wrong ones from the address, or for the account ([password attempts](abuse-limits.md#password-attempts)). `account` rising: somebody guesses from many addresses, and the log names the CID |
 | `openfsd_v2_connections_ended_total{reason="half_open"\|"no_login"}` | counter | connections that made room for newer ones, the oldest first: they never finished connecting, or did not log in. Only a flood makes it rise |
 | `openfsd_v2_packets_over_limit_total` | counter | packets dropped before decryption because one connection sent over 5,000 a second |
+| `openfsd_v2_waiting_dropped_total` | counter | messages to people whose program was on its way back after a [restart](v2-server.md#restarts), dropped because too many waited: 64 KB for one person, 16 MB for all |
 | `openfsd_v2_logins_busy_total` | counter | v2 logins refused `UNAVAILABLE`: password checks full or shed ([load shedding](#load-shedding)) |
 | `openfsd_core_logins_total{result="checked"\|"busy"}` | counter | a core: logins its edges forwarded, checked or answered busy |
 | `openfsd_v2_snapshot_threads`, `openfsd_v2_snapshot_threads_max` | gauge | threads that prepare and send snapshots now, and at most, the event loop's among them |
@@ -470,9 +471,12 @@ The first `SIGTERM` or `SIGINT` (or a Windows service stop) starts a graceful sh
 3. every FSD client gets `#TM` from `server`: "The server is shutting down. Try to reconnect
    in a minute.", and is disconnected once its queued output is written;
 4. an edge of a [network of servers](deployment.md) tells its clients to move to the other edges, which they do
-   within a second or two, without a gap; a server without other edges does not wait for them;
+   within a second or two, without a gap; a server without other edges tells them that it restarts, and they
+   [go on by themselves](v2-server.md#restarts) when it is back. It waits up to a second for their answers. If it is not to come back (`SIGINT`, or `SIGUSR1` before
+   `SIGTERM`), it tells them that it ends;
 5. when every FSD connection is gone and nobody is left who can move, or after `--shutdown-grace-ms` (5000), the web server
-   closes, worker jobs finish, and the database is closed (checkpointing its WAL).
+   closes, worker jobs finish, who was online is written to `<database>.sessions`, and the database is closed
+   (checkpointing its WAL).
 
 A second signal skips the wait. The exit code is 0 after a clean shutdown.
 

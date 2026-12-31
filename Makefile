@@ -45,6 +45,7 @@
 #                   (needs python3 with jsonschema and pyyaml; CONTRACT_DB=URL runs it on PostgreSQL)
 #   make web-check  the overview page's script against a stand-in for the page and the stream (node)
 #   make handoff-check a server moves to another place under load, and either one is killed
+#   make quiet-check a server restarts, or moves, and the programs of the people online tell them nothing
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
 #   make idle-check  ./openfsd with nobody on it: no wakeups, no processor time, and awake at once for whoever
@@ -219,7 +220,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test handoff-check idle-check fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check sbx-asan manual-pictures sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test handoff-check quiet-check idle-check fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         clients-check-input clients-check-live clients-check-cli clients-check-launcher \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
@@ -878,6 +879,10 @@ crash-test: $(BIN)
 # A server moves to another place while people write to it, and either one is killed (docs/handoff.md).
 handoff-check: $(BIN)
 	python3 tests/handoff/drill.py ./$(BIN)
+
+# A server restarts, or moves, and nobody online is told (docs/v2-server.md, "Restarts").
+quiet-check: $(BIN) $(BUILD)/adapter-probe
+	python3 tests/quiet/drill.py ./$(BIN) $(BUILD)/adapter-probe
 
 $(BUILD)/idle-silent: $(BUILD)/tests/idle/silent.o $(ADAPTER_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(VOICE_LIBS) $(ADAPTER_LIBS)

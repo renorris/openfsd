@@ -114,6 +114,20 @@ struct v2c {
     uint64_t home_wait;      /* and then again after this long */
     tp_peer cur;             /* the server of the established connection */
     v2c_stats st;
+    /* the server said that it restarts or moves (SERVER_AWAY; "away" in client.c) */
+    uint8_t away;            /* and the connection to it is still there: it is told nothing more */
+    uint64_t quiet_until;    /* the owner is told nothing before that, 0: as always */
+    uint64_t kick_at;        /* try again then */
+    uint64_t migrate_by;     /* own messages have until then to arrive before we move */
+    buf later;               /* own messages for the next server: length (2 bytes), message */
+    size_t later_off;
+    uint64_t later_at;       /* the time that the ones sent stand for */
+    uint64_t later_from;     /* not before: the server finds out first who is around us, and hears a radio call */
+    size_t nstale;           /* aircraft that the server has not bound again since a resume */
+    uint64_t stale_at, stale_end; /* those are gone then */
+    uint64_t shown_caps;     /* server_caps, for the owner: also while there is no server */
+    tp_conn_stats last;      /* of the last connection */
+    int have_last;
     /* peer to peer (peer.c) */
     uint8_t own_pub[32];     /* this client's transport static key (own endpoint) */
     int have_own_pub;
@@ -132,6 +146,8 @@ int v2c_net_via(v2c *c, uint8_t family);
 uint8_t v2c_net_family(const v2c *c);
 
 /* client.c */
+/* Logged in, and there is a connection (v2c_online: for all that the owner is told). */
+int v2c_up(const v2c *c);
 int v2c_send_msg(v2c *c, const v2_msg *m);
 /* Register the device key in this session (after a password or token
  * login; once per session). 0 sent, -1 not now. */
@@ -169,6 +185,7 @@ uint64_t v2c_p2p_poll(v2c *c, uint64_t now);
 int v2c_voice_new(v2c *c);
 void v2c_voice_free(v2c *c);
 void v2c_voice_reset(v2c *c);                 /* another connection: its server knows nothing yet */
+void v2c_voice_forget(v2c *c);                /* nor does the owner any more (v2c_voice_get) */
 void v2c_voice_tell(v2c *c, uint64_t now);    /* logged in, or SERVER_INFO came */
 void v2c_voice_said(v2c *c, const v2_voice_state *s, uint64_t now);
 void v2c_voice_own(void *ud, const tp_voice_rx *v); /* tp_config.on_voice of the own endpoint */

@@ -112,6 +112,10 @@ typedef struct {
     char real_name[65];
     int have_state;            /* m and blend are valid */
     int waiting;               /* only m is: shown once this connection has a network time */
+    uint8_t stale;             /* there before a resume, and the server has not bound it again yet */
+    uint8_t again;             /* nothing newer came since a resume: the next is eased in (v2_blend_soft) */
+    uint8_t have_next;         /* that came, and waits for this connection's network time: next */
+    v2_motion next;
     v2_motion m;               /* newest state */
     v2_blend blend;            /* convergence from what was shown */
     v2_hist hist;              /* delta baselines */
@@ -123,7 +127,8 @@ typedef struct {
 } v2c_aircraft;
 
 typedef enum {
-    V2C_EV_ONLINE = 1,   /* logged in (resumed: same session as before) */
+    V2C_EV_ONLINE = 1,   /* logged in (resumed: same session as before, and everyone in view stays in view.
+                          * quiet: the owner was not told that there was no server for a while) */
     V2C_EV_LOGIN_FAILED, /* code, text; the client stops (no retry). UNAVAILABLE (the server
                           * busy, or its core unreachable) is retried first, after a growing
                           * delay (V2C_BUSY_MIN_US, doubling to reconnect_max_us, up to
@@ -131,7 +136,7 @@ typedef enum {
     V2C_EV_MESSAGE,      /* msg: a reliable message the core did not consume */
     V2C_EV_BIND,         /* ac: new, or its identity changed (label, flags, type) */
     V2C_EV_UNBIND,       /* ac: leaving the view (freed after the event); code = V2_UNBIND_* */
-    V2C_EV_STATE,        /* ac: a newer state arrived */
+    V2C_EV_STATE,        /* ac: a newer state arrived. code 1: the first since a resume (v2_blend_soft) */
     V2C_EV_DEMAND,       /* the server changed the own aircraft's demand (v2c_demand) */
     V2C_EV_OFFLINE,      /* connection lost; code 1 if the core will reconnect and resume */
     V2C_EV_KILLED,       /* KILL from the server or a supervisor: text = reason, msg = the KILL; stopped */
@@ -152,6 +157,16 @@ typedef enum {
     V2C_EV_LANGUAGE      /* the language of the account (v2c_account_language) */
 } v2c_event_type;
 
+/* A server that restarts, or hands over to another one, says so
+ * (docs/protocol-v2.md, "A server that restarts or moves"). For as long as it
+ * asks for, V2C_QUIET_MAX_S at the most, the core behaves as if nothing had
+ * happened: no OFFLINE or FAILOVER, v2c_online stays true, everyone in view
+ * flies on by their last state, and messages are kept and sent when a server
+ * answers. Only then, if none does: OFFLINE. */
+#define V2C_QUIET_MAX_S 600u
+#define V2C_QUIET_MOVE_S 30u        /* a network's server that only asks to go to another one */
+#define V2C_LATER_MAX (1u << 20)    /* bytes of messages that are kept */
+
 /* Logins refused UNAVAILABLE: retried this many times, the first after at
  * least this long (doubling, randomized like reconnects). */
 #define V2C_BUSY_TRIES 8u
@@ -164,6 +179,7 @@ typedef struct {
     uint64_t session;          /* ONLINE: own id; ONLINE code: the V2_AUTH_* the login used */
     int code;                  /* LOGIN_FAILED: V2_EC_*; UNBIND: reason; OFFLINE: will retry */
     int resumed;               /* ONLINE */
+    int quiet;                 /* ONLINE */
     const char *text;          /* LOGIN_FAILED, KILLED, OFFLINE: reason (not NUL-free guaranteed) */
 } v2c_event;
 
@@ -171,7 +187,7 @@ typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 
 #define V2C_CAPS \
     ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND | \
-                V2_CAP_LANGUAGE))
+                V2_CAP_LANGUAGE | V2_CAP_AWAY))
 
 /* A VOICE datagram of the server's, while its packet is being read: copy what
  * is needed later. */
@@ -300,8 +316,11 @@ void v2c_service(v2c *c);
 int v2c_finishing(const v2c *c);
 int v2c_timeout_ms(v2c *c, int max_ms);
 
-/* Online: logged in and connected. */
+/* Online: logged in and connected, or it will be again in a moment (above). */
 int v2c_online(const v2c *c);
+/* 1 while the server is away for a moment, as it said: nobody is told, and
+ * nothing comes from it. v2c_online is 1 as well. */
+int v2c_quiet(const v2c *c);
 uint64_t v2c_session(const v2c *c);   /* own session id (0 before the first login) */
 const char *v2c_label(const v2c *c);
 /* ---- resume across a restart of the host ------------------------------------------
@@ -355,7 +374,8 @@ void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, 
  * before the first time sample ever). */
 uint32_t v2c_network_ms(const v2c *c, uint64_t now);
 /* 1 once the network time of this connection is known, a round trip after it
- * is up. Until then the own state is not sent and those of others wait. */
+ * is up. Until then the own state is not sent and those of others wait. Also 1
+ * while the server is away and the owner is not told. */
 int v2c_time_valid(const v2c *c);
 /* What v2c_network_ms adds, for a host that evaluates models on another
  * thread: a copy is good until the next V2C_EV_TIME. */

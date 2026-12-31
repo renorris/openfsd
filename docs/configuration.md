@@ -53,7 +53,8 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--backup-dir DIR` | `OPENFSD_BACKUP_DIR` |  | scheduled online backups into DIR |
 | `--backup-interval D` | `OPENFSD_BACKUP_INTERVAL` | `6h` | how often (`30m`, `6h`, `1d`; `off`) |
 | `--backup-keep N` | `OPENFSD_BACKUP_KEEP` | `12` | newest backups kept |
-| `--shutdown-grace-ms N` | `OPENFSD_SHUTDOWN_GRACE_MS` | `5000` | on `SIGTERM`, how long to drain clients |
+| `--shutdown-grace-ms N` | `OPENFSD_SHUTDOWN_GRACE_MS` | `5000` | on `SIGTERM`, how long to drain clients. Even with `0`, up to 200 ms, so that they [hear of a restart](v2-server.md#restarts) |
+| `--restart-quiet S` | `OPENFSD_RESTART_QUIET` | `120` | when the server is restarted, clients show nothing for this many seconds and go on by themselves ([restarts](v2-server.md#restarts)); `0`: they say at once that the connection is lost |
 | `--metar-url URL` | `OPENFSD_METAR_URL` | the US National Weather Service | where weather reports (METARs) come from, with `{station}` for the airport's code; `off` for none. Needs `curl` ([weather reports](operations.md#weather-reports)) |
 | `--winds-url URL` | `OPENFSD_WINDS_URL` | NOAA's GFS forecast | where the winds aloft for the [sweatbox](sweatbox.md#wind) come from, with `{date}`, `{hour}` and `{step}` for the forecast's; `off`: sessions have no real wind. Needs `curl` ([winds aloft](operations.md#winds-aloft)) |
 | `--airports SETTING` | `OPENFSD_AIRPORTS` | `ask` | X-Plane's [airports for the sweatbox](operations.md#airports-for-the-sweatbox): `ask`: an administrator can accept their licence (GPL 2.0) on the website, and the server downloads them; `accept-gpl-2.0`: accepted here; `off`: never. Needs `curl` |

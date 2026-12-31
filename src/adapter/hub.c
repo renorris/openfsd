@@ -325,7 +325,9 @@ static void no_reverse(v2_blend *b, const v2_motion *m, uint32_t now)
 
 /* p, shown until now as it was at from_ms, goes on by m from now_ms. stood: it
  * had stopped meanwhile, so whatever the blend does not cover is a jump. */
-static void go_on(hub_peer *p, const v2_motion *m, uint32_t from_ms, uint32_t now_ms, int stood)
+/* again: the first one after the server was away (V2C_EV_STATE code 1). They
+ * flew on meanwhile, here by the last one before: eased in over a longer way. */
+static void go_on(hub_peer *p, const v2_motion *m, uint32_t from_ms, uint32_t now_ms, int stood, int again)
 {
     v2_pose shown, to;
     uint32_t d;
@@ -333,6 +335,10 @@ static void go_on(hub_peer *p, const v2_motion *m, uint32_t from_ms, uint32_t no
     v2_blend_pose(&p->blend, &p->m, from_ms, &shown);
     v2_model(m, now_ms, &to);
     d = v2_dist_cm(&shown, &to, 0);
+    if (again && !flagged && d <= V2_SOFT_CM) {
+        v2_blend_soft(&p->blend, &shown, m, now_ms);
+        return;
+    }
     /* The flag rides on every update for a while after a jump. */
     if (d > TELEPORT_CM || (stood && d > V2_SNAP_CM) ||
         (flagged && (!(p->m.flags & V2_MF_TELEPORT) || d > V2_SNAP_CM)))
@@ -341,7 +347,7 @@ static void go_on(hub_peer *p, const v2_motion *m, uint32_t from_ms, uint32_t no
     no_reverse(&p->blend, m, now_ms);
 }
 
-int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms)
+int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms, int again)
 {
     int placed = p->info.kind == OA_ATC && (!p->have_state || p->m.lat != m->lat || p->m.lon != m->lon);
     mutex_lock(&h->mu);
@@ -353,7 +359,7 @@ int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms)
             if (v2_time_diff(arrived_ms, end_ms) > 0)
                 from = end_ms;
         }
-        go_on(p, m, from, arrived_ms, from != arrived_ms);
+        go_on(p, m, from, arrived_ms, from != arrived_ms, again);
     } else {
         memset(&p->blend, 0, sizeof p->blend);
     }
@@ -400,7 +406,7 @@ void hub_heard(hub *h, uint64_t t)
         hub_peer *p;
         for (p = h->first; p != NULL; p = p->next)
             if (p->have_state && !p->still)
-                go_on(p, &p->m, from, to, 1);
+                go_on(p, &p->m, from, to, 1, 0);
     }
     h->rx_at = t;
     mutex_unlock(&h->mu);

@@ -46,6 +46,7 @@ struct v2c_voice {
     uint64_t said_at;            /* the time that the messages sent so far stand for */
     /* what it said */
     int state;                   /* V2_VOICE_*, -1: nothing on this connection */
+    int shown;                   /* and the last one said, for while the owner is told nothing; -1: none */
     uint32_t seconds;
     uint64_t state_at;
     uint8_t max_radios;
@@ -63,7 +64,7 @@ int v2c_voice_new(v2c *c)
     c->voice = calloc(1, sizeof *c->voice);
     if (c->voice == NULL)
         return -1;
-    c->voice->state = -1;
+    c->voice->state = c->voice->shown = -1;
     return 0;
 }
 
@@ -80,7 +81,7 @@ void v2c_voice_free(v2c *c)
 
 static int both_have(const v2c *c) { return c->voice != NULL && (c->cfg.caps & c->server_caps & V2_CAP_VOICE) != 0; }
 
-int v2c_voice_on(const v2c *c) { return v2c_online(c) && both_have(c); }
+int v2c_voice_on(const v2c *c) { return v2c_up(c) && both_have(c); }
 
 /* ---- telling the server ------------------------------------------------------------ */
 
@@ -205,7 +206,8 @@ void v2c_voice_reset(v2c *c)
     if (v == NULL)
         return;
     v->state = -1;
-    v->seconds = 0;
+    if (c->quiet_until == 0)
+        v2c_voice_forget(c);
     v->max_radios = 0;
     v->radios_due = v->nradios > 0;
     v->sites_due = v->sites.count > 0;
@@ -214,6 +216,14 @@ void v2c_voice_reset(v2c *c)
         v->loop[i].drop = v->loop[i].there = 0;
     }
     v->acked = v->lost = 0;
+}
+
+void v2c_voice_forget(v2c *c)
+{
+    if (c->voice != NULL) {
+        c->voice->shown = -1;
+        c->voice->seconds = 0;
+    }
 }
 
 void v2c_voice_tell(v2c *c, uint64_t now)
@@ -347,7 +357,7 @@ void v2c_voice_get(const v2c *c, v2c_voice_info *out)
     out->state = -1;
     if (v == NULL)
         return;
-    out->state = v2c_voice_on(c) ? v->state : -1;
+    out->state = v2c_voice_on(c) && v->state >= 0 ? v->state : v2c_online(c) ? v->shown : -1;
     out->seconds = v->seconds;
     out->said_at = v->state_at;
     out->loss = v->loss;
@@ -463,7 +473,7 @@ void v2c_voice_said(v2c *c, const v2_voice_state *s, uint64_t now)
     struct v2c_voice *v = c->voice;
     if (v == NULL)
         return;
-    v->state = s->state;
+    v->state = v->shown = s->state;
     v->seconds = s->seconds;
     v->state_at = now;
     if (s->max_radios != v->max_radios) {

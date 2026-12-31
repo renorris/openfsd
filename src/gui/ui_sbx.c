@@ -883,7 +883,7 @@ void sbw_event(sbw *w, v2c *c, const v2c_event *ev)
 {
     long long now = w->h.clock_ms(w->h.ud);
     if (ev->type == V2C_EV_ONLINE)
-        sbxc_online(w->x, c, v2c_server_caps(c), now);
+        (ev->quiet ? sbxc_again : sbxc_online)(w->x, c, v2c_server_caps(c), now);
     else if (ev->type == V2C_EV_OFFLINE)
         sbxc_offline(w->x);
     else if (ev->type == V2C_EV_MESSAGE && ev->msg != NULL)

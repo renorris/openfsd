@@ -790,6 +790,15 @@ void v2s_p2p_leave(v2s_sess *s)
         world_set_direct(v->wd, s->slot, NULL, 0);
 }
 
+int v2s_p2p_device(const v2s_sess *s, uint8_t pub[32])
+{
+    const psess *p = ps(s);
+    if (p == NULL || !p->have_dev)
+        return 0;
+    memcpy(pub, p->dev, 32);
+    return 1;
+}
+
 void v2s_p2p_device_ok(v2s_sess *s, const uint8_t pub[32])
 {
     psess *p = ps(s);

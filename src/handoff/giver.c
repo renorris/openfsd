@@ -5,6 +5,7 @@
  * what concerns the sessions; a thread per attempt has the files, and
  * decides. They share what is under `mu`: messages on their way out, and what
  * each waits for from the other. */
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,9 @@
 #define BUDGET ((uint64_t)16 << 20) /* bytes a second to the other one: voice goes out beside it */
 #define READY_MS 10000u
 #define SAVE_MS 2000                /* for the sweatbox's sessions; without them it goes on */
+#define AWAY_MS 700                 /* for the clients to say that they have heard */
+#define KEEP_S 180u                 /* their tokens are good for so long after quiet_s */
+#define ONLINE_MS 3000              /* for the list of them to be on its way */
 #define OPEN_MS 5000                /* the other one has been told: then its doors are open */
 #define WAIT_EVERY_MS 3000
 #define BUSY_WAIT_MS 2
@@ -38,7 +42,7 @@ typedef struct {
     size_t n;
 } note;
 
-enum { W_COPY = 0, W_SAVE, W_FROZEN }; /* what the thread is at */
+enum { W_COPY = 0, W_SAVE, W_FROZEN, W_AWAY }; /* what the thread is at */
 enum { R_NONE = 0, R_FAILED, R_COMMITTED };
 
 struct handoff_giver {
@@ -57,8 +61,8 @@ struct handoff_giver {
     uint32_t serial;
     ho_places there;
     tp_addr here;
-    int saving;
-    long long save_until, next_wait, frozen_at;
+    int saving, leaving;
+    long long away_until, save_until, next_wait, frozen_at;
     /* it is decided */
     int committed, opened, told;
     long long committed_at;
@@ -68,7 +72,9 @@ struct handoff_giver {
     note q[QUEUE_MAX];
     size_t qhead, qn;
     int at;         /* W_* */
-    int have, saved, ready, cancel;
+    int have, saved, ready, away, cancel;
+    buf online;     /* with away: who is online */
+    int drop;       /* what is in q is not to be sent */
     int decided;    /* too late to cancel */
     int result;     /* R_*: the thread is through */
     long long frozen_ms; /* how long the store stood still */
@@ -257,6 +263,49 @@ static void undo_state(handoff_giver *g, const ho_state *before)
     free(st);
 }
 
+/* The clients are told that it is about to happen, now that nothing but the
+ * file is left to do, and the other one hears who they are. What takes too long
+ * is left out: they come back all the same, and others see them come. -1:
+ * called off. */
+static int part(handoff_giver *g)
+{
+    long long until;
+    size_t at = 0;
+    ho_msg m;
+    int left = 1;
+    if (g->cfg.quiet_s == 0)
+        return 0;
+    set_at(g, W_AWAY);
+    if (wait_for(g, &g->away, 0) != 0)
+        return -1;
+    if (g->online.err || g->online.len == 0 || g->online.len > HO_ONLINE_MAX)
+        return 0;
+    until = loop_now_ms() + ONLINE_MS;
+    if (say_size(g, HO_ONLINE, g->online.len) != 0)
+        return -1;
+    memset(&m, 0, sizeof m);
+    m.type = HO_SESSIONS;
+    while (at < g->online.len && loop_now_ms() < until) {
+        size_t n = g->online.len - at < HO_CHUNK ? g->online.len - at : HO_CHUNK;
+        m.data = slice_make(g->online.p + at, n);
+        if (say(g, &m) != 0)
+            return -1;
+        at += n;
+    }
+    while (left && !cancelled(g)) { /* COMMIT does not go through the queue, and must not overtake it */
+        mutex_lock(&g->mu);
+        left = g->qn > 0;
+        if (left && loop_now_ms() >= until) {
+            g->drop = 1; /* the loop thread's to do: it may be sending the first */
+            until = LLONG_MAX;
+        }
+        mutex_unlock(&g->mu);
+        if (left)
+            thread_sleep_ms(1);
+    }
+    return cancelled(g) ? -1 : 0;
+}
+
 /* From here on the store stands still. 1: handed over. */
 static int decide(handoff_giver *g, const char *base, const char *last, uint64_t base_size, long long t0)
 {
@@ -264,7 +313,7 @@ static int decide(handoff_giver *g, const char *base, const char *last, uint64_t
     int ok = 0;
     if (copy_db(g, last) != 0 || say_last(g, base, last, base_size) != 0)
         return 0;
-    if (wait_for(g, &g->ready, t0 + (g->cfg.ready_ms ? g->cfg.ready_ms : READY_MS)) != 0)
+    if (wait_for(g, &g->ready, t0 + (g->cfg.ready_ms ? g->cfg.ready_ms : READY_MS)) != 0 || part(g) != 0)
         return 0;
     st = calloc(1, sizeof *st);
     before = calloc(1, sizeof *before);
@@ -414,7 +463,9 @@ static void begin(handoff_giver *g)
     g->next_wait = loop_now_ms() + WAIT_EVERY_MS;
     drop_queue(g);
     g->at = W_COPY;
-    g->have = g->saved = g->ready = g->cancel = g->decided = 0;
+    g->have = g->saved = g->ready = g->away = g->cancel = g->decided = g->drop = g->leaving = 0;
+    buf_free(&g->online);
+    buf_init(&g->online, HO_ONLINE_MAX);
     g->result = R_NONE;
     g->killed[0] = '\0';
     ho_places_text(&g->there, as);
@@ -570,6 +621,8 @@ static void finished(handoff_giver *g, long long now)
         return;
     }
     drop_queue(g);
+    if (v2srv_away_kind(g->v) == V2_AWAY_MOVE) /* and not because it is stopped now */
+        v2srv_away(g->v, V2_AWAY_STAYS, 0, 0); /* its clients go on here */
     if (!g->asked) /* else the answer to that comes next */
         send_type(g->cur, HO_BACK);
     if (g->frozen_ms > 0)
@@ -620,6 +673,22 @@ void handoff_giver_step(handoff_giver *g, long long now)
             g->saved = 1;
             mutex_unlock(&g->mu);
         }
+        if (at == W_AWAY && g->leaving == 0) {
+            g->leaving = 1;
+            g->away_until = now + AWAY_MS;
+            v2srv_away(g->v, V2_AWAY_MOVE, g->cfg.quiet_s, g->cfg.quiet_s + KEEP_S);
+        }
+        if (g->leaving == 1 && (v2srv_away_done(g->v) || now >= g->away_until)) {
+            g->leaving = 2;
+            v2srv_sessions_put(g->v, &g->online); /* the thread waits, and does not look at it before away */
+            mutex_lock(&g->mu);
+            g->away = 1;
+            mutex_unlock(&g->mu);
+        }
+        mutex_lock(&g->mu);
+        if (g->drop)
+            drop_queue(g);
+        mutex_unlock(&g->mu);
         if (now >= g->next_wait) {
             g->next_wait = now + WAIT_EVERY_MS;
             send_type(g->cur, HO_WAIT);
@@ -708,6 +777,7 @@ void handoff_giver_free(handoff_giver *g)
         return;
     handoff_giver_close(g);
     drop_queue(g);
+    buf_free(&g->online);
     while ((k = g->links) != NULL) { /* they were still half open */
         g->links = k->next;
         free(k);

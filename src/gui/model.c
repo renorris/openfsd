@@ -1143,6 +1143,10 @@ void gm_on_event(gm_model *m, const v2c_event *ev, uint32_t t_ms)
     gm_str_init(&s, line, sizeof line);
     switch (ev->type) {
     case V2C_EV_ONLINE:
+        if (ev->quiet && m->st.state == GM_ONLINE) { /* the server was started again, or moved: no news for anybody */
+            m->st.session = ev->session;
+            break;
+        }
         m->st.state = GM_ONLINE;
         m->st.reason[0] = '\0';
         m->st.need_password = 0;

@@ -61,6 +61,9 @@ struct handoff_taker {
     long long heard, retry_at, retry_ms, linger;
     int noted;      /* the state file says TAKEN */
     long long note_at;
+    buf online;     /* who is online there; the main thread's from S_OURS on */
+    uint64_t online_size;
+    long long online_at; /* when it began to come */
 
     mutex_t mu;     /* ---- from here on ---- */
     int shown;      /* s, for the main thread */
@@ -345,6 +348,18 @@ static void on_message(handoff_taker *t, const uint8_t *p, size_t n)
             break;
         }
         show(t, S_PLACED);
+        break;
+    case HO_ONLINE:
+        if (t->s == S_OURS)
+            break;
+        buf_free(&t->online);
+        buf_init(&t->online, HO_ONLINE_MAX);
+        t->online_size = m.size;
+        t->online_at = loop_now_ms();
+        break;
+    case HO_SESSIONS:
+        if (t->s != S_OURS && t->online.len + m.data.n <= t->online_size)
+            buf_put(&t->online, m.data.p, m.data.n);
         break;
     case HO_COMMIT: /* and once more, when somebody was thrown out there since */
         if (t->s != S_UNSURE && t->s != S_PLACED && t->s != S_ASKED && t->s != S_OURS)
@@ -690,6 +705,12 @@ int handoff_taker_poll(handoff_taker *t, slice *killed)
     return s == S_OURS ? (t->open_done ? 2 : 1) : (s == S_BACK || s == S_FAILED) && !t->open_done ? -1 : 0;
 }
 
+slice handoff_taker_online(const handoff_taker *t, long long *ago_ms)
+{
+    *ago_ms = loop_now_ms() - t->online_at;
+    return t->online.err || t->online.len != t->online_size ? slice_make("", 0) : buf_slice(&t->online);
+}
+
 void handoff_taker_opened(handoff_taker *t)
 {
     mutex_lock(&t->mu);
@@ -723,6 +744,7 @@ void handoff_taker_free(handoff_taker *t)
         mutex_unlock(&t->mu);
         thread_join(t->th);
     }
+    buf_free(&t->online);
     mutex_destroy(&t->mu);
     crypto_wipe_mem(&t->cfg.key, sizeof t->cfg.key);
     free(t);

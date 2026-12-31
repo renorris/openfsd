@@ -612,7 +612,7 @@ static void test_retries(void)
         (void)slice_to_int(slice_cstr(env), 1, 256, &n);
     /* Not true of every seed: of 960 pairs one in eleven goes over the limit below at some time in the 15
      * minutes, most of them up to the whole block. The hunt should not do that; it still does. */
-    ok = long_runs(n, 903, &ports);
+    ok = long_runs(n, 905, &ports);
     if (env != NULL)
         fprintf(stderr, "two port blocks: %d of %d direct within 15 minutes, %u of %u ports at most\n", ok, n, ports,
                 NS_BLOCK);

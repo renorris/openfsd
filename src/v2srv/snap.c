@@ -604,6 +604,11 @@ void v2s_tick(v2srv *v)
      * loop may run there and pass voice on (v2s_voice_serve). */
     v2s_voice_served(v);
     v2s_virtual_run(v);
+    if (v->away != V2_AWAY_STAYS) { /* nobody is sent anything now (held.c) */
+        v2s_sbx_listen(v);
+        (void)loop_part(v->l, was);
+        return;
+    }
     v2s_demo_step(v);
     (void)loop_look(v->l); /* after work in the part that t0 began in: else it is counted to the next one */
     (void)loop_part(v->l, LOOP_T_SWEATBOX);

@@ -66,6 +66,36 @@ One reuse is accepted: by the client that used the token, on its same transport 
 client's answer and its fresh token were lost with the connection, so it asks again with the token
 it has.
 
+### A server that restarts or moves
+
+A server that is about to stop, and will be back, can say so with [`SERVER_AWAY`](#0x0d-server_away) (capability `AWAY`).
+Its clients then show their users nothing: no lost connection, nobody who leaves and comes back.
+
+1. The server sends each client a new `RESUME_TOKEN` that is good for `keep_s` seconds, and then `SERVER_AWAY` with `kind`
+   1 (it restarts) or 2 (another server goes on in its place, perhaps at another address). From then on it sends nothing more on that
+   connection. What comes up for the client waits.
+2. The client answers with `SERVER_AWAY` of the same `kind`, and sends nothing more on that connection either. The stream keeps the order,
+   so once the server has the answer it also has everything the client sent before it. When all have answered, or after a second,
+   the server ends.
+3. For `quiet_s` seconds the client goes on as if it were connected. The others fly on by their last motion. What the user
+   sends is kept, in order. The client tries to resume about twice a second, and looks the server's name up again, because
+   it may lead to another address by now.
+4. The server that comes next holds the sessions of the one before for 20 seconds, or longer if clients may first have to learn its new address, if it knows them (openfsd [writes them
+   down](v2-server.md#restarts), or gives them to the server that takes over). They are online there from its first moment: others see no `HANDLE_UNBIND`,
+   and messages to them wait. Each client takes its session over with the token.
+5. After `LOGIN_RESULT` the client gets its handles anew. It matches them to what it shows by session id, and removes
+   who has not come back after a few seconds. It blends a difference of up to 5 km between where it showed an aircraft
+   and where it is, over at most 12 seconds. Then it sends what it kept.
+
+- **`kind` 0** means that the server stays after all. Both sides go on, on the same connection, with what they kept.
+- **The time is over**, or the server refuses the token: the client says that the connection is lost, as after any other
+  drop. It does so at once when the login gives it another session.
+- **`KILL` counts** at any time. A session that ended with it is not held any more. Its client gets the `KILL` when it comes with the token, instead of a `LOGIN_RESULT`.
+- **A client without the capability** is told nothing. It sees a drop, and resumes.
+- **In a network of servers** a client that gets an [`EDGE_LIST`](#0x0a-edge_list) which sends it to another edge behaves in the same way, for up to 30 seconds.
+
+Datagrams do not wait: positions and voice from this time are lost. Aircraft that are connected [peer to peer](p2p.md) go on seeing each other.
+
 ### Labels
 
 - A **label** is what FSD calls a callsign: 2 to 10 characters of `A`–`Z`, `0`–`9`, `-` and `_`,
@@ -917,6 +947,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x0A | [EDGE_LIST](#0x0a-edge_list) | S→C | Join information: the nodes a client may connect or fail over to. |
 | 0x0B | [LABEL_SET](#0x0b-label_set) | both | Change this session's label (C→S); the server echoes the accepted label (S→C). |
 | 0x0C | [LANGUAGE](#0x0c-language) | both | The [language](#language) that the user reads (C→S), and the one that their account has (S→C). Capability `LANGUAGE`. |
+| 0x0D | [SERVER_AWAY](#0x0d-server_away) | both | The server is about to [restart or to move](#a-server-that-restarts-or-moves) (S→C), and the client's answer (C→S): nothing more comes from it on this connection. Capability `AWAY`. |
 | 0x10 | [HANDLE_BIND](#0x10-handle_bind) | S→C | A session enters this client's view: binds a per-receiver state handle and carries its identity. Re-sent with the same handle when the label or other fields change. |
 | 0x11 | [HANDLE_UNBIND](#0x11-handle_unbind) | S→C | A session leaves this client's view; the handle is free. |
 | 0x12 | [LABEL_SEARCH](#0x12-label_search) | C→S | Find sessions by label. |
@@ -1218,6 +1249,22 @@ Example (`messages/0c-language.txt`, fixture `language-chosen`): The user chose 
 
 ```text
 hex 0c 05 70 74 2d 42 52 01
+```
+
+### 0x0D SERVER_AWAY
+
+The server is about to [restart or to move](#a-server-that-restarts-or-moves) (S→C), and the client's answer (C→S): nothing more comes from it on this connection. Capability `AWAY`. Direction: both.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `kind` | u8 | 0 it stays after all, 1 it restarts, 2 another server goes on in its place. The answer has the same three values. |
+| 2 | `quiet_s` | u16 | For so many seconds the client tells its user nothing about it, and shows what it showed. |
+| 3 | `keep_s` | u16 | For so many seconds the session is kept: its newest `RESUME_TOKEN` is good for that long. |
+
+Example (`messages/0d-server-away.txt`, fixture `away-restart`): The server restarts. Clients are quiet about it for two minutes, and may resume for five.
+
+```text
+hex 0d 01 00 78 01 2c
 ```
 
 ### 0x10 HANDLE_BIND
@@ -2347,6 +2394,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 11 | `GROUND` | `GROUND`: set by a client that wants it for the others, and by a server that takes and sends it |
 | 12 | `VOICE` | [voice](protocol-v2-voice.md): the messages `0x60`–`0x66`, the transport's `VOICE` frame and datagram type `0x03`. A client that sets it sets `SESSION_NAMES` too |
 | 13 | `LANGUAGE` | `LANGUAGE`: the [language](#language) that the user reads |
+| 14 | `AWAY` | `SERVER_AWAY`: set by a client that hides [a restart or a move](#a-server-that-restarts-or-moves) from its user, and by a server that announces it |
 | 16 | `SWEATBOX` | `SWEATBOX_*`: set by a server that has a [sweatbox](#sweatbox), also while it is switched off, and by an operator's client. Only clients that set it are sent `SWEATBOX_REPLY`, `SWEATBOX_FILE` and `SWEATBOX_STATE` |
 
 FSD's own `CAPS` exchange is an ordinary `QUERY`/`REPLY` between clients, except that the server answers plaintext
@@ -2488,7 +2536,7 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 | `#MU`, `#DL`, unknown | client evidence, not yet in protocol.md | `TUNNEL` raw | raw | the whole line | `tunnel-raw-unknown` |
 
 Messages with no FSD form (an adapter consumes them itself or drops them): `LOGIN_RESULT` success,
-`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LANGUAGE`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`,
+`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LANGUAGE`, `SERVER_AWAY`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`,
 `PRESSURE_DELTA` (the last field of `@`), `GROUND` (in the height above ground of `^`, `#SL` and `#ST`), `ATC_CONFIG` (part of the `%` the adapter synthesizes), the three `SECTOR_*` messages, the P2P messages and
 the voice messages (`0x60`–`0x66`).
 `SERVER_NOTICE` renders as `#TMserver:<self>:<text>` (the MOTD form), `METAR` as `$AR`,

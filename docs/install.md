@@ -158,7 +158,7 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl logs [-f] [-n LINES]` | what the server wrote, also when it writes to a file (`OPENFSD_LOG_FILE`) |
 | `openfsdctl performance [SERVER]` | [how the server does](#performance), live; with a name, another server of the network |
 | `openfsdctl link`, `openfsdctl key`, `openfsdctl version` | the join link and the server's public key (both only as root), its version |
-| `openfsdctl start`, `openfsdctl stop`, `openfsdctl restart [--force]` | `--force`: also when the other servers of its group cannot spare it |
+| `openfsdctl start`, `openfsdctl stop`, `openfsdctl restart [--force]` | People online do [not notice a restart](v2-server.md#restarts). With `stop` they are told that the server ends. `--force`: also when the other servers of its group cannot spare it |
 | `openfsdctl settings [WORD] [--changed] [--json]` | every setting with its value; with a word, those about it, explained |
 | `openfsdctl get NAME` | one value; empty: not set, the default applies |
 | `openfsdctl set NAME=VALUE... [--no-restart] [--stdin] [--force]` | `demo_pilots` and `OPENFSD_DEMO_PILOTS` are the same name; `--stdin` reads the lines from standard input, for a password or token; `--force` as with `restart` |

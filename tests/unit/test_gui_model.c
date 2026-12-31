@@ -365,6 +365,7 @@ static void test_events(void)
     gm_plan *pl;
     char name[32];
     gm_str s;
+    unsigned lines;
     T_CASE("gui model: client core events become what the window shows");
     T_ASSERT(m != NULL);
     if (m == NULL)
@@ -508,6 +509,11 @@ static void test_events(void)
     gm_on_event(m, &ev, 2200);
     T_EQ_INT(m->st.state, GM_ONLINE);
     T_EQ_INT(m->st.resumes, 1);
+    /* a server that was started again, and said so before: not a word */
+    ev.quiet = 1;
+    lines = m->log_count;
+    gm_on_event(m, &ev, 2250);
+    T_ASSERT(m->log_count == lines && m->st.state == GM_ONLINE && m->st.resumes == 1);
     ev_simple(m, V2C_EV_LOGIN_FAILED, V2_EC_AUTH_FAILED, "Invalid CID/password", 2300);
     T_EQ_INT(m->st.state, GM_FAILED);
     T_EQ_STR(m->st.reason, "Invalid CID/password");

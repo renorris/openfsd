@@ -1376,7 +1376,7 @@ static void on_event(void *ud, v2c *k, const v2c_event *ev)
     cli *c = ud;
     long long now = loop_now_ms();
     if (ev->type == V2C_EV_ONLINE)
-        sbxc_online(c->x, k, v2c_server_caps(k), now);
+        (ev->quiet ? sbxc_again : sbxc_online)(c->x, k, v2c_server_caps(k), now);
     else if (ev->type == V2C_EV_OFFLINE)
         sbxc_offline(c->x);
     else if (ev->type == V2C_EV_LOGIN_FAILED)

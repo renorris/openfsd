@@ -87,6 +87,7 @@ typedef enum {
     V2_MSG_EDGE_LIST = 0x0A,
     V2_MSG_LABEL_SET = 0x0B,
     V2_MSG_LANGUAGE = 0x0C,
+    V2_MSG_SERVER_AWAY = 0x0D,
     /* identity 0x10-0x17 */
     V2_MSG_HANDLE_BIND = 0x10,
     V2_MSG_HANDLE_UNBIND = 0x11,
@@ -168,6 +169,7 @@ enum {
 enum { V2_ROLE_PILOT = 1, V2_ROLE_ATC = 2, V2_ROLE_OBSERVER = 3 };
 enum { V2_AUTH_PASSWORD = 1, V2_AUTH_TOKEN = 2, V2_AUTH_DEVICE = 3, V2_AUTH_RESUME = 4 };
 enum { V2_NOTICE_MOTD = 1, V2_NOTICE_INFO = 2, V2_NOTICE_WARNING = 3, V2_NOTICE_MAINTENANCE = 4 };
+enum { V2_AWAY_STAYS = 0, V2_AWAY_RESTART = 1, V2_AWAY_MOVE = 2 }; /* SERVER_AWAY */
 enum { V2_UNBIND_OUT_OF_VIEW = 1, V2_UNBIND_LOGOFF = 2, V2_UNBIND_KILLED = 3, V2_UNBIND_TIMEOUT = 4 };
 enum { V2_HANDOFF_REQUEST = 1, V2_HANDOFF_ACCEPT = 2, V2_HANDOFF_REFUSE = 3, V2_HANDOFF_CANCEL = 4 };
 enum { V2_FP_FILE = 1, V2_FP_AMEND = 2, V2_FP_RESULT = 3 };
@@ -232,6 +234,7 @@ enum {
 #define V2_CAP_GROUND (1u << 11) /* GROUND */
 #define V2_CAP_VOICE (1u << 12) /* messages 0x60-0x66 and the transport's VOICE frame (tp_conn_set_caps) */
 #define V2_CAP_LANGUAGE (1u << 13) /* LANGUAGE */
+#define V2_CAP_AWAY (1u << 14) /* SERVER_AWAY */
 #define V2_CAP_SWEATBOX (1u << 16) /* SWEATBOX_*: a server that has a sweatbox (also switched off); an operator's client */
 /* A server repeats a SESSION_NAME only once it has told a client this many
  * others since; a client remembers at least as many. */
@@ -418,6 +421,12 @@ typedef struct {
     slice tag; /* BCP 47, "" none: at most 35 bytes */
     uint8_t chosen; /* to the server: 1 chosen in the program, 0 the computer's. From it: 1 the account has one */
 } v2_language;
+
+typedef struct {
+    uint8_t kind;     /* V2_AWAY_* */
+    uint16_t quiet_s; /* clients say nothing of it for this long */
+    uint16_t keep_s;  /* and their sessions are kept this long */
+} v2_server_away;
 
 typedef struct {
     uint32_t handle;
@@ -792,6 +801,7 @@ typedef struct {
         v2_edge_list edge_list;
         v2_label_set label_set;
         v2_language language;
+        v2_server_away away;
         v2_handle_bind bind;
         v2_handle_unbind unbind;
         v2_session_name name;

@@ -95,6 +95,7 @@ void sb_job_free(sb_job *j)
         sb_sess_free(j->put[i].made);
     }
     free(j->put);
+    sb_moved_free(j->moved, j->nmoved);
     free(j);
 }
 
@@ -1236,28 +1237,41 @@ static int head_read(const char *head, sb_sess *ss)
     return 0;
 }
 
+static sb_moved *moved_of(sb_job *j, const char *head);
+
 /* One of them read: q->made, or why not in q->err. */
 static void bring_one(sb_job *j, store *db, struct sb_put *q, unsigned area)
 {
     char data[64];
     sb_sess *ss = NULL;
-    if (area > 2) {
+    if (q->from == NULL && area > 2) {
         v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_other_version));
         return;
     }
-    run_bytes(data, sizeof data, j->edge, (unsigned)q->slot, area);
-    if (rows_read(db, data, RUN_MAX, &q->text, &q->n) != 0) {
+    if (q->from != NULL) { /* newer than what is in the store */
+        free(q->head);
+        q->head = q->from->head;
+        q->text = q->from->text;
+        q->n = q->from->n;
+        q->from->head = q->from->text = NULL;
+    } else {
+        run_bytes(data, sizeof data, j->edge, (unsigned)q->slot, area);
+    }
+    if (q->from == NULL && rows_read(db, data, RUN_MAX, &q->text, &q->n) != 0) {
         v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_bytes_unreadable));
     } else if ((ss = sb_sess_make(j->seed + (unsigned)q->slot, j->max_aircraft, j->lang)) == NULL) {
         v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_no_memory));
     } else if (head_read(q->head, ss) != 0) {
         v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_damaged));
-    } else if (sess_load(ss, slice_make(q->text, q->n), db, NULL, j->lang, &q->has, &q->nhas, q->err, sizeof q->err) != 0) {
+    } else if ((q->from == NULL || q->n > 0) && sess_load(ss, slice_make(q->text, q->n), db, NULL, j->lang, &q->has, &q->nhas, q->err, sizeof q->err) != 0) {
         if (q->err[0] == '\0')
             v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_damaged));
     } else {
+        uint32_t k;
         q->made = ss;
-        sbx_sim_set_paused(ss->sim, 1);
+        sbx_sim_set_paused(ss->sim, q->from == NULL || !q->from->ran);
+        for (k = 0; q->from != NULL && q->from->ran && k < q->from->steps; k++)
+            sbx_sim_step(ss->sim); /* where they would be by now, and where others see them */
         ss = NULL;
     }
     sb_sess_free(ss);
@@ -1269,7 +1283,8 @@ static void run_bring_back(sb_job *j, store *db)
 {
     unsigned i, made = 0;
     kept k;
-    if (kept_read(db, j->edge, 1, &k) != 0 || (j->put = calloc(RUN_SLOTS, sizeof *j->put)) == NULL) {
+    sb_moved *m;
+    if (kept_read(db, j->edge, 1, &k) != 0 || (j->put = calloc(RUN_SLOTS + j->nmoved, sizeof *j->put)) == NULL) {
         for (i = 0; i < RUN_SLOTS; i++)
             free(k.head[i]);
         j->rc = -1;
@@ -1282,10 +1297,18 @@ static void run_bring_back(sb_job *j, store *db)
         j->nput++;
         q->slot = (int)i;
         q->head = k.head[i];
+        q->from = q->head != NULL ? moved_of(j, q->head) : NULL;
         if (made >= j->max_sessions)
             v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_no_room));
         else
             bring_one(j, db, q, k.area[i]);
+        made += q->made != NULL;
+    }
+    while (made < j->max_sessions && (m = moved_of(j, NULL)) != NULL) { /* those that have no row yet */
+        struct sb_put *q = &j->put[j->nput++];
+        q->slot = -1;
+        q->from = m;
+        bring_one(j, db, q, 0);
         made += q->made != NULL;
     }
 }
@@ -1836,6 +1859,163 @@ void sb_lib_put_away(sbox *b)
         submit_write(b, j);
 }
 
+/* ---- to the server that comes next (held.c) ---- */
+
+enum { M_HEAD = 1, M_TEXT, M_ID, M_RAN, M_WAS, M_MISSED };
+#define MOVED_STEPS_MAX 300u /* a minute: more than anybody is away for without being told */
+
+void v2s_sbx_put(v2srv *v, buf *out)
+{
+    const sbox *b = v->sbx;
+    sb_sess *ss;
+    size_t k;
+    if (b == NULL || !b->on)
+        return;
+    v2s_sbx_listen(v); /* their last words */
+    for (k = 0; k < b->ncl; k++)
+        if (b->cl[k]->v2 && b->cl[k]->watch)
+            v2s_trainer_record(out, b->cl[k]->id, b->cl[k]->cur, b->cl[k]->at_apt, b->cl[k]->radio_khz);
+    for (ss = b->ss; ss; ss = ss->next) {
+        sbx_sim_state st;
+        sb_text t;
+        buf text, rec;
+        unsigned i;
+        int none = sbx_sim_airport(ss->sim) == NULL; /* it was just opened: nothing in it yet */
+        buf_init(&text, RUN_MAX);
+        buf_init(&rec, RUN_MAX + 4096u);
+        put_away_text(ss, &t);
+        sbx_sim_get_state(ss->sim, &st);
+        if (none || (sbx_sim_save_with(ss->sim, &text, sb_apt_name_library, ss) == 0 && !text.err &&
+                     is_text(text.p, text.len))) {
+            v2s_f_bytes(&rec, M_HEAD, t.s, t.n);
+            v2s_f_bytes(&rec, M_TEXT, text.p, text.len);
+            v2s_f_num(&rec, M_ID, ss->id);
+            v2s_f_num(&rec, M_RAN, b->stopping ? ss->ran : !st.paused);
+            if (v->away != V2_AWAY_STAYS)
+                v2s_f_num(&rec, M_MISSED, v2s_now_ms(v) - v->away_ms);
+            for (i = 0; i < sizeof ss->was / sizeof ss->was[0]; i++) {
+                uint8_t w[12];
+                if (ss->was[i].cid == 0)
+                    continue;
+                w[0] = (uint8_t)((uint32_t)ss->was[i].cid >> 24);
+                w[1] = (uint8_t)((uint32_t)ss->was[i].cid >> 16);
+                w[2] = (uint8_t)((uint32_t)ss->was[i].cid >> 8);
+                w[3] = (uint8_t)ss->was[i].cid;
+                memcpy(w + 4, ss->was[i].at, 8);
+                v2s_f_bytes(&rec, M_WAS, w, sizeof w);
+            }
+            if (!rec.err)
+                v2s_training_record(out, &rec);
+        }
+        buf_free(&text);
+        buf_free(&rec);
+    }
+}
+
+void sb_moved_free(sb_moved *m, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        free(m[i].head);
+        free(m[i].text);
+    }
+    free(m);
+}
+
+static char *copy_text(slice f)
+{
+    char *p = malloc(f.n + 1u);
+    if (p != NULL) {
+        memcpy(p, f.p, f.n);
+        p[f.n] = '\0';
+    }
+    return p;
+}
+
+void v2s_sbx_take(v2srv *v, slice fields, uint64_t ago_ms)
+{
+    sbox *b = v->sbx;
+    sb_moved *m;
+    uint8_t tag;
+    slice f;
+    if (b == NULL || b->on || b->nmoved >= RUN_SLOTS || (m = realloc(b->moved, (b->nmoved + 1u) * sizeof *m)) == NULL)
+        return;
+    b->moved = m;
+    m += b->nmoved;
+    memset(m, 0, sizeof *m);
+    while (v2s_field(&fields, &tag, &f)) {
+        const uint8_t *p = (const uint8_t *)f.p;
+        if (tag == M_HEAD && m->head == NULL)
+            m->head = copy_text(f);
+        else if (tag == M_TEXT && m->text == NULL && f.n <= RUN_MAX && (m->text = copy_text(f)) != NULL)
+            m->n = f.n;
+        else if (tag == M_ID && f.n == 8u)
+            m->id = (uint32_t)p[4] << 24 | (uint32_t)p[5] << 16 | (uint32_t)p[6] << 8 | p[7];
+        else if (tag == M_RAN)
+            m->ran = 1;
+        else if (tag == M_MISSED && f.n == 8u)
+            ago_ms += (uint32_t)p[4] << 24 | (uint32_t)p[5] << 16 | (uint32_t)p[6] << 8 | p[7];
+        else if (tag == M_WAS && f.n == 12u && m->nwas < sizeof m->was / sizeof m->was[0]) {
+            m->was[m->nwas].cid = (int)(((uint32_t)p[0] & 0x7fu) << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]);
+            memcpy(m->was[m->nwas].at, p + 4, 8);
+            m->was[m->nwas++].at[7] = '\0';
+        }
+    }
+    if (m->head == NULL) {
+        free(m->text);
+        return;
+    }
+    m->steps = ago_ms / SBX_STEP_MS < MOVED_STEPS_MAX ? (uint32_t)(ago_ms / SBX_STEP_MS) : MOVED_STEPS_MAX;
+    b->nmoved++;
+    b->coming = 1;
+    b->coming_ms = v2s_now_ms(v);
+}
+
+void v2s_sbx_take_trainer(v2srv *v, slice f)
+{
+    sbox *b = v->sbx;
+    const uint8_t *p = (const uint8_t *)f.p;
+    sb_trainer *t;
+    unsigned i;
+    if (b == NULL || b->on || f.n != 24u || (t = realloc(b->trainers, (b->ntrainers + 1u) * sizeof *t)) == NULL)
+        return;
+    b->trainers = t;
+    t += b->ntrainers++;
+    memset(t, 0, sizeof *t);
+    for (i = 0; i < 8; i++)
+        t->id = t->id << 8 | p[i];
+    for (i = 8; i < 12; i++)
+        t->cur = t->cur << 8 | p[i];
+    memcpy(t->at, p + 12, 8);
+    t->at[7] = '\0';
+    for (i = 20; i < 24; i++)
+        t->khz = t->khz << 8 | p[i];
+}
+
+/* The same session: name, owner and the owner's CID, after where its bytes are. */
+static int same_head(const char *a, const char *b)
+{
+    slice x = slice_cstr(a), y = slice_cstr(b);
+    int i;
+    (void)next_field(&x);
+    (void)next_field(&y);
+    for (i = 0; i < 3; i++)
+        if (!slice_eq(next_field(&x), next_field(&y)))
+            return 0;
+    return 1;
+}
+
+static sb_moved *moved_of(sb_job *j, const char *head)
+{
+    size_t i;
+    for (i = 0; i < j->nmoved; i++)
+        if (!j->moved[i].used && (head == NULL || same_head(j->moved[i].head, head))) {
+            j->moved[i].used = 1;
+            return &j->moved[i];
+        }
+    return NULL;
+}
+
 static void put_away_done(sb_job *j)
 {
     size_t i, n = 0;
@@ -1866,14 +2046,20 @@ void sb_lib_bring_back(sbox *b)
     if (j == NULL)
         return;
     j->on_n = ++b->on_n;
+    j->moved = b->moved;
+    j->nmoved = b->nmoved;
+    b->moved = NULL;
+    b->nmoved = 0;
     j->max_sessions = b->v->cfg.sweatbox_sessions;
     submit_write(b, j); /* after one that puts away */
 }
 
 static void bring_back_done(sbox *b, sb_job *j)
 {
-    size_t i, n = 0;
+    size_t i, n = 0, on = 0;
     sb_sess *ss;
+    if (b->coming == 1)
+        b->coming = 2;
     if (!b->on || b->stopping || j->on_n != b->on_n) /* off again: they stay where they are */
         return;
     if (j->rc != 0)
@@ -1882,6 +2068,8 @@ static void bring_back_done(sbox *b, sb_job *j)
         struct sb_put *q = &j->put[i];
         ss = q->made;
         q->made = NULL;
+        if (ss != NULL && q->from != NULL)
+            ss->want_id = q->from->id;
         if (ss != NULL && (ss = sb_sess_open(b, NULL, NULL, ss, q->err, sizeof q->err)) != NULL) {
             char name[V2_SBX_FILENAME_MAX + 1];
             v2s_strcpy(name, sizeof name, ss->airport);
@@ -1890,20 +2078,28 @@ static void bring_back_done(sbox *b, sb_job *j)
         }
         if (ss == NULL) {
             char key[64];
-            run_key(key, sizeof key, j->edge, (unsigned)q->slot);
+            run_key(key, sizeof key, j->edge, q->slot >= 0 ? (unsigned)q->slot : 0u);
             log_warn(TE(server_sweatbox_log_back_not), key, q->err);
             continue;
         }
-        ss->was[0].cid = ss->owner_cid;
+        if (q->from != NULL && q->from->nwas > 0)
+            memcpy(ss->was, q->from->was, q->from->nwas * sizeof ss->was[0]);
+        else
+            ss->was[0].cid = ss->owner_cid;
         ss->more = 1; /* its aircraft go on the network over the next ticks */
         ss->kept = q->slot + 1;
         sb_lib_nav_back(b, ss);
-        n++;
+        if (q->from != NULL)
+            on++;
+        else
+            n++;
     }
     for (ss = b->ss; ss; ss = ss->next) /* when all have theirs again */
         sb_khz_check(b, ss);
     if (n > 0)
         log_info(TE(server_sweatbox_log_back), (unsigned long)n);
+    if (on > 0)
+        log_info(TE(server_sweatbox_log_back_running), (unsigned long)on);
 }
 
 /* ---- navigation data in use ----------------------------------------------------------------------- */

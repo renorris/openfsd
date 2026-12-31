@@ -88,7 +88,7 @@ static void test_wire(void)
 
     for (i = 0; i < 20000; i++) { /* whatever comes: no more than an error */
         (void)crypto_random(raw, sizeof raw);
-        raw[0] = (uint8_t)(raw[0] % 26u);
+        raw[0] = (uint8_t)(raw[0] % 28u);
         k = raw[1] % sizeof raw;
         if (ho_decode(raw, k, &r) == 0)
             T_ASSERT(r.data.n <= k && r.as.n <= k && r.at.n <= k);
@@ -298,7 +298,7 @@ typedef struct {
     v2srv *v;
     handoff_giver *g;
     handoff_taker *t;
-    int port, opened, back;
+    int port, opened, back, held;
 } srv;
 
 typedef struct {
@@ -383,6 +383,7 @@ static void srv_start(duo *u, srv *s, int on)
     memcpy(gc.pub, u->key.pub, 32);
     gc.edge_id = 1;
     gc.ready_ms = ready_ms;
+    gc.quiet_s = 60;
     s->g = handoff_giver_new(&gc);
     T_ASSERT(s->g != NULL);
     v2srv_config_defaults(&vc);
@@ -424,7 +425,8 @@ static void srv_stop(srv *s)
 
 static void srv_turn(srv *s)
 {
-    slice killed;
+    slice killed, online;
+    long long ago;
     int r;
     if (s->v == NULL)
         return;
@@ -434,6 +436,8 @@ static void srv_turn(srv *s)
     if (r > 0)
         v2srv_open(s->v, killed);
     if (r == 1) {
+        online = handoff_taker_online(s->t, &ago);
+        s->held = (int)v2srv_sessions_take(s->v, online, ago);
         handoff_taker_opened(s->t);
         s->opened++;
     }
@@ -1237,7 +1241,7 @@ static void test_six(void)
     handoff_taker_ready(u.b.t);
     UNTIL(&u, four->online == 2 && six->online == 2, 5000);
     T_ASSERT(four->resumed == 1 && six->resumed == 1);
-    T_ASSERT(four->failovers == 1 && six->failovers == 1); /* the first address they tried */
+    T_ASSERT(four->failovers == 0 && six->failovers == 0); /* a planned move is none */
     T_EQ_INT(family_of(four), 4);
     T_EQ_INT(family_of(six), 6);
     srv_stop(&u.a);
@@ -1251,10 +1255,32 @@ static void test_six(void)
     handoff_taker_ready(u.a.t);
     UNTIL(&u, four->online == 3 && six->online == 3, 5000);
     T_ASSERT(four->resumed == 2 && six->resumed == 2);
-    T_ASSERT(four->failovers == 2 && six->failovers == 2);
+    T_ASSERT(four->failovers == 0 && six->failovers == 0);
     T_EQ_INT(family_of(four), 6);
     T_EQ_INT(family_of(six), 6);
     handoff_giver_stop(u.b.g);
+    duo_end(&u);
+}
+
+/* The old server is stopped while the new one is still at it: its clients hear that it restarts, and nothing else. */
+static void test_stopped(void)
+{
+    static duo u;
+    cl *p;
+    int port, i;
+    T_CASE("handoff: the old server is stopped while the database goes over");
+    duo_begin(&u, "stopped", 1);
+    port = u.a.port;
+    p = client(&u, &u.a, "EIN1", 1001, NULL, "pw");
+    UNTIL(&u, p->online, 5000);
+    T_EQ_INT(taker_begin(&u, &u.b, port, NULL), 0);
+    for (i = 0; i < 3; i++)
+        turn(&u);
+    v2srv_away(u.a.v, V2_AWAY_RESTART, 60, 240);
+    handoff_giver_stop(u.a.g);
+    go_on(&u, 300);
+    T_EQ_INT(v2srv_away_kind(u.a.v), V2_AWAY_RESTART);
+    T_ASSERT(v2srv_away_done(u.a.v) && p->online == 1 && v2c_online(p->c));
     duo_end(&u);
 }
 
@@ -1279,6 +1305,7 @@ void suite_handoff(void)
     run_case("unsure", test_unsure);
     run_case("refused", test_refused);
     run_case("back", test_back);
+    run_case("stopped", test_stopped);
     run_case("six", test_six);
     run_case("starts", test_starts);
     run_case("held", test_held);

@@ -52,6 +52,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->tick_hz = 30;
     c->pass_ms = 1000;
     c->resume_lifetime_s = 120;
+    c->held_ms = 20000;
     c->sector_grace_ms = 120000;
     c->fp_relink_s = 86400;
     c->login_timeout_ms = 15000;
@@ -249,7 +250,8 @@ uint64_t v2s_new_session_id(v2srv *v)
 }
 
 int v2s_online(const v2s_sess *s) { return s->state == VS_ONLINE && s->conn != NULL; }
-int v2s_reachable(const v2s_sess *s) { return s->state == VS_ONLINE && (s->conn != NULL || s->virt != NULL); }
+int v2s_listens(const v2s_sess *s) { return s->state == VS_ONLINE && (s->conn != NULL || s->held_until != 0); }
+int v2s_reachable(const v2s_sess *s) { return v2s_listens(s) || (s->state == VS_ONLINE && s->virt != NULL); }
 
 /* ---- virtual sessions ------------------------------------------------------------------ */
 
@@ -346,7 +348,9 @@ v2s_sess *v2s_virtual_open(v2srv *v, const v2s_virtual *ops, void *owner, const 
     s->virt = ops;
     s->owner = owner;
     s->created_ms = v2s_wall_ms(v);
-    s->id = v2s_new_session_id(v);
+    s->id = v2s_plane_id_of(v, in->label);
+    if (s->id == 0)
+        s->id = v2s_new_session_id(v);
     s->role = in->kind;
     v2s_strcpy(s->label, sizeof s->label, in->label);
     s->cid = (int)in->cid;
@@ -417,6 +421,8 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
     int r;
     if (s->virt != NULL)
         return virtual_send(s, m);
+    if (v2s_away(s))
+        return v2s_put_by(s, m);
     if (s->conn == NULL)
         return -1;
     v2s_names_before(s, m);
@@ -500,7 +506,7 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
         return;
     s->closing_queued = 1;
     quiet_end(s);
-    if (unbind_reason == V2_UNBIND_KILLED && s->id != 0 && s->conn != NULL && v2s_killed_add(v, s->id) &&
+    if (unbind_reason == V2_UNBIND_KILLED && s->id != 0 && s->virt == NULL && v2s_killed_add(v, s->id) &&
         v->cfg.hooks.killed != NULL)
         v->cfg.hooks.killed(v->cfg.hooks.ud, s->id);
     s->unbind_reason = unbind_reason;
@@ -514,6 +520,8 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
         v->nonline--;
     }
     count_online(s, 0);
+    v2s_held_over(s);
+    v2s_later_drop(s);
     s->state = VS_CLOSING;
     s->created_ms = v2s_wall_ms(v); /* now the close deadline's start */
     s->close_next = v->closing;
@@ -633,10 +641,10 @@ size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32])
  *
  * The first half of the nonce is the account's epoch (killed.c), where a server
  * of an older release has random bits too: so either takes the other's. */
-static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
+static size_t token_make(v2srv *v, const v2s_sess *s, uint32_t life_s, uint8_t *out)
 {
     uint8_t mac[32];
-    uint64_t expiry = (uint64_t)(v2s_unix_ms(v) / 1000) + v->cfg.resume_lifetime_s + V2S_TOKEN_REFRESH_MS / 1000u;
+    uint64_t expiry = (uint64_t)(v2s_unix_ms(v) / 1000) + life_s + V2S_TOKEN_REFRESH_MS / 1000u;
     uint64_t nonce;
     uint32_t once = 0;
     size_t n = 0, i, ll = strlen(s->label);
@@ -720,20 +728,23 @@ static int token_check(v2srv *v, slice t, token_info *ti)
     return 0;
 }
 
-static void send_token(v2s_sess *s)
+void v2s_send_token(v2s_sess *s, unsigned keep_s)
 {
     v2srv *v = s->srv;
+    uint32_t life = keep_s > v->cfg.resume_lifetime_s ? keep_s : v->cfg.resume_lifetime_s;
     uint8_t tok[V2S_TOKEN_MAX];
-    size_t n = token_make(v, s, tok);
+    size_t n = token_make(v, s, life, tok);
     v2_msg m;
     v2_msg_init(&m, V2_MSG_RESUME_TOKEN);
     m.u.resume_token.token = slice_make((const char *)tok, n);
-    m.u.resume_token.lifetime_s = v->cfg.resume_lifetime_s;
+    m.u.resume_token.lifetime_s = life;
     (void)v2s_send(s, &m);
     if (s->conn)
         (void)tp_conn_set_resume_token(s->conn, tok, n);
     s->token_ms = v2s_wall_ms(v);
 }
+
+static void send_token(v2s_sess *s) { v2s_send_token(s, 0); }
 
 /* 1 if the nonce was unused (and is now used). */
 /* ---- hashed lookups (resume nonces, login addresses) ------------------------------------- */
@@ -1061,6 +1072,41 @@ static void go_online(v2s_sess *s, int resumed)
         log_info(TE(server_v2_log_resumed), s->label, (unsigned long long)s->id, s->cid, role, s->ip);
     else
         log_info(TE(server_v2_log_logged_in), s->label, (unsigned long long)s->id, s->cid, role, s->ip);
+}
+
+/* As go_online, for a session of the server before (held.c): others see it, and
+ * its client takes it over when it comes (resume). */
+int v2s_hold(v2s_sess *s)
+{
+    v2srv *v = s->srv;
+    world_info in;
+    v2_demand d;
+    if (v->stopping || v->draining || v2s_idmap_add(&v->ids, s->id, s) != 0)
+        return -1;
+    v2s_world_info(s, &in);
+    s->slot = world_add(v->wd, s->id, WE_V2, &in, s);
+    if (s->slot == WORLD_NONE) {
+        v2s_idmap_del(&v->ids, s->id, s);
+        return -1;
+    }
+    v2_demand_default(V2_TIER_A, 0, &d);
+    v2_validator_init(&s->val, d.ceiling_mhz);
+    v2_hist_init(&s->hist);
+    s->created_ms = v2s_wall_ms(v);
+    s->state = VS_ONLINE;
+    s->logged_in = s->in_log = 1;
+    link_sess(v, s);
+    v->nsess++;
+    v->nonline++;
+    count_session(s, 1);
+    count_online(s, 1);
+    s->next_fsd_pos = v2s_now_ms(v);
+    v2s_bridge_join(s);
+    v2s_p2p_online(s);
+    v2s_sectors_resume(s);
+    s->fp_known = 1; /* controllers have its plan */
+    v2s_fp_lookup(s);
+    return 0;
 }
 
 typedef struct {
@@ -1477,7 +1523,14 @@ static void resume(v2s_sess *s, const v2_login *lg)
     v2s_sess *old;
     char ip[64];
     if (token_check(v, lg->secret, &ti) != 0 || (uint64_t)(v2s_unix_ms(v) / 1000) > ti.expiry ||
-        ti.cid != (int)lg->cid || v2s_was_killed(v, ti.id) || v2s_account_old(v, ti.cid, ti.epoch)) {
+        ti.cid != (int)lg->cid) {
+        v->st.resume_failures++;
+        login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_expired));
+        return;
+    }
+    if (v2s_kill_told(s, ti.id))
+        return;
+    if (v2s_was_killed(v, ti.id) || v2s_account_old(v, ti.cid, ti.epoch)) {
         v->st.resume_failures++;
         login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_expired));
         return;
@@ -1559,6 +1612,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         old->have_disc = 0;
         old->client_proto = s->client_proto;
         old->client_caps = s->client_caps;
+        v2s_held_over(old);
         language_takeover(old, s);
         v2s_names_forget(old);
         v2_hist_init(&old->hist);
@@ -1589,6 +1643,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         notify_session(old, V2SRV_SESSION_UP, 1, 0);
         v2s_sectors_resume(old);
         v2s_demand_resume(old);
+        v2s_later_send(old);
         v->st.resumes++;
         if (log_each_ok(&v->online_log, old->cid, v2s_wall_ms(v), say_logins))
             log_info(TE(server_v2_log_resumed_new_connection), old->label, (unsigned long long)old->id);
@@ -1687,8 +1742,9 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         rest_look(v);
     }
     s->asked_cid = lg->cid <= 0x7fffffff ? (int)lg->cid : 0;
-    if (v->draining || v->stopping) {
-        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_shutting_down));
+    if (v->draining || v->stopping || v->away) {
+        /* It is back in a moment: the client tries again by itself. */
+        login_fail(s, v->away ? V2_EC_UNAVAILABLE : V2_EC_SERVER_FULL, TR(server_v2_login_shutting_down));
         return;
     }
     if (lg->role < V2_ROLE_PILOT || lg->role > V2_ROLE_OBSERVER || lg->cid < 1 || lg->cid > 0x7fffffffu) {
@@ -1830,7 +1886,7 @@ static int v2s_admit(void *ud, const tp_addr *from)
 {
     v2srv *v = ud;
     char ip[80], key[64];
-    if (v->cfg.hold)
+    if (v->cfg.hold || v2s_sbx_coming(v))
         return -1; /* the other server is the one that serves, still */
     if (!per_ip_on(v))
         return 0;
@@ -1927,7 +1983,7 @@ uint64_t v2s_caps(const v2srv *v)
 {
     return V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
            V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG |
-           V2_CAP_GROUND | V2_CAP_LANGUAGE | (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v2s_voice_on(v) ? V2_CAP_VOICE : 0u) |
+           V2_CAP_GROUND | V2_CAP_LANGUAGE | V2_CAP_AWAY | (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v2s_voice_on(v) ? V2_CAP_VOICE : 0u) |
            (v->sbx ? V2_CAP_SWEATBOX : 0u);
 }
 
@@ -1987,6 +2043,10 @@ static void on_event(void *ud, const tp_event *ev)
     }
     case TP_EV_CLOSED:
         s->conn = NULL;
+        if (s->away && s->state == VS_ONLINE) { /* it looks for the next server already */
+            v2s_hold_on(s);
+            break;
+        }
         v2s_close(s, ev->code == TP_CLOSE_IDLE ? V2_UNBIND_TIMEOUT : V2_UNBIND_LOGOFF,
                   ev->code == TP_CLOSE_IDLE ? TE(server_v2_log_closed_timed_out)
                                             : TE(server_v2_log_closed_connection));
@@ -2024,6 +2084,7 @@ static void housekeep(v2srv *v)
     jobgate_cancel(v->gate, v, 0); /* waiting checks of sessions that have gone */
     log_each_end(&v->online_log, now, 0, say_logins);
     v2s_killed_tick(v, now);
+    v2s_held_expire(v, now);
     v2s_sectors_expire(v);
     v2s_fp_housekeep(v);
     v2s_p2p_housekeep(v);
@@ -2552,20 +2613,27 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     return v;
 }
 
+void v2s_wake(v2srv *v)
+{
+    if (!v->resting)
+        return;
+    v->now_us = v2s_clock_us(v);
+    v->now_ms = v2s_now_ms(v);
+    rest_end(v);
+}
+
 void v2srv_drain(v2srv *v, text_ref text)
 {
     v2s_sess *s;
     if (v == NULL || v->draining)
         return;
-    if (v->resting) {
-        v->now_us = v2s_clock_us(v);
-        v->now_ms = v2s_now_ms(v);
-        rest_end(v);
-    }
-    v2s_sbx_drain(v); /* its sessions are put away, and stand still */
+    v2s_wake(v);
+    if (v->away == V2_AWAY_STAYS)
+        v2s_sbx_drain(v); /* its sessions are put away, and stand still */
+    /* else it still does what it is told (v2s_sbx_listen), and v2srv_stop puts them away */
     v->draining = 1;
     for (s = v->all; s; s = s->all_next) {
-        if (s->state == VS_ONLINE && text) {
+        if (s->state == VS_ONLINE && text && !s->away) {
             v2_msg m;
             v2_msg_init(&m, V2_MSG_SERVER_NOTICE);
             m.u.notice.kind = V2_NOTICE_MAINTENANCE;
@@ -2641,6 +2709,7 @@ void v2srv_stop(v2srv *v)
     buf_free(&v->hb);
     buf_free(&v->vq);
     free(v->edge_list);
+    v2s_plane_ids_forget(v);
     crypto_wipe_mem(v->resume_key, sizeof v->resume_key);
     jobgate_free(v->own_gate);
     pwg_free(v->own_guard);
@@ -2694,7 +2763,7 @@ int v2srv_kick(v2srv *v, unsigned long long id, const char *reason)
     v2_msg_init(&m, V2_MSG_KILL);
     m.u.kill.target = s->id;
     m.u.kill.reason = slice_cstr(reason ? reason : "");
-    (void)v2s_send(s, &m);
+    v2s_say_kill(s, &m);
     v->st.kicks++;
     v2s_close(s, V2_UNBIND_KILLED, TE(server_v2_log_closed_kicked));
     return 0;
@@ -2805,11 +2874,12 @@ void v2srv_open(v2srv *v, slice killed)
 {
     v2s_sess *s;
     v->cfg.hold = 0;
+    v->sbx_due = 1; /* with the next tick: v2srv_sessions_take may follow */
     if (v2s_killed_read(v, killed, 0) == 0)
         return;
     v2s_killed_save(v);
     for (s = v->all; s; s = s->all_next) /* closing only marks them */
-        if (s->state == VS_ONLINE && s->conn != NULL && v2s_was_killed(v, s->id))
+        if (v2s_listens(s) && v2s_was_killed(v, s->id))
             (void)v2srv_kick(v, s->id, "");
 }
 

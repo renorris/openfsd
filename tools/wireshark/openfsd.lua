@@ -175,6 +175,11 @@ local CATALOG = {
         {n="tag", t="str", c="TOKEN", lo=0, hi=35},
         {n="chosen", t="u8"},
     }},
+    [0x0d] = {name="SERVER_AWAY", dir="both", fields={
+        {n="kind", t="u8"},
+        {n="quiet_s", t="u16"},
+        {n="keep_s", t="u16"},
+    }},
     [0x10] = {name="HANDLE_BIND", dir="S→C", fields={
         {n="handle", t="vu"},
         {n="session", t="u64"},

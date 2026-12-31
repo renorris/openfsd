@@ -113,6 +113,8 @@ static int handles_rebuild(v2c *c, size_t cap)
         return -1;
     for (i = 0; i < c->nac; i++) {
         size_t j;
+        if (c->ac[i]->stale)
+            continue; /* no handle yet */
         for (j = hh(c->ac[i]->handle, cap); nk[j] != 0; j = (j + 1u) & (cap - 1u)) {
         }
         nk[j] = (uint32_t)i + 1u;
@@ -159,10 +161,70 @@ static void copy_slice(char *dst, size_t cap, slice v)
     dst[n] = '\0';
 }
 
+static void handle_add(v2c *c, uint32_t handle, size_t i)
+{
+    size_t j;
+    for (j = hh(handle, c->hcap); c->hk[j] != 0; j = (j + 1u) & (c->hcap - 1u)) {
+    }
+    c->hk[j] = (uint32_t)i + 1u;
+}
+
+/* After a resume the server binds everyone again, with other handles. When the
+ * owner is not told of it, those who were in view stay in view meanwhile. */
+#define STALE_US 5000000u      /* nobody was bound for so long: the rest has left */
+#define STALE_MAX_US 30000000u /* or so long in all */
+
+static void view_again(v2c *c, uint64_t now)
+{
+    size_t i;
+    for (i = 0; i < c->nac; i++) {
+        v2c_aircraft *a = c->ac[i];
+        a->stale = a->again = 1;
+        a->handle = 0;
+        a->waiting = a->have_next = 0;
+        v2_hist_init(&a->hist);
+    }
+    c->nstale = c->nac;
+    c->stale_at = now + STALE_US;
+    c->stale_end = now + STALE_MAX_US;
+    if (c->hcap > 0)
+        memset(c->hk, 0, c->hcap * sizeof *c->hk);
+}
+
+static int same_identity(const v2c_aircraft *a, const v2_handle_bind *b)
+{
+    return a->kind == b->kind && a->flags == b->flags && a->cid == b->cid && a->rating == b->rating &&
+           a->sim_type == b->sim_type && slice_eq_cstr(b->label, a->label) &&
+           slice_eq_cstr(b->aircraft, a->aircraft) && slice_eq_cstr(b->real_name, a->real_name);
+}
+
+/* Someone from before the resume: 1 if that is who b names. */
+static int bound_again(v2c *c, const v2_handle_bind *b, v2c_aircraft **out)
+{
+    size_t i;
+    for (i = 0; i < c->nac && c->nstale > 0; i++) {
+        v2c_aircraft *a = c->ac[i];
+        if (!a->stale || a->session != b->session)
+            continue;
+        a->stale = 0;
+        a->handle = b->handle;
+        handle_add(c, a->handle, i);
+        c->nstale--;
+        c->stale_at = tp_endpoint_now(c->ep) + STALE_US;
+        *out = a;
+        return 1;
+    }
+    return 0;
+}
+
 static void on_bind(v2c *c, const v2_handle_bind *b)
 {
     v2c_aircraft *a = v2c_find_handle(c, b->handle);
     v2c_event ev;
+    if (a == NULL && bound_again(c, b, &a) && same_identity(a, b)) {
+        c->st.binds++;
+        return; /* nothing new for the owner */
+    }
     if (a == NULL) {
         if (c->nac >= c->cfg.max_aircraft)
             return;
@@ -182,15 +244,11 @@ static void on_bind(v2c *c, const v2_handle_bind *b)
         a->handle = b->handle;
         v2_hist_init(&a->hist);
         c->ac[c->nac++] = a;
-        {
-            size_t j;
-            for (j = hh(a->handle, c->hcap); c->hk[j] != 0; j = (j + 1u) & (c->hcap - 1u)) {
-            }
-            c->hk[j] = (uint32_t)c->nac;
-        }
+        handle_add(c, a->handle, c->nac - 1u);
     } else if (a->session != b->session) {
         /* A handle rebound to someone else: forget the old state. */
         a->have_state = a->waiting = 0;
+        a->again = a->have_next = 0;
         v2_hist_init(&a->hist);
         memset(&a->pdelta, 0, sizeof a->pdelta);
         memset(&a->ground, 0, sizeof a->ground);
@@ -279,6 +337,7 @@ static void drop_aircraft(v2c *c, size_t i, int reason, int quiet)
         emit(c, &ev);
     }
     c->ac[i] = c->ac[--c->nac];
+    c->nstale -= a->stale;
     free(a);
     (void)handles_rebuild(c, c->hcap ? c->hcap : 128u);
     c->st.unbinds++;
@@ -288,7 +347,7 @@ static void on_unbind(v2c *c, const v2_handle_unbind *u)
 {
     size_t i;
     for (i = 0; i < c->nac; i++)
-        if (c->ac[i]->handle == u->handle) {
+        if (c->ac[i]->handle == u->handle && !c->ac[i]->stale) {
             drop_aircraft(c, i, u->reason, 0);
             return;
         }
@@ -298,6 +357,21 @@ static void clear_view(v2c *c)
 {
     while (c->nac > 0)
         drop_aircraft(c, c->nac - 1u, V2_UNBIND_OUT_OF_VIEW, 0);
+}
+
+/* Who was not bound again has left meanwhile. Returns when to look again. */
+static uint64_t stale_drop(v2c *c, uint64_t now)
+{
+    uint64_t due = c->stale_at < c->stale_end ? c->stale_at : c->stale_end;
+    size_t i;
+    if (c->nstale == 0 || !v2c_up(c))
+        return UINT64_MAX; /* without a server nobody knows */
+    if (now < due)
+        return due;
+    for (i = c->nac; i-- > 0;)
+        if (c->ac[i]->stale)
+            drop_aircraft(c, i, V2_UNBIND_OUT_OF_VIEW, 0);
+    return UINT64_MAX;
 }
 
 int v2c_pose(const v2c *c, const v2c_aircraft *a, uint64_t now, v2_pose *out)
@@ -343,7 +417,7 @@ uint32_t v2c_network_ms(const v2c *c, uint64_t now)
     return (uint32_t)((uint64_t)((int64_t)now + v2c_clock_at(&c->clk, now)) / 1000u);
 }
 
-int v2c_time_valid(const v2c *c) { return c->time_set; }
+int v2c_time_valid(const v2c *c) { return c->time_set || (c->quiet_until != 0 && c->time_known); }
 
 /* The time own states are stamped with: the same, but while a large
  * correction is eased in never so far off that the server refuses them. */
@@ -408,9 +482,16 @@ static void on_time_sample(v2c *c, const tp_event *ev, uint64_t now)
         c->time_known = 1;
         c->time_kept = 0;
     }
-    for (i = 0; i < c->nac && !settled; i++)
-        if (c->ac[i]->waiting)
-            shown_first(c, c->ac[i], v2c_network_ms(c, now));
+    for (i = 0; i < c->nac && !settled; i++) {
+        v2c_aircraft *a = c->ac[i];
+        if (a->waiting) {
+            shown_first(c, a, v2c_network_ms(c, now));
+        } else if (a->have_next) {
+            v2_motion m = a->next;
+            a->have_next = 0;
+            (void)v2c_apply_state(c, a, &m, v2c_network_ms(c, now));
+        }
+    }
 }
 
 /* ---- datagrams in ------------------------------------------------------------------- */
@@ -452,7 +533,7 @@ static void on_state(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     }
 }
 
-static void emit_state(v2c *c, v2c_aircraft *a, uint32_t nowms)
+static void emit_state(v2c *c, v2c_aircraft *a, uint32_t nowms, int soft)
 {
     v2c_event ev;
     a->last_ms = nowms;
@@ -460,6 +541,7 @@ static void emit_state(v2c *c, v2c_aircraft *a, uint32_t nowms)
     memset(&ev, 0, sizeof ev);
     ev.type = V2C_EV_STATE;
     ev.ac = a;
+    ev.code = soft;
     emit(c, &ev);
 }
 
@@ -468,20 +550,39 @@ static void shown_first(v2c *c, v2c_aircraft *a, uint32_t nowms)
     memset(&a->blend, 0, sizeof a->blend);
     a->waiting = 0;
     a->have_state = 1;
-    emit_state(c, a, nowms);
+    emit_state(c, a, nowms, 0);
+}
+
+/* Whether m says something newer of a than what a shows. A server that was
+ * started again may number the states of its own aircraft afresh, so the first
+ * one after a resume goes by its time as well. */
+static int is_newer(const v2c_aircraft *a, const v2_motion *m)
+{
+    return v2_seq_diff(m->seq, a->m.seq) > 0 || (a->again && v2_time_diff(m->t0, a->m.t0) > 0);
 }
 
 int v2c_apply_state(v2c *c, v2c_aircraft *a, const v2_motion *m, uint32_t nowms)
 {
-    if ((a->have_state || a->waiting) && v2_seq_diff(m->seq, a->m.seq) <= 0)
+    if (a->again && a->have_state && !c->time_set) {
+        a->next = *m; /* its time means nothing yet: on_time_sample */
+        a->have_next = 1;
+        return 0;
+    }
+    if ((a->have_state || a->waiting) && !is_newer(a, m))
         return 1;
     if (a->have_state) {
         v2_pose shown;
+        int soft = a->again;
         v2_blend_pose(&a->blend, &a->m, nowms, &shown);
-        v2_blend_start(&a->blend, &shown, m, nowms, 50u, 30u);
+        if (soft)
+            v2_blend_soft(&a->blend, &shown, m, nowms);
+        else
+            v2_blend_start(&a->blend, &shown, m, nowms, 50u, 30u);
+        a->again = 0;
         a->m = *m;
-        emit_state(c, a, nowms);
+        emit_state(c, a, nowms, soft);
     } else {
+        a->again = 0;
         a->m = *m;
         if (c->time_set)
             shown_first(c, a, nowms);
@@ -540,9 +641,13 @@ int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now)
 {
     v2_motion t = *truth;
     int r;
-    if (!v2c_online(c) || !c->time_set)
+    if (!v2c_online(c) || !v2c_time_valid(c))
         return -1;
     t.t0 = own_ms(c, now);
+    if (!v2c_up(c) || !c->time_set) {
+        v2c_p2p_frame(c, &t, 0, now); /* no server right now; peers are still there */
+        return 0;
+    }
     r = own_uplink(c, &t);
     v2c_p2p_frame(c, &t, r == 1, now); /* each peer has a filter of its own */
     return r;
@@ -601,9 +706,13 @@ static void on_dgram_outcome(v2c *c, uint64_t cookie, int acked)
 
 /* ---- the connection ------------------------------------------------------------------ */
 
+int v2c_up(const v2c *c) { return c->state == C_ONLINE && c->conn != NULL; }
+
 int v2c_send_msg(v2c *c, const v2_msg *m)
 {
     buf_reset(&c->mb);
+    if (c->away && m->type != V2_MSG_SERVER_AWAY)
+        return -1; /* we said that nothing more comes */
     if (c->conn == NULL || v2_msg_encode(&c->mb, m) != V2_MSG_OK || c->mb.err)
         return -1;
     if (tp_conn_send_message(c->conn, c->mb.p, c->mb.len) != 0)
@@ -677,11 +786,163 @@ static void send_login(v2c *c)
     c->state = C_LOGIN;
 }
 
+/* ---- a server that restarts or moves ---------------------------------------------------- */
+
+/* Tries to reach a server that is away, on average so often: it may be back at
+ * any moment, and a new one takes everybody within a second or two. */
+#define QUIET_TRY_US 500000u
+#define AWAY_SILENT_US 1500000u /* one that said it goes, and is silent for so long, has gone */
+/* The server takes 20 messages a second and bursts of 100 (see voice.c). */
+#define LATER_US 100000u
+#define LATER_BURST 50u
+#define LATER_FULL_US 50000u    /* the send buffer is full: again after this */
+#define LATER_WAIT_US 150000u  /* after a login: some of its ticks */
+
+static uint64_t jitter(v2c *c, uint64_t d);
+
+/* From now on the owner is told nothing for s seconds, if we can come back. */
+static void quiet_begin(v2c *c, unsigned s, uint64_t now)
+{
+    uint64_t until = now + (uint64_t)(s < V2C_QUIET_MAX_S ? s : V2C_QUIET_MAX_S) * 1000000u;
+    if (s == 0 || !c->cfg.reconnect || c->token_len == 0 || c->token_refused || !v2c_up(c))
+        return;
+    if (until > c->quiet_until)
+        c->quiet_until = until;
+    if (tp_conn_established(c->conn)) {
+        tp_conn_get_stats(c->conn, &c->last);
+        c->have_last = 1;
+    }
+}
+
+static void later_drop(v2c *c)
+{
+    buf_free(&c->later);
+    buf_init(&c->later, 2u * V2C_LATER_MAX);
+    c->later_off = 0;
+}
+
+/* It has not come back in time, or not to our session: the owner hears of it. */
+static void quiet_over(v2c *c)
+{
+    if (c->quiet_until == 0)
+        return;
+    c->quiet_until = 0;
+    c->shown_caps = 0;
+    c->have_last = 0;
+    v2c_voice_forget(c);
+    v2c_p2p_offline(c);
+    emit_simple(c, V2C_EV_OFFLINE, 1, "");
+}
+
+/* SERVER_AWAY. What we sent before the answer has reached the server when the
+ * answer has. */
+static void on_away(v2c *c, const v2_server_away *a, uint64_t now)
+{
+    v2_msg m;
+    if (!v2c_up(c))
+        return;
+    if (a->kind == V2_AWAY_STAYS) {
+        c->away = 0;
+        c->quiet_until = 0;
+        return; /* v2c_poll sends what has waited */
+    }
+    v2_msg_init(&m, V2_MSG_SERVER_AWAY);
+    m.u.away = *a;
+    (void)v2c_send_msg(c, &m);
+    c->away = 1;
+    quiet_begin(c, a->quiet_s, now);
+}
+
+/* For the server that comes next. */
+static int put_by(v2c *c, const v2_msg *m)
+{
+    unsigned char n[4];
+    size_t left = c->later.len - c->later_off, i;
+    buf_reset(&c->mb);
+    if (v2_msg_encode(&c->mb, m) != V2_MSG_OK || c->mb.err || left + sizeof n + c->mb.len > V2C_LATER_MAX)
+        return -1;
+    buf_consume(&c->later, c->later_off);
+    c->later_off = 0;
+    for (i = 0; i < sizeof n; i++)
+        n[i] = (unsigned char)(c->mb.len >> (24u - 8u * i));
+    buf_put(&c->later, n, sizeof n);
+    buf_put(&c->later, c->mb.p, c->mb.len);
+    if (c->later.err) {
+        c->later.err = 0;
+        c->later.len = left;
+        return -1;
+    }
+    return 0;
+}
+
+static int has_later(const v2c *c) { return c->later_off < c->later.len; }
+
+/* Sends what has waited, in its order. Returns when to go on. */
+static uint64_t later_send(v2c *c, uint64_t now)
+{
+    if (!v2c_up(c) || c->away || !has_later(c))
+        return UINT64_MAX;
+    if (now < c->later_from)
+        return c->later_from;
+    if (c->later_at + (uint64_t)LATER_BURST * LATER_US < now)
+        c->later_at = now - (uint64_t)LATER_BURST * LATER_US;
+    while (has_later(c)) {
+        const unsigned char *p = (const unsigned char *)c->later.p + c->later_off;
+        size_t n = (size_t)p[0] << 24 | (size_t)p[1] << 16 | (size_t)p[2] << 8 | p[3];
+        if (c->later_at + LATER_US > now)
+            return c->later_at + LATER_US;
+        if (tp_conn_send_message(c->conn, p + 4, n) != 0)
+            return now + LATER_FULL_US;
+        c->st.messages_tx++;
+        c->later_off += 4u + n;
+        c->later_at += LATER_US;
+    }
+    buf_reset(&c->later);
+    c->later_off = 0;
+    return UINT64_MAX;
+}
+
+/* What is due while the server is away, or about to go. Returns when to look
+ * again. */
+static uint64_t quiet_poll(v2c *c, uint64_t now)
+{
+    uint64_t next = UINT64_MAX;
+    if (c->away && v2c_up(c)) {
+        tp_conn_stats cs;
+        tp_conn_get_stats(c->conn, &cs);
+        next = cs.last_rx_us + AWAY_SILENT_US;
+        if (now >= next) {
+            tp_conn_migrate(c->conn, now); /* its goodbye was lost */
+            next = now;
+        }
+    }
+    if (c->quiet_until == 0)
+        return next;
+    if (now >= c->quiet_until && v2c_up(c)) { /* it is still there after all */
+        c->away = 0;
+        c->quiet_until = 0;
+        return UINT64_MAX;
+    }
+    if (now >= c->quiet_until) {
+        quiet_over(c);
+        return UINT64_MAX;
+    }
+    if (c->state == C_CONNECTING && c->conn != NULL) {
+        if (now >= c->kick_at) {
+            tp_conn_kick(c->conn, now);
+            c->kick_at = now + jitter(c, QUIET_TRY_US);
+        }
+        next = c->kick_at < next ? c->kick_at : next;
+    }
+    return c->quiet_until < next ? c->quiet_until : next;
+}
+
 /* ---- names of servers ---------------------------------------------------------------- */
 
 #define HOME_FIRST_US 1000000u /* a server that only restarted is back by then */
 #define HOME_WAIT_US 2000000u
 #define HOME_WAIT_MAX_US 30000000u
+#define HOME_WAIT_QUIET_US 4000000u /* the server said that it moves: its name will say where to */
 
 /* Nobody answers, from now on. */
 static void home_watch(v2c *c, uint64_t now)
@@ -701,8 +962,9 @@ int v2c_home_due(const v2c *c, uint64_t now) { return now >= v2c_home_next(c); }
 
 void v2c_home_asked(v2c *c, uint64_t now)
 {
-    c->home_at = now + c->home_wait;
-    c->home_wait = c->home_wait * 2u > HOME_WAIT_MAX_US ? HOME_WAIT_MAX_US : c->home_wait * 2u;
+    uint64_t most = c->quiet_until != 0 ? HOME_WAIT_QUIET_US : HOME_WAIT_MAX_US;
+    c->home_at = now + (c->home_wait < most ? c->home_wait : most);
+    c->home_wait = c->home_wait * 2u > most ? most : c->home_wait * 2u;
 }
 
 /* A server's address, as we reach it. 0, or -1: this host cannot. */
@@ -795,21 +1057,6 @@ void v2c_home_found(v2c *c, size_t i, const tp_addr *a, size_t n, uint64_t now)
 
 /* ---- connecting ------------------------------------------------------------------------ */
 
-static void connect_now(v2c *c, uint64_t now)
-{
-    home_watch(c, now);
-    c->conn = tp_endpoint_connect(c->ep, now, c->cfg.servers, c->cfg.nservers, NULL, 0, NULL, 0, c);
-    c->server_caps = 0;
-    c->login_due = 0;
-    v2c_voice_reset(c);
-    if (c->conn == NULL) {
-        c->state = C_WAIT;
-        c->retry_at = now + c->retry_us;
-        return;
-    }
-    c->state = C_CONNECTING;
-}
-
 /* A delay of d scaled by a random factor in [0.5, 1.5): clients dropped
  * together (a server restart) must not come back together. */
 static uint64_t jitter(v2c *c, uint64_t d)
@@ -822,9 +1069,32 @@ static uint64_t jitter(v2c *c, uint64_t d)
     return d / 2u + (uint64_t)((double)d * ((double)r / 4294967296.0));
 }
 
+static void connect_now(v2c *c, uint64_t now)
+{
+    home_watch(c, now);
+    c->conn = tp_endpoint_connect(c->ep, now, c->cfg.servers, c->cfg.nservers, NULL, 0, NULL, 0, c);
+    c->server_caps = 0;
+    if (c->quiet_until == 0)
+        c->shown_caps = 0;
+    c->login_due = 0;
+    c->away = 0;
+    c->kick_at = now + jitter(c, QUIET_TRY_US);
+    v2c_voice_reset(c);
+    if (c->conn == NULL) {
+        c->state = C_WAIT;
+        c->retry_at = now + c->retry_us;
+        return;
+    }
+    c->state = C_CONNECTING;
+}
+
 static void schedule_retry(v2c *c, uint64_t now)
 {
     c->state = C_WAIT;
+    if (c->quiet_until != 0) { /* soon, and at a steady rate; a busy server is given time */
+        c->retry_at = now + jitter(c, (uint64_t)QUIET_TRY_US * (1u + (c->busy < 5u ? c->busy : 5u)));
+        return;
+    }
     c->retry_at = now + jitter(c, c->retry_us);
     c->retry_us *= 2u;
     if (c->retry_us > c->cfg.reconnect_max_us)
@@ -951,10 +1221,17 @@ static void on_pressure_delta(v2c *c, const v2_pressure_delta *p, uint64_t now)
 static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t now)
 {
     v2c_event ev;
-    if (!resumed || c->session != r->session)
-        clear_view(c);
+    int again = resumed && c->session == r->session, quiet = again && c->quiet_until != 0;
+    if (quiet)
+        view_again(c, now);
     else
         clear_view(c); /* the server binds everyone again after a resume */
+    if (!again && c->quiet_until == 0)
+        later_drop(c);
+    if (!again)
+        quiet_over(c); /* another session: that cannot be hidden */
+    c->quiet_until = 0;
+    c->away = 0;
     c->session = r->session;
     c->state = C_ONLINE;
     c->retry_us = c->cfg.reconnect_min_us;
@@ -995,20 +1272,24 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     ev.type = V2C_EV_ONLINE;
     ev.session = c->session;
     ev.resumed = resumed;
+    ev.quiet = quiet;
     ev.code = c->login_auth;
     emit(c, &ev);
     (void)pdelta_send(c, now);
     (void)ground_send(c, now);
     v2c_p2p_online(c, now);
     v2c_voice_tell(c, now);
+    c->later_from = now + LATER_WAIT_US;
 }
+
+#define MIGRATE_WAIT_US 500000u /* for what was sent to the old server to arrive */
 
 /* EDGE_LIST: fail over through the nodes the network names (numeric
  * addresses only: no blocking lookups here), skipping draining ones; leave
  * a draining current one. The list arrives over the pinned session, which
  * already authenticates it (the signature is for lists passed around
  * out of band). */
-static void on_edge_list(v2c *c, const v2_edge_list *el)
+static void on_edge_list(v2c *c, const v2_edge_list *el, uint64_t now)
 {
     tp_peer ps[V2C_MAX_SERVERS];
     size_t n = 0, i;
@@ -1048,8 +1329,12 @@ static void on_edge_list(v2c *c, const v2_edge_list *el)
     c->cfg.nservers = n;
     if (c->conn != NULL)
         (void)tp_conn_set_servers(c->conn, ps, n);
-    if (cur_draining)
+    if (cur_draining) {
         c->migrate = 1;
+        c->migrate_by = now + MIGRATE_WAIT_US;
+        quiet_begin(c, V2C_QUIET_MOVE_S, now);
+        c->away = 1; /* what the owner sends now goes to the next one */
+    }
 }
 
 static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
@@ -1065,7 +1350,9 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
             went_online(c, &m.u.login_result, c->token_len > 0 && !c->token_refused, now);
             return;
         }
-        if (m.u.login_result.result == V2_EC_UNAVAILABLE && c->cfg.reconnect && c->busy < V2C_BUSY_TRIES) {
+        if ((m.u.login_result.result == V2_EC_UNAVAILABLE && c->cfg.reconnect && c->busy < V2C_BUSY_TRIES) ||
+            (c->quiet_until != 0 && (m.u.login_result.result == V2_EC_UNAVAILABLE ||
+                                     m.u.login_result.result == V2_EC_SERVER_FULL))) {
             /* The server is busy (its password checks are full, or it is
              * overloaded) or cannot reach its core: it closes this
              * connection, and we try again later, never at once. */
@@ -1088,6 +1375,8 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
             emit_simple(c, V2C_EV_DEVICE_REFUSED, m.u.login_result.result, NULL);
             return;
         }
+        quiet_over(c);
+        later_drop(c);
         c->state = C_STOPPED;
         {
             char t[257];
@@ -1110,6 +1399,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_SESSION_NAME: on_name(c, &m.u.name); return;
     case V2_MSG_PRESSURE_DELTA: on_pressure_delta(c, &m.u.pdelta, now); return;
     case V2_MSG_GROUND: on_ground(c, &m.u.ground, now); return;
+    case V2_MSG_SERVER_AWAY: on_away(c, &m.u.away, now); return;
     case V2_MSG_VOICE_STATE:
         v2c_voice_said(c, &m.u.voice_state, now);
         emit_simple(c, V2C_EV_VOICE, m.u.voice_state.state, NULL);
@@ -1123,7 +1413,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         emit(c, &ev);
         return;
     case V2_MSG_SERVER_INFO:
-        c->server_caps = m.u.server_info.caps;
+        c->server_caps = c->shown_caps = m.u.server_info.caps;
         (void)tp_conn_set_caps(c->conn, c->cfg.caps, c->server_caps);
         c->p2p_offered = (m.u.server_info.caps & V2_CAP_P2P) != 0; /* kept while reconnecting */
         c->voice_offered = (m.u.server_info.caps & V2_CAP_VOICE) != 0;
@@ -1141,6 +1431,8 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
             copy_slice(t, sizeof t, m.u.kill.reason);
             c->state = C_STOPPED;
             c->token_len = 0;
+            c->quiet_until = 0;
+            later_drop(c);
             memset(&ev, 0, sizeof ev);
             ev.type = V2C_EV_KILLED;
             ev.text = t;
@@ -1154,6 +1446,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         if (m.u.error.flags & V2_ERROR_FATAL) {
             c->token_len = 0; /* a fatal error ends the session: no resume */
             c->cfg.reconnect = 0;
+            c->quiet_until = 0;
         }
         (void)v2c_p2p_on_message(c, &m, now);
         break;
@@ -1161,7 +1454,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         copy_slice(c->label, sizeof c->label, m.u.label_set.label);
         break;
     case V2_MSG_EDGE_LIST:
-        on_edge_list(c, &m.u.edge_list);
+        on_edge_list(c, &m.u.edge_list, now);
         break;
     default:
         /* Peer to peer; the owner sees these messages too. */
@@ -1183,6 +1476,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         if (ev->remote_static != NULL)
             memcpy(c->cur.pub, ev->remote_static, 32);
         c->migrate = 0;
+        c->away = 0;
         c->time_set = 0;
         c->time_kept = c->time_known;
         c->time_samples = 0;
@@ -1216,23 +1510,33 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         home_watch(c, now);
         if (c->state == C_ONLINE && c->lost_at == 0)
             c->lost_at = now != 0 ? now : 1u;
-        v2c_p2p_offline(c);
         c->server_caps = 0; /* the other server says its own */
         c->login_due = 0;
+        c->away = 0;
         v2c_voice_reset(c);
         c->state = C_CONNECTING;
+        c->kick_at = now + jitter(c, QUIET_TRY_US);
+        if (c->quiet_until != 0)
+            break;
+        c->shown_caps = 0;
+        v2c_p2p_offline(c);
         emit_simple(c, V2C_EV_FAILOVER, (int)ev->server_index, NULL);
         break;
     case TP_EV_CLOSED: {
         int was_online = c->state == C_ONLINE;
         int retry;
         c->conn = NULL;
-        v2c_p2p_offline(c);
+        c->away = 0;
         if (was_online && c->lost_at == 0)
             c->lost_at = now != 0 ? now : 1u;
+        retry = c->state != C_STOPPED && c->cfg.reconnect &&
+                (c->token_len > 0 || c->token_refused || !was_online);
+        if (!retry)
+            c->quiet_until = 0;
+        if (c->quiet_until == 0)
+            v2c_p2p_offline(c);
         if (c->state == C_STOPPED)
             break;
-        retry = c->cfg.reconnect && (c->token_len > 0 || c->token_refused || !was_online);
         if (was_online)
             c->st.reconnects += (unsigned long long)retry;
         if (retry) {
@@ -1241,7 +1545,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         } else {
             c->state = C_STOPPED;
         }
-        {
+        if (c->quiet_until == 0) {
             char t[257];
             size_t k = ev->len < sizeof t - 1u ? ev->len : sizeof t - 1u;
             memcpy(t, ev->data ? (const char *)ev->data : "", ev->data ? k : 0u);
@@ -1351,6 +1655,7 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
         c->cfg.reconnect_max_us = c->cfg.reconnect_min_us;
     c->retry_us = c->cfg.reconnect_min_us;
     buf_init(&c->mb, V2_MSG_MAX + 64u);
+    buf_init(&c->later, 2u * V2C_LATER_MAX);
     v2_filter_params_default(&fp);
     v2_filter_init(&c->f, &fp);
     v2_demand_default(V2_TIER_A, 0, &c->demand);
@@ -1430,6 +1735,7 @@ void v2c_free(v2c *c)
     if (c->own_ep)
         tp_endpoint_free(c->ep);
     buf_free(&c->mb);
+    buf_free(&c->later);
     crypto_wipe_mem(c->secret, sizeof c->secret);
     crypto_wipe_mem(c->dev_secret, sizeof c->dev_secret);
     crypto_wipe_mem(c->token, sizeof c->token);
@@ -1448,8 +1754,12 @@ int v2c_start(v2c *c, uint64_t now)
 void v2c_stop(v2c *c, uint64_t now)
 {
     (void)now;
+    c->quiet_until = 0;
+    if (c->conn == NULL)
+        v2c_p2p_offline(c);
     if (c->conn && c->state == C_ONLINE) {
         v2_msg m;
+        c->away = 0; /* also to a server that is about to go */
         v2_msg_init(&m, V2_MSG_LOGOFF);
         m.u.logoff.cid = c->cfg.cid;
         m.u.logoff.role = c->cfg.role;
@@ -1465,7 +1775,7 @@ tp_endpoint *v2c_endpoint(v2c *c) { return c->ep; }
 uint64_t v2c_poll(v2c *c, uint64_t now)
 {
     uint64_t next = v2c_p2p_poll(c, now), pd = pdelta_send(c, now), gr = ground_send(c, now);
-    uint64_t vo = v2c_voice_poll(c, now);
+    uint64_t vo = v2c_voice_poll(c, now), at;
     if (vo < next)
         next = vo;
     if (pd < next)
@@ -1473,9 +1783,13 @@ uint64_t v2c_poll(v2c *c, uint64_t now)
     if (gr < next)
         next = gr;
     if (c->migrate && c->conn != NULL) {
-        /* Our edge is draining: resume on the next one now. */
-        c->migrate = 0;
-        tp_conn_migrate(c->conn, now);
+        /* Our edge is draining: resume on the next one, once it has all we sent. */
+        if (tp_conn_stream_pending(c->conn) == 0 || now >= c->migrate_by) {
+            c->migrate = 0;
+            tp_conn_migrate(c->conn, now);
+        } else if (now + 10000u < next) {
+            next = now + 10000u;
+        }
     }
     if (c->state == C_WAIT) {
         if (now >= c->retry_at) {
@@ -1486,6 +1800,12 @@ uint64_t v2c_poll(v2c *c, uint64_t now)
             next = c->retry_at;
         }
     }
+    at = quiet_poll(c, now);
+    next = at < next ? at : next;
+    at = later_send(c, now);
+    next = at < next ? at : next;
+    at = stale_drop(c, now);
+    next = at < next ? at : next;
     c->next_poll = next;
     return next;
 }
@@ -1585,7 +1905,8 @@ int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
     return 0;
 }
 
-int v2c_online(const v2c *c) { return c->state == C_ONLINE && c->conn != NULL; }
+int v2c_online(const v2c *c) { return v2c_up(c) || c->quiet_until != 0; }
+int v2c_quiet(const v2c *c) { return c->quiet_until != 0; }
 uint64_t v2c_session(const v2c *c) { return c->session; }
 const char *v2c_label(const v2c *c) { return c->label; }
 
@@ -1593,8 +1914,11 @@ int v2c_send(v2c *c, v2_msg *m)
 {
     if (!v2c_online(c))
         return -1;
-    if (m->type >= V2_MSG_RADIO_SET && m->type <= V2_MSG_LOOP_DROP && !v2c_voice_on(c))
+    if (m->type >= V2_MSG_RADIO_SET && m->type <= V2_MSG_LOOP_DROP &&
+        (c->cfg.caps & c->shown_caps & V2_CAP_VOICE) == 0)
         return -1; /* a server without voice does not know them */
+    if (!v2c_up(c) || c->away || has_later(c))
+        return put_by(c, m);
     return v2c_send_msg(c, m);
 }
 
@@ -1612,8 +1936,12 @@ void v2c_get_stats(const v2c *c, v2c_stats *out) { *out = c->st; }
 
 int v2c_conn_stats(const v2c *c, tp_conn_stats *out)
 {
-    if (c->conn == NULL || !tp_conn_established(c->conn))
+    if (c->conn != NULL && tp_conn_established(c->conn)) {
+        tp_conn_get_stats(c->conn, out);
+        return 0;
+    }
+    if (c->quiet_until == 0 || !c->have_last)
         return -1;
-    tp_conn_get_stats(c->conn, out);
+    *out = c->last;
     return 0;
 }

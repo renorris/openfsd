@@ -213,11 +213,11 @@ int sbxlink_message(sbxlink *l, const v2_msg *m, uint64_t now)
 
 /* ---- life ------------------------------------------------------------------------------------ */
 
-void sbxlink_online(sbxlink *l, v2c *c, uint64_t server_caps, uint64_t now)
+void sbxlink_online(sbxlink *l, v2c *c, uint64_t server_caps, uint64_t now, int quiet)
 {
     l->online = 1;
     l->now = now;
-    sbxc_online(l->s, c, server_caps, ms(now));
+    (quiet ? sbxc_again : sbxc_online)(l->s, c, server_caps, ms(now));
 }
 
 void sbxlink_offline(sbxlink *l)

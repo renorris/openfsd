@@ -209,6 +209,11 @@ void v2_pose_shift(v2_pose *p, int64_t dn, int64_t de, int64_t du);
 #define V2_SNAP_CM 5000          /* errors above 50 m snap */
 #define V2_BLEND_MIN_MS 100
 #define V2_BLEND_MAX_MS 300
+/* After a time without news that everybody had together (the server was away):
+ * offsets up to here are eased in, over seconds. */
+#define V2_SOFT_CM 500000        /* 5 km */
+#define V2_SOFT_MIN_MS 1000
+#define V2_SOFT_MAX_MS 12000
 
 /* A receiver shows model(now) of the newest state plus an offset that decays
  * linearly to zero over the blend time, so a correction never jumps. */
@@ -217,6 +222,7 @@ typedef struct {
     uint32_t dur_ms;   /* 0: no blend (snapped) */
     int64_t dn, de, du;          /* cm: shown minus new model, at start */
     int32_t dhdg, dpitch, dbank; /* 16-bit angle units, same */
+    uint8_t soft;                /* by v2_blend_soft: the next states do not cut it short */
 } v2_blend;
 
 /* Start converging from what is shown now (`shown`) to the new state m.
@@ -225,9 +231,15 @@ typedef struct {
  * quiet_att (16-bit units; the receiver's own budgets for this aircraft).
  * It also snaps when m carries the teleport flag or the position offset
  * exceeds V2_SNAP_CM; otherwise the blend lasts 100 ms plus 200 ms scaled by
- * the offset up to 50 m. */
+ * the offset up to 50 m. b is the one in force until now, zeroed if there was
+ * none. */
 void v2_blend_start(v2_blend *b, const v2_pose *shown, const v2_motion *m, uint32_t now, uint32_t quiet_cm,
                     uint32_t quiet_att);
+/* The same for the first state after such a time: the aircraft did not stand
+ * still meanwhile, so it is a little beside where it was shown. It gets there
+ * over so many seconds that nobody sees it move sideways: at a fifth of its
+ * own speed. The states that follow go on with what is left of that. */
+void v2_blend_soft(v2_blend *b, const v2_pose *shown, const v2_motion *m, uint32_t now);
 /* What to show at now: model(m, now) plus the decayed offset. */
 void v2_blend_pose(const v2_blend *b, const v2_motion *m, uint32_t now, v2_pose *out);
 

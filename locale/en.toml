@@ -631,6 +631,11 @@ shutdown_grace_ms = """
 When the server stops, how long it waits until its clients
 are told and gone, in ms. Default: 5000.
 Range: 0 to 600000. Env: OPENFSD_SHUTDOWN_GRACE_MS"""
+# The programs of the people online go on by themselves when the server is back.
+restart_quiet = """
+When the server restarts, clients show nothing for so many
+seconds. 0: they say at once that the connection is lost.
+Default: 120. Range: 0 to 600. Env: OPENFSD_RESTART_QUIET"""
 overload_loop_lag_ms = """
 How late the server's main loop is, in ms. Default: 500.
 Env: OPENFSD_OVERLOAD_LOOP_LAG_MS"""
@@ -790,6 +795,9 @@ bad_setting = "{what}: \"{value}\" is not a whole number from {min:d} to {max:d}
 
 # Names of options: they stay as they are.
 what_shutdown_grace = "--shutdown-grace-ms"
+what_restart_quiet = "--restart-quiet"
+# The server stops and could not write its file about them.
+sessions_not_kept = "the list of the people online could not be written: after the restart they are seen leaving and coming back"
 what_loop_lag = "--overload-loop-lag-ms"
 what_store_deadline = "--overload-store-ms"
 what_worker_queue = "--overload-queue"
@@ -1852,6 +1860,8 @@ logged_in_more = "v2: cid {cid:d} logged in more often within a minute (lines li
 resumed = "v2: {callsign} resumed the session ({session:016llx}, cid {cid:d}, {role}) from {address}"
 resumed_new_connection = "v2: {callsign} resumed the session ({session:016llx}) on a new connection"
 resumed_other_edge = "v2: {callsign} resumed the session ({session:016llx}) on another edge server"
+# This server was started again, or took over from another machine.
+held = "v2: sessions from before the restart that wait for their clients: {count:lu}, for {seconds:d} s"
 left = "v2: {callsign} ({session:016llx}, cid {cid:d}) left: {reason}"
 cannot_encode = "v2: cannot encode {message} for {session:016llx}: {error}"
 no_memory_killed = "v2: out of memory: session {session:016llx} was disconnected by the staff, but its client can still resume it"
@@ -2917,6 +2927,8 @@ keep_not = "sweatbox: session {id:u} ({name}) could not be kept"
 keep_failed = "sweatbox: the session {name} could not be kept: the database could not be written, or has {max:u} already"
 kept = "sweatbox: sessions kept: {n:lu}"
 back = "sweatbox: sessions back, paused: {n:lu}"
+# After a restart that nobody was told of. {n}: training sessions.
+back_running = "sweatbox: sessions back as they were: {n:lu}"
 back_unreadable = "sweatbox: the sessions kept in the database could not be read"
 back_not = "sweatbox: a kept session stays in the database (setting {key}) and is not running: {reason}"
 # {airport}: four letters. In the server's own airport data.
@@ -3679,6 +3691,7 @@ v2_logins_busy_total = "v2 logins refused because too many passwords waited for 
 v2_refused_total = "v2 logins and connections refused by a limit. full: --v2-max-sessions; per_ip: --v2-max-per-ip; per_ip_handshake: a new connection from an address with twice that many; per_account: too many sessions of one account from one address."
 v2_resumes_total = "v2 sessions resumed after a break in the connection."
 v2_resume_failures_total = "v2 sessions that could not be resumed: the resume token had expired, was used before or was not genuine."
+v2_waiting_dropped_total = "Messages dropped that waited for somebody whose client was coming back after a restart, because too many waited."
 v2_kicks_total = "v2 clients disconnected by a supervisor or administrator."
 v2_abuse_disconnects_total = "v2 clients disconnected because they sent too much or broke the protocol."
 v2_rate_limited_total = "v2 messages refused because the client sent too many."
@@ -14898,6 +14911,8 @@ overload_shed_help = "on: nobody new can sign in while the server is overloaded,
 # In milliseconds.
 shutdown_grace_ms_label = "Wait when stopping (ms)"
 shutdown_grace_ms_help = "When the server stops or restarts, it waits at most this long until everybody online has been told."
+restart_quiet_label = "Hide restarts for (seconds)"
+restart_quiet_help = "When the server restarts, the programs of the people online show nothing for this long, and go on by themselves once it is back. 0: they say at once that the connection is lost."
 
 # A password for monitoring programs. /metrics is a path of the website. Prometheus: such a program.
 metrics_token_label = "Metrics token"

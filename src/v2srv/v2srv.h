@@ -406,6 +406,8 @@ typedef struct {
                                   * FSD (v2srv_resting). For a server without others: links to them need
                                   * the ticks. 0 (default): always */
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
+    int held_ms;                 /* sessions of the server before wait so long for their clients (20,000). Longer where
+                                  * these first have to hear of another address */
     uint32_t sector_grace_ms;    /* sectors held for resume (120000) */
     uint32_t fp_relink_s;        /* a stored flight plan is attached to the next session of its
                                   * account and label within this long of its last activity:
@@ -500,7 +502,21 @@ void v2srv_config_defaults(v2srv_config *c);
 v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd);
 /* Close every session (they may resume elsewhere) and free. */
 void v2srv_stop(v2srv *v);
-/* Tell everyone, in their language, stop accepting logins; sessions close as they leave. */
+/* A restart or a move that clients do not show (held.c). away: every client that
+ * can (V2_CAP_AWAY) is told that this server goes (V2_AWAY_RESTART, V2_AWAY_MOVE),
+ * that its user need not hear of it for quiet_s seconds, and gets a token that is
+ * good for keep_s; nothing more is sent on their connections, and logins are
+ * refused for the moment. V2_AWAY_STAYS: it came to nothing, all goes on. done: 1
+ * once all of them have answered. put: the sessions, for the server that comes
+ * next; it calls take before its first turn, and has them online without their
+ * clients for a while. take: how many. ago_ms: since it was written, about; -1: only
+ * the clocks say it, which are of one machine then. */
+void v2srv_away(v2srv *v, int kind, unsigned quiet_s, unsigned keep_s);
+int v2srv_away_done(const v2srv *v);
+int v2srv_away_kind(const v2srv *v); /* what it said last; V2_AWAY_STAYS at first */
+void v2srv_sessions_put(v2srv *v, buf *out);
+size_t v2srv_sessions_take(v2srv *v, slice saved, long long ago_ms);
+/* Tell everyone who was not told that way, in their language, stop accepting logins; sessions close as they leave. */
 void v2srv_drain(v2srv *v, text_ref text);
 
 /* Real mode, every loop pass: its threads come and go (net/workers.h,
@@ -626,6 +642,7 @@ typedef struct {
     size_t voice_talk_waiting;            /* VOICE_TALK messages that wait for their turn */
     size_t virtual_sessions;              /* the sweatbox's aircraft and desk (not in sessions, pilots ...) */
     unsigned long long virtual_dropped;   /* messages for them dropped: too many waiting */
+    unsigned long long later_dropped;     /* messages for sessions that were away: too many waiting */
 } v2srv_stats;
 
 /* "malformed", "rate"...: a label for metrics. */

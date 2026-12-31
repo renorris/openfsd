@@ -7064,6 +7064,7 @@ OPENFSD_OVERLOAD_QUEUE|Health|int:0-1000000|${T_setting_overload_queue_label}|${
 OPENFSD_OVERLOAD_BACKLOG_MB|Health|int:0-1000000|${T_setting_overload_backlog_mb_label}|${T_setting_overload_backlog_mb_help}|256
 OPENFSD_OVERLOAD_SHED|Health|onoff|${T_setting_overload_shed_label}|${T_setting_overload_shed_help}|on
 OPENFSD_SHUTDOWN_GRACE_MS|Health|int:0-600000|${T_setting_shutdown_grace_ms_label}|${T_setting_shutdown_grace_ms_help}|5000
+OPENFSD_RESTART_QUIET|Health|int:0-600|${T_setting_restart_quiet_label}|${T_setting_restart_quiet_help}|120
 OPENFSD_METRICS_TOKEN|Health|secret|${T_setting_metrics_token_label}|${T_setting_metrics_token_help}|${T_setting_metrics_token_default}
 OPENFSD_BACKUP_DIR|Backups|text|${T_setting_backup_dir_label}|${T_setting_backup_dir_help}|/var/lib/openfsd/backups
 OPENFSD_BACKUP_INTERVAL|Backups|dur:60-|${T_setting_backup_interval_label}|${T_setting_backup_interval_help}|6h
@@ -7332,8 +7333,20 @@ srv_halt() { # somebody wants it stopped
     # what finishes an update that was cut short stops it too: it has to know who did
     ! update_unfinished || upd_running || upd_step STOPPED 1 || :
 }
+# The next stop is no restart: the server tells the people online that it ends,
+# and their programs do not wait for it. One of an older version does not know
+# the signal, and would end at once.
+for_good() {
+    local pid caught
+    pid=$(systemctl show -p MainPID --value openfsd 2>/dev/null)
+    [ "${pid:-0}" -gt 0 ] 2>/dev/null || return 0
+    caught=$(awk '$1 == "SigCgt:" { print $2 }' "/proc/$pid/status" 2>/dev/null)
+    [ -n "$caught" ] && [ $((16#${caught: -8} & 0x200)) != 0 ] && as_root kill -USR1 "$pid" 2>/dev/null
+    return 0
+}
 cmd_stop() {
     no_args "$@"
+    for_good
     srv_halt || die "$T_nodecmd_service_not_stopped"
     if systemctl is-enabled --quiet openfsd 2>/dev/null; then log "$T_nodecmd_service_stopped_enabled"
     else log "$T_nodecmd_service_stopped"; fi
@@ -13826,6 +13839,8 @@ texts_en() {
     T_setting_overload_shed_help='on: nobody new can sign in while the server is overloaded, so that it recovers for the people online, who stay. off: people can sign in, and it might get slower for everybody.'
     T_setting_shutdown_grace_ms_label='Wait when stopping (ms)'
     T_setting_shutdown_grace_ms_help='When the server stops or restarts, it waits at most this long until everybody online has been told.'
+    T_setting_restart_quiet_label='Hide restarts for (seconds)'
+    T_setting_restart_quiet_help='When the server restarts, the programs of the people online show nothing for this long, and go on by themselves once it is back. 0: they say at once that the connection is lost.'
     T_setting_metrics_token_label='Metrics token'
     T_setting_metrics_token_help='A password for a monitoring program, such as Prometheus, that reads /metrics from another machine. Without it, only this machine can read /metrics.'
     T_setting_metrics_token_default='none'

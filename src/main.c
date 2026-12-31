@@ -49,6 +49,7 @@
 /* The first SIGINT/SIGTERM (or service stop) starts a graceful shutdown;
  * a second one stops at once. */
 static volatile sig_atomic_t stop_requested, force_stop;
+static volatile sig_atomic_t for_good; /* it is not to come back: people are told so */
 static loop *volatile main_loop; /* the server's, which may sleep for an hour */
 
 /* From a signal handler, or a thread of Windows. */
@@ -62,9 +63,19 @@ static void request_stop(void)
 
 static void on_signal(int sig)
 {
-    (void)sig;
+    if (sig == SIGINT)
+        for_good = 1; /* somebody at the terminal */
     request_stop();
 }
+
+#ifdef SIGUSR1
+/* Before a SIGTERM: this stop is no restart (openfsdctl stop). */
+static void on_for_good(int sig)
+{
+    (void)sig;
+    for_good = 1;
+}
+#endif
 
 /* What is said at the terminal, in this program's own language: one line of a text with placeholders. */
 static void say(FILE *out, const char *fmt, ...) TEXT_PRINTF(2, 3);
@@ -727,7 +738,8 @@ static int handing_begin(handing *h, const char *db_path, const char *v2_listen,
 /* Each turn of the loop. 1: this server is to end now. */
 static int handing_turn(handing *h, v2srv *v2, fsd_server *fsd, health *hl, long long now)
 {
-    slice killed;
+    slice killed, online;
+    long long ago;
     int r;
     if (h->giver != NULL && stop_requested && h->leave_at == 0)
         handoff_giver_stop(h->giver);
@@ -749,6 +761,8 @@ static int handing_turn(handing *h, v2srv *v2, fsd_server *fsd, health *hl, long
     if (r == 1) {
         store_unhold(h->db);
         v2srv_open(v2, killed);
+        online = handoff_taker_online(h->taker, &ago);
+        (void)v2srv_sessions_take(v2, online, ago);
         fsd_set_login_shed(fsd, 0);
         handoff_taker_opened(h->taker);
     } else if (r == 2) {
@@ -756,6 +770,42 @@ static int handing_turn(handing *h, v2srv *v2, fsd_server *fsd, health *hl, long
     }
     h->again = r < 0;
     return h->again;
+}
+
+/* ---- a restart that nobody notices (docs/v2-server.md, "Restarts") ---- */
+
+#define AWAY_MS 1000              /* for every client to have heard of it, */
+#define AWAY_LEAST_MS 200         /* at least with --shutdown-grace-ms 0 */
+#define SESSIONS_MAX (64u << 20)  /* bytes of <database>.sessions */
+
+static int sessions_path(char out[1100], const char *db)
+{
+    int n = snprintf(out, 1100, "%s.sessions", db);
+    return n > 0 && n < 1100 ? 0 : -1;
+}
+
+/* Who is online, for the server that is started next. */
+static void sessions_save(v2srv *v2, const char *db)
+{
+    char path[1100];
+    buf b;
+    buf_init(&b, SESSIONS_MAX);
+    v2srv_sessions_put(v2, &b);
+    if (b.err || sessions_path(path, db) != 0 || keys_private_write(path, b.p, b.len) != 0)
+        log_warn(TE(server_log_sessions_not_kept));
+    buf_free(&b);
+}
+
+/* And that server has them, once: the file goes. */
+static void sessions_load(v2srv *v2, const char *db)
+{
+    char path[1100], *p = malloc(SESSIONS_MAX + 1u);
+    size_t n = 0;
+    if (p != NULL && sessions_path(path, db) == 0 && keys_private_read(path, p, SESSIONS_MAX + 1u, &n) == 0) {
+        (void)keys_private_remove(path);
+        (void)v2srv_sessions_take(v2, slice_make(p, n), -1);
+    }
+    free(p);
 }
 
 /* Is a handoff going on? Then this server is awake, whether anybody is on it
@@ -1186,6 +1236,7 @@ static int server_main(int argc, char **argv)
     const char *backup_interval = env_or("OPENFSD_BACKUP_INTERVAL", "");
     const char *backup_keep = env_or("OPENFSD_BACKUP_KEEP", "");
     const char *grace_opt = env_or("OPENFSD_SHUTDOWN_GRACE_MS", "");
+    const char *quiet_opt = env_or("OPENFSD_RESTART_QUIET", "");
     const char *ov_lag = env_or("OPENFSD_OVERLOAD_LOOP_LAG_MS", "");
     const char *ov_store = env_or("OPENFSD_OVERLOAD_STORE_MS", "");
     const char *ov_queue = env_or("OPENFSD_OVERLOAD_QUEUE", "");
@@ -1196,7 +1247,7 @@ static int server_main(int argc, char **argv)
     jobgate *auth_gate = NULL;
     pwguard *guard = NULL;
     overload_ctx ovc;
-    int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
+    int lim, grace_ms = 5000, quiet_s = 120, away = 0, sessions = 0, keep = 12, queue = -1, backlog_mb = -1;
     long long interval_s = -1, relink_s = APP_PLAN_RELINK_DEFAULT_S, idle_s = 0;
     oldenv old_env;
     char fsd_list[1024];
@@ -1420,6 +1471,9 @@ static int server_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--shutdown-grace-ms") == 0) {
             grace_opt = val;
             i++;
+        } else if (val && strcmp(arg, "--restart-quiet") == 0) {
+            quiet_opt = val;
+            i++;
         } else if (val && strcmp(arg, "--overload-loop-lag-ms") == 0) {
             ov_lag = val;
             i++;
@@ -1474,6 +1528,7 @@ static int server_main(int argc, char **argv)
     /* Operations settings, checked before anything starts. */
     health_config_defaults(&hc_cfg);
     if (opt_int(TE(server_log_what_shutdown_grace), grace_opt, 0, 600000, &grace_ms) != 0 ||
+        opt_int(TE(server_log_what_restart_quiet), quiet_opt, 0, 600, &quiet_s) != 0 ||
         opt_int(TE(server_log_what_loop_lag), ov_lag, 0, 600000, &hc_cfg.loop_lag_ms) != 0 ||
         opt_int(TE(server_log_what_store_deadline), ov_store, 0, 600000, &hc_cfg.store_ms) != 0 ||
         opt_int(TE(server_log_what_worker_queue), ov_queue, 0, 1000000, &queue) != 0 ||
@@ -1563,6 +1618,9 @@ static int server_main(int argc, char **argv)
     }
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+#ifdef SIGUSR1
+    signal(SIGUSR1, on_for_good);
+#endif
     svc_init();
 
     memset(&nc, 0, sizeof nc);
@@ -1936,6 +1994,7 @@ static int server_main(int argc, char **argv)
             memset(&gc, 0, sizeof gc);
             gc.on = strcmp(ho.opt, "on") == 0;
             gc.can = ho.can;
+            gc.quiet_s = (unsigned)quiet_s;
             gc.db = d;
             gc.db_path = db_path;
             memcpy(gc.pub, vc.key.pub, sizeof gc.pub);
@@ -1966,6 +2025,10 @@ static int server_main(int argc, char **argv)
             v2srv_open(v2, buf_slice(&killed));
             buf_free(&killed);
         }
+        /* A server on its own, with its database in a file. */
+        sessions = roles_alone(rl) && grp == NULL && !store_spec_is_pg(db_path);
+        if (sessions && ho.taker == NULL)
+            sessions_load(v2, db_path);
         if (ho.taker != NULL)
             fsd_set_login_shed(fsd, 1);
         /* The join link is what users paste into their client: always shown. */
@@ -2116,10 +2179,16 @@ static int server_main(int argc, char **argv)
             backup_cancel(bk);
             fsd_drain(fsd, TR(server_notice_shutting_down));
             roles_drain(rl); /* clients move to other edges, where there are any */
+            away = v2 != NULL && quiet_s > 0 && !for_good && roles_to_move(rl) == 0;
+            if (away) /* they show nothing, and wait for the next one */
+                v2srv_away(v2, V2_AWAY_RESTART, (unsigned)quiet_s, (unsigned)quiet_s + 180u);
+            if (away && grace_ms < AWAY_LEAST_MS) /* also when nobody is to be waited for: it has to go out */
+                drain_deadline = now + AWAY_LEAST_MS;
             v2srv_drain(v2, TR(server_notice_shutting_down));
         }
         if (draining &&
-            ((fsd_connections(fsd) == 0 && !backup_busy(bk) && roles_to_move(rl) == 0) || now >= drain_deadline))
+            ((fsd_connections(fsd) == 0 && !backup_busy(bk) && roles_to_move(rl) == 0 &&
+              (!away || now >= drain_start + AWAY_MS || v2srv_away_done(v2))) || now >= drain_deadline))
             break;
         look_around(&pt, now, draining || handing_busy(&ho));
         wait = wait_ms(&pt, now);
@@ -2180,6 +2249,8 @@ static int server_main(int argc, char **argv)
     }
     if (draining)
         log_info(TE(server_log_drained), loop_now_ms() - drain_start, (unsigned long)fsd_connections(fsd));
+    if (away && sessions && !handoff_giver_committed(ho.giver)) /* or they are another server's now */
+        sessions_save(v2, db_path);
     log_info(TE(server_log_shutting_down));
     rc = 0;
 

@@ -38,6 +38,8 @@ typedef struct {
     uint8_t pub[32];     /* the v2 static key, which the other one has as well */
     unsigned edge_id;
     unsigned ready_ms;   /* writes to the store wait at most this long for it (0: 10 s) */
+    unsigned quiet_s;    /* clients are told before they are sent on, and show nothing for this long at most
+                          * (v2srv_away). 0: they are not */
 } handoff_giver_config;
 
 typedef struct handoff_giver handoff_giver;
@@ -100,6 +102,8 @@ void handoff_taker_ready(handoff_taker *t);
  * taker. 0: nothing. */
 int handoff_taker_poll(handoff_taker *t, slice *killed);
 void handoff_taker_opened(handoff_taker *t);
+/* With 1 from poll: who is online at the other server, for v2srv_sessions_take. Empty: it did not say. */
+slice handoff_taker_online(const handoff_taker *t, long long *ago_ms);
 int handoff_taker_wait_ms(const handoff_taker *t, int wait);
 /* health_config.roles_ready: not before it is the server. */
 int handoff_taker_ready_cb(void *taker, text_lang lang, char *why, size_t cap);

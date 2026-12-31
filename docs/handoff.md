@@ -1,20 +1,21 @@
 # Moving a running server
 
 A server can move to another machine while people are online. The new machine takes the old one's place:
-it gets the whole database, and everybody online goes over with their session, without logging in again.
+it gets the whole database, and everybody online goes over with their session, without logging in again. Their programs do not say
+or show anything of it.
 
 | | |
 |---|---|
-| Nothing can be saved for | the time the new server needs to start: 0.1 to 0.2 seconds in the drill below |
-| A client is without a server for | one connection setup, a few round trips. It resumes its session: same callsign, same flight plan |
+| Nothing can be saved for | the time the new server needs to start: 0.1 to 0.2 seconds in the drill below. If a client does not answer, up to 0.7 seconds more, and with very many people online the list of them takes its time too, 3 seconds at most |
+| A client is without a server for | one connection setup, a few round trips. It resumes its session: same callsign, same flight plan. The program [shows nothing of it](v2-server.md#restarts), and what somebody writes in that moment arrives |
 | What is lost | no confirmed write, whichever of the two servers crashes at whatever moment |
 
 These do not go over:
 
 - **Plaintext FSD clients** (`--fsd-legacy`, [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported))
   are disconnected. Their users connect again, to the new address.
-- **Running [sweatbox](sweatbox.md) sessions** are saved, as when a server stops, and can be loaded again. One that
-  cannot be saved, because it is too large or there is no room for another, is named in the log of the old server.
+- **A [sweatbox](sweatbox.md) session that cannot be saved**, because it is too large or there is no room for another. The log of
+  the old server names it. The others go on running at the new one.
 - **Files beside the database** that are not part of it: the server's key, which has to be there before (below), the
   terrain file, backups.
 - **The website.** Its address is up to you: DNS, or a reverse proxy.
@@ -77,9 +78,11 @@ and all clients. The key alone is enough to pose as the server in any case, so k
    what would write waits.
 4. It sends only the pages that have changed since the copy, and a hash of the whole file. The new server checks it,
    starts on it with its doors closed, and says that it is ready.
-5. The old server decides: it notes in a file that it has handed over, on the disk, and says so. From here on it never
+5. The old server tells its clients that another one goes on in its place
+   ([`SERVER_AWAY`](protocol-v2.md#a-server-that-restarts-or-moves)), and gives the new one the list of who is online, with
+   the messages that wait for them. It decides: it notes in a file that it has handed over, on the disk, and says so. From here on it never
    serves this database again, also after a crash.
-6. The new server opens. The old one tells its clients where to go, with the message that networks of
+6. The new server opens. Everybody is online there already, and their programs only have to come. The old one tells them where to go, with the message that networks of
    several servers use ([`EDGE_LIST`](protocol-v2.md#0x0a-edge_list)), and after three seconds closes the connections
    that are left. Whoever was thrown out in the last minutes stays out, and so does everybody whose
    [account changed](v2-server.md#accounts-that-change), also if that happens in these three seconds: the list goes over as well.

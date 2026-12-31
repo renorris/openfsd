@@ -467,30 +467,67 @@ void v2_pose_shift(v2_pose *p, int64_t dn, int64_t de, int64_t du)
 
 /* ---- convergence ---------------------------------------------------------------- */
 
+/* The offset from the new model to what is shown, now; its square. */
+static uint64_t blend_offset(v2_blend *b, const v2_pose *shown, const v2_pose *fresh, const v2_motion *m, uint32_t now)
+{
+    b->start = now;
+    v2_offset_cm(fresh, shown, &b->dn, &b->de, &b->du);
+    if (m->flags & V2_MF_ON_GROUND)
+        b->du = 0;
+    b->dhdg = v2_ang16_diff(shown->hdg, fresh->hdg);
+    b->dpitch = v2_ang16_diff((uint16_t)shown->pitch, (uint16_t)fresh->pitch);
+    b->dbank = v2_ang16_diff((uint16_t)shown->bank, (uint16_t)fresh->bank);
+    return (uint64_t)(b->dn * b->dn) + (uint64_t)(b->de * b->de) + (uint64_t)(b->du * b->du);
+}
+
+static void blend_none(v2_blend *b)
+{
+    b->dur_ms = 0;
+    b->soft = 0;
+    b->dn = b->de = b->du = 0;
+    b->dhdg = b->dpitch = b->dbank = 0;
+}
+
 void v2_blend_start(v2_blend *b, const v2_pose *shown, const v2_motion *m, uint32_t now, uint32_t quiet_cm,
                     uint32_t quiet_att)
 {
     v2_pose fresh;
+    int64_t left = b->soft ? (int64_t)b->dur_ms - v2_time_diff(now, b->start) : 0;
     uint64_t d2;
     uint32_t dist;
     v2_model(m, now, &fresh);
-    b->start = now;
-    v2_offset_cm(&fresh, shown, &b->dn, &b->de, &b->du);
-    if (m->flags & V2_MF_ON_GROUND)
-        b->du = 0;
-    b->dhdg = v2_ang16_diff(shown->hdg, fresh.hdg);
-    b->dpitch = v2_ang16_diff((uint16_t)shown->pitch, (uint16_t)fresh.pitch);
-    b->dbank = v2_ang16_diff((uint16_t)shown->bank, (uint16_t)fresh.bank);
-    d2 = (uint64_t)(b->dn * b->dn) + (uint64_t)(b->de * b->de) + (uint64_t)(b->du * b->du);
+    d2 = blend_offset(b, shown, &fresh, m, now);
+    if (left > V2_BLEND_MAX_MS && left <= (int64_t)b->dur_ms && !(m->flags & V2_MF_TELEPORT) &&
+        d2 <= (uint64_t)V2_SOFT_CM * V2_SOFT_CM) {
+        b->dur_ms = (uint32_t)left;
+        return;
+    }
+    b->soft = 0;
     dist = (uint32_t)(d2 > (uint64_t)V2_SNAP_CM * V2_SNAP_CM ? V2_SNAP_CM + 1u : v2_isqrt(d2));
     if ((m->flags & V2_MF_TELEPORT) || dist > V2_SNAP_CM ||
         (dist <= quiet_cm && v2_att_err(shown, &fresh, 0) <= quiet_att)) {
-        b->dur_ms = 0;
-        b->dn = b->de = b->du = 0;
-        b->dhdg = b->dpitch = b->dbank = 0;
+        blend_none(b);
         return;
     }
     b->dur_ms = V2_BLEND_MIN_MS + (uint32_t)((uint64_t)(V2_BLEND_MAX_MS - V2_BLEND_MIN_MS) * dist / V2_SNAP_CM);
+}
+
+#define SOFT_MIN_CMS 2000 /* a slow one gets there as if it did 20 m/s */
+
+void v2_blend_soft(v2_blend *b, const v2_pose *shown, const v2_motion *m, uint32_t now)
+{
+    v2_pose fresh;
+    uint64_t d2, v, ms;
+    v2_model(m, now, &fresh);
+    d2 = blend_offset(b, shown, &fresh, m, now);
+    if ((m->flags & V2_MF_TELEPORT) || d2 > (uint64_t)V2_SOFT_CM * V2_SOFT_CM) {
+        blend_none(b);
+        return;
+    }
+    v = v2_isqrt((uint64_t)((int64_t)fresh.vn * fresh.vn) + (uint64_t)((int64_t)fresh.ve * fresh.ve));
+    ms = v2_isqrt(d2) * 5000u / (v > SOFT_MIN_CMS ? v : SOFT_MIN_CMS);
+    b->dur_ms = (uint32_t)(ms < V2_SOFT_MIN_MS ? V2_SOFT_MIN_MS : ms > V2_SOFT_MAX_MS ? V2_SOFT_MAX_MS : ms);
+    b->soft = 1;
 }
 
 void v2_blend_pose(const v2_blend *b, const v2_motion *m, uint32_t now, v2_pose *out)

@@ -63,6 +63,7 @@ void v2s_p2p_leave(v2s_sess *s);
  * (LOGIN auth 3, or DEVICE_KEY_REGISTER accepted: devkey.c). Peer to peer
  * needs one. */
 void v2s_p2p_device_ok(v2s_sess *s, const uint8_t pub[32]);
+int v2s_p2p_device(const v2s_sess *s, uint8_t pub[32]); /* 0: it has registered none */
 void v2s_p2p_sess_free(v2s_sess *s);
 
 /* 1 if the message was a P2P message (handled here). route.c. */

@@ -152,6 +152,7 @@ static const usage_row operations[] = {
     {"--backup-interval D", 21, TR(server_help_operations_backup_interval)},
     {"--backup-keep N", 21, TR(server_help_operations_backup_keep)},
     {"--shutdown-grace-ms N", 21, TR(server_help_operations_shutdown_grace_ms)},
+    {"--restart-quiet S", 21, TR(server_help_operations_restart_quiet)},
     {NULL, 2, TR(server_help_operations_overload_all)},
     {"--overload-loop-lag-ms N", 21, TR(server_help_operations_overload_loop_lag_ms)},
     {"--overload-store-ms N", 21, TR(server_help_operations_overload_store_ms)},

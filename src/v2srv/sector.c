@@ -21,7 +21,7 @@
 
 #include "core/log.h"
 #include "core/text.h"
-#include "net/clock.h"
+#include "net/loop.h"
 #include "text/server.h"
 #include "v2srv/internal.h"
 
@@ -64,7 +64,7 @@ long long v2s_unix_ms(const v2srv *v)
 {
     if (v->cfg.unix_ms)
         return v->cfg.unix_ms(v->cfg.unix_ud);
-    return clock_unix_s() * 1000;
+    return loop_unix_us() / 1000;
 }
 
 store *v2s_db(const v2srv *v) { return v->cfg.db ? v->cfg.db : v->own_db; }
@@ -754,7 +754,8 @@ static void fp_attach(v2srv *v, v2s_sess *s, const store_flightplan *fp)
     s->fp_changed_ms = fp->changed_ms; /* unchanged: a write of it again never beats a newer change */
     v->st.fp_relinked++;
     log_info(TE(server_v2_log_plan_relinked), s->label, (unsigned long long)s->id, s->cid, (unsigned)s->fp_rev);
-    v2s_fp_announce(s);
+    if (!s->fp_known)
+        v2s_fp_announce(s);
     v2s_fp_touch(s); /* attached: its window restarts, and it names this session */
 }
 
@@ -768,6 +769,8 @@ static void fp_found(v2s_job *vj)
     if (f->rc == 0 && s != NULL && s->state == VS_ONLINE && s->fp == NULL && s->fp_seq == f->seq &&
         f->fp.cid == s->cid && f->fp.active_at >= f->since)
         fp_attach(v, s, &f->fp);
+    if (s != NULL && s->fp_seq == f->seq)
+        s->fp_known = 0; /* whatever comes from now on is news */
     free(f);
 }
 

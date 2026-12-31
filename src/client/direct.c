@@ -946,7 +946,7 @@ uint64_t direct_poll(v2c *c, uint64_t now)
     for (i = 0; i < pp->npeers; i++)
         next = min_time(next, peer_poll(c, pp->peers[i], now));
     next = min_time(next, socks_reap(pp, now));
-    if ((pp->want_report || pp->force_report) && pp->mode != V2_P2P_OFF && v2c_online(c)) {
+    if ((pp->want_report || pp->force_report) && pp->mode != V2_P2P_OFF && v2c_up(c)) {
         send_report(c, now);
         if (pp->want_report || pp->force_report)
             next = min_time(next, now + 250u * MS);

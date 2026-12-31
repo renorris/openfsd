@@ -357,6 +357,8 @@ static void render_v2(web *w, buf *b, int scrape)
     prom_counter1(b, "openfsd_v2_resumes_total", TE(web_log_metrics_v2_resumes_total), v.resumes);
     prom_counter1(b, "openfsd_v2_resume_failures_total", TE(web_log_metrics_v2_resume_failures_total),
                   v.resume_failures);
+    prom_counter1(b, "openfsd_v2_waiting_dropped_total", TE(web_log_metrics_v2_waiting_dropped_total),
+                  v.later_dropped);
     prom_counter1(b, "openfsd_v2_kicks_total", TE(web_log_metrics_v2_kicks_total), v.kicks);
     prom_counter1(b, "openfsd_v2_abuse_disconnects_total", TE(web_log_metrics_v2_abuse_disconnects_total),
                   v.abuse_closes);

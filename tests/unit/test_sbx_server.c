@@ -52,6 +52,7 @@ typedef struct {
     sbxc *s;            /* an operator's client, else NULL */
     sim_node *n;
     int online, failed, killed;
+    int quiet, offline, unbinds; /* events */
     uint64_t session;
     char texts[16384];  /* "FROM>text|" */
     char notices[1024];
@@ -372,19 +373,22 @@ static void on_ev(void *ud, v2c *c, const v2c_event *ev)
     switch (ev->type) {
     case V2C_EV_ONLINE:
         t->online = 1;
+        t->quiet += ev->quiet != 0;
         t->session = ev->session;
         if (t->s != NULL)
-            sbxc_online(t->s, c, v2c_server_caps(c), w_ms(t->w));
+            (ev->quiet ? sbxc_again : sbxc_online)(t->s, c, v2c_server_caps(c), w_ms(t->w));
         break;
     case V2C_EV_LOGIN_FAILED: t->failed = 1; break;
     case V2C_EV_KILLED: t->killed = 1; break;
     case V2C_EV_OFFLINE:
     case V2C_EV_FAILOVER:
         t->online = 0;
+        t->offline++;
         if (t->s != NULL)
             sbxc_offline(t->s);
         break;
     case V2C_EV_UNBIND:
+        t->unbinds++;
         t->unbound = ev->ac ? ev->ac->session : 0;
         t->unbind_reason = (uint8_t)ev->code;
         break;
@@ -5885,8 +5889,146 @@ static void test_airports_nameless(void)
     w_free(w);
 }
 
+/* ---- a restart that nobody notices (v2srv/held.c) ---- */
+
+/* The server says that it goes, writes down who is there, and goes. */
+static void goes(sw *w, buf *saved)
+{
+    int i;
+    buf_init(saved, 16u << 20);
+    v2srv_away(w->v, V2_AWAY_RESTART, 60, 240);
+    for (i = 0; i < 40 && !v2srv_away_done(w->v); i++)
+        run(w, 50);
+    T_ASSERT(v2srv_away_done(w->v));
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
+    v2srv_sessions_put(w->v, saved);
+    T_EQ_INT(saved->err, 0);
+    w_stop(w);
+}
+
+/* What the instructor's window shows is there all the time. Returns how often something of it was missing. */
+static int watched(sw *w, ucl *t, unsigned ms, size_t nac, uint32_t current, uint32_t gen)
+{
+    unsigned k;
+    int bad = 0;
+    for (k = 0; k < ms; k += 50) {
+        const sbxc_view *v = sbxc_get(t->s);
+        run(w, 50);
+        if (v->state != SBXC_READY || v->nac != nac || v->current != current || v->nairports != 1 ||
+            v->airports[0].file == NULL || v->airports[0].gen != gen || v->nfiles != 2 || v->nsessions != 2)
+            bad++;
+    }
+    return bad;
+}
+
+static void test_quiet_restart(void)
+{
+    sw *w = w_new(77);
+    ucl *ins, *ins2, *twr;
+    const sbxc_view *v;
+    const sb_sess *ss;
+    sbx_sim_state st0, st1;
+    buf saved;
+    uint64_t ids[8], t0;
+    uint32_t cur, gen, n0, id;
+    size_t nac, i;
+    size_t lines;
+    int others = 0;
+    static const sbxc_line *l[SBXC_LINES];
+    if (w == NULL)
+        return;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "ZZ_INS", V2_ROLE_ATC, 8, 1);
+    ins2 = w_client(w, CID_INS2, "YY_INS", V2_ROLE_ATC, 8, 1);
+    twr = w_client(w, CID_STU, "EIDW_TWR", V2_ROLE_ATC, 3, 0);
+    c_atc(twr, 53.4275, -6.2441, 4, 118600);
+
+    T_CASE("sweatbox: the server is started again, and no window shows it");
+    sbxc_say_airports(ins->s, ins->c, w_ms(w));
+    T_EQ_INT(cmd(w, ins2, "open other"), V2_SBX_R_OK);
+    morning(w, ins);
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins2, "leave"), V2_SBX_R_OK); /* it was in one, and is in none now */
+    run(w, 8000);
+    v = sbxc_get(ins->s);
+    T_ASSERT(v->state == SBXC_READY && v->nac >= 2 && v->nac <= 8 && v->nairports == 1 && v->airports[0].file != NULL);
+    T_EQ_INT((int)v->nsessions, 2);
+    nac = v->nac;
+    cur = v->current;
+    gen = v->airports[0].gen;
+    for (i = 0; i < nac; i++)
+        ids[i] = v->ac[i].session;
+    ss = sb_sess_find(w->v->sbx, cur);
+    T_ASSERT(ss != NULL && cur != 0);
+    if (ss == NULL)
+        goto end;
+    sbx_sim_get_state(ss->sim, &st0);
+    T_EQ_INT(st0.paused, 0);
+    twr->unbinds = 0;
+    lines = sbxc_lines(ins->s, 0, l, SBXC_LINES);
+    n0 = st0.elapsed_ms;
+    t0 = w->sm.now / 1000u;
+
+    goes(w, &saved);
+    T_EQ_INT(watched(w, ins, 1500, nac, cur, gen), 0);
+    id = sbxc_command(ins->s, ins->c, ids[0], "sq 4321", w_ms(w)); /* nobody is there */
+    T_ASSERT(id != 0);
+    w_server(w);
+    T_EQ_INT((int)v2srv_sessions_take(w->v, buf_slice(&saved), -1), 3);
+    buf_free(&saved);
+    T_EQ_INT(watched(w, ins, 12000, nac, cur, gen), 0);
+    T_EQ_INT(ins->quiet + ins2->quiet + twr->quiet, 3);
+    T_EQ_INT(ins->offline + ins2->offline + twr->offline, 0);
+    T_EQ_INT(twr->unbinds, 0); /* nobody left the student's screen */
+    T_EQ_INT(sbxc_pending(ins->s, id), 0);
+    T_EQ_INT(answer(w, ins, id, 50), V2_SBX_R_OK);
+    for (i = 0; i < nac; i++)
+        T_ASSERT(sbxc_aircraft(ins->s, ids[i]) != NULL);
+    for (i = lines; i < sbxc_lines(ins->s, 0, l, SBXC_LINES); i++) /* not a word of it */
+        if (l[i]->cmd != id && l[i]->kind != 0) {
+            fprintf(stderr, "said: %s\n", l[i]->text);
+            others++;
+        }
+    T_EQ_INT(others, 0);
+    T_EQ_INT((int)sbxc_get(ins2->s)->current, 0);
+    T_EQ_INT((int)sbxc_get(ins2->s)->nsessions, 2);
+
+    T_CASE("sweatbox: and the training went on meanwhile");
+    ss = sb_sess_find(w->v->sbx, cur);
+    T_ASSERT(ss != NULL);
+    if (ss == NULL)
+        goto end;
+    sbx_sim_get_state(ss->sim, &st1);
+    T_EQ_INT(st1.paused, 0);
+    T_ASSERT((double)(st1.elapsed_ms - n0) > (double)(w->sm.now / 1000u - t0) - 500.0);
+    T_ASSERT((double)(st1.elapsed_ms - n0) < (double)(w->sm.now / 1000u - t0) + 500.0);
+    for (i = 0; i < nac; i++)
+        T_ASSERT(plane_of(w, ids[i]) != NULL);
+
+    T_CASE("sweatbox: a server that knows nothing of it: what is not there any more goes");
+    v2srv_away(w->v, V2_AWAY_RESTART, 60, 240);
+    run(w, 200);
+    T_EQ_INT(cmd(w, ins, "sessions"), -1); /* it waits */
+    w_stop(w);
+    w_server(w);
+    run(w, 9000);
+    v = sbxc_get(ins->s);
+    T_EQ_INT(ins->offline, 0);
+    T_ASSERT(v->state == SBXC_READY);
+    for (i = 0; i < nac; i++)
+        T_ASSERT(sbxc_aircraft(ins->s, ids[i]) == NULL);
+end:
+    w_free(w);
+}
+
 void suite_sbx_server(void)
 {
+    const char *only = getenv("SBX_SERVER_TEST");
+    if (only != NULL && strcmp(only, "quiet") == 0) {
+        test_quiet_restart();
+        return;
+    }
     test_virtual();
     test_session();
     test_told_way();
@@ -5896,6 +6038,7 @@ void suite_sbx_server(void)
     test_languages();
     test_files();
     test_restart();
+    test_quiet_restart();
     test_desk();
     test_kept();
     test_refused();

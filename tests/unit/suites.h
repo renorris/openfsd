@@ -76,6 +76,7 @@
     X(sbx_navserver) \
     X(sbx_airports) \
     X(handoff)      \
+    X(quiet)        \
     X(roles)        \
     X(roles_voice)  \
     X(ctl_voice)    \

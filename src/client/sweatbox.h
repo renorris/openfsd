@@ -122,6 +122,10 @@ const v2_sbx_fms_line *sbxc_fms_line(const sbxc *s, uint64_t session);
 const v2_sbx_aircraft *sbxc_by_callsign(const sbxc *s, const char *callsign);
 
 void sbxc_online(sbxc *s, v2c *c, uint64_t server_caps, long long now_ms);
+/* Instead of sbxc_online after a quiet one (v2c_event.quiet): the server was
+ * started again, or moved. The view stays, what is under way goes on, and what
+ * the server does not tell of any more goes. */
+void sbxc_again(sbxc *s, v2c *c, uint64_t server_caps, long long now_ms);
 void sbxc_offline(sbxc *s);
 int sbxc_message(sbxc *s, const v2_msg *m, long long now_ms);   /* 1: it was a sweatbox message */
 void sbxc_poll(sbxc *s, v2c *c, long long now_ms);              /* uploads go on, answers time out */

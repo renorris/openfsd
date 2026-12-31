@@ -301,6 +301,11 @@ CATALOG = [
         S("tag", K(0, 35), "The language, as a BCP 47 tag (`de`, `pt-BR`). Empty: none."),
         S("chosen", "u8", "C→S: 1 the user chose it in the program, 0 it is the language of their computer. S→C: 1 the user chose it for the account, 0 they chose none (`tag` is empty)."),
     ]),
+    Msg(0x0D, "SERVER_AWAY", "both", "The server is about to [restart or to move](#a-server-that-restarts-or-moves) (S→C), and the client's answer (C→S): nothing more comes from it on this connection. Capability `AWAY`.", [
+        S("kind", "u8", "0 it stays after all, 1 it restarts, 2 another server goes on in its place. The answer has the same three values."),
+        S("quiet_s", "u16", "For so many seconds the client tells its user nothing about it, and shows what it showed."),
+        S("keep_s", "u16", "For so many seconds the session is kept: its newest `RESUME_TOKEN` is good for that long."),
+    ]),
     Msg(0x10, "HANDLE_BIND", "S→C", "A session enters this client's view: binds a per-receiver state handle and carries its identity. Re-sent with the same handle when the label or other fields change.", [
         S("handle", "vu", "Handle used for this session in STATE datagrams, 1..2^21-1 (at most 3 bytes)."),
         S("session", "u64", "Session id."),
@@ -1044,6 +1049,9 @@ def build_fixtures():
     fx("LANGUAGE", "language-chosen", "The user chose Brazilian Portuguese in the program.", dict(tag="pt-BR", chosen=1))
     fx("LANGUAGE", "language-computer", "The user chose nothing; their computer speaks German.", dict(tag="de", chosen=0))
     fx("LANGUAGE", "language-none", "From the server: the account has no language.", dict(tag="", chosen=0))
+    fx("SERVER_AWAY", "away-restart", "The server restarts. Clients are quiet about it for two minutes, and may resume for five.", dict(kind=1, quiet_s=120, keep_s=300))
+    fx("SERVER_AWAY", "away-move", "Another server takes over; the client's answer is the same.", dict(kind=2, quiet_s=120, keep_s=300))
+    fx("SERVER_AWAY", "away-stays", "The move did not come about: both go on as before.", dict(kind=0, quiet_s=0, keep_s=0))
     fx("HANDLE_BIND", "bind-pilot", "A pilot enters view; the adapter shows it as `#AP`.",
        dict(handle=5, session="N7938C", kind=1, flags=0, label="N7938C", cid=100000, rating=1, sim_type=2,
             aircraft="C172", real_name="John Doe"),

@@ -491,6 +491,8 @@ demo network show:
 - **Footer**: how you logged in (password or device key), the round-trip time and packet loss of
   the transport, the drops, resumes and failovers, peer-to-peer peers (and how many are direct),
   and how many aircraft are on the map.
+- **A server that restarts** or moves to another machine shows nowhere: the aircraft fly on, and what you write in that moment
+  arrives a little later ([restarts](v2-server.md#restarts)). Only if it is gone for longer than it said, the map says that it reconnects.
 - **Could not connect**: when a login fails for good (a wrong password, say), a card over the map
   says why, with *Try again* and *Close window*.
 

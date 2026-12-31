@@ -61,7 +61,7 @@ static void peer_event(v2c *c, v2c_peer *p, const char *what)
 static void send_status(v2c *c, v2c_peer *p)
 {
     v2_msg m;
-    if (p->reported == p->path || !v2c_online(c))
+    if (p->reported == p->path || !v2c_up(c))
         return;
     v2_msg_init(&m, V2_MSG_PEER_STATUS);
     m.u.peer_status.ticket_id = p->ticket_id;
@@ -285,14 +285,14 @@ int v2c_p2p_set(v2c *c, uint8_t mode, const char *group)
     pp->group[n] = '\0';
     if (mode == V2_P2P_OFF)
         drop_all(c, 1);
-    if (v2c_online(c))
+    if (v2c_up(c))
         send_prefs(c);
     return 0;
 }
 
 int v2c_p2p_offered(const v2c *c) { return c->p2p_offered; }
 const char *v2c_network_name(const v2c *c) { return c->network; }
-uint64_t v2c_server_caps(const v2c *c) { return c->server_caps; }
+uint64_t v2c_server_caps(const v2c *c) { return c->shown_caps; }
 
 uint8_t v2c_p2p_mode(const v2c *c) { return c->p2p ? c->p2p->mode : V2_P2P_OFF; }
 
@@ -304,7 +304,7 @@ int v2c_block(v2c *c, uint64_t session, int on)
     v2_msg_init(&m, V2_MSG_USER_BLOCK);
     m.u.user_block.subject = session;
     m.u.user_block.block = (uint8_t)(on != 0);
-    return v2c_send_msg(c, &m);
+    return v2c_send(c, &m);
 }
 
 size_t v2c_peers(const v2c *c, v2c_peer_info *out, size_t cap)

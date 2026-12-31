@@ -344,7 +344,8 @@ built for: `oa_new` refuses an adapter that was built with an incompatible `adap
 
 The library runs the session on a thread of its own and does what every client needs:
 
-- login with the password once, then with a device key; resume after a restart; failover;
+- login with the password once, then with a device key; resume after a restart; failover. A [planned restart or move](v2-server.md#restarts) of the
+  server is no event at all: the adapter stays online, and messages sent meanwhile go out afterwards;
 - one unique callsign per peer (a second `BAW123` is `BAW123_2`);
 - smooth positions at any frame rate from the motion model, with corrections blended in;
 - messages to someone out of view, by callsign;

@@ -67,7 +67,7 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
     switch (ev->type) {
     case V2C_EV_ONLINE:
         server_said(s);
-        gscope_reset(&s->scope);
+        gscope_reset(&s->scope); /* it tells the server again, which shows nowhere */
         break;
     case V2C_EV_DEVICE_REFUSED:
         /* The server no longer knows the key: the password on the next
@@ -302,7 +302,7 @@ void gs_frame(gs *s, const gm_view *v)
         st->loss_pct = cs.packets_sent > 0 ? 100.0 * (double)cs.packets_lost / (double)cs.packets_sent : 0.0;
         st->bytes_rx = cs.bytes_received;
         st->bytes_tx = cs.bytes_sent;
-    } else {
+    } else if (!v2c_online(s->c)) { /* or it is away for a moment, which nobody is told */
         st->have_rtt = 0;
     }
     {

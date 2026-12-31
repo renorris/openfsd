@@ -217,6 +217,28 @@ enum { SB_NOT_NOBODY = 1,    /* neither the library nor the server's airport dat
        SB_NOT_FULL,          /* no memory for more layouts (SB_LAYOUT_BYTES) */
        SB_NOT_BECAUSE };     /* another reason, in words */
 
+/* A session as the server before had it when it went (held.c). */
+typedef struct sb_moved {
+    char *head, *text;
+    size_t n;
+    uint32_t id;
+    uint8_t ran;             /* it was not paused */
+    uint8_t used;
+    uint32_t steps;          /* that it missed since */
+    struct {
+        int cid;
+        char at[8];
+    } was[16];
+    size_t nwas;
+} sb_moved;
+
+/* Where somebody was on that server, by their id on the network, which they keep. */
+typedef struct {
+    uint64_t id;
+    uint32_t cur, khz;
+    char at[8];
+} sb_trainer;
+
 struct sb_sess {             /* a training session */
     sbox *b;                 /* NULL while a worker reads it */
     uint32_t id;
@@ -267,6 +289,8 @@ struct sb_sess {             /* a training session */
     uint8_t save_tries;      /* so often it did not get there: not before save_at again */
     uint8_t save_tell;       /* the first who is back hears that */
     uint32_t save_at;
+    uint8_t ran;             /* before the server began to stop */
+    uint32_t want_id;        /* the id it had on the server before, 0 */
     int kept;                /* 1 + the row it has in the database since a stop, 0: none */
     struct sb_wx {
         char icao[5];
@@ -427,6 +451,12 @@ struct v2s_sweatbox {
     size_t nwhere;           /* ever written */
     uint8_t ready;           /* the store was read */
     uint8_t on, stored_on;
+    sb_moved *moved;         /* sessions of the server before that are to come back */
+    size_t nmoved;
+    sb_trainer *trainers;    /* and who was where */
+    size_t ntrainers;
+    uint8_t coming;          /* 1 they are awaited, 2 here, and their aircraft are put on the network */
+    uint32_t coming_ms;      /* since when */
     uint32_t on_n;           /* how often it was switched on: what is read for the time before is dropped */
     uint8_t stopping;
     int min_rating;
@@ -622,6 +652,7 @@ void sb_lib_config(sbox *b, sb_client *c, const char *key, const char *value); /
 /* Running sessions at a stop, and back. */
 void sb_lib_put_away(sbox *b);
 void sb_lib_bring_back(sbox *b);
+void sb_moved_free(sb_moved *m, size_t n);
 /* Into its owner's library because nobody is here any more; sb_autosaved when
  * it is there. -1: err has why not. */
 int sb_lib_autosave(sbox *b, sb_sess *ss, char *err, size_t cap);
@@ -701,6 +732,7 @@ struct sb_job {              /* on a worker: it touches nothing else */
     struct sb_put {          /* sessions put away or brought back */
         char *head, *text;
         size_t n;
+        sb_moved *from;      /* of those of the server before (sb_job.moved), or NULL */
         sb_sess *made;
         sb_got *has;         /* its airports */
         size_t nhas;
@@ -710,6 +742,8 @@ struct sb_job {              /* on a worker: it touches nothing else */
         char err[SB_WHY_MAX]; /* for the log */
     } *put;
     size_t nput;
+    sb_moved *moved;         /* the sbox's, for J_BRING_BACK */
+    size_t nmoved;
     const a32 *quit;         /* sbox.quit */
     unsigned slot;           /* the row that is to go; of a file, the place to clean up */
     unsigned max_sessions;

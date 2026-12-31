@@ -64,12 +64,14 @@ int ho_encode(buf *b, const ho_msg *m)
         rc = put_text(b, m->as);
         break;
     case HO_BASE:
+    case HO_ONLINE:
     case HO_LAST: put_u(b, m->size, 8); break;
     case HO_PAGES:
         put_u(b, m->block, 4);
         buf_put_slice(b, m->data);
         break;
     case HO_DATA:
+    case HO_SESSIONS:
     case HO_SUM:
     case HO_COMMIT: buf_put_slice(b, m->data); break;
     default: break;
@@ -120,6 +122,7 @@ int ho_decode(const uint8_t *p, size_t n, ho_msg *m)
         m->code = *q;
         return take_text(&p, &n, &m->as);
     case HO_BASE:
+    case HO_ONLINE:
     case HO_LAST:
         if ((q = take(&p, &n, 8)) == NULL)
             return -1;
@@ -136,6 +139,7 @@ int ho_decode(const uint8_t *p, size_t n, ho_msg *m)
         n = 32u;
         break;
     case HO_DATA:
+    case HO_SESSIONS:
     case HO_COMMIT:
     case HO_HAVE:
     case HO_READY:

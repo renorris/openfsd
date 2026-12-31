@@ -469,14 +469,15 @@ static void on_slow(acore *a, const v2c_aircraft *ac)
         hub_peer_ground(a->h, p, &ac->ground);
 }
 
-static void on_state(acore *a, v2c_aircraft *ac)
+/* again: as hub_peer_state has it. */
+static void on_state(acore *a, v2c_aircraft *ac, int again)
 {
     hub_peer *p = rec_of(ac) ? rec_of(ac)->p : NULL;
     a->st.states_in++;
     if (p == NULL)
         return;
     on_slow(a, ac);
-    if (hub_peer_state(a->h, p, &ac->m, ac->last_ms))
+    if (hub_peer_state(a->h, p, &ac->m, ac->last_ms, again))
         hub_peer_position(a->h, p); /* a controller's place is new */
     show(a, p);
 }
@@ -953,7 +954,7 @@ static void rebind(void *ctx, v2c_aircraft *ac)
     acore *a = ctx;
     on_bind(a, ac);
     if (rec_of(ac) != NULL && rec_of(ac)->p != NULL && ac->have_state)
-        on_state(a, ac);
+        on_state(a, ac, 0);
 }
 
 static void send_own_plan(acore *a)
@@ -1283,9 +1284,17 @@ static void on_online(acore *a, const v2c_event *ev)
         a->device_login = ev->code == V2_AUTH_DEVICE;
     a->st.resumes += (uint64_t)ev->resumed;
     if (a->sbx != NULL)
-        sbxlink_online(a->sbx, a->c, v2c_server_caps(a->c), a->now);
+        sbxlink_online(a->sbx, a->c, v2c_server_caps(a->c), a->now, ev->quiet);
     if (a->hold) {
         own_refresh(a);
+        return;
+    }
+    if (ev->quiet && a->state == S_ONLINE && was == a->own_id) {
+        /* The server was started again, or moved: nobody hears of it. */
+        memset(a->find, 0, sizeof a->find); /* asked on the old connection: ask again */
+        a->ctl_unsent = 1;                  /* it may not know the controller, or where the aircraft is */
+        a->own_next = a->now;
+        log_info(TE(adapter_log_resumed), a->callsign, (unsigned long long)a->own_id);
         return;
     }
     if (was != 0 && was != a->own_id)
@@ -1311,7 +1320,11 @@ static void on_online(acore *a, const v2c_event *ev)
 static void heard(acore *a)
 {
     tp_conn_stats cs;
-    if (a->state == S_ONLINE && v2c_online(a->c) && v2c_conn_stats(a->c, &cs) == 0)
+    if (a->state != S_ONLINE)
+        return;
+    if (v2c_quiet(a->c)) /* it said that it is away for a moment: everybody flies on */
+        hub_heard(a->h, a->now);
+    else if (v2c_online(a->c) && v2c_conn_stats(a->c, &cs) == 0)
         hub_heard(a->h, cs.last_rx_us);
 }
 
@@ -1369,7 +1382,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_UNBIND: on_unbind(a, ev->ac, ev->code); break;
     case V2C_EV_STATE:
         heard(a);
-        on_state(a, ev->ac);
+        on_state(a, ev->ac, ev->code == 1);
         break;
     case V2C_EV_OFFLINE:
         if (a->sbx != NULL)

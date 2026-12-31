@@ -68,6 +68,8 @@ void roles_drain(roles *r);
 /* Its clients that can still do so (0: none, or there is no other edge). */
 size_t roles_to_move(roles *r);
 ctl *roles_ctl(roles *r);
+/* It is core and edge itself, and has no other core: who is online here is known nowhere else. */
+int roles_alone(const roles *r);
 /* After each loop turn: canaries (when on). */
 void roles_tick(roles *r, long long now_ms);
 

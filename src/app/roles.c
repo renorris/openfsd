@@ -342,6 +342,7 @@ size_t roles_to_move(roles *r)
 }
 
 ctl *roles_ctl(roles *r) { return r ? r->c : NULL; }
+int roles_alone(const roles *r) { return r == NULL || (r->o.role == ROLE_ALL && r->o.ncores == 0); }
 
 void roles_tick(roles *r, long long now_ms)
 {

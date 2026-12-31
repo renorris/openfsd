@@ -18,6 +18,7 @@
  *   < LAST, PAGES..., SUM   what changed since, and the hash of it all
  *   > READY            started on it, only its doors are closed
  *                      (the old server decides, and writes that down)
+ *   < ONLINE, SESSIONS the people online, who have been told and send nothing more
  *   < COMMIT           yours; with the sessions killed lately
  *   > OPEN             clients can come: the old server sends them
  *   < WAIT             still at it
@@ -58,7 +59,9 @@ enum {
     HO_PAGES,   /* u32 block, bytes: whole blocks of HO_BLOCK, but for the end of the file */
     HO_SUM,     /* hash (32) */
     HO_COMMIT,  /* the killed sessions, as text (v2srv_killed_list) */
-    HO_BACK
+    HO_BACK,
+    HO_ONLINE,  /* u64 size: of what v2srv_sessions_put wrote. A server that does not know it leaves it out */
+    HO_SESSIONS /* bytes of that, in order */
 };
 enum { HO_BEGIN = 1, HO_RESUME };                          /* ASK want */
 enum { HO_NO_OFF = 1, HO_NO_STORE, HO_NO_OLDER, HO_NO_MOVED, HO_NO_BUSY, HO_NO_VERSION }; /* NO code */
@@ -70,6 +73,7 @@ enum { HO_NO_OFF = 1, HO_NO_STORE, HO_NO_OLDER, HO_NO_MOVED, HO_NO_BUSY, HO_NO_V
 #define HO_RUN 3u          /* blocks in one PAGES */
 #define HO_CHUNK 16000u    /* bytes in one DATA */
 #define HO_KILLED_MAX 16000u
+#define HO_ONLINE_MAX (64u << 20)
 
 typedef struct {
     uint8_t type, want, code;

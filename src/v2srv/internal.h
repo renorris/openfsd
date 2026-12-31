@@ -175,7 +175,13 @@ struct v2s_sess {
     long long fp_touch_ms;   /* last time its plan's activity was written (unix ms) */
     long long fp_changed_ms; /* when its plan was last filed or amended (unix ms; a relinked plan keeps
                                 the stored time): orders its writes in the store */
+    uint8_t fp_known;        /* the plan that is looked up is no news to anybody (held.c) */
     uint8_t fp_store_due;    /* changed by a plaintext controller while its write bucket was empty */
+    /* a restart or a move (held.c) */
+    uint8_t away;            /* it was told that the server goes: nothing more is sent on its connection */
+    uint8_t away_ok;         /* and it has answered */
+    long long held_until;    /* it is here without a connection, from the server before (wall ms), or 0 */
+    buf later;               /* messages for it, until it is back */
 };
 
 /* id -> pointer (open addressing; ids 0 and 1 are never keys). */
@@ -261,6 +267,11 @@ typedef struct {
     unsigned long long records, dropped, packets, bytes;
 } v2s_out;
 
+typedef struct {
+    uint64_t id;
+    char label[V2_LABEL_MAX + 1];
+} v2s_plane_id;
+
 struct v2srv {
     v2srv_config cfg;
     loop *l;
@@ -306,6 +317,16 @@ struct v2srv {
     uint32_t next_pass_ms;
     uint32_t next_housekeep_ms;
     int draining, stopping;
+    int away;                    /* V2_AWAY_*: its clients were told that it goes (held.c) */
+    size_t nheld;                /* sessions with held_until */
+    size_t later_bytes;          /* in v2s_sess.later, all of them */
+    v2s_plane_id *plane_ids;     /* of aircraft that are to come back (held.c) */
+    size_t nplane_ids;
+    uint32_t away_ms;            /* when away began */
+    struct { uint64_t id; char why[256]; } outs[32]; /* thrown out while their clients were on the way here */
+    unsigned nouts;
+    uint32_t away_keep_ms;       /* and how long the sessions are kept for: their tokens are good for that long */
+    uint8_t sbx_due;             /* cfg.hold is over, and the sweatbox does not know yet */
     /* cfg.rest: no ticks while nobody is here (server.c, "nobody here") */
     uint8_t empty;               /* nobody is connected: the time of training sessions stands still */
     uint8_t resting;             /* and there are no ticks either */
@@ -376,8 +397,34 @@ struct v2srv {
     double rx_pps, tx_pps, rx_bps, tx_bps;
 };
 
+/* held.c */
+/* It is online, but cannot be sent anything now: v2s_send puts it by. */
+int v2s_away(const v2s_sess *s);
+/* What is written down for the next server: a field (tag, length, value), and the next one of a record (0: none). */
+void v2s_f_num(buf *b, uint8_t tag, uint64_t v);
+void v2s_f_bytes(buf *b, uint8_t tag, const void *p, size_t n);
+int v2s_field(slice *r, uint8_t *tag, slice *f);
+void v2s_training_record(buf *out, const buf *fields);
+void v2s_trainer_record(buf *out, uint64_t id, uint32_t cur, const char at[8], uint32_t khz);
+/* An aircraft of the sweatbox has the id again that it had there, 0: it had none. */
+uint64_t v2s_plane_id_of(v2srv *v, const char *label);
+void v2s_plane_ids_forget(v2srv *v);
+int v2s_put_by(v2s_sess *s, const v2_msg *m);
+void v2s_say_kill(v2s_sess *s, const v2_msg *kill);
+int v2s_kill_told(v2s_sess *s, uint64_t id); /* s resumes the session id, which was thrown out: it is told, and closed. Or 0 */
+void v2s_hold_on(v2s_sess *s);    /* it waits for its client, from now on for cfg.held_ms */
+void v2s_held_over(v2s_sess *s);  /* its client is back, or it goes. Then one of: */
+void v2s_later_send(v2s_sess *s);
+void v2s_later_drop(v2s_sess *s);
+void v2s_held_expire(v2srv *v, long long now);
+void v2s_on_away(v2s_sess *s); /* its answer */
+
 /* server.c */
 v2s_sess *v2s_find(v2srv *v, uint64_t id);
+/* Online without a connection: s has its id, account, label and address. 0 or -1. */
+int v2s_hold(v2s_sess *s);
+void v2s_send_token(v2s_sess *s, unsigned keep_s); /* at least so long */
+void v2s_wake(v2srv *v); /* it does not rest from now on */
 /* An id for a new session (or demo aircraft): the edge number and 48 random
  * bits, not in use. 0 if none was found. */
 uint64_t v2s_new_session_id(v2srv *v);
@@ -397,6 +444,8 @@ int v2s_online(const v2s_sess *s);
 void v2s_on_language(v2s_sess *s, const v2_language *l);
 /* Online with a client that is connected, or virtual: a message for it gets there. */
 int v2s_reachable(const v2s_sess *s);
+/* The same for a person's session only: a client gets it, now or when it is back (held.c). */
+int v2s_listens(const v2s_sess *s);
 /* A new virtual session, online at once: in names it (cid 0: nobody's
  * account). NULL: out of memory, or the server is stopping. */
 v2s_sess *v2s_virtual_open(v2srv *v, const v2s_virtual *ops, void *owner, const world_info *in);
@@ -577,6 +626,15 @@ text_ref v2s_login_old_text(const v2srv *v, int cid);
 /* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All
  * do nothing on a server without one. */
 int v2s_sbx_start(v2srv *v); /* 0 or -1 */
+/* Its sessions for the server that comes next (held.c), and there: one of them,
+ * written down ago_ms ago. coming: 1 until those are here again, with their
+ * aircraft; nobody can connect before that, or they would see them come. */
+void v2s_sbx_put(v2srv *v, buf *out);
+void v2s_sbx_take(v2srv *v, slice fields, uint64_t ago_ms);
+void v2s_sbx_take_trainer(v2srv *v, slice f);
+int v2s_sbx_coming(v2srv *v);
+void v2s_sbx_opened(v2srv *v); /* cfg.hold is over: before it no session is brought back */
+void v2s_sbx_listen(v2srv *v); /* instead of a step while the server is about to go: what it is told now still counts */
 void v2s_sbx_step(v2srv *v); /* each tick, before world_forward */
 /* Writes its sessions to the store as they are, and they go on. putting_away:
  * 1 while something is on its way there. */

@@ -642,7 +642,9 @@ static void test_blend(void)
     v2_motion m;
     v2_pose shown, p, fresh;
     v2_blend b;
+    uint32_t t, step;
     T_CASE("v2 blend converges from what is shown");
+    memset(&b, 0, sizeof b);
     base_state(&m);
     v2_model(&m, 2000u, &fresh);
     shown = fresh;
@@ -699,6 +701,41 @@ static void test_blend(void)
     v2_blend_start(&b, &shown, &m, 2000u, 40, 40); /* attitude beyond */
     T_ASSERT(b.dur_ms >= 100);
     T_EQ_INT(b.dbank, 50);
+
+    T_CASE("v2 blend: after a time without news it gets there slowly, whatever comes meanwhile");
+    v2_model(&m, 2000u, &fresh);
+    shown = fresh;
+    v2_pose_shift(&shown, 60000, 0, 1000); /* 600 m beside it */
+    v2_blend_soft(&b, &shown, &m, 2000u);
+    T_ASSERT(b.soft && b.dur_ms >= V2_SOFT_MIN_MS && b.dur_ms <= V2_SOFT_MAX_MS);
+    step = b.dur_ms / 40u;
+    v2_blend_pose(&b, &m, 2000u, &shown);
+    T_ASSERT(llabs((long long)v2_dist_cm(&shown, &fresh, 1) - 60000) <= 60);
+    for (t = 2000u + step; t < 2000u + 45u * step; t += step) {
+        uint32_t was = v2_dist_cm(&shown, &fresh, 1), is;
+        v2_blend_pose(&b, &m, t, &p);
+        v2_model(&m, t, &fresh);
+        is = v2_dist_cm(&p, &fresh, 1);
+        T_ASSERT(is <= was + 5u && was - (is < was ? is : was) <= 60000u / 40u + 60u); /* no jump */
+        shown = p;
+        v2_blend_start(&b, &shown, &m, t, 50, 30); /* another state of the same flight */
+    }
+    T_ASSERT(!b.soft && b.dur_ms == 0);
+    v2_model(&m, 2000u, &fresh);
+    shown = fresh;
+    v2_pose_shift(&shown, 600000, 0, 0); /* too far */
+    v2_blend_soft(&b, &shown, &m, 2000u);
+    T_ASSERT(b.dur_ms == 0 && !b.soft);
+    v2_pose_shift(&shown, -590000, 0, 0);
+    m.flags = V2_MF_TELEPORT;
+    v2_blend_soft(&b, &shown, &m, 2000u);
+    T_ASSERT(b.dur_ms == 0 && !b.soft);
+    m.flags = 0;
+    v2_blend_soft(&b, &shown, &m, 2000u);
+    T_ASSERT(b.soft);
+    m.flags = V2_MF_TELEPORT; /* it was moved meanwhile */
+    v2_blend_start(&b, &shown, &m, 2100u, 0, 0);
+    T_ASSERT(b.dur_ms == 0 && !b.soft);
 }
 
 /* ---- conformance vectors ---------------------------------------------------------- */

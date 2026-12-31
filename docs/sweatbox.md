@@ -225,7 +225,10 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
   its owner's share of it is full for example, stays open, and the server's log says so once. It is tried again
   after ten minutes, then after twice as long each time, up to a little over five hours. The first operator who is back
   gets a notice. `save NAME` then says what is wrong. Come back in time and you are in it again.
-- **The server restarts**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.
+- **The server restarts**, or [moves to another machine](handoff.md): sessions that ran go on running, with the same instructors and students
+  in them. The time without a server is caught up, up to a minute of it, so aircraft are where they would be. Nobody sees anything of it. The instructors' programs have to know this;
+  one that is older gets back in as after a lost connection.
+- **The server is stopped for good and started later**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.
   After a crash they are there as they were at the last such stop, and those opened since are gone. A session you close is
   gone for good. One that cannot be brought back, because it is damaged or there are too many now, stays in the database,
   and the server's log names it and says why. It is tried again at each start, and each time the sweatbox is switched on.
