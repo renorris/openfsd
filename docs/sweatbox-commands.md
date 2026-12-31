@@ -490,7 +490,9 @@ a SID in the United States, Canada and the United Kingdom, and leaves them elsew
   Example: `app 28r`.
 - **`expect [visual] RUNWAY|APPROACH [FIX|vectors]`**, also `eapp` (*new*): expect an approach. It flies the way to it, but goes no
   lower than it was told, until `app`. With `vectors` or `visual` it is only news: it stays on its way, and a later `app` or
-  `visual` alone is for that one. Example: `expect ils28l`.
+  `visual` alone is for that one. Before the departure it is an approach at the destination, which has to be in the flight plan. It stays
+  when the route, the SID or the arrival changes, until you name another approach, another runway to land on or another destination.
+  Example: `expect ils28l`.
 - **`ptac HEADING [ALTITUDE] RUNWAY|APPROACH`** (*new*): turn, altitude and approach clearance in one, for the last vector.
   `ptac l 250` turns left. Without `ALTITUDE` it keeps the one it has. Example: `ptac 250 3000 ils28l`.
 - **`loc RUNWAY`**, also `jloc` (*new*): join the localizer from this heading, and keep the altitude. `app` then clears the

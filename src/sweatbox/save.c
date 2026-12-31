@@ -668,6 +668,9 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_int(f, "dep.turn", &c->dep_turn, -1, 1);
     f_int(f, "land.rw", &c->land_rw, 0, 2 * ns);
     f_str(f, "expects", c->expects, sizeof c->expects);
+    f_str(f, "chose", c->chose, sizeof c->chose);
+    f_str(f, "chose.to", c->chose_to, sizeof c->chose_to);
+    f_str(f, "chose.from", c->chose_from, sizeof c->chose_from);
     f_str(f, "contact", c->pub.contact, sizeof c->pub.contact);
     f_u32(f, "contact.khz", &c->pub.contact_khz, 200000u);
     f_str(f, "clr", c->pub.clr, sizeof c->pub.clr);

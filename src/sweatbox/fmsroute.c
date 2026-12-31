@@ -844,6 +844,7 @@ static fplan *plan_of(sbx_sim *s, const ac *c, const char *route, const char *de
     reader r;
     fdraft d;
     fplan *p;
+    char had[4];
     fdraft_init(&d, NULL);
     d.h.var = (float)fms_var(s);
     if (dep != NULL && strlen(dep) < sizeof d.h.dep)
@@ -858,12 +859,14 @@ static fplan *plan_of(sbx_sim *s, const ac *c, const char *route, const char *de
         copy_str(d.h.rwy_dep, sizeof d.h.rwy_dep, c->plan->rwy_dep);
     if (c->plan != NULL && c->plan->arr[0] != '\0' && strcmp(c->plan->arr, d.h.arr) == 0 && !fms_elsewhere(s, c, c->plan))
         copy_str(d.h.rwy_arr, sizeof d.h.rwy_arr, c->plan->rwy_arr);
+    copy_str(had, sizeof had, d.h.rwy_arr);
     memset(&r, 0, sizeof r);
     r.s = s;
     r.d = &d;
     r.near = c->pub.pos;
     r.procs = 1;
     read_route(&r, route);
+    copy_str(a->rwy, sizeof a->rwy, strcmp(d.h.rwy_arr, had) != 0 ? d.h.rwy_arr : "");
     if (!d.err && (d.n > 0 || r.left[0] == '\0')) /* without a word: straight to an airport that is known */
         fdest_complete(s, c, &d, a);
     if (!d.err && d.n == 0 && r.left[0] == '\0' && (!c->pub.on_ground || fms_not_here(s, &d.h)) && d.h.there.kind != 0) { /* to an airport that is worked */
@@ -996,6 +999,7 @@ int fms_route(sbx_sim *s, ac *c, const char *route, const char *dep, const char 
         memset(&c->fms, 0, sizeof c->fms);
         c->fms.filed = filed;
         fms_take(s, c, p, 0, FHOW_PLAN, 0.0, 0);
+        fms_chosen(s, c, a->rwy);
         return 0;
     }
     onto_plan(s, c, p, 0, a);
@@ -1582,18 +1586,19 @@ static void ends_early(sbx_sim *s, const fdraft *d, fms_answer *a)
 int fms_star(sbx_sim *s, ac *c, const char *name, const char *trans, const char *runway, fms_answer *a)
 {
     text_lang l = s->cfg.lang;
-    char one[ROUTE_WORD], two[ROUTE_WORD], rw[4];
+    char one[ROUTE_WORD], two[ROUTE_WORD], rw[4], said[4];
     const char *id;
     fdraft d;
     fplan *p;
-    int i, rc, leg;
+    int i, rc, leg, chosen = c->pub.on_ground && c->chose[0] != '\0' && c->plan != NULL && strcmp(c->plan->app, c->chose) == 0;
     size_t k, first;
     if (fms_has_data(s, a) != 0 || (!c->pub.on_ground && fms_flying(s, c, a) != 0))
         return -1;
     split_name(name, &trans, one, two);
     draft_of(s, c, &d);
     fms_rwy(rw, runway);
-    if (rw[0] == '\0' && fms_elsewhere(s, c, &d.h))
+    copy_str(said, sizeof said, rw);
+    if (rw[0] == '\0' && fms_elsewhere(s, c, &d.h) && !chosen)
         d.h.rwy_arr[0] = '\0'; /* it chose that one itself, and does so again */
     if (rw[0] == '\0')
         copy_str(rw, sizeof rw, d.h.rwy_arr);
@@ -1632,8 +1637,12 @@ int fms_star(sbx_sim *s, ac *c, const char *name, const char *trans, const char 
     ends_early(s, &d, a);
     if (fms_elsewhere(s, c, &d.h))
         fdest_complete(s, c, &d, a);
-    if (c->pub.on_ground)
-        return take_draft(s, c, &d, 0, a);
+    if (c->pub.on_ground) {
+        rc = take_draft(s, c, &d, 0, a);
+        if (rc == 0)
+            fms_chosen(s, c, said);
+        return rc;
+    }
     leg = same_leg(c, &d);
     if (leg >= 0 && d.v[leg].sec != FSEC_APPROACH && d.v[leg].sec != FSEC_MISSED)
         return take_draft(s, c, &d, leg, a);

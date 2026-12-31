@@ -943,6 +943,8 @@ a speed of 250 knots. The next fixes have all of it, those farther on only their
 - **The route as text**, which you can change at any time.
 - **Departure, arrival and approach** are buttons that read like the clearance, such as *LUMI2R from LUMIX*. Press one to choose
   another. Resting the pointer on a choice draws it on the map. For an approach choose the runway, the kind, and where it begins, or *Vectors*.
+  Before the departure they are there too, for the destination: file a route that ends with it, then choose. *Automatic* begins the approach where
+  that fits the route best. What you chose stays when the route or the SID changes.
 - **Top altitude**, in the list of departures, is how high aircraft climb on the departure that this one has, and where that number is
   from. Another number and Enter set it for all aircraft on that departure (`topalt lumi 14000`); an empty field and Enter take that back.
 - **The legs**, with limits, miles and minutes. Point at one to find it on the map. Click it for *Direct to*, *Hold there*, *Cross at* and the

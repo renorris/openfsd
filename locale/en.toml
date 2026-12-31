@@ -8280,6 +8280,9 @@ clearance = "The field with the red edge is wrong or missing."
 cleared = "Nothing here is new to the aircraft. Change something first."
 # Something else was chosen, and the server is still loading that.
 loading = "Something is being loaded. Wait until it is here."
+# The button for the approach of an aircraft that has not departed: its flight plan has no destination; or nothing is known about landing there.
+destination = "The flight plan has no destination yet. Write it at the end of the route."
+approaches = "The navigation data has no approach for the destination."
 
 # Steering aircraft: the row at the top and the command line at the bottom.
 [gui.sweatbox.control]
@@ -9367,6 +9370,8 @@ expect = "Expect"
 clear = "Clear for it"
 vectors = "Vectors"
 no_transition = "Direct"
+# The same place in the list while the aircraft is still on the ground: it begins the approach where that fits its route best.
+any_way = "Automatic"
 no_procedures = "There is none for this runway."
 # In the list of departures: how high aircraft climb on the one that this aircraft has. Label of a field, about 16 characters fit. In
 # the field, behind the number, stands where that is from, about 10 characters: this aircraft was given its own altitude; it was set

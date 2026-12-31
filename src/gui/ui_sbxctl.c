@@ -97,6 +97,7 @@ static const text_ref why_off[OFF_REASONS] = {
     TR(gui_sweatbox_off_wind),
     TR(gui_sweatbox_off_clearance), TR(gui_sweatbox_off_cleared),
     TR(gui_sweatbox_off_loading),
+    TR(gui_sweatbox_off_destination), TR(gui_sweatbox_off_approaches),
 };
 
 int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }

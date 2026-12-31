@@ -679,9 +679,8 @@ static void states(int w, int h, float scale)
 }
 
 /* The invented world as the session's data, which the server sends (closed: does not). */
-static void world(int closed)
+static void world_of(const sbx_nav *n, int closed)
 {
-    const sbx_nav *n = nav_world();
     buf b;
     CHECK(n != NULL);
     buf_init(&b, SBX_NAV_FILE_MAX);
@@ -692,6 +691,8 @@ static void world(int closed)
     sbx_nav_drop(n);
     bn_wait(0.5);
 }
+
+static void world(int closed) { world_of(nav_world(), closed); }
 
 static void pick(const char *callsign)
 {
@@ -1292,7 +1293,7 @@ static void departure(void)
     const v2_sbx_fms *f;
     add("add i l j @S1 A320");
     pick(desk_ac[1].callsign);
-    CHECK(!bn_sees(T(gui_sweatbox_plan_no_approach))); /* it leaves */
+    CHECK(bn_sees(T(gui_sweatbox_plan_no_approach)) && !bn_sees(T(gui_sweatbox_plan_no_arrival))); /* it goes nowhere yet: see planned */
     f = sbxc_fms(sbw_box(bn_w), tab()->sel); /* it filed one */
     CHECK(f != NULL);
     press_part(f != NULL && f->sid[0] != '\0' ? bn_fill(T(gui_sweatbox_plan_sid_to), f->sid, f->sid_trans) : T(gui_sweatbox_plan_no_departure));
@@ -1320,6 +1321,85 @@ static void departure(void)
     bn_frames(3);
     CHECK(bn_says(T(gui_sweatbox_navdata_private_other)) && bn_says(bn_fill(T(gui_sweatbox_navdata_session_private), "XXDB")));
     clean("closed-page");
+    bn_close();
+}
+
+/* Before the departure: the arrival and the approach at the destination, chosen as in the air. */
+static void planned(int w, int h, float scale)
+{
+    ctl_nav *n;
+    const v2_sbx_fms *f;
+    const char *cs;
+    char name[40];
+    bn_text x;
+    int sent0;
+    bn_open(w, h, scale, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world_of(nav_world_twin(), 0); /* XXDC has all that XXDB has */
+    n = tab()->nav;
+    add("add i l j @S1 A320");
+    cs = desk_ac[0].callsign;
+    pick(cs);
+    away();
+    /* without a destination: the button is there, and says what is missing */
+    sent0 = desk_sent();
+    press_part(T(gui_sweatbox_plan_no_approach));
+    CHECK(n->pick == PICK_NONE && desk_sent() == sent0 && bn_says(T(gui_sweatbox_off_destination)));
+    away();
+    snprintf(name, sizeof name, "planned-%d-nowhere", w);
+    clean(name);
+    /* one that nobody knows how to land at */
+    say("fp a320 160 xxdb lumi1a lumix cav xxfa");
+    away();
+    sent0 = desk_sent();
+    CHECK(!bn_sees(T(gui_sweatbox_plan_no_arrival)));
+    snprintf(name, sizeof name, "planned-%d-unknown", w);
+    clean(name);
+    press_part(T(gui_sweatbox_plan_no_approach));
+    CHECK(n->pick == PICK_NONE && desk_sent() == sent0 && bn_says(T(gui_sweatbox_off_approaches)));
+    /* the way there is found by itself, until somebody chooses another one */
+    say("fp a320 160 xxdb lumi1a lumix cav xxdc");
+    away();
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+    CHECK(f != NULL && strcmp(f->arr, "XXDC") == 0 && strcmp(f->app, "I10L") == 0 && f->star[0] == '\0');
+    CHECK(bn_sees(T(gui_sweatbox_plan_no_arrival)) && !bn_sees(T(gui_sweatbox_plan_no_approach)));
+    snprintf(name, sizeof name, "planned-%d", w);
+    clean(name);
+    n->pick_clear = 1; /* as it was left for one in the air */
+    press_part(bn_find("ILS 10L", 1, 0, &x) ? "ILS 10L" : bn_fill(T(gui_sweatbox_plan_approach_via), "ILS 10L", f->app_trans));
+    CHECK(n->pick == PICK_APPROACH && strcmp(n->pick_apt, "XXDC") == 0 && strcmp(n->pick_rwy, "10L") == 0);
+    CHECK(!bn_sees(T(gui_sweatbox_plan_clear)) && !bn_sees(T(gui_sweatbox_plan_expect))); /* nobody is cleared for it on the ground */
+    CHECK(press("10R"));
+    bn_frames(3);
+    hover_text("ILS 10R");
+    CHECK(n->try_is == 1 && strcmp(n->try_line, "expect i10r") == 0);
+    CHECK(press("ILS 10R"));
+    bn_frames(3);
+    away();
+    CHECK(bn_sees(T(gui_sweatbox_plan_any_way)) && bn_sees("DORUN") && !bn_sees(T(gui_sweatbox_plan_vectors)));
+    snprintf(name, sizeof name, "planned-%d-list", w);
+    clean(name);
+    CHECK(press(T(gui_sweatbox_plan_any_way)));
+    bn_wait(1.5);
+    CHECK(sent_like("*: expect i10r") && n->pick == PICK_NONE);
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+    CHECK(f != NULL && strcmp(f->app, "I10R") == 0 && strcmp(f->sid, "LUMI1A") == 0);
+    /* the arrival after it: for that runway, and the approach stays */
+    away();
+    press_part(T(gui_sweatbox_plan_no_arrival));
+    CHECK(n->pick == PICK_STAR && strcmp(n->pick_apt, "XXDC") == 0 && strcmp(n->pick_rwy, "10R") == 0);
+    CHECK(press("LUMI2R"));
+    bn_frames(3);
+    CHECK(press("LUMIX"));
+    bn_wait(1.5);
+    CHECK(sent_like("*: star lumi2r.lumix 10r"));
+    f = sbxc_fms(sbw_box(bn_w), tab()->sel);
+    CHECK(f != NULL && strcmp(f->star, "LUMI2R") == 0 && strcmp(f->app, "I10R") == 0 && strcmp(f->sid, "LUMI1A") == 0);
+    away();
+    snprintf(name, sizeof name, "planned-%d-done", w);
+    clean(name);
     bn_close();
 }
 
@@ -1599,6 +1679,9 @@ static void all_of_it(void)
     arrival(); /* these three in one window */
     clicks();
     departure();
+    planned(1360, 800, 1.0f);
+    planned(900, 600, 1.0f);
+    planned(1700, 1000, 2.0f);
     around();
     finals();
     descends();

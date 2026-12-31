@@ -1450,12 +1450,18 @@ static void say_approach(call *k, int cleared)
 static const char *visual_expected(const ac *c) { return c->expects[0] == 'V' && c->expects[1] >= '0' && c->expects[1] <= '9' ? c->expects + 1 : ""; }
 
 /* An approach is in its plan, or it is cleared for one: what was said before about another one is over, and so is its speed. */
-static void approach_told(call *k, int cleared)
+static void approach_told(call *k, int cleared, const char *from)
 {
     ac *c = k->c;
-    c->expects[0] = '\0';
-    if (c->pub.on_ground)
+    c->expects[0] = c->chose[0] = '\0';
+    if (c->pub.on_ground) {
+        if (c->plan != NULL) {
+            copy_str(c->chose, sizeof c->chose, c->plan->app);
+            copy_str(c->chose_to, sizeof c->chose_to, c->plan->arr);
+            copy_str(c->chose_from, sizeof c->chose_from, from);
+        }
         return;
+    }
     c->land_rw = 0;
     if (cleared)
         obey_speed_over(k);
@@ -1517,7 +1523,7 @@ static int load_approach(call *k, const wanted *o, int cleared)
         rc = answered(k, fms_circle(k->s, k->c, o->circle, &d), &d);
     if (settle(k->c, &was, rc) != 0)
         return -1;
-    approach_told(k, cleared);
+    approach_told(k, cleared, o->from);
     if (!k->c->pub.on_ground)
         k->c->dep_hdg = -1.0;
     if (o->from[0] == '\0' || o->rw[0] != '\0' || o->name[0] == '\0')
@@ -1564,7 +1570,7 @@ int nav_app(call *k)
             if (answered(k, fms_clear_approach(k->s, c, &a), &a) != 0)
                 return -1;
             c->dep_hdg = -1.0;
-            approach_told(k, 1);
+            approach_told(k, 1, "");
             say_approach(k, 1);
             return 0;
         }
@@ -1645,7 +1651,7 @@ static int do_expect(call *k)
         return NO(k, sweatbox_fms_no_data);
     if (approach_words(k, &w, &o) != 0)
         return -1;
-    if (strcmp(o.from, "VECTORS") == 0 && !k->c->pub.on_ground)
+    if (strcmp(o.from, "VECTORS") == 0)
         return expect_vectors(k, &o);
     if (o.name[0] == '\0' && (k->c->plan == NULL || k->c->plan->app[0] == '\0')) {
         if (o.from[0] == '\0' || o.said_from || strcmp(o.from, "VECTORS") == 0)

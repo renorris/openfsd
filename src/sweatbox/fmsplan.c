@@ -399,6 +399,7 @@ void fms_forget(sbx_sim *s, ac *c)
 void fms_landed(ac *c)
 {
     int leg = c->fms.leg;
+    c->chose[0] = '\0'; /* that was for this flight */
     memset(&c->fms, 0, sizeof c->fms);
     if (c->pub.landing == SBX_LAND_FULL_STOP) {
         fplan_drop(c->plan);

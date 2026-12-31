@@ -77,10 +77,25 @@ static float title(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float 
 
 static int kind_of(int pick) { return pick == PICK_SID ? SBX_NP_SID : pick == PICK_STAR ? SBX_NP_STAR : SBX_NP_APPROACH; }
 
-/* The airport whose procedures are for it. In the air that is the one the plan leads to, as for the commands. */
-static const char *airport_for(const ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, int pick)
+/* The airport whose procedures are for it: the one that the plan leads to, as for the commands. */
+static const char *airport_for(const ctl *t, const v2_sbx_fms *f, int pick) { return pick != PICK_SID && f != NULL && f->arr[0] != '\0' ? f->arr : t->icao; }
+
+/* Before the departure an approach can be chosen when there is a destination, and the data knows how to land there. 0, or why not. */
+static int no_approach_yet(const ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f)
 {
-    return pick != PICK_SID && !a->on_ground && f != NULL && f->arr[0] != '\0' ? f->arr : t->icao;
+    char rw[1][4];
+    if (!a->on_ground)
+        return 0;
+    if (f == NULL || f->arr[0] == '\0')
+        return a->arr[0] != '\0' && f == NULL ? LOOK_WHY(OFF_ROUTE) : LOOK_WHY(OFF_DESTINATION); /* or its route leads nowhere */
+    return t->nav->set != NULL && sbn_app_runways(t->nav->set, f->arr, rw, 1) == 0 ? LOOK_WHY(OFF_APPROACHES) : 0;
+}
+
+/* The same for an arrival; many airports have none, and then nothing is said of it. */
+static int may_arrive(const ctl *t, const v2_sbx_fms *f)
+{
+    sbn_proc p[1];
+    return f != NULL && f->arr[0] != '\0' && (f->star[0] != '\0' || t->nav->set == NULL || sbn_procs(t->nav->set, f->arr, SBX_NP_STAR, "", p, 1) > 0);
 }
 
 /* An aircraft that was to land elsewhere comes back to this airport with one command of its own. */
@@ -105,11 +120,14 @@ static int command(const ctl *t, const sca_seen *s, const sbn_proc *p, const cha
     else
         (void)text_snprintf(said, sizeof said, n->pick == PICK_SID ? T(gui_sweatbox_plan_sid_to) : n->pick == PICK_STAR ? T(gui_sweatbox_plan_star_from) : T(gui_sweatbox_plan_approach_via),
                             p->name, way);
-    return sca_procedure(s, n->pick == PICK_SID ? "sid" : n->pick == PICK_STAR ? "star" : comes_back(t, s->f) ? "return" : n->pick_clear ? "app" : "expect", id, from, rw, said, num, out);
+    return sca_procedure(s, n->pick == PICK_SID ? "sid" : n->pick == PICK_STAR ? "star" : comes_back(t, s->f) ? "return" : n->pick_clear && !s->a->on_ground ? "app" : "expect", id, from, rw, said, num, out);
 }
 
 /* So many of those that are left stand beside each other: three, or two so that none is alone in the last row. */
 static size_t in_row(size_t left) { return left == 4u ? 2u : left > 3u ? 3u : left; }
+
+/* The first of them, that has no name: an approach by vectors; or, before the departure, from where it fits the route. */
+static const char *first_way(const ctl_nav *n, const sca_seen *s) { return n->pick == PICK_APPROACH && !s->a->on_ground ? "vectors" : NULL; }
 
 /* The ways into a procedure (or out of it), in full rows; those that take numbers along have a row each, with all that they say. A click
  * gives it. Returns the height. */
@@ -119,18 +137,19 @@ static float ways(ctl *t, const sca_seen *s, const sbn_proc *p, float x, float y
     char trans[TRANS_MAX][8];
     size_t i, k = sbn_transitions(n->set, n->pick_apt, kind_of(n->pick), p->id, trans, TRANS_MAX), col = 0, cols = 0;
     float y0 = y;
+    const char *first = first_way(n, s);
     int off = ctl_off(t), size = 0;
     sca_numbers num, none;
     ctl_numbers(t, &num);
     memset(&none, 0, sizeof none);
     for (i = 0; i <= k; i++) { /* one that is too long for the row in the usual letters: then all of them are in the small ones */
         sca_action a;
-        if (command(t, s, p, i > 0 ? trans[i - 1u] : n->pick == PICK_APPROACH ? "vectors" : NULL, &num, &a) &&
+        if (command(t, s, p, i > 0 ? trans[i - 1u] : first, &num, &a) &&
             gw_text_w(t->f->f->ui, a.label) > w - 2.0f * CTL_IN)
             size = LOOK_SMALL;
     }
     for (i = 0; i <= k; i++) {
-        const char *from = i > 0 ? trans[i - 1u] : n->pick == PICK_APPROACH ? "vectors" : NULL;
+        const char *from = i > 0 ? trans[i - 1u] : first;
         sca_action a, bare;
         int used = command(t, s, p, from, &num, &a);
         struct nk_rect r;
@@ -147,7 +166,7 @@ static float ways(ctl *t, const sca_seen *s, const sbn_proc *p, float x, float y
             (void)command(t, s, p, from, &none, &bare); /* the map shows the way, not the numbers */
             show(t, bare.line, n->pick, p->id);
         }
-        if (ctl_button(t, r, used ? a.label : i > 0 ? trans[i - 1u] : n->pick == PICK_APPROACH ? T(gui_sweatbox_plan_vectors) : T(gui_sweatbox_plan_no_transition), a.line,
+        if (ctl_button(t, r, used ? a.label : i > 0 ? trans[i - 1u] : first != NULL ? T(gui_sweatbox_plan_vectors) : n->pick == PICK_APPROACH ? T(gui_sweatbox_plan_any_way) : T(gui_sweatbox_plan_no_transition), a.line,
                        SCT_PLAIN | LOOK_QUIET | size | off)) {
             ctl_say(t, t->sel, a.line);
             ctl_numbers_said(t, used);
@@ -275,7 +294,7 @@ static float chooser(ctl *t, const v2_sbx_aircraft *ac, const sca_seen *s, const
         }
         y += CTL_STEP;
     }
-    if (n->pick == PICK_APPROACH && !comes_back(t, f)) { /* what a click says */
+    if (n->pick == PICK_APPROACH && !ac->on_ground && !comes_back(t, f)) { /* what a click says */
         const char *how[2];
         how[0] = T(gui_sweatbox_plan_expect);
         how[1] = T(gui_sweatbox_plan_clear);
@@ -360,13 +379,15 @@ static float part_w(ctl *t, const char *words, const char *apt)
     return gw_text_w(t->f->f->ui, words) + (strcmp(apt, t->icao) != 0 ? gw_text_w(t->f->f->mono, apt) + 8.0f : 0.0f) + CTL_DROP_W + 2.0f * CTL_IN;
 }
 
-/* One of its procedures in the words of a clearance, "LUMI2R from LUMIX"; a click opens the list to choose another. */
-static void part(ctl *t, int pick, const char *apt, const char *words, struct nk_color col, const char *rwy, float x, float y, float all)
+/* One of its procedures in the words of a clearance, "LUMI2R from LUMIX"; a click opens the list to choose another. why: that cannot be
+ * yet. comes: it is in the air, and can land here whatever its destination is. */
+static void part(ctl *t, int pick, const char *apt, const char *words, struct nk_color col, const char *rwy, int why, int comes, float x, float y, float all)
 {
     ctl_nav *n = t->nav;
     const struct nk_user_font *ui = t->f->f->ui, *mono = t->f->f->mono;
-    int open = n->pick == pick, off = ctl_off(t), other = strcmp(apt, t->icao) != 0; /* not the airport that everybody looks at */
-    float aw = other ? gw_text_w(mono, apt) + 8.0f : 0.0f, room = all - 2.0f * CTL_IN - CTL_DROP_W - aw;
+    int open = n->pick == pick, off = ctl_off(t) ? ctl_off(t) : why, other = strcmp(apt, t->icao) != 0, /* not the airport that everybody looks at */
+        named = other && part_w(t, words, apt) <= all;
+    float aw = named ? gw_text_w(mono, apt) + 8.0f : 0.0f, room = all - 2.0f * CTL_IN - CTL_DROP_W - aw;
     const char *write = pick == PICK_SID ? "sid " : pick == PICK_STAR ? "star " : "expect ";
     ctl_count(t, 1);
     if (ctl_button(t, nk_rect(x, y, all, SMALL_H), "", "", off ? off : open ? SCT_ON : SCT_PLAIN)) {
@@ -378,14 +399,14 @@ static void part(ctl *t, int pick, const char *apt, const char *words, struct nk
             n->leg_open = 0;
             gw_copy(n->pick_apt, sizeof n->pick_apt, apt);
             gw_copy(n->pick_rwy, sizeof n->pick_rwy, rwy); /* "": see likely */
-            if (pick == PICK_APPROACH && other && t->act != NULL && sbx_cmd_find("return", 6) != NULL) { /* a runway of this airport, not of that */
+            if (pick == PICK_APPROACH && comes && other && t->act != NULL && sbx_cmd_find("return", 6) != NULL) { /* a runway of this airport, not of that */
                 gw_copy(n->pick_apt, sizeof n->pick_apt, t->icao);
                 n->pick_rwy[0] = '\0';
             }
         }
     }
     ctl_text(t, x + CTL_IN, y + (SMALL_H - ui->height) / 2.0f, room, words, ui, col);
-    if (other)
+    if (named)
         ctl_text(t, x + CTL_IN + room + 8.0f, y + (SMALL_H - mono->height) / 2.0f, aw, apt, mono, GW_FAINT);
     ctl_arrow(nk_window_get_canvas(t->f->ctx), x + all - CTL_IN - 4.0f, y + SMALL_H / 2.0f, open ? 1 : 0, GW_DIM);
 }
@@ -413,7 +434,7 @@ static const char *spoken(int kind, const v2_sbx_fms *f, char *z, size_t cap) { 
 static int names_one(int kind, const v2_sbx_fms *f) { return f != NULL && (kind == PICK_SID ? f->sid[0] : kind == PICK_STAR ? f->star[0] : f->app[0]) != '\0'; }
 
 /* Those that matter now: the departure until it has left, the arrival while it follows it or is still far out, the
- * approach until it is on final. */
+ * approach until it is on final. While its flight is planned, before the departure, all three. */
 static float procedures(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, float x, float y, float w)
 {
     const v2_sbx_fms *f = s->f;
@@ -431,7 +452,8 @@ static float procedures(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, flo
         }
     comes = !a->on_ground && a->st != SBX_ST_FINAL;
     for (k = PICK_SID; k <= PICK_APPROACH; k++) {
-        if (k == PICK_SID    ? !(a->on_ground || climbs || (leaves && a->st == SBX_ST_DEPARTING))
+        if (a->on_ground     ? k == PICK_STAR && !may_arrive(t, f)
+            : k == PICK_SID  ? !(climbs || (leaves && a->st == SBX_ST_DEPARTING))
             : k == PICK_STAR ? !comes || climbs || a->app_cleared || a->missed || leaves || (away && !names_one(k, f)) || (arrives ? a->lnav == ON_HEADING : f != NULL && f->star[0] != '\0' ? 1 : sca_miles(s) < 25.0)
                              : !comes || (climbs && strcmp(a->arr, here) != 0 && sbx_cmd_find("return", 6) == NULL)) {
             if (n->pick == k)
@@ -444,13 +466,15 @@ static float procedures(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, flo
     n->named = 0;
     for (k = PICK_SID; k <= PICK_APPROACH; k++)
         if (show_it[k]) { /* halves; one that is alone in its row takes all of it */
-            const char *apt = airport_for(t, a, f, k);
-            int has = names_one(k, f), brief;
+            const char *apt = airport_for(t, f, k);
+            int has = names_one(k, f), brief, why = k == PICK_APPROACH ? no_approach_yet(t, a, f) : 0;
             float wide = k == last && col == 0 ? w : half;
             brief = has && part_w(t, spoken(k, f, z, sizeof z), apt) > wide; /* where it begins is in the list below, too */
             n->named |= 1u << k;
+            if (why && n->pick == k)
+                n->pick = PICK_NONE;
             part(t, k, apt, has ? said_as(k, f, brief, z, sizeof z) : none[k], !has ? GW_FAINT : k == PICK_APPROACH && a->app_cleared ? GW_OK : GW_TEXT,
-                 f == NULL ? "" : k == PICK_SID ? f->rwy_dep : f->rwy_arr, x + (half + 6.0f) * (float)col, y, wide);
+                 f == NULL ? "" : k == PICK_SID ? f->rwy_dep : f->rwy_arr, why, comes, x + (half + 6.0f) * (float)col, y, wide);
             if (k == last || col == 1)
                 y += 32.0f;
             col = !col;

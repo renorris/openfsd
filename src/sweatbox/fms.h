@@ -44,6 +44,7 @@ typedef struct {
     char note[300];
     char joins[12];          /* the fix at which it goes on along its plan, "BANOR": of what takes it onto it. "": nothing is ahead */
     char left[80];           /* of a whole route: the words of it that nobody knows, "" none (fms_route only) */
+    char rwy[4];             /* the runway to land on that the route names, "" none (fms_route only) */
 } fms_answer;
 
 /* ---- what an instructor can ask for: the route ----------------------------------- */
@@ -128,6 +129,9 @@ int froute_is(sbx_sim *s, const char *apt, const char *id, const char *trans);
  * fix of the approach or its transitions, "vectors" (keeps its heading until it meets the final course), NULL: the way that
  * fits its plan, else the nearest. cleared 0: only expected, it flies the way but keeps its altitude. */
 int fms_approach(sbx_sim *s, ac *c, const char *name, const char *from, int cleared, fms_answer *a);
+/* On the ground a plan is made anew when its route or its arrival changes. The approach that was chosen there comes into it again, if it
+ * goes to that airport still; runway: the one that was said with the change, "" none: a choice for another one is over then. */
+void fms_chosen(sbx_sim *s, ac *c, const char *runway);
 /* The id in the data of the approach a name means, in all the ways above ("ils y 28l": "I28LY"), NULL: there is none. */
 const char *fapp_find(sbx_sim *s, const char *apt, const char *name);
 int fapp_leads(const ac *c); /* its heading leads to the final that it is to join */

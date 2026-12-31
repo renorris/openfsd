@@ -418,6 +418,8 @@ typedef struct {
     int from_rw;          /* it took off from there: 1 + 2 * surface + end, 0: it has not */
     int land_rw;          /* cleared to land there, the same way; 0: not */
     char expects[12];     /* the approach it was told to expect by vectors: "I28L"; "V28L" the visual one to that runway; "" none */
+    char chose[8], chose_to[5], chose_from[8]; /* the approach that it was told on the ground to expect, of that airport, and the fix where it
+                                                * begins ("": where it fits). It stays when the plan is made again: fms_chosen */
     double dep_alt;       /* told before it was airborne, < 0: the airport's */
     int exit_side;        /* SBX_TURNOFF_*, 0: the runway's */
     int exit_to;          /* `exit`: leaves the runway at that taxiway (its first part), or -1 */

@@ -153,6 +153,7 @@
     X(sbx_return)       \
     X(sbx_climbout)     \
     X(sbx_back)         \
+    X(sbx_planned)      \
     X(sbx_phrase)       \
     X(sbx_told)         \
     X(sbx_law)          \

@@ -830,6 +830,21 @@ int fms_approach(sbx_sim *s, ac *c, const char *name, const char *from, int clea
     return fapp_load(s, c, name, from, cleared, NULL, a);
 }
 
+void fms_chosen(sbx_sim *s, ac *c, const char *runway)
+{
+    const sbx_nav_route *f;
+    fms_answer a;
+    if (c->chose[0] == '\0' || c->plan == NULL || !c->pub.on_ground)
+        return;
+    f = strcmp(c->plan->arr, c->chose_to) == 0 ? approach_named(s, c->chose_to, c->chose) : NULL;
+    if (f != NULL && (runway[0] == '\0' || strcmp(f->rwy, runway) == 0)) { /* also when it is in the plan: it can begin elsewhere now */
+        memset(&a, 0, sizeof a);
+        if (fapp_load(s, c, c->chose, c->chose_from[0] != '\0' ? c->chose_from : NULL, 0, c->chose_to, &a) == 0)
+            return;
+    }
+    c->chose[0] = '\0';
+}
+
 int fms_straight_in(sbx_sim *s, ac *c, fms_answer *a)
 {
     int leg = c->fms.leg, now = 0, cut = 0;
