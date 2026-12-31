@@ -922,7 +922,7 @@ typedef struct {
 
 struct sbr_way {
     sbr_who who;
-    char type[8], on[SBX_NAME_MAX + 1], then_on[SBX_NAME_MAX + 1];
+    char type[8], on[SBX_NAME_MAX + 1], then_on[SBX_NAME_MAX + 1], active[100];
     int late;              /* it is too fast for this route, and leaves the runway by itself: the way begins at who.then */
     unsigned begun;        /* another number each time the way begins somewhere else */
     state now, past[PAST];
@@ -2363,6 +2363,8 @@ void sbr_end(sbr_route *r)
     memset(r, 0, sizeof *r);
 }
 
+int sbr_lands_on(const sbr_route *r, const char *runway) { return r->x != NULL && r->x->who.runway[0] != '\0' && same(r->x->who.runway, runway); }
+
 void sbr_moved(const sbr *g, sbr_route *r, const sbr_who *who)
 {
     struct sbr_way *x = r->x;
@@ -2376,8 +2378,11 @@ void sbr_moved(const sbr *g, sbr_route *r, const sbr_who *who)
     gm_str_puts(&o, who->ac.type != NULL ? who->ac.type : "");
     gm_str_init(&o, x->on, sizeof x->on);
     gm_str_puts(&o, who->ac.on != NULL ? who->ac.on : "");
+    gm_str_init(&o, x->active, sizeof x->active);
+    gm_str_puts(&o, who->ac.active != NULL ? who->ac.active : "");
     x->who.ac.type = x->type;
     x->who.ac.on = x->on;
+    x->who.ac.active = x->who.then.active = x->who.latest.active = x->active;
     if (who->then.type != NULL) {
         gm_str_init(&o, x->then_on, sizeof x->then_on);
         gm_str_puts(&o, who->then.on);

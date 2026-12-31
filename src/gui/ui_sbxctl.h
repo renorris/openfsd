@@ -517,6 +517,10 @@ int ctl_key_taken(struct nk_context *ctx, enum nk_keys k); /* pressed: then nobo
 /* ---- ui_sbxwind.c ---- */
 /* On the ground at an airport, "270/15G25". "": calm, or not known: an older server says it only of the session's first airport. */
 const char *ctl_wind_at(const ctl *t, const char *icao);
+/* The runways in use there, "28L 28R 34", the active one first: for sct_in_use. "": not known, as from an older server. from (NULL: no matter):
+ * V2_SBX_RUNWAY_*, 0. ctl_active: the active one alone, "". */
+const char *ctl_in_use(const ctl *t, const char *icao, int *from);
+void ctl_active(const ctl *t, const char *icao, char out[SBX_NAME_MAX + 1]);
 void ctl_wind_open(ctl *t);                    /* its button was pressed */
 void ctl_wind_esc(ctl *t);                     /* Esc: it goes, and what was typed and not sent with it */
 int ctl_wind_keys(ctl *t);                     /* Tab and the arrows go from field to field. 0: something is typed, and not here */
@@ -559,6 +563,7 @@ int ctl_choices(ctl *t, float x, float y, float w, const char *const *name, int 
 /* snug: each as wide as its word wants, for little room. */
 int ctl_choices_snug(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel, int snug);
 float ctl_runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MAX + 1], int n, int *sel);
+int ctl_runway_cols(int n, float w); /* so many are in a row there */
 void ctl_runway_ends(const sbx_apt *a, char names[][SBX_NAME_MAX + 1], int cap, int *n);
 /* A field with a label over it, id: EDIT_*. off: 0, or why it is grey (LOOK_WHY). */
 nk_flags ctl_number(ctl *t, int id, struct nk_rect r, const char *label, char *text, int cap, const char *hint, int off);

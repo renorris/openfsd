@@ -104,10 +104,16 @@ static int full_rows(int n, float w)
     return 0;
 }
 
+int ctl_runway_cols(int n, float w)
+{
+    int full = full_rows(n, w);
+    return full > 0 ? full : 6;
+}
+
 /* All runway ends, all rows full where that can be: the height it takes. */
 float ctl_runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MAX + 1], int n, int *sel)
 {
-    int row, full = full_rows(n, w), cols = full > 0 ? full : 6;
+    int row, cols = ctl_runway_cols(n, w);
     for (row = 0; row * cols < n; row++) {
         const char *z[8];
         int i, k = n - row * cols > cols ? cols : n - row * cols, on = *sel - row * cols;

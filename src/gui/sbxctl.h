@@ -93,12 +93,19 @@ typedef struct {
 } sct_exit;
 size_t sct_exits(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft *a, sct_exit *out, size_t cap);
 
+/* The runways in use at an airport, as its record says them: "28L 28R 34", the active one first (v2_sbx_airport.runways; "" is not
+ * known). Is that end one of them? The end of that runway which is, NULL: not known. And the one that a click near `at` means: the end in use,
+ * unless it is close to the other end; not known, the nearer one. */
+int sct_in_use(const char *runways, const char *end);
+const char *sct_end_in_use(const char *runways, const sbx_surface *rw);
+int sct_runway_at(const sbx_apt *apt, sbx_pt at);         /* the surface of the runway that has its pavement there, -1: none */
+int sct_end_meant(const char *runways, const sbx_surface *rw, sbx_pt at); /* 0 name, 1 name2 */
 /* Who taxies, and where a way for it begins that is told now, as the simulation takes a `taxi`: where it is; where it will be
  * once it has been pushed back; and after a landing where it will be clear of the runway, once it has chosen its way off that or
  * was told one. Before that the way is drawn from the place on the runway where it is slow enough to turn off (ahead), and
- * planned from where it is or will touch down. r: the way it taxies along, NULL: none is known; push: for `push`; line: the
+ * planned from where it is or will touch down. runways: those in use there, as above. r: the way it taxies along, NULL: none is known; push: for `push`; line: the
  * command as it is so far ("taxi n4 "), which can say another way off the runway. */
-void sct_who_taxies(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line,
+void sct_who_taxies(const sbx_apt *apt, const char *wind, const char *runways, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line,
                     sbr_who *out);
 
 /* ---- a command line ------------------------------------------------------------------------ */

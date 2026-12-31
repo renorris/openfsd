@@ -225,6 +225,7 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     const v2_sbx_aircraft *c;
     uint64_t id;
     bn_text t;
+    char rw[SBX_NAME_MAX + 1];
     double end;
     int i;
     bn_open(1360, 800, 1.0f, "");
@@ -245,7 +246,9 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     desk_weather(0);
     bn_wait(1.2);
     shot("control");
-    CHECK(bn_click_on(desk_session[0].wind));
+    ctl_active(tab(), "EIDW", rw);
+    printf("the lesson: runway %s\n", rw);
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_wind_runway), rw, desk_session[0].wind)));
     bn_wait(0.6);
     CHECK(bn_click_on(T(gui_sweatbox_wind_none)));
     bn_wait(1.2);
@@ -329,6 +332,8 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
         const v2_sbx_aircraft *b = desk_find("BAW834");
         if (b->st == SBX_ST_HOLD_SHORT || b->st == SBX_ST_CLEAR) {
             printf("the lesson: BAW834, %s, %s\n", b->status, b->todo);
+            bn_wait(0.5);
+            CHECK(strcmp(b->hold_short, "16") == 0 && bn_sees(bn_fill(T(gui_sweatbox_action_cross_runway), "16"))); /* as the manual says */
             CHECK(sbx_sim_command(desk_sim(), (uint32_t)(b->session - 1000u), "res", NULL, NULL) == 0);
             bn_wait(2.0);
         }

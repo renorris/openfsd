@@ -1750,8 +1750,8 @@ static void tasks(void)
     CHECK(until(cs, SCA_CROSSES, 600));
     begin_task();
     row(cs);
-    button(bn_fill(T(gui_sweatbox_action_cross_runway), "16"));
-    took("cross a runway", cs, "cross 16", 2, 0);
+    button(bn_fill(T(gui_sweatbox_action_cross_runway), "34"));
+    took("cross a runway", cs, "cross 34", 2, 0);
     CHECK(until(cs, SCA_READY, 600));
     begin_task();
     row(cs);

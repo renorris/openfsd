@@ -365,7 +365,7 @@ static void goes_to(const char *line, char *out, size_t cap)
 
 static void who_taxies(const ctl *t, const v2_sbx_aircraft *a, int push, sbr_who *w)
 {
-    sct_who_taxies(sel_apt(t), ctl_wind_at(t, ctl_airport_of(t, a)), a, sbxc_route(sbw_box(t->w), a->session), push, ctl_way_line(t), w);
+    sct_who_taxies(sel_apt(t), ctl_wind_at(t, ctl_airport_of(t, a)), ctl_in_use(t, ctl_airport_of(t, a), NULL), a, sbxc_route(sbw_box(t->w), a->session), push, ctl_way_line(t), w);
 }
 
 /* The way that it was told and that is known here, or else where it was told to leave the runway: a number for each, 0: none. */
@@ -562,14 +562,24 @@ static sbr_place place_of(const ctl *t, const sbc_hit *h)
     return p;
 }
 
-/* The end of the runway that is nearer to that place. */
+/* The end of the runway that is nearer to that place. For a route taxi_at has put the place where the end is. */
 static const char *end_name(const ctl *t, const sbr_place *p)
 {
     const sbx_surface *r = &sel_apt(t)->s[p->surface];
     return sbx_dist_ft(r->pt[0], p->at) <= sbx_dist_ft(r->pt[r->npt - 1u], p->at) ? r->name : r->name2;
 }
 
-static const char *name_of(const ctl *t, const sbr_place *p) { return p->surface == SBR_POINT ? NULL : sel_apt(t)->s[p->surface].name; }
+/* What is said for a runway that one crosses, or holds short of: the end that is in use. */
+static const char *used_name(const ctl *t, const sbr_place *p)
+{
+    const char *use = sct_end_in_use(ctl_in_use(t, sel_home(t), NULL), &sel_apt(t)->s[p->surface]);
+    return use != NULL ? use : end_name(t, p);
+}
+
+static const char *name_of(const ctl *t, const sbr_place *p)
+{
+    return p->surface == SBR_POINT ? NULL : sel_apt(t)->s[p->surface].kind == SBX_RUNWAY ? end_name(t, p) : sel_apt(t)->s[p->surface].name;
+}
 
 static void taxi_click(ctl *t, const sbr_place *p)
 {
@@ -1011,17 +1021,35 @@ static void nose_text(const ctl *t, int surface, int hdg, char *z, size_t cap)
         (void)text_snprintf(z, cap, T(gui_sweatbox_map_push_nose), hdg);
 }
 
-/* What the mouse is on, for a route: 1, or 0: nothing, or (point) exactly that point. */
-static int taxi_at(ctl *t, const sbc_mouse *m, int point, sbr_place *p)
+/* What the mouse is on, for a route: 1, or 0: nothing, or (point) exactly that point. drawn: what is drawn there, for a hand that takes
+ * hold of it. Else what a route leads to: on the pavement of a runway that is the runway, also where the line of a taxiway leads over it,
+ * or the aircraft would stop across the runway instead of lining up. Only on the one that it lands on that line is a way off it. */
+static int taxi_at(ctl *t, const sbc_mouse *m, int point, int drawn, sbr_place *p)
 {
     sbc_hit h;
+    const sbx_surface *s;
+    int rw;
     p->surface = SBR_POINT;
     p->at = sbc_pt(t->c, m->at);
     if (point || !sbc_pick_of(t->c, sel_home(t), m->x, m->y, reach_of(t), ctl_pushing(t) ? SBC_ON_TAXIWAY : SBC_ON_ANY, &h))
         return 0;
     *p = place_of(t, &h);
-    if (h.on == SBC_ON_RUNWAY && h.point < 0)
-        p->at = sbc_pt(t->c, m->at);
+    if (h.on == SBC_ON_TAXIWAY && !drawn && !ctl_pushing(t)) {
+        rw = sct_runway_at(sel_apt(t), sbc_pt(t->c, m->at));
+        rw = rw >= 0 ? rw : sct_runway_at(sel_apt(t), p->at);
+        if (rw >= 0 && !sbr_lands_on(&t->route, sel_apt(t)->s[rw].name)) {
+            h.on = SBC_ON_RUNWAY;
+            h.surface = p->surface = rw;
+            h.point = -1;
+        }
+    }
+    if (h.on != SBC_ON_RUNWAY)
+        return 1;
+    s = &sel_apt(t)->s[h.surface];
+    if (h.point == 0 || h.point + 1 == (int)s->npt) /* on the number of that end, or on the end itself */
+        p->at = s->pt[h.point];
+    else
+        p->at = s->pt[sct_end_meant(ctl_in_use(t, sel_home(t), NULL), s, sbc_pt(t->c, m->at)) ? s->npt - 1u : 0u];
     return 1;
 }
 
@@ -1031,7 +1059,9 @@ static int on_aircraft(ctl *t, const sbc_mouse *m)
     const ctl_pose *me = ctl_pose_of(t, t->sel);
     double off = me != NULL ? off_mouse(t, m, me->at) : 1e9;
     sbr_place p;
-    return off < 5.0 || (off < 12.0 && mark_at(t, m) < 0 && (!taxi_at(t, m, 0, &p) || off_mouse(t, m, p.at) > off - 2.0));
+    if (off < 5.0 || off >= 12.0)
+        return off < 5.0;
+    return mark_at(t, m) < 0 && (!taxi_at(t, m, 0, 0, &p) || (sel_apt(t)->s[p.surface].kind != SBX_RUNWAY && off_mouse(t, m, p.at) > off - 2.0));
 }
 
 /* The mouse went down here. On the aircraft, a taxiway or a place of the route it draws or moves when it is dragged; anywhere
@@ -1043,11 +1073,11 @@ static void taxi_press(ctl *t, const sbc_mouse *m)
     sbr_place p;
     t->held = HELD_NOTHING;
     if (i >= 0) {
-        int last = i + 1 == t->route.n && taxi_at(t, m, 0, &p) && sel_apt(t)->s[p.surface].kind == SBX_TAXIWAY;
+        int last = i + 1 == t->route.n && taxi_at(t, m, 0, 1, &p) && sel_apt(t)->s[p.surface].kind == SBX_TAXIWAY;
         t->held = last ? HELD_END : HELD_MARK + i;
     } else if (me != NULL && off_mouse(t, m, me->at) < 12.0)
         t->held = HELD_AIRCRAFT;
-    else if (taxi_at(t, m, 0, &p) && sel_apt(t)->s[p.surface].kind == SBX_TAXIWAY)
+    else if (taxi_at(t, m, 0, 1, &p) && sel_apt(t)->s[p.surface].kind == SBX_TAXIWAY)
         t->held = HELD_TAXIWAY;
     if (t->held != HELD_NOTHING)
         sbc_grab(t->c);
@@ -1068,7 +1098,7 @@ static int taxi_drag(ctl *t, const sbc_mouse *m)
     }
     if (t->held == HELD_NOTHING)
         return 0;
-    on = taxi_at(t, m, 0, &p);
+    on = taxi_at(t, m, 0, 0, &p);
     kind = on ? (int)sel_apt(t)->s[p.surface].kind : 0;
     if (mark >= 0) { /* a place goes somewhere else */
         bad = !on || sbr_move_try(t->ways, &t->route, mark, &p, &w) != 0;
@@ -1212,14 +1242,14 @@ static void taxi_mode(ctl *t)
         return;
     }
     t->on_mark = 0;
-    on = taxi_at(t, &m, point, &p);
+    on = taxi_at(t, &m, point, 0, &p);
     kind = on ? (int)sel_apt(t)->s[p.surface].kind : 0;
     if (m.menu) { /* on a taxiway, runway or holding point: hold short of it; on anything else: that was not meant */
         draw_way(t, NULL);
         if (mark >= 0 || !on || kind == SBX_PARKING || push)
             take_back(t);
         else
-            taxi_hold(t, sel_apt(t)->s[p.surface].name);
+            taxi_hold(t, kind == SBX_RUNWAY ? used_name(t, &p) : sel_apt(t)->s[p.surface].name);
         return;
     }
     if (push && !on && !sbr_by_nose(t->ways, &t->route, &p, 0.0)) { /* beside a taxiway, and not clearly before or behind the aircraft */
@@ -1320,7 +1350,7 @@ static void cross_mode(ctl *t)
     if (!m.over || sel_apt(t) == NULL || !sbc_pick_of(t->c, sel_home(t), m.x, m.y, 24.0, SBC_ON_RUNWAY | SBC_ON_TAXIWAY | SBC_ON_HOLD, &h))
         return;
     p = place_of(t, &h);
-    name = h.on == SBC_ON_RUNWAY ? end_name(t, &p) : sel_apt(t)->s[h.surface].name;
+    name = h.on == SBC_ON_RUNWAY ? used_name(t, &p) : sel_apt(t)->s[h.surface].name;
     if (name[0] == '\0')
         return;
     sbc_symbol(t->c, SBC_OVER, h.at, SBC_RING, 9.0f, 2.5f, GW_ACCENT);
@@ -2099,10 +2129,11 @@ void ctl_map(ctl *t, struct nk_rect r)
         dot_mode(t, &m, dot);
     else if (m.menu && t->can && ctl_sel(t) != NULL && ctl_sel(t)->on_ground && sel_apt(t) != NULL) { /* go there */
         sbc_hit h;
+        sbr_place p;
         if (sbc_pick_of(t->c, sel_home(t), m.x, m.y, 16.0, SBC_ON_ANY, &h)) {
-            sbr_place p = place_of(t, &h);
             ctl_write(t, "taxi ");
-            taxi_click(t, &p);
+            if (ready_route(t) == 0 && taxi_at(t, &m, 0, 0, &p))
+                taxi_click(t, &p);
         }
     }
     if (!route && t->sel != 0)

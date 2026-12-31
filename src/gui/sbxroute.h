@@ -52,7 +52,7 @@ int sbr_plan(const sbr *g, const sbr_who *who, const char *path, sbx_route *out,
 #define SBR_POINT (-1)          /* in place of a surface: the point itself, on a taxiway or not */
 typedef struct {
     int surface;                /* what was clicked: a taxiway, runway, stand or holding point; or SBR_POINT */
-    sbx_pt at;                  /* and where. A runway: the end that is nearer to it */
+    sbx_pt at;                  /* and where. A runway: it lines up at the end that is nearer to it */
 } sbr_place;
 
 typedef struct {
@@ -65,6 +65,7 @@ typedef struct {
 /* Begin: who taxies (copied), and what is in the command line already ("taxi k "): the way goes on from there. */
 void sbr_begin(sbr_route *r, const sbr_who *who, const char *line);
 void sbr_end(sbr_route *r);
+int sbr_lands_on(const sbr_route *r, const char *runway); /* is that the runway that it has landed on, or lands on (who.runway)? */
 /* The aircraft is somewhere else by now. The line stays as it is until the next change; but when the way begins somewhere else,
  * because the aircraft leaves the runway there, it goes to the same places from there on, and the line can be another one. */
 void sbr_moved(const sbr *g, sbr_route *r, const sbr_who *who);

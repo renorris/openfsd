@@ -74,11 +74,11 @@ At the right of the map is the **briefing**: what the author of the scenario wro
 - **Middle:** the airport. Turn the wheel to zoom, and drag to move.
 - **Right:** the aircraft you clicked: what it does, and buttons for what you can say to it now. The blue one is the likeliest.
 - **Bottom:** what the pilots report, and a line to type in. You can leave that line alone for now.
-- **Top:** pause and the time, the airport that you are looking at, and at the right **Back 30 s**, **Add** and **Session**. Everything that
+- **Top:** pause and the time, the airport that you are looking at, its active runway and the wind, and at the right **Back 30 s**, **Add** and **Session**. Everything that
   you do not need all the time is under **Session**.
 
-**The wind** at the top, such as *280/12G24*, is the real one at the airport now. For this first lesson, click it, press **No wind**, and close it
-with Esc. Then it is never too strong for the runways that you use here.
+**The active runway and the wind** are on one button at the top, such as *28R · 280/12G24*. The wind is the real one at the airport now, and the runway
+follows it. For this first lesson, click it, press **No wind**, and close it with Esc. Then it is never too strong for the runways that you use here.
 
 **Amber means "waiting for you"**: for a clearance to taxi, to cross a runway, to take off, to descend or to land. F2 goes to the next aircraft that waits.
 
@@ -194,8 +194,9 @@ with Tab. Rest the pointer on a button, and it shows the command that it stands 
 | **radar vectors** | `add i l j -90 20 5000` puts a jet 20 miles east at 5000 feet. Select it, fill in 250 under **HDG** and 3000 under **ALT**, and press Enter. When you like where it is heading, press **Cleared approach 28R**. Typed: `fh 250`, `cm 3000`, `app 28r` |
 | **going around** | select one on final and press **Go around** |
 | **giving way** | select an aircraft that taxies, press **Give way to...** and click the other one, on the map or in the list. Then press **Send**. It waits where their ways meet |
-| **a runway to cross** | `add i l j @618r` puts a jet on the west side. Select it: `taxi @311l`. It holds short of runway 16 until you say `cross 16` |
+| **a runway to cross** | `add i l j @618r` puts a jet on the west side. Select it: `taxi @311l`. It holds short of runway 16 until you say `cross 16`. With wind from the west the same runway is called 34: that is the direction in use. Both names work |
 | **leaving the runway** | select an arrival on final for 28R: `exit n6`. When it has landed: `taxi @311l`. It taxies on from N6 without stopping. When it is too fast for the taxiway you name, it says which ones it can take |
+| **another runway in use** | click the wind at the top, and choose the runway under **Active runway**. **Automatic** lets it follow the wind again |
 | **a strong wind** | click the wind at the top. In the row **Ground**, type 280 and 30, and press Enter. The cross beside it brings back the real wind |
 | **a runway that is taken** | tell one to line up while another is on final, and see whether the student notices |
 | **an emergency** | select an aircraft: `sq 7700`, then `say 118.600 mayday, engine failure, request immediate return`. To bring it back: `return` |

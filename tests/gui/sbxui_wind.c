@@ -38,11 +38,21 @@ static void scene(int w, int h, int lack)
     bn_wait(2.2);
 }
 
+/* What the button says while the map is there: the active runway and the wind, or in a small window the wind alone. */
+static const char *button(const char *icao)
+{
+    char rw[SBX_NAME_MAX + 1];
+    const char *z = ctl_wind_at(tab(), icao), *both;
+    z = z[0] != '\0' ? z : T(gui_sweatbox_wind_calm);
+    ctl_active(tab(), icao, rw);
+    both = bn_fill(T(gui_sweatbox_wind_runway), rw, z);
+    return rw[0] != '\0' && bn_count(both) > 0 ? both : z;
+}
+
 static void open_it(void)
 {
-    const char *z = tab()->s->wind;
     CHECK(tab()->menu == MENU_SHUT);
-    CHECK(bn_click_on(z[0] != '\0' ? z : T(gui_sweatbox_wind_calm)));
+    CHECK(bn_click_on(button(tab()->s->icao)));
     bn_frames(3);
     CHECK(tab()->menu == MENU_WIND);
 }
@@ -255,6 +265,74 @@ static void by_hand(void)
     bn_close();
 }
 
+/* A button of the panel, not what the map has of the same name. */
+static void press(const char *z)
+{
+    bn_text t;
+    int i, found = 0;
+    for (i = 0; !found && bn_find(z, 1, i, &t); i++)
+        found = t.r.x > tab()->menu_at.x && t.r.x < tab()->menu_at.x + 330.0f && t.r.y > 60.0f;
+    if (!found)
+        printf("no \"%s\" in the panel\n", z);
+    CHECK(found);
+    bn_click(t.r.x + 3.0f, t.r.y + 5.0f);
+    bn_wait(1.5);
+}
+
+/* The active runway: by the wind, then one that is chosen, then by the wind again; the same for who only watches, and with an older server. */
+static void active_runway(void)
+{
+    char rw[SBX_NAME_MAX + 1], use[SBX_NAME_MAX + 1], z[40];
+    int from, n;
+    scene(1360, 800, 0);
+    open_it();
+    CHECK(strcmp(ctl_wind_at(tab(), "EIZZ"), "280/12G24") == 0);
+    ctl_active(tab(), "EIZZ", use);
+    CHECK(strncmp(use, "28", 2) == 0 && ctl_in_use(tab(), "EIZZ", &from)[0] != '\0' && from == V2_SBX_RUNWAY_WIND);
+    snprintf(z, sizeof z, "%s", bn_fill(T(gui_sweatbox_wind_active_auto_now), use));
+    CHECK(bn_says(z) && bn_says(T(gui_sweatbox_wind_active_wind)));
+    n = desk_sent();
+    press(z); /* it is so already */
+    CHECK(desk_sent() == n && tab()->menu == MENU_WIND);
+    press("10R");
+    CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "active EIZZ 10R") == 0);
+    ctl_active(tab(), "EIZZ", rw);
+    (void)ctl_in_use(tab(), "EIZZ", &from);
+    CHECK(strcmp(rw, "10R") == 0 && from == V2_SBX_RUNWAY_HAND && !bn_says(z));
+    CHECK(bn_says(T(gui_sweatbox_wind_active_auto)) && bn_says(T(gui_sweatbox_wind_active_hand)) && plain());
+    shot("wind-runway");
+    press("10R"); /* it is so already */
+    CHECK(desk_sent() == n + 1);
+    /* the wind does not change it any more, and the button at the top says it */
+    CHECK(sbx_sim_command(desk_sim(), 0, "wind 290/30", NULL, NULL) == 0);
+    bn_wait(6.5);
+    ctl_active(tab(), "EIZZ", rw);
+    CHECK(strcmp(rw, "10R") == 0 && bn_says(bn_fill(T(gui_sweatbox_wind_runway), "10R", "290/30")));
+    press(T(gui_sweatbox_wind_active_auto));
+    CHECK(desk_sent() == n + 2 && strcmp(desk_last(), "active EIZZ auto") == 0);
+    ctl_active(tab(), "EIZZ", rw);
+    CHECK(strcmp(rw, use) == 0 && bn_says(z));
+    /* who only watches reads which one it is */
+    desk_session[0].mine = 0;
+    desk_tell();
+    bn_wait(1.2);
+    CHECK(tab()->menu == MENU_WIND && !bn_says(z) && bn_says(T(gui_sweatbox_wind_active)) && bn_count(use) >= 2 && plain());
+    bn_close();
+    /* an older server knows of none: the panel is what it was, and the button has the wind alone */
+    bn_open(1360, 800, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(12);
+    desk_old = 1;
+    bn_frames(8);
+    desk_fly(1.0);
+    desk_weather(0);
+    bn_wait(2.2);
+    CHECK(ctl_in_use(tab(), "EIZZ", &from)[0] == '\0' && from == 0 && strcmp(button("EIZZ"), "280/12G24") == 0);
+    open_it();
+    CHECK(!bn_says(T(gui_sweatbox_wind_active)) && bn_sees(T(gui_sweatbox_wind_ground)) && plain());
+    bn_close();
+}
+
 /* What cannot be is not sent, and its field has another edge; it is still there after a click beside the panel. */
 static void wrong(void)
 {
@@ -352,7 +430,7 @@ static void in_other_cases(void)
     bn_wait(1.2);
     CHECK(strcmp(ctl_wind_at(tab(), tab()->s->icao), "280/12G24") == 0);
     CHECK(ctl_wind_at(tab(), "EIZA")[0] != '\0' && strcmp(ctl_wind_at(tab(), "EIZA"), "280/12G24") != 0);
-    CHECK(bn_click_on(ctl_wind_at(tab(), "EIZA")));
+    CHECK(bn_click_on(button("EIZA")));
     bn_frames(3);
     CHECK(tab()->menu == MENU_WIND && strcmp(tab()->wind.icao, "EIZA") == 0 && bn_says(bn_fill(T(gui_sweatbox_wind_only_forecast), 7)));
     put(T(gui_sweatbox_wind_ground), 0, "90");
@@ -394,6 +472,7 @@ void the_wind(const char *dir)
     shots = dir;
     what_it_shows();
     by_hand();
+    active_runway();
     wrong();
     in_other_cases();
 }

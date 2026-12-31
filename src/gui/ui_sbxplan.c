@@ -179,14 +179,16 @@ static float ways(ctl *t, const sca_seen *s, const sbn_proc *p, float x, float y
 /* The runway that the list opens with: what the plan has, what the aircraft lands on or takes off from, the one in use. */
 static int likely(const ctl *t, const sca_seen *s, char names[][SBX_NAME_MAX + 1], int n)
 {
-    char own[SBX_NAME_MAX + 1];
-    const char *want[3];
+    char own[SBX_NAME_MAX + 1], active[SBX_NAME_MAX + 1];
+    const char *want[4];
     int i, k;
     sca_runway(s, own);
+    ctl_active(t, t->nav->pick_apt, active);
     want[0] = t->nav->pick_rwy;
     want[1] = strcmp(t->nav->pick_apt, t->icao) == 0 ? own : "";
     want[2] = strcmp(t->nav->pick_apt, t->icao) == 0 ? s->runway : "";
-    for (k = 0; k < 3; k++)
+    want[3] = active;
+    for (k = 0; k < 4; k++)
         for (i = 0; i < n; i++)
             if (want[k][0] != '\0' && strcmp(names[i], want[k]) == 0)
                 return i;

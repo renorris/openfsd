@@ -949,6 +949,10 @@ static void wind_of(v2_sbx_airport *r)
         memcpy(r->aloft, s->aloft, sizeof r->aloft);
     } else if (sim != NULL)
         PUT_WIND(r, r->icao, &v);
+    r->runway_from = 0;
+    r->runways[0] = '\0';
+    if (sim != NULL && !desk_old)
+        r->runway_from = (uint8_t)sbx_sim_active(sim, r->icao, r->runways, sizeof r->runways);
 }
 
 static void from_sim(void)
@@ -1043,6 +1047,8 @@ static void from_sim(void)
         gw_copy(o->contact, sizeof o->contact, a->contact);
         if (desk_old) /* V2_SBX_CLR_OLD */
             continue;
+        o->circuit = a->circuit;
+        o->circuit_nm10 = (uint32_t)whole(a->circuit_nm * 10.0);
         o->clearance = a->clearance == SBX_CLR_NEEDS_NONE ? V2_SBX_CLR_NONE : a->clearance == SBX_CLR_WAITS ? V2_SBX_CLR_WAITS : V2_SBX_CLR_GIVEN;
         gw_copy(o->clr, sizeof o->clr, a->clr);
         if (strcmp(entered.callsign, a->callsign) == 0) {

@@ -106,18 +106,26 @@ static void landing_is(ctl *t, uint64_t ac, const char *line)
     l->small = a->weight == 'S';
 }
 
-/* The runway that arrivals are for: what the instructor told one like this last, else what the aircraft themselves say. */
+/* The runway that arrivals are for: the active one that somebody set; else what the instructor told one like this last, else what the
+ * aircraft themselves say, as long as it is in the direction in use; else the active one. */
 static void runway_in_use(const ctl *t, int small, char out[SBX_NAME_MAX + 1])
 {
     const ctl_act *p = t->act;
+    int i, from;
+    const char *use = ctl_in_use(t, t->icao, &from);
     sbx_runway r;
-    int i;
-    for (i = p->nlanding; i-- > 0;)
-        if (p->landing[i].small == small && t->apt != NULL && sbx_apt_runway(t->apt, p->landing[i].rw, &r) == 0) {
-            gw_copy(out, SBX_NAME_MAX + 1u, p->landing[i].rw);
-            return;
-        }
-    sca_in_use(t->v->ac, t->v->nac, sbw_box(t->w), sbxc_fms, t->icao, 0, small, out);
+    out[0] = '\0';
+    if (from != V2_SBX_RUNWAY_HAND) {
+        for (i = p->nlanding; i-- > 0;)
+            if (p->landing[i].small == small && t->apt != NULL && sbx_apt_runway(t->apt, p->landing[i].rw, &r) == 0 &&
+                (from == 0 || sct_in_use(use, p->landing[i].rw))) {
+                gw_copy(out, SBX_NAME_MAX + 1u, p->landing[i].rw);
+                return;
+            }
+        sca_in_use(t->v->ac, t->v->nac, sbw_box(t->w), sbxc_fms, t->icao, 0, small, out);
+    }
+    if (from != 0 && !sct_in_use(use, out))
+        ctl_active(t, t->icao, out);
 }
 
 void ctl_was_told(ctl *t, uint64_t ac, const char *line, uint32_t say)

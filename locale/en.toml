@@ -8369,6 +8369,18 @@ edit_again = "Edit again"
 
 # On that button in place of "270/15".
 calm = "Calm"
+# The button where there is room: the active runway in front of the wind. {runway}: "28L", {wind}: "270/15G25" or the word for calm
+runway = "{runway}  ·  {wind}"
+# At the top of the panel: which runway is the active one. Under this title a button that lets it follow the wind, and one for each runway;
+# the one that holds is lit. {runway}: "28L"
+active = "Active runway"
+active_auto = "Automatic"
+active_auto_now = "Automatic: {runway}"
+# Under them, small: why it is that one.
+active_hand = "Set by an instructor. It stays when the wind turns."
+active_wind = "It follows the wind."
+active_traffic = "There is little wind, so it follows the traffic."
+active_calm = "There is little wind and no traffic, so it stays as it is."
 # The first row, about 9 letters; the others have altitudes, "3000 ft" and "FL300".
 ground = "Ground"
 feet = "{feet:d} ft"

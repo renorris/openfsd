@@ -18,6 +18,7 @@
 #include "sbxui.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
+#include "sweatbox/text.h"
 #include "text/gui.h"
 #include "../unit/nav_world.h"
 
@@ -1272,6 +1273,65 @@ static void test_label_stays(void)
     bn_close();
 }
 
+/* A click anywhere on the pavement of a runway plans the way onto it, lined up in the direction in use: also where the line of a taxiway
+ * leads over it, and beside its middle. Near the threshold of the other end it is that one. */
+static void test_lines_up(void)
+{
+    static const char *const RW[] = {"10L", "10R", "16"};
+    static const struct { const char *wind, *use[3]; } W[] = {{"wind 280/12", {"28R", "28L", "34"}}, {"wind 110/12", {"10L", "10R", "16"}}};
+    size_t i, k, crossings = 0, clicks = 0;
+    int f, side, n;
+    at_airport(&eidw, 1360, 860);
+    sim(NULL, "add i l j @401r a320");
+    bn_wait(0.5);
+    pick(desk_ac[0].callsign);
+    for (i = 0; i < 2; i++) {
+        sim(NULL, W[i].wind);
+        bn_wait(1.2);
+        for (k = 0; k < 3; k++) {
+            const int at = sbx_apt_find(&eidw, SBX_RUNWAY, RW[k], NULL);
+            const sbx_surface *rw = &eidw.s[at];
+            const double course = sbx_bearing(rw->pt[0], rw->pt[rw->npt - 1u]), len = sbx_dist_nm(rw->pt[0], rw->pt[rw->npt - 1u]);
+            for (f = 2; f <= 98; f += 4)
+                for (side = -1; side <= 1; side++) {
+                    const sbx_pt mid = sbx_offset(rw->pt[0], course, len * f / 100.0), to = sbx_offset(mid, course + 90.0, side * 55.0 / 6076.12);
+                    const int far_end = strcmp(W[i].use[k], rw->name) != 0;
+                    const char *end = far_end ? (f < 15 ? rw->name : rw->name2) : f > 85 ? rw->name2 : rw->name;
+                    const char *line = tab()->line;
+                    const sbx_route *p = &tab()->plan;
+                    float x, y;
+                    sbc_hit h;
+                    size_t q;
+                    int other = 0;
+                    for (q = 0; q < eidw.ns; q++) /* where two cross, it can be either */
+                        other |= (int)q != at && eidw.s[q].kind == SBX_RUNWAY && fabs(sbx_dist_nm(eidw.s[q].pt[0], to) + sbx_dist_nm(to, eidw.s[q].pt[eidw.s[q].npt - 1u]) -
+                                                                                     sbx_dist_nm(eidw.s[q].pt[0], eidw.s[q].pt[eidw.s[q].npt - 1u])) < 0.005;
+                    if (f == 14 || f == 86 || other) /* nor at the border between the two ends */
+                        continue;
+                    sbc_look(tab()->c, mid, 0.35);
+                    bn_wait(0.1);
+                    ctl_write(tab(), "taxi ");
+                    where(to, &x, &y);
+                    crossings += sbc_pick(tab()->c, x, y, 16.0, SBC_ON_ANY, &h) && h.on == SBC_ON_TAXIWAY;
+                    n = desk_sent();
+                    click(x, y, 0);
+                    bn_wait(0.1);
+                    clicks++;
+                    if (strlen(line) < 6u || !sbxt_ieq(slice_cstr(line + strlen(line) - strlen(end)), end) || tab()->planned != 1 || p->npt < 2u ||
+                        fabs(sbx_angle(sbx_bearing(p->pt[p->npt - 2u], p->pt[p->npt - 1u]), course + (end == rw->name ? 0.0 : 180.0))) > 3.0) {
+                        printf("%s, %s at %d%%, side %d: \"%s\", not to %s, or not lined up\n", W[i].wind, RW[k], f, side, line, end);
+                        CHECK(0);
+                    }
+                    CHECK(desk_sent() == n);
+                    ctl_write(tab(), "");
+                }
+        }
+    }
+    printf("%u clicks on runways, %u of them on the line of a taxiway\n", (unsigned)clicks, (unsigned)crossings);
+    CHECK(crossings > 10);
+    bn_close();
+}
+
 /* By hand it is as it was; and behind the callsign can be a route, which is clicked as always. */
 static void test_other_way(void)
 {
@@ -1947,6 +2007,7 @@ void the_map(const char *to)
     test_banner();
     test_crowd();
     test_right();
+    test_lines_up();
     test_other();
     test_label_stays();
     test_other_way();

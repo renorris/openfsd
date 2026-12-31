@@ -617,8 +617,51 @@ static void test_title(void)
     T_EQ_STR(z, want);
 }
 
+/* Which end of a runway is meant by a place on it. */
+static void test_ends(void)
+{
+    sbx_apt a;
+    const sbx_surface *rw, *other;
+    const char *z;
+    double course, len;
+    int i, k;
+    T_CASE("the end of a runway that is meant");
+    T_ASSERT(nav_world_apt(&a) == 0);
+    i = sbx_apt_find(&a, SBX_RUNWAY, "10L", NULL);
+    k = sbx_apt_find(&a, SBX_RUNWAY, "16", NULL);
+    T_ASSERT(i >= 0 && k >= 0);
+    rw = &a.s[i];
+    other = &a.s[k];
+    course = sbx_bearing(rw->pt[0], rw->pt[1]);
+    len = sbx_dist_nm(rw->pt[0], rw->pt[1]);
+    T_ASSERT(sct_in_use("28R 28L 34", "28R") && sct_in_use("28R 28L 34", "34") && sct_in_use("28R", "28R"));
+    T_ASSERT(!sct_in_use("28R 28L 34", "28") && !sct_in_use("28R 28L 34", "4") && !sct_in_use("28R 28L 34", "10L"));
+    T_ASSERT(!sct_in_use("", "28R") && !sct_in_use(NULL, "28R") && !sct_in_use("28R 28L 34", ""));
+    z = sct_end_in_use("28R 28L 34", rw);
+    T_ASSERT(z != NULL && strcmp(z, "28R") == 0);
+    z = sct_end_in_use("10L 10R 16", other);
+    T_ASSERT(z != NULL && strcmp(z, "16") == 0);
+    T_ASSERT(sct_end_in_use("28L", rw) == NULL && sct_end_in_use(NULL, rw) == NULL); /* an older server */
+    for (k = 0; k <= 100; k += 5) {
+        const sbx_pt p = sbx_offset(rw->pt[0], course, len * (k == 0 ? 0.001 : k == 100 ? 0.999 : k / 100.0));
+        if (k != 15) /* the border */
+            T_EQ_INT(sct_end_meant("28R 28L 34", rw, p), k > 15);
+        if (k != 85)
+            T_EQ_INT(sct_end_meant("10L 10R 16", rw, p), k > 85);
+        if (k != 50) /* nobody knows which is in use: the nearer one */
+            T_EQ_INT(sct_end_meant("", rw, p), k > 50);
+        T_EQ_INT(sct_runway_at(&a, p), i);
+        T_EQ_INT(sct_runway_at(&a, sbx_offset(p, course + 90.0, 70.0 / 6076.12)), i); /* its edge: 75 ft */
+        T_EQ_INT(sct_runway_at(&a, sbx_offset(p, course - 90.0, 85.0 / 6076.12)), -1);
+    }
+    T_EQ_INT(sct_runway_at(&a, sbx_offset(rw->pt[0], course, -0.01)), -1);
+    T_EQ_INT(sct_runway_at(&a, sbx_offset(rw->pt[1], course, 0.01)), -1);
+    sbx_apt_free(&a);
+}
+
 void suite_gui_sbxctl(void)
 {
+    test_ends();
     test_title();
     T_CASE("sbxctl: list");
     test_list();

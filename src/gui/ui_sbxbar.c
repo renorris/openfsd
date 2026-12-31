@@ -148,36 +148,54 @@ static void back(ctl *t, struct nk_rect r)
 }
 
 /* What the wind's button takes: as much as the longest one, so that nothing moves when it turns. */
-static float wind_w(const ctl *t)
+static float wind_w(const ctl *t, int runway)
 {
     static const char LONGEST[] = "360/88G88";
-    return NK_MAX(wide_as(t, LONGEST), wide_as(t, T(gui_sweatbox_wind_calm))) + CTL_DROP_W;
+    char z[80];
+    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_wind_runway), "88R", LONGEST);
+    return NK_MAX(wide_as(t, runway ? z : LONGEST), wide_as(t, T(gui_sweatbox_wind_calm))) + CTL_DROP_W;
 }
+
+/* Is there room for the active runway in front of the wind? The airport's code always stays, and most of its name. */
+static float room_w(const ctl *t, const cut *c, int runway)
+{
+    char z[160];
+    (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_control_to_come, 10), 10, "0:00");
+    return c->map_w - 2.0f * BAR_GAP - wind_w(t, runway) - 6.0f - gw_text_w(t->f->f->small, z) - 26.0f;
+}
+
+static int shows_runway(const ctl *t, const cut *c) { return room_w(t, c, 1) >= 150.0f; }
 
 /* The same in a window all the time. In a small one the airport's name makes room for the wind and for what comes, its code never does. */
 static float airport_w(const ctl *t, const cut *c)
 {
     const float most = NK_MIN(300.0f, (float)(int)(c->map_w * 0.55f));
-    char z[160];
     if (t->s->icao[0] == '\0' || t->s->wind_base == 0)
         return most;
-    (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_control_to_come, 10), 10, "0:00");
-    return NK_MAX(76.0f, NK_MIN(most, (float)(int)(c->map_w - 2.0f * BAR_GAP - wind_w(t) - 6.0f - gw_text_w(t->f->f->small, z) - 26.0f)));
+    return NK_MAX(76.0f, NK_MIN(most, (float)(int)room_w(t, c, shows_runway(t, c))));
 }
 
-/* The wind, beside the airport that it blows at. Returns where the next thing begins. */
+/* The active runway and the wind, beside the airport where they are. Returns where the next thing begins. */
 static float wind(ctl *t, float x, float right, const cut *c)
 {
     const v2_sbx_session *s = t->s;
     const char *blows = ctl_wind_at(t, t->ground.at);
-    const float w = wind_w(t);
+    const int runway = shows_runway(t, c);
+    const float w = wind_w(t, runway);
+    char rw[SBX_NAME_MAX + 1], z[80];
     if (s->icao[0] == '\0')
         return x;
     if (s->wind_base == 0) /* an older server */
         return fact(t, x + 6.0f, right, c->mid, s->wind, t->f->f->mono, GW_DIM) - 6.0f;
     if (x + w > right)
         return x;
-    if (ctl_button(t, nk_rect(x, c->y, w, c->h), blows[0] != '\0' ? blows : T(gui_sweatbox_wind_calm), "", (t->menu == MENU_WIND ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP)) {
+    blows = blows[0] != '\0' ? blows : T(gui_sweatbox_wind_calm);
+    ctl_active(t, t->ground.at, rw);
+    if (runway && rw[0] != '\0') {
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_wind_runway), rw, blows);
+        blows = z;
+    }
+    if (ctl_button(t, nk_rect(x, c->y, w, c->h), blows, "", (t->menu == MENU_WIND ? SCT_ON : SCT_PLAIN) | LOOK_STAYS | LOOK_DROP)) {
         ctl_drop_open(t, MENU_WIND, nk_rect(x, c->y, w, c->h));
         ctl_wind_open(t);
     }

@@ -98,9 +98,15 @@ static int runway_used(const ctl *t, char out[SBX_NAME_MAX + 1])
 {
     char r = sba_rules(&t->add);
     const char *later = t->air_to[r == 'I'];
+    int from;
+    const char *use = ctl_in_use(t, t->icao, &from);
     int by = sba_runway(t->apt, t->v->ac, t->v->nac, 1, r, out);
     if (by < 2 && t->s != NULL && t->air_session == t->s->id && later[0] != '\0' && sbx_apt_find(t->apt, SBX_RUNWAY, later, NULL) >= 0) {
         gw_copy(out, SBX_NAME_MAX + 1, later);
+        by = 2;
+    }
+    if (from != 0 && (from == V2_SBX_RUNWAY_HAND || by == 0 || !sct_in_use(use, out))) { /* the active one */
+        ctl_active(t, t->icao, out);
         by = 2;
     }
     return by;

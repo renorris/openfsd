@@ -399,6 +399,21 @@ static double strip_at(const strip *r, sbx_pt p, double *w)
     return e * r->x + n * r->y;
 }
 
+static strip strip_of(const sbx_surface *rw, int far_end)
+{
+    strip r;
+    r.from = rw->pt[far_end ? rw->npt - 1u : 0];
+    r.to = rw->pt[far_end ? 0 : rw->npt - 1u];
+    r.len = sbx_dist_ft(r.from, r.to);
+    r.course = sbx_bearing(r.from, r.to);
+    r.fy = 364567.0;
+    r.fx = r.fy * cos(r.from.lat * 0.017453292519943);
+    r.x = sin(r.course * 0.017453292519943);
+    r.y = cos(r.course * 0.017453292519943);
+    r.half = rw->width_ft / 2.0;
+    return r;
+}
+
 /* So far before the place where it is clear of the runway it goes on along its route without a stop: from there on it would slow down. */
 static double goes_on_ft(const sbr_who *w)
 {
@@ -623,21 +638,6 @@ static int other_exit(const sbx_apt *apt, const char *line, const char *runway, 
     return 0;
 }
 
-static strip strip_of(const sbx_surface *rw, int far_end)
-{
-    strip r;
-    r.from = rw->pt[far_end ? rw->npt - 1u : 0];
-    r.to = rw->pt[far_end ? 0 : rw->npt - 1u];
-    r.len = sbx_dist_ft(r.from, r.to);
-    r.course = sbx_bearing(r.from, r.to);
-    r.fy = 364567.0;
-    r.fx = r.fy * cos(r.from.lat * 0.017453292519943);
-    r.x = sin(r.course * 0.017453292519943);
-    r.y = cos(r.course * 0.017453292519943);
-    r.half = rw->width_ft / 2.0;
-    return r;
-}
-
 static sbx_pt along(const strip *r, double u) { return between_pt(r->from, r->to, fmax(0.0, fmin(u, r->len - 200.0)) / r->len); }
 
 /* It lands on this runway, or rolls along it. line: the command as it is so far. */
@@ -779,7 +779,49 @@ static int off_runway(const sbx_apt *apt, const sbx_surface *rw, const v2_sbx_ai
     return 1;
 }
 
-void sct_who_taxies(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line, sbr_who *w)
+int sct_in_use(const char *runways, const char *end)
+{
+    size_t n;
+    for (; runways != NULL && end[0] != '\0' && *runways != '\0'; runways += n + (runways[n] == ' ')) {
+        n = strcspn(runways, " ");
+        if (strlen(end) == n && memcmp(runways, end, n) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+const char *sct_end_in_use(const char *runways, const sbx_surface *rw)
+{
+    return sct_in_use(runways, rw->name) ? rw->name : sct_in_use(runways, rw->name2) ? rw->name2 : NULL;
+}
+
+int sct_runway_at(const sbx_apt *apt, sbx_pt at)
+{
+    size_t i;
+    for (i = 0; i < apt->ns; i++) {
+        const sbx_surface *s = &apt->s[i];
+        if (s->kind == SBX_RUNWAY && s->npt > 1u) {
+            const strip r = strip_of(s, 0);
+            double w, u = strip_at(&r, at, &w);
+            if (u >= 0.0 && u <= r.len && fabs(w) <= (r.half > 0.0 ? r.half : 75.0))
+                return (int)i;
+        }
+    }
+    return -1;
+}
+
+#define OTHER_END 0.15          /* so much of the runway belongs to the end that is not in use */
+
+int sct_end_meant(const char *runways, const sbx_surface *rw, sbx_pt at)
+{
+    const char *use = sct_end_in_use(runways, rw);
+    double a = sbx_dist_ft(rw->pt[0], at), b = sbx_dist_ft(rw->pt[rw->npt - 1u], at), len = sbx_dist_ft(rw->pt[0], rw->pt[rw->npt - 1u]);
+    if (use == NULL)
+        return a > b;
+    return use == rw->name ? b < OTHER_END * len : a >= OTHER_END * len;
+}
+
+void sct_who_taxies(const sbx_apt *apt, const char *wind, const char *runways, const v2_sbx_aircraft *a, const v2_sbx_route *r, int push, const char *line, sbr_who *w)
 {
     const sbx_surface *rw = NULL;
     int landed = a->st == SBX_ST_LANDING || a->st == SBX_ST_CLEARING;
@@ -792,6 +834,7 @@ void sct_who_taxies(const sbx_apt *apt, const char *wind, const v2_sbx_aircraft 
     w->ac.type = sbx_type_like(a->type, (char)a->engine, (char)a->weight)->icao;
     w->ac.on = a->st == SBX_ST_PARKED ? "" : a->on;
     w->ac.parked = a->st == SBX_ST_PARKED;
+    w->ac.active = runways;
     w->push = push;
     for (i = 0; i < apt->ns && w->ac.parked; i++) { /* on the stand, to the last inch: so its way is planned here as the server does it */
         const sbx_surface *s = &apt->s[i];

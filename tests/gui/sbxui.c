@@ -1374,7 +1374,7 @@ static void test_add(void)
     CHECK(b.r.x == a.r.x && b.r.y >= a.r.y && b.r.y < a.r.y + 40.0f);
     choose(T(gui_sweatbox_add_distance), nm("6"));
     press_add();
-    CHECK(strcmp(desk_last(), "add i l j 10l 6") == 0);
+    CHECK(strcmp(desk_last(), "add i l j 28r 6") == 0); /* the active runway */
     bn_wait(0.3);
     CHECK(desk_nac == 3);
     sbc_look(tab()->c, desk_at(0, 0), 9.0); /* further out, for a place on the final */
@@ -1384,7 +1384,7 @@ static void test_add(void)
     {
         double px, py;
         const sbx_surface *r = &desk_apt(1)->s[0];
-        sbv_xy from = sbc_xy(tab()->c, r->pt[r->npt - 1u]), to = sbc_xy(tab()->c, r->pt[0]), p;
+        sbv_xy from = sbc_xy(tab()->c, r->pt[0]), to = sbc_xy(tab()->c, r->pt[r->npt - 1u]), p; /* the other end: nobody is there */
         double len = hypot(from.x - to.x, from.y - to.y), miles = 3.0;
         p.x = from.x + (from.x - to.x) / len * miles * SBV_FT_PER_NM;
         p.y = from.y + (from.y - to.y) / len * miles * SBV_FT_PER_NM;
@@ -1395,17 +1395,17 @@ static void test_add(void)
     CHECK(x > 330.0f && x < 1050.0f && y > 90.0f && y < 590.0f);
     bn_move(x, y + 5.0f);
     bn_frames(2);
-    CHECK(bn_sees_like(bn_fill(T(gui_sweatbox_map_add_final), "*", "28R")));
+    CHECK(bn_sees_like(bn_fill(T(gui_sweatbox_map_add_final), "*", "10L")));
     shot("add-final-map");
     /* a click beside a list that hangs down closes it, and adds nothing */
     hang(T(gui_sweatbox_add_kind));
     bn_click(x, y + 5.0f);
     CHECK(desk_sent() == n && tab()->adding.list == 0 && tab()->side == SIDE_ADD);
     bn_click(x, y + 5.0f);
-    CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "add i l j 28r 3") == 0);
+    CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "add i l j 10l 3") == 0);
     bn_wait(0.3);
     /* the form stays for the next one, and the new one is selected */
-    CHECK(desk_nac == 4 && tab()->side == SIDE_ADD && desk_find(tab()->sel_cs) != NULL && strcmp(desk_find(tab()->sel_cs)->runway, "28R") == 0);
+    CHECK(desk_nac == 4 && tab()->side == SIDE_ADD && desk_find(tab()->sel_cs) != NULL && strcmp(desk_find(tab()->sel_cs)->runway, "10L") == 0);
     /* inbound from a direction */
     bn_click_on(T(gui_sweatbox_add_inbound));
     hang(T(gui_sweatbox_add_from));

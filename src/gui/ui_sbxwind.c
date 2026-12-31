@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The Control tab: the wind, which hangs under its button in the row at the top. Real values stand grey in the fields until somebody
+/* The Control tab: the active runway and the wind, which hang under their button in the row at the top. Real values stand grey in the fields until somebody
  * types over them. Whatever is set goes as the command that does it, so all who are in the session see it. See ui_sbxctl.h. */
 #include "gui/ui_sbxctl.h"
 
@@ -59,6 +59,26 @@ static air air_at(const ctl *t, const char *icao)
 }
 
 const char *ctl_wind_at(const ctl *t, const char *icao) { return air_at(t, icao).wind; }
+
+const char *ctl_in_use(const ctl *t, const char *icao, int *from)
+{
+    const char *at = icao[0] != '\0' ? icao : t->s != NULL ? t->s->icao : "";
+    const sbxc_airport *p = ctl_airports_known(t) ? sbxc_airport_of(sbw_box(t->w), at) : NULL;
+    if (from != NULL)
+        *from = p != NULL && p->r.runways[0] != '\0' ? p->r.runway_from : 0;
+    return p != NULL ? p->r.runways : "";
+}
+
+void ctl_active(const ctl *t, const char *icao, char out[SBX_NAME_MAX + 1])
+{
+    const char *all = ctl_in_use(t, icao, NULL);
+    const size_t n = strcspn(all, " ");
+    out[0] = '\0';
+    if (n <= SBX_NAME_MAX) {
+        memcpy(out, all, n);
+        out[n] = '\0';
+    }
+}
 
 /* The one on the button: the map is there. */
 static const char *here(const ctl *t) { return t->ground.at[0] != '\0' ? t->ground.at : t->s->icao; }
@@ -393,6 +413,68 @@ static int row(ctl *t, unsigned i, float x, float y)
     return enter;
 }
 
+/* ---- the active runway --------------------------------------------------------------------------- */
+
+#define ENDS 40
+
+static const char *runway_why(int from)
+{
+    return from == V2_SBX_RUNWAY_HAND ? T(gui_sweatbox_wind_active_hand) : from == V2_SBX_RUNWAY_WIND ? T(gui_sweatbox_wind_active_wind) :
+           from == V2_SBX_RUNWAY_TRAFFIC ? T(gui_sweatbox_wind_active_traffic) : T(gui_sweatbox_wind_active_calm);
+}
+
+/* It follows the wind, or it is one of these: one of them is lit. Returns how high it is, 0: an older server; draw 0: only that. */
+static float runway(ctl *t, float x, float y, float w, int draw)
+{
+    const gui_fonts *f = t->f->f;
+    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
+    const char *icao = t->wind.icao;
+    uint32_t gen;
+    const sbx_apt *apt = sbw_airport(t->w, icao, &gen);
+    char names[ENDS][SBX_NAME_MAX + 1], active[SBX_NAME_MAX + 1], z[80];
+    const char *one = z;
+    int from, i, n = 0, on = -1, was, self, off = ctl_off(t);
+    const float y0 = y;
+    (void)ctl_in_use(t, icao, &from);
+    if (from == 0)
+        return 0.0f;
+    ctl_active(t, icao, active);
+    if (draw)
+        ctl_text(t, x, y, w, T(gui_sweatbox_wind_active), f->small, GW_FAINT);
+    y += HEAD_H;
+    if (off) { /* who only watches reads it */
+        if (draw)
+            ctl_text(t, x, y, w, active, f->ui, GW_TEXT);
+        y += ROW_H;
+    } else {
+        ctl_runway_ends(apt, names, ENDS, &n);
+        for (i = 0; i < n && from == V2_SBX_RUNWAY_HAND; i++)
+            on = strcmp(names[i], active) == 0 ? i : on;
+        was = on;
+        self = from == V2_SBX_RUNWAY_HAND ? -1 : 0;
+        if (self == 0)
+            (void)text_snprintf(z, sizeof z, T(gui_sweatbox_wind_active_auto_now), active);
+        else
+            gw_copy(z, sizeof z, T(gui_sweatbox_wind_active_auto));
+        if (draw) {
+            char line[48];
+            gm_str o;
+            int hit = ctl_choices(t, x, y, w, &one, 1, &self);
+            gm_str_init(&o, line, sizeof line);
+            gm_str_puts(&o, "active ");
+            gm_str_puts(&o, icao);
+            gm_str_putc(&o, ' ');
+            (void)ctl_runways(t, x, y + CTL_STEP, w, names, n, &on);
+            if (hit || (on != was && on >= 0)) {
+                gm_str_puts(&o, hit ? "auto" : names[on]);
+                ctl_say(t, 0, line);
+            }
+        }
+        y += CTL_STEP * (float)(1 + (n + ctl_runway_cols(n, w) - 1) / ctl_runway_cols(n, w));
+    }
+    return y - y0 + gw_lines(cv, f->small, runway_why(from), x, y + 1.0f, w, GW_DIM, draw) + 1.0f + PART_H;
+}
+
 /* How old the weather is, or why there is none. */
 static void about(const v2_sbx_session *s, int report_min, char *out, size_t cap)
 {
@@ -422,7 +504,7 @@ void ctl_wind_draw(ctl *t)
     const v2_sbx_session *s = t->s;
     struct nk_rect r;
     struct nk_vec2 o;
-    float list, room, foot, rest, y, wide, bw, said;
+    float list, room, foot, rest, y, wide, bw, said, top;
     char z[160];
     unsigned i, hand = 0;
     int enter = 0, bad, n, off = ctl_off(t);
@@ -432,13 +514,17 @@ void ctl_wind_draw(ctl *t)
     about(s, air_at(t, w->icao).report_min, z, sizeof z);
     said = gw_lines(cv, f->small, z, 0, 0, CARD_W - 2.0f * PAD, GW_DIM, 0);
     list = (float)(w->n - 1u) * ROW_H;
-    rest = PAD + HEAD_H + ROW_H + PART_H + FOOT_H + said + PAD;
+    top = runway(t, 0.0f, 0.0f, CARD_W - 2.0f * PAD, 0);
+    rest = PAD + top + HEAD_H + ROW_H + PART_H + FOOT_H + said + PAD;
     room = a->y + a->h - 8.0f - (u->y + u->h + 4.0f) - rest;
     foot = list <= room ? 0.0f : ctx->style.window.scrollbar_size.y; /* what scrolls has a bar below it, too, that is never seen */
     room = list <= room ? list : (float)(int)(room / ROW_H) * ROW_H;
     r = nk_rect(u->x + CARD_W > a->x + a->w - 6.0f ? a->x + a->w - 6.0f - CARD_W : u->x, u->y + u->h + 4.0f, CARD_W, rest + room);
     ctl_card(cv, r);
-    y = r.y + PAD;
+    y = r.y + PAD + runway(t, r.x + PAD, r.y + PAD, r.w - 2.0f * PAD, 1);
+    if (top > 0.0f)
+        nk_stroke_line(cv, r.x + PAD, y - PART_H / 2.0f, r.x + r.w - PAD, y - PART_H / 2.0f, 1.0f, nk_rgb(46, 56, 69));
+    y += top > 0.0f ? 2.0f : 0.0f;
     ctl_text(t, r.x + PAD, y, NAME_W, w->icao, f->small, GW_FAINT);
     for (i = 0; i < COLS; i++)
         ctl_text(t, r.x + PAD + NAME_W + (float)i * (FIELD_W + CTL_GAP) + 1.0f, y, FIELD_W, text_get(text_lang_now, HEAD[i]), f->small, GW_FAINT);

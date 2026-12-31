@@ -518,11 +518,14 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
 ### Control
 
 - **The row at the top** has *Pause* or *Continue* and the session's time over the list, the airport that the map is at and the
-  [wind](sweatbox.md#wind), such as `270/15G25`, over the map, and *Back 30 s*, *Add* and *Session* over the right side. The arrow
+  [active runway](sweatbox.md#the-active-runway) and [wind](sweatbox.md#wind), such as `28L · 270/15G25`, over the map, and *Back 30 s*, *Add* and *Session* over the right side. The arrow
   beside *Back 30 s* has other times, and forward. While the session is paused the time and the edge of the map are amber. The dot is the
   network: rest the pointer on it for its name. Rest it on the airport's button for the name of the session. In a small window that
-  button has only the airport's code, and the pointer shows its name, too.
-- **The wind** opens a small panel under its button, with a row for the ground and one for each of the usual altitudes from 3000 ft to FL390.
+  button has only the airport's code, and the pointer shows its name, too, and beside it is the wind alone.
+- **The active runway** is at the top of the panel that this button opens. *Automatic* follows the wind, and says which runway that is now. A
+  click on a runway sets it, and then it stays, whatever the wind does. The line below says why it is this one. The names of runways, the
+  buttons and the taxi routes [go by it](sweatbox.md#the-active-runway).
+- **The wind** is below that, with a row for the ground and one for each of the usual altitudes from 3000 ft to FL390.
   What is grey there is the real wind. Type over it, direction and speed, and for the ground gusts too, and press Enter or *Set*. That sets this row alone,
   and all others stay real.
   - Tab and the arrow keys go from field to field. A field that you leave empty keeps what stands there grey.
@@ -642,10 +645,21 @@ route with a command, such as `star` or `rte`, the text is that route, from wher
 
 **To give it its IFR clearance**, press *IFR clearance...* or Ctrl+L: see [the IFR clearance](#the-ifr-clearance).
 
-**The runway** in a button is the one in the aircraft's flight plan, the one it is on its way to, or the one that most others land on.
+**The runway** in a button is the one in the aircraft's flight plan, the one it is on its way to, or the [active runway](sweatbox.md#the-active-runway).
 
 **An aircraft that flies by sight** has the traffic circuit: the blue button is the nearest way into it, and *Enter the circuit...* asks for the
-runway, the side and where it begins. In the circuit one row says how it lands: *Full stop*, *Touch and go*, *Stop and go* or *Low approach*.
+runway, the side and where it begins. In the circuit, and on its way into it, the rows under *Traffic circuit* show all about it. What holds now is lit, and one
+click changes it:
+
+- **The runway:** a click on another one takes the aircraft over [into the circuit of that one](sweatbox-commands.md#another-runway-in-the-circuit). Runways that it
+  cannot go to from where it is are not there.
+- **The side:** *Left circuit* or *Right circuit*.
+- **The approach:** *Normal approach*, or *Short approach*: beside the threshold it turns at once, in one tight turn, to a very short final. That is for this round.
+- **The size:** how far beside the runway the downwind is. A low window has no room for this row; the command is `ps 1.5`.
+- **The landing:** *Full stop*, *Touch and go*, *Stop and go* or *Low approach*.
+
+Above these are what it can do now: *Turn crosswind*, *Extend downwind*, *Turn base*, *Turn by a 270*, a *360* away from the runway, *Follow...*
+and *Go around*. With a server of an older release there are fewer of these rows, and buttons for the rest.
 
 **To taxi**, select an aircraft, press *Taxi* and click where it is to go: a runway, a stand, or taxiways one
 after the other. A taxiway clicked right before the runway is where it enters that. What you leave out, it finds: the runway
@@ -654,6 +668,9 @@ alone is enough.
 - While the mouse moves, a light line shows what a click there adds, up to the mouse and no farther. Beside it are the taxiways and
   the distance.
 - The route ends where you clicked, and the aircraft stops there. Click on to continue it.
+- **A click on a runway** ends the route with the aircraft lined up for take-off, wherever on the runway you click, also where a taxiway crosses it. It is the
+  direction [in use](sweatbox.md#the-active-runway). For the other one, click near the other end. The aircraft still holds short of the runway
+  and waits for you: the route is only where it will go.
 - **To draw it**, press the button on the aircraft, on a taxiway or on the end of the route, and drag along the taxiways. The route
   goes the way the mouse went. Dragging anywhere else moves the map.
 - Drag a point you clicked to move it. Backspace, or a right-click on a point or beside the taxiways, takes back what you did last.
