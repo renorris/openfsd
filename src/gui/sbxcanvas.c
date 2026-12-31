@@ -1748,49 +1748,135 @@ static sbv_xy off(sbv_xy p, double dir, double ahead, double right)
     return p;
 }
 
-/* The number at a runway's end, painted as on the pavement: 60 ft high. */
+/* What is painted on a runway, in feet, as the FAA has it (AC 150/5340-1). From the threshold on: stripes along the runway, its letter, its
+ * number, the centre line. A strip that is short or narrow has no stripes. Before a displaced threshold there are arrows in place of the
+ * centre line. */
+#define STRIPES_AT 20.0
+#define STRIPES_FT 150.0
+#define STRIPE_FT 5.75     /* wide, and as far apart; twice that in the middle */
+#define SIGN_FT 60.0       /* a letter or number is so high, */
+#define SIGN_WIDE 20.0     /* and so wide, */
+#define SIGN_GAP 15.0      /* and so far from the one beside it, */
+#define SIGN_NEXT 80.0     /* and the number so much farther than the letter */
+#define PAINT_GAP 40.0     /* between one kind of paint and the next */
+#define DASH_FT 120.0      /* of the centre line; an arrow is as long */
+#define DASH_GAP 80.0
+#define PLAIN_LONG 2000.0  /* shorter than that, or narrower: a strip with a number alone */
+#define PLAIN_WIDE 55.0
+
 static const struct {
     char ch;
-    const char *path; /* strokes of points on a 4 x 6 grid, "x y", a space between strokes */
-} glyphs[] = {{'0', "0006464000"}, {'1', "2026"}, {'2', "0646430300" "40"}, {'3', "06464000 0343"},
-              {'4', "060343 4640"}, {'5', "460603434000"}, {'6', "4606004043" "03"}, {'7', "064610"},
-              {'8', "000646400003 0343"}, {'9', "0040460603" "43"}, {'L', "060040"}, {'R', "000646430340"},
-              {'C', "46060040"}};
+    const char *path; /* points, x and y: 0..8 across and a..y up, 2.5 ft each; a space between strokes */
+} glyphs[] = {{'0', "1f1t2w4x6w7t7f6c4b2c1f"},
+              {'1', "1s4x4b"},
+              {'2', "1t2w4x6w7t7q6n1b7b"},
+              {'3', "1t2w4x6w7t7q6n4m6l7i7f6c4b2c1f"},
+              {'4', "5b5x1i7i"},
+              {'5', "7x1x1n4o6n7k7f6c4b2c1f"},
+              {'6', "7t6w4x2w1t1f2c4b6c7f7k6n4o2n1k"},
+              {'7', "1x7x3b"},
+              {'8', "4m2n1q1t2w4x6w7t7q6n4m6l7i7f6c4b2c1f1i2l4m"},
+              {'9', "1f2c4b6c7f7t6w4x2w1t1o2l4k6l7o"},
+              {'L', "1x1b7b"},
+              {'R', "1b1x4x6w7t7q6n4m1m 4m7b"},
+              {'C', "7t6w4x2w1t1f2c4b6c7f"}};
 
-static void paint(sbc *c, sbv_xy at, double dir, const char *z)
+/* "28L" is "28" and "L". */
+static void runway_sign(const char *z, char num[4], char let[2])
 {
-    char num[4], let[2] = "";
-    size_t i, k, n = 0, w;
-    const char *row;
-    int r;
+    size_t i, n = 0;
     for (i = 0; z[i] >= '0' && z[i] <= '9' && n < 2u; i++)
         num[n++] = z[i];
     num[n] = '\0';
     let[0] = z[i] == 'L' || z[i] == 'R' || z[i] == 'C' ? z[i] : '\0';
-    for (r = 0; r < 2; r++) { /* the letter is nearer to the end than the number */
-        row = r ? num : let;
-        w = strlen(row);
+    let[1] = '\0';
+}
+
+static int is_plain(const surf *s, double moved) { return s->width < PLAIN_WIDE || s->length - moved < PLAIN_LONG; }
+
+/* On a narrow runway everything about its number is smaller. */
+static double sign_scale(const surf *s) { return fmin(1.0, fmax(s->width - 12.0, 10.0) / (2.0 * SIGN_WIDE + SIGN_GAP)); }
+
+/* How far from the threshold the number or its letter begins, and the centre line. */
+static double sign_from(const surf *s, double moved) { return STRIPES_AT + (is_plain(s, moved) ? 0.0 : STRIPES_FT + PAINT_GAP); }
+
+static double centre_from(const surf *s, const char *name, double moved)
+{
+    char num[4], let[2];
+    runway_sign(name, num, let);
+    return sign_from(s, moved) + (num[0] ? (SIGN_FT + (let[0] ? SIGN_NEXT : 0.0)) * sign_scale(s) + PAINT_GAP : 0.0);
+}
+
+/* The number and its letter, the letter nearer to the threshold; f: how large. */
+static void paint_sign(sbc *c, sbv_xy at, double dir, const char *z, double f)
+{
+    char text[2][4] = {"", ""};
+    int r;
+    runway_sign(z, text[1], text[0]);
+    for (r = 0; r < 2; r++) {
+        const size_t w = strlen(text[r]);
+        size_t i, k;
         for (i = 0; i < w; i++) {
-            double x0 = ((double)i - (double)(w - 1u) / 2.0) * 32.0 - 10.0, y0 = r && let[0] ? 85.0 : 0.0;
-            sbv_xy p[8];
+            const double x0 = ((double)i - (double)(w - 1u) / 2.0) * (SIGN_WIDE + SIGN_GAP) - SIGN_WIDE / 2.0,
+                         y0 = r && text[0][0] ? SIGN_NEXT : 0.0;
+            const char *q = "";
+            sbv_xy p[24];
             size_t np = 0;
-            const char *q = NULL;
             for (k = 0; k < sizeof glyphs / sizeof glyphs[0]; k++)
-                if (glyphs[k].ch == row[i])
+                if (glyphs[k].ch == text[r][i])
                     q = glyphs[k].path;
-            while (q != NULL) {
-                if (q[0] == ' ' || q[0] == '\0' || np == 8u) {
-                    sbc_band(c, SBC_LINES, p, np, 5.0, 1.0f, TONE(c)->paint);
+            for (;;) {
+                if (*q == ' ' || *q == '\0' || np == sizeof p / sizeof p[0]) {
+                    sbc_band(c, SBC_LINES, p, np, 5.0 * f, 1.0f, TONE(c)->paint);
                     np = 0;
-                    if (q[0] == '\0')
+                    if (*q == '\0')
                         break;
-                    q += q[0] == ' ';
+                    q += *q == ' ';
                     continue;
                 }
-                p[np++] = off(at, dir, y0 + 10.0 * (q[1] - '0'), x0 + 5.0 * (q[0] - '0'));
+                p[np++] = off(at, dir, f * (y0 + 2.5 * (q[1] - 'a')), f * (x0 + 2.5 * (q[0] - '0')));
                 q += 2;
             }
         }
+    }
+}
+
+/* From one place on the runway to another one, both in feet from its first end. */
+static void paint_along(sbc *c, const field *a, const surf *s, double from, double to, double feet, struct nk_color col)
+{
+    sbv_xy q[2];
+    q[0] = along(a, s, from, NULL);
+    q[1] = along(a, s, to, NULL);
+    sbc_band(c, SBC_LINES, q, 2, feet, 1.0f, col);
+}
+
+/* The centre line between the numbers: it begins and ends with a dash, so the dashes are a little longer or shorter than they should be. */
+static void paint_centre(sbc *c, const field *a, const surf *s, double from, double to)
+{
+    const struct nk_color col = fade(TONE(c)->paint, c->v.ppf, 0.02, 0.2);
+    const double n = floor((to - from + DASH_GAP) / (DASH_FT + DASH_GAP) + 0.5), k = (to - from) / (n * (DASH_FT + DASH_GAP) - DASH_GAP);
+    double i;
+    if (to - from < DASH_FT / 2.0 || n < 1.0)
+        return;
+    for (i = 0.0; i < n; i += 1.0)
+        paint_along(c, a, s, from + i * k * (DASH_FT + DASH_GAP), from + k * (i * (DASH_FT + DASH_GAP) + DASH_FT), 3.0, col);
+}
+
+/* Arrows up to a displaced threshold. e: which end; moved: how far it is from there. */
+static void paint_arrows(sbc *c, const field *a, const surf *s, int e, double moved)
+{
+    const struct nk_color col = fade(TONE(c)->paint, c->v.ppf, 0.03, 0.1);
+    double k;
+    for (k = moved - PAINT_GAP; k > DASH_FT + 10.0 || (k > 50.0 && k > moved - PAINT_GAP - 1.0); k -= DASH_FT + DASH_GAP) {
+        const double back = fmax(k - DASH_FT, 10.0);
+        double dir;
+        sbv_xy q[3];
+        q[1] = along(a, s, e ? s->length - k : k, &dir);
+        dir += e ? 180.0 : 0.0;
+        q[0] = off(q[1], dir, -35.0, -14.0);
+        q[2] = off(q[1], dir, -35.0, 14.0);
+        sbc_band(c, SBC_LINES, q, 3, 4.0, 1.0f, col);
+        paint_along(c, a, s, e ? s->length - k : k, e ? s->length - back : back, 3.0, col);
     }
 }
 
@@ -1798,58 +1884,54 @@ static void paint(sbc *c, sbv_xy at, double dir, const char *z)
 static void draw_runway(sbc *c, const field *a, const surf *s, int index, int numbers)
 {
     const sbv_xy *p = PT(a) + s->first;
-    double ppf = c->v.ppf, half = s->width / 2.0, dir;
+    double ppf = c->v.ppf, half = s->width / 2.0, dir, moved[2];
     struct nk_color pave_col = s->mark ? mark_col(s->mark, TONE(c)->runway) : TONE(c)->runway;
     int e;
     size_t i;
     if (s->n < 2u || !box_meets(&s->box, &c->seen, 2.0 * s->width))
         return;
+    for (e = 0; e < 2; e++)
+        moved[e] = s->displaced[e] > 0 && s->displaced[e] < s->length ? s->displaced[e] : 0.0;
     if (s->mark)
         sbc_band(c, SBC_LINES, p, s->n, s->width + 6.0 / ppf, 4.0f, pave_col);
     sbc_band(c, SBC_LINES, p, s->n, s->width, 2.0f, TONE(c)->runway);
-    if (ppf > LOD_MARKS && s->width * ppf > 3.0) { /* edges and centre line */
+    if (ppf > LOD_MARKS && s->width * ppf > 3.0) { /* edges, and the centre line between the numbers */
         for (e = -1; e <= 1; e += 2) {
             sbv_xy q[2];
             for (i = 0; i + 1u < s->n; i++) {
                 dir = plane_dir(p[i], p[i + 1u]);
                 q[0] = off(p[i], dir, 0.0, e * (half - 3.0));
                 q[1] = off(p[i + 1u], dir, 0.0, e * (half - 3.0));
-                sbc_line(c, SBC_LINES, q, 2, ppf > 0.33 ? (float)(3.0 * ppf) : 1.0f, 0.0f, fade(TONE(c)->paint, ppf, 0.02, 0.2));
+                sbc_band(c, SBC_LINES, q, 2, 3.0, 1.0f, fade(TONE(c)->paint, ppf, 0.02, 0.2));
             }
         }
-        sbc_line(c, SBC_LINES, p, s->n, ppf > 0.33 ? (float)(3.0 * ppf) : 1.0f,
-                 ppf * 120.0 < 5.0 ? 5.0f : (float)(ppf * 120.0), fade(TONE(c)->paint, ppf, 0.02, 0.2));
+        paint_centre(c, a, s, moved[0] + centre_from(s, s->name, moved[0]), s->length - moved[1] - centre_from(s, s->name2, moved[1]));
     }
     for (e = 0; e < 2; e++) {
         const char *name = e ? s->name2 : s->name;
-        double moved = s->displaced[e] > 0 && s->displaced[e] < s->length ? s->displaced[e] : 0.0;
-        sbv_xy end = e ? p[s->n - 1u] : p[0], thr = along(a, s, e ? s->length - moved : moved, NULL), q[4];
+        sbv_xy end = e ? p[s->n - 1u] : p[0], thr = along(a, s, e ? s->length - moved[e] : moved[e], NULL);
         dir = e ? plane_dir(p[s->n - 1u], p[s->n - 2u]) : plane_dir(p[0], p[1]);
         if (ppf > LOD_MARKS && s->width * ppf > 3.0) {
-            double k;
-            q[0] = off(thr, dir, 0.0, -half);
-            q[1] = off(thr, dir, 0.0, half);
-            sbc_line(c, SBC_LINES, q, 2, ppf > 0.2 ? (float)(10.0 * ppf) : 2.0f, 0.0f, TONE(c)->paint);
-            if (ppf > 0.05) /* stripes, then the number */
-                for (k = 12.0; k < half - 6.0; k += 12.0)
-                    for (i = 0; i < 2; i++) {
-                        q[0] = off(thr, dir, 20.0, i ? -k : k);
-                        q[1] = off(thr, dir, 170.0, i ? -k : k);
-                        sbc_line(c, SBC_LINES, q, 2, ppf > 0.17 ? (float)(6.0 * ppf) : 1.0f, 0.0f,
-                                 fade(TONE(c)->paint, ppf, 0.05, 0.12));
-                    }
-            if (moved > 0.0 && ppf > 0.03) /* arrows up to the threshold */
-                for (k = moved - 60.0; k > 40.0; k -= 160.0) {
-                    sbv_xy tip = off(end, dir, k, 0.0);
-                    q[0] = off(tip, dir, -40.0, -20.0);
-                    q[1] = tip;
-                    q[2] = off(tip, dir, -40.0, 20.0);
-                    sbc_line(c, SBC_LINES, q, 3, ppf > 0.33 ? (float)(3.0 * ppf) : 1.0f, 0.0f,
-                             fade(TONE(c)->paint, ppf, 0.03, 0.1));
+            sbv_xy q[2];
+            if (moved[e] > 0.0) { /* a bar across it; that of others is where the runway ends */
+                q[0] = off(thr, dir, -5.0, 1.5 - half);
+                q[1] = off(thr, dir, -5.0, half - 1.5);
+                sbc_band(c, SBC_LINES, q, 2, 10.0, 2.0f, TONE(c)->paint);
+                paint_arrows(c, a, s, e, moved[e]);
+            }
+            if (ppf > 0.05 && !is_plain(s, moved[e])) {
+                const int n = 2 * (int)fmin((half - 3.0) / (2.0 * STRIPE_FT) + 1e-6, 8.0);
+                int k;
+                for (k = 0; k < n; k++) {
+                    const double x = (k % 2 ? -1.0 : 1.0) * STRIPE_FT * (1.5 + 2.0 * (k / 2));
+                    q[0] = off(thr, dir, STRIPES_AT, x);
+                    q[1] = off(thr, dir, STRIPES_AT + STRIPES_FT, x);
+                    sbc_band(c, SBC_LINES, q, 2, STRIPE_FT, 1.0f, fade(TONE(c)->paint, ppf, 0.05, 0.12));
                 }
+            }
         }
-        if (ppf > LOD_PAINT && in_view(c, off(thr, dir, 230.0, 0.0)))
-            paint(c, off(thr, dir, 210.0, 0.0), dir, name);
+        if (ppf > LOD_PAINT && in_view(c, off(thr, dir, sign_from(s, moved[e]) + SIGN_FT, 0.0)))
+            paint_sign(c, off(thr, dir, sign_from(s, moved[e]), 0.0), dir, name, sign_scale(s));
         if (numbers && (c->show & SBC_SHOW_NAMES) && a->longest * ppf > 26.0 && name[0] != '\0' && in_view(c, end)) {
             /* beside where aircraft land and take off, on the side that is away from the airport, where nobody waits.
              * How far ahead of the end and to that side, in halves of the tag, and what is left free besides */

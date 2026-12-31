@@ -1860,6 +1860,76 @@ static void costs(void)
     bn_close();
 }
 
+/* What is painted along the middle of a runway: from where to where, in feet from the end that the map looks at. */
+typedef struct {
+    sbx_pt end;
+    double course;
+    struct { double from, to; } v[80];
+    int n;
+} middle;
+
+static void a_piece(void *ud, float x0, float y0, float x1, float y1, float width, struct nk_color col)
+{
+    middle *m = ud;
+    const sbv_view *v = sbc_view(tab()->c);
+    const sbv_xy e = sbc_xy(tab()->c, m->end), f = sbc_xy(tab()->c, sbx_offset(m->end, m->course, 1.0));
+    const double d = hypot(f.x - e.x, f.y - e.y), ux = (f.x - e.x) / d, uy = (f.y - e.y) / d;
+    double u[2], w[2], sx, sy;
+    int i;
+    sbv_screen(v, e, &sx, &sy);
+    for (i = 0; i < 2; i++) {
+        const double dx = ((double)(i ? x1 : x0) - sx) / v->ppf, dy = (sy - (double)(i ? y1 : y0)) / v->ppf;
+        u[i] = dx * ux + dy * uy;
+        w[i] = dx * uy - dy * ux;
+    }
+    if (width > 3.0f || col.a == 0 || fabs(w[0]) > 2.0 || fabs(w[1]) > 2.0 || fabs(u[1] - u[0]) < 5.0 || m->n == 80)
+        return;
+    m->v[m->n].from = fmin(u[0], u[1]);
+    m->v[m->n++].to = fmax(u[0], u[1]);
+}
+
+/* The paint of a runway: nothing lies over its stripes and its number, and before a displaced threshold there are arrows alone, at even
+ * distances. */
+static void test_paint(void)
+{
+    static const struct { const char *name; int moved, letter; } END[] = {{"10L", 800, 1}, {"28R", 0, 1}, {"19", 0, 0}};
+    const sbx_apt *a = desk_apt(1);
+    int i, k;
+    at_airport(a, 1400, 860);
+    for (i = 0; i < 3; i++) {
+        const double clear = END[i].moved + 210.0 + (END[i].letter ? 140.0 : 60.0); /* where its number ends */
+        double first = 1e9;
+        int arrows = 0, dashes = 0;
+        sbx_runway r;
+        middle m;
+        memset(&m, 0, sizeof m);
+        CHECK(sbx_apt_runway(a, END[i].name, &r) == 0);
+        m.end = r.start;
+        m.course = r.course;
+        sbc_look(tab()->c, sbx_offset(r.start, r.course, 700.0 / 6076.12), 0.45);
+        bn_wait(1.0);
+        sbc_each_line(tab()->c, a_piece, &m);
+        for (k = 0; k < m.n; k++) {
+            const double from = m.v[k].from, to = m.v[k].to;
+            if (from < -5.0 || from > 1500.0) /* of the taxiways about it, or half out of view */
+                continue;
+            CHECK(to < END[i].moved - 35.0 || from > clear + 35.0);
+            CHECK(to - from > 100.0 && to - from < 140.0);
+            arrows += to < END[i].moved;
+            dashes += from > clear;
+            first = from > clear ? fmin(first, from) : first;
+        }
+        CHECK(arrows == END[i].moved / 200 && dashes >= 2);
+        CHECK(fabs(first - clear - 40.0) < 5.0);
+        if (shots != NULL) {
+            char z[600];
+            snprintf(z, sizeof z, "%s/map-paint-%s.png", shots, END[i].name);
+            (void)bn_shot(z);
+        }
+    }
+    bn_close();
+}
+
 void the_map(const char *to)
 {
     buf b;
@@ -1871,6 +1941,7 @@ void the_map(const char *to)
     test_labels();
     test_names();
     test_runway();
+    test_paint();
     test_steady();
     test_corner();
     test_banner();
