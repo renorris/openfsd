@@ -719,6 +719,33 @@ static int no_holds(giving *g)
     return take_legs(g->k->s, c, &d);
 }
 
+static const char *goes_to(const ac *c) { return c->plan != NULL && c->plan->arr[0] != '\0' ? c->plan->arr : c->pub.arr; }
+
+/* A departure that nobody has filed a route for has its SID and no destination. The airport that it is cleared to is that. */
+static void first_destination(giving *g)
+{
+    ac *c = g->k->c;
+    char to[5];
+    if (!(g->now->has & SBX_CLR_LIMIT) || g->now->limit[0] == '\0' || goes_to(c)[0] != '\0' || !fms_route_to(g->k->s, c->pub.pos, g->now->limit, to))
+        return;
+    copy_str(c->pub.arr, sizeof c->pub.arr, to);
+    c->pub.plan_rev++;
+}
+
+/* The same in the plan that it has already: its legs stay, and from the last one it goes there. */
+static int leads_there(giving *g)
+{
+    ac *c = g->k->c;
+    fms_answer a = nothing();
+    fdraft d;
+    if (c->plan == NULL || c->plan->arr[0] != '\0')
+        return 0;
+    fdraft_init(&d, c->plan);
+    fdest_goes_to(g->k->s, &d, c->pub.arr);
+    fdest_complete(g->k->s, c, &d, &a);
+    return take_legs(g->k->s, c, &d);
+}
+
 /* As far as `limit`: there it holds. On the ground that is put into its plan already. */
 static int limit(giving *g)
 {
@@ -728,8 +755,9 @@ static int limit(giving *g)
     char why[SAY_MAX], text[40];
     uint32_t ms = 0;
     own_plan(g);
-    if (x->limit[0] != '\0' && (is(x->limit, c->plan != NULL && c->plan->arr[0] != '\0' ? c->plan->arr : c->pub.arr) ||
-                                (c->plan == NULL && is(x->limit, c->pub.arr)))) {
+    if (x->limit[0] != '\0' && is(x->limit, goes_to(c))) {
+        if (leads_there(g) != 0)
+            return no_part(g->k, SBX_CLR_LIMIT, "");
         x->limit[0] = '\0'; /* its destination: nothing to stop at */
         x->has &= ~(unsigned)(SBX_CLR_LIMIT | SBX_CLR_FURTHER);
         x->efc = -1;
@@ -751,8 +779,8 @@ static int limit(giving *g)
         return 0;
     }
     if (c->plan == NULL || fms_find(c, x->limit) < c->fms.leg) {
-        if (strlen(x->limit) == 4u && c->plan != NULL)
-            text_snprintf(why, sizeof why, TL(lang(g->k), sweatbox_clearance_other_destination), c->plan->arr[0] != '\0' ? c->plan->arr : c->pub.arr, x->limit);
+        if (strlen(x->limit) == 4u && c->plan != NULL && goes_to(c)[0] != '\0')
+            text_snprintf(why, sizeof why, TL(lang(g->k), sweatbox_clearance_other_destination), goes_to(c), x->limit);
         else
             text_snprintf(why, sizeof why, TL(lang(g->k), sweatbox_clearance_not_in_route), x->limit);
         return no_part(g->k, SBX_CLR_LIMIT, why);
@@ -796,6 +824,7 @@ static int give(giving *g)
     was = before.has;
     if (!g->k->c->pub.on_ground && (has_now & SBX_CLR_RUNWAY) && g->now->runway[0] != '\0')
         return no_part(g->k, SBX_CLR_RUNWAY, TL(lang(g->k), sweatbox_clearance_runway_airborne));
+    first_destination(g); /* a route in the same clearance goes there, too */
     if (has_now & SBX_CLR_ROUTE) {
         if (route(g) != 0)
             return -1;

@@ -779,7 +779,7 @@ clearance...* or Ctrl+L. The form takes the place of the buttons.
 
 | Field | What goes in |
 |---|---|
-| **Cleared to** | empty for the destination, or a fix: the aircraft holds there. Then *Further at* is the time for the further clearance, in UTC |
+| **Cleared to** | empty for the destination, or a fix: the aircraft holds there. Then *Further at* is the time for the further clearance, in UTC. An aircraft that has no destination yet gets the airport that you write here |
 | **Runway** | the departure runway, when the clearance names one. When nobody has named a runway yet, the SID decides |
 | ***SID*** | the departure, and behind a dot the transition: `LUMI1A.LUMIX`. The arrow, and Up and Down, have those for the runway |
 | ***Vectors*** | empty for radar vectors, `RWY` for the runway heading, or a heading: `270`, `270L` for a left turn |

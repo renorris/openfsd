@@ -390,6 +390,87 @@ static void refused(sbx_sim *s, uint32_t id, const char *line, const char *reaso
 /* part: which it is about, with the sentence `why`. */
 #define NOT(line, part, why) refused(s, id, line, play_text(part, why), __LINE__)
 
+/* The way of its plan, fix by fix. */
+static const char *way_of(const sbx_sim *s, uint32_t id)
+{
+    static char z[2][400];
+    static int at;
+    static sbx_fms f;
+    size_t i, n = 0;
+    at = !at;
+    z[at][0] = '\0';
+    if (sbx_sim_fms(s, id, &f) == 1)
+        for (i = 0; i < f.nleg && n < 380u; i++)
+            n += (size_t)text_snprintf(z[at] + n, sizeof z[at] - n, "%s ", f.leg[i].name);
+    return z[at];
+}
+
+/* A departure that was only added has its SID and no destination: the airport that it is cleared to is that, and it goes there as if it had
+ * been filed. */
+static void test_first_destination(void)
+{
+    static const struct {
+        const char *clr, *filed, *arr, *with; /* with: said to the one that has filed it */
+    } IS[] = {{"clr to xxdk sq 4321", "fp b738 160 xxdb topa2t lumix xxdk", "XXDK", "clr sq 4321"},
+              {"clr to xxdk sid lumi1a cvia sq 4321", "fp b738 160 xxdb topa2t lumix xxdk", "XXDK", "clr sid lumi1a cvia sq 4321"},
+              {"clr to xxdk sq 4321 rte lumi1a lumix cav kugan", "fp b738 160 xxdb lumi1a lumix cav kugan xxdk", "XXDK", "clr sq 4321"},
+              {"clr to xxdk sq 4321 rte lumi1a lumix cav kugan xxdk", "fp b738 160 xxdb lumi1a lumix cav kugan xxdk", "XXDK", "clr sq 4321"},
+              {"clr to xxdb sq 4321", "fp b738 160 xxdb topa2t lumix xxdb", "XXDB", "clr sq 4321"},   /* and back */
+              {"clr to ksfo sq 4321", "fp b738 160 xxdb topa2t lumix ksfo", "KSFO", "clr sq 4321"}}; /* the data does not go so far */
+    size_t i;
+    sbx_sim *s;
+    uint32_t id, other, rev;
+    T_CASE("an aircraft without a destination is cleared to one");
+    for (i = 0; i < sizeof IS / sizeof IS[0]; i++) {
+        s = world(50);
+        id = play_add(s, JET);
+        other = play_add(s, "i l j @S2 B738");
+        T_EQ_STR(play_at(s, id)->arr, "");
+        rev = play_at(s, id)->plan_rev;
+        OK(id, IS[i].clr);
+        T_ASSERT(strstr(play_said, IS[i].arr) != NULL);
+        T_EQ_STR(play_at(s, id)->arr, IS[i].arr);
+        T_ASSERT(play_at(s, id)->plan_rev != rev); /* the controllers see it in the flight plan */
+        T_ASSERT(strstr(play_at(s, id)->clr, "to ") == NULL); /* nothing to stop at */
+        OK(other, IS[i].filed);
+        OK(other, IS[i].with);
+        T_EQ_STR(play_at(s, other)->arr, IS[i].arr);
+        T_EQ_STR(way_of(s, id), way_of(s, other));
+        play_run(s, 5.0);
+        sbx_sim_free(s);
+    }
+
+    T_CASE("and what is no destination for it");
+    s = world(50);
+    id = play_add(s, JET);
+    NOT("clr sq 1234 to banor", TE(sweatbox_clearance_no_limit), play_text(TE(sweatbox_clearance_not_in_route), "BANOR"));
+    NOT("clr sq 1234 to xxdk cm 300ft", TE(sweatbox_clearance_no_altitude), play_text(TE(sweatbox_refused_below_field), 300.0, 240.0)); /* all or nothing */
+    NOT("clr to xxdk sq 1234 rte lumi1a lumix cav kugan xxfa", TE(sweatbox_clearance_no_limit), play_text(TE(sweatbox_clearance_other_destination), "XXFA", "XXDK"));
+    OK(id, "clr sq 1234 to lumix"); /* there it holds */
+    T_EQ_STR(play_at(s, id)->arr, "");
+    HAS(id, "to LUMIX sq 1234");
+    OK(id, "clr to xxdk"); /* and now all the way */
+    T_EQ_STR(play_at(s, id)->arr, "XXDK");
+    HAS(id, "sq 1234");
+    NOT("clr to xxfa", TE(sweatbox_clearance_no_limit), play_text(TE(sweatbox_clearance_other_destination), "XXDK", "XXFA"));
+    sbx_sim_free(s);
+
+    T_CASE("the same in the air");
+    s = world(50);
+    id = play_add(s, JET);
+    OK(id, "clr sq 4321 cvia");
+    to_runway(s, id);
+    OK(id, "cto");
+    PLAY_WHILE(play_at(s, id)->alt_ft < 3000.0, 400.0) play_step(s);
+    T_EQ_STR(play_at(s, id)->arr, "");
+    OK(id, "clr to xxdk");
+    T_EQ_STR(play_at(s, id)->arr, "XXDK");
+    T_ASSERT(strstr(way_of(s, id), "LUMIX XXDK ") != NULL);
+    play_run(s, 60.0);
+    T_EQ_STR(play_at(s, id)->arr, "XXDK");
+    sbx_sim_free(s);
+}
+
 static void test_given(void)
 {
     sbx_sim *s = world(50);
@@ -781,6 +862,7 @@ void suite_sbx_clearance(void)
     test_said();
     test_flown();
     test_given();
+    test_first_destination();
     test_no_data();
     test_ways();
     test_limit();

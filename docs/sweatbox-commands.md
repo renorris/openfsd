@@ -360,7 +360,7 @@ published, or as it was cleared before.
 | `expect fl350 10` | expect FL350 ten minutes after departure |
 | `sq 4321` | the squawk code, which it sets at once. `4321` alone will do |
 | `freq 124.3` | the departure frequency: `contact` without a frequency changes to it |
-| `to lumix [efc 1432]` | cleared as far as LUMIX: it holds there, until 1432 UTC when a time is given. `to eidw` or `to off`: to its destination |
+| `to lumix [efc 1432]` | cleared as far as LUMIX: it holds there, until 1432 UTC when a time is given. `to eidw` or `to off`: to its destination. An aircraft without a destination, such as a departure that you have just added, gets the airport as its destination |
 
 What it does with the altitude, from the take-off on or at once when it is in the air:
 
